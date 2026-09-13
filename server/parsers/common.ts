@@ -1368,6 +1368,28 @@ export function _extVerdict(line: string): string | undefined {
 // empty.
 export const USER_PROSE_STOPWORDS = /^(?:directory|session|sessions|data|interface|account|accounts|name|names|id|ids|list|lists|group|groups|profile|profiles|agent|agents|input|record|records|management|activity|access|credential|credentials|information|details|settings|preferences|table|database|space|mode|level|type|types|count|limit|quota|role|roles|policy|policies|object|objects|context|token|tokens|password|passwords|login|logon|logins|found|none|unknown|error|errors|and|or|is|was|has|have|not|no|for|with|from|by|to|in|on|of|the|a|an)$/i;
 
+// The zone a key=value record states in a field of its own, as an ISO-8601
+// suffix — or "" when it states none.
+//
+// Products in the firewall family split the event time across `date=` and
+// `time=` and then put the zone in a THIRD field, which the parsers that read
+// the first two never looked at. `new Date("2026-08-08T14:22:31")` — an ISO
+// string carrying no zone — is the COLLECTOR's local time by specification, so
+// a drop logged at 14:22 UTC filed itself at 18:22 UTC on a New York collector
+// and at 14:22 on a UTC one. The defect is invisible wherever the collector
+// happens to run in UTC, which is why it survived: this container does.
+//
+// Only zones that name exactly one offset are honoured. `timezone="IST"` is
+// +05:30 in India and +02:00 in Israel, and a guess there would swap a known
+// gap for a silent error, so an abbreviation this does not recognise returns ""
+// and the caller keeps the behaviour it already had.
+export function _kvZoneSuffix(line: string): string {
+  if (/\btimezone="?(?:UTC|GMT)\b/i.test(line)) return "Z";
+  // FortiOS-family `tz=+0000` / `tz="-0700"`: a numeric offset is unambiguous.
+  const off = line.match(/\btz="?([+-])(\d{2})(\d{2})"?(?!\d)/)?.slice(1);
+  return off ? `${off[0]}${off[1]}:${off[2]}` : "";
+}
+
 // The principal a syslog line names, by explicit key. `db_user`/`os_user` are
 // included because the database-activity products in this family identify the
 // actor that way and nothing else in the line does.

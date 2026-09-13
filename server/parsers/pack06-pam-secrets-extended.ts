@@ -2526,7 +2526,7 @@ export function parseFeaturespaceSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:featurespace[.\-]server|featurespace[.\-]proxy|aric[.\-]server|featurespace[.\-]engine)\b/i.test(line)) return null;
   if (!/\b(?:entity=FSP-|featurespace_alert=|risk_score=|featurespace_version=|event=payment|event=login|action=block)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const entity = line.match(/entity=([\w.\-/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const event = line.match(/event=([\w_]+)/i)?.[1];
@@ -2546,7 +2546,7 @@ export function parseActimizeSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:actimize[.\-]server|actimize[.\-]proxy|nice[.\-]actimize|actimize[.\-]engine)\b/i.test(line)) return null;
   if (!/\b(?:account=ACT-|actimize_alert=|alert_type=AML|alert_type=SAR|actimize_version=|amount=|case_id=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const account = line.match(/account=([\w.\-/]+)/i)?.[1];
   const user = line.match(/user=([\w.\-@]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -2567,7 +2567,7 @@ export function parseJumioSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:jumio[.\-]server|jumio[.\-]proxy|jumio[.\-]netverify|jumio[.\-]api)\b/i.test(line)) return null;
   if (!/\b(?:transaction=JUM-|jumio_alert=|doc_type=|jumio_version=|result=APPROVED|result=REJECTED|result=WARNING)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const transaction = line.match(/transaction=([\w.\-/]+)/i)?.[1];
   const user = line.match(/user=([\w.\-@]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -2587,7 +2587,7 @@ export function parseSumsubSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:sumsub[.\-]server|sumsub[.\-]proxy|sumsub[.\-]api|sumsub[.\-]webhook)\b/i.test(line)) return null;
   if (!/\b(?:applicant=SMB-|sumsub_alert=|check_type=KYC|check_type=AML|sumsub_version=|result=GREEN|result=RED|result=YELLOW)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const applicant = line.match(/applicant=([\w.\-/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const checkType = line.match(/check_type=([\w]+)/i)?.[1];
@@ -2606,7 +2606,7 @@ export function parseDataDomeSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:datadome[.\-]server|datadome[.\-]proxy|datadome[.\-]agent|datadome[.\-]module)\b/i.test(line)) return null;
   if (!/\b(?:endpoint=DDM-|datadome_alert=|bot_score=|datadome_version=|action=block|bot_type=|action=challenge)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const endpoint = line.match(/endpoint=([\w.\-/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const botScore = line.match(/bot_score=([\d.]+)/i)?.[1];
@@ -2628,7 +2628,7 @@ export function parseMedigateSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:medigate[.\-]server|medigate[.\-]sensor|medigate[.\-]proxy|medigate[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:device=MDG-|medigate_alert=|risk_score=|medigate_version=|protocol=HL7|protocol=DICOM|device_type=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const device = line.match(/device=([\w.\-/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
@@ -2648,7 +2648,7 @@ export function parseOrdrSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:ordr[.\-]server|ordr[.\-]sensor|ordr[.\-]proxy|ordr[.\-]fabric)\b/i.test(line)) return null;
   if (!/\b(?:device=ORD-|ordr_alert=|classification=|ordr_version=|risk=HIGH|risk=CRITICAL|flow_score=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const device = line.match(/device=([\w.\-/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
@@ -2668,7 +2668,7 @@ export function parseCyberXSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:cyberx[.\-]server|cyberx[.\-]sensor|cyberx[.\-]proxy|defender[.\-]iot)\b/i.test(line)) return null;
   if (!/\b(?:asset=CXS-|cyberx_alert=|protocol=Modbus|protocol=DNP3|protocol=S7|cyberx_version=|alert=PLC|firmware_change=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const asset = line.match(/asset=([\w.\-/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
@@ -2688,7 +2688,7 @@ export function parseIndegySyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:indegy[.\-]server|indegy[.\-]sensor|tenable[.\-]ot|indegy[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:device=IDG-|indegy_alert=|protocol=EtherNet\/IP|protocol=Profinet|indegy_version=|event=config_change|severity=HIGH)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const device = line.match(/device=([\w.\-/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
@@ -2709,7 +2709,7 @@ export function parseZingboxSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:zingbox[.\-]server|zingbox[.\-]sensor|palo[.\-]alto[.\-]iot|iot[.\-]security[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:device=ZBX-|zingbox_alert=|category=smart|category=medical|zingbox_version=|threat=|anomaly_score=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const device = line.match(/device=([\w.\-/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
@@ -2731,7 +2731,7 @@ export function parseFreeRADIUSSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:freeradius[.\-]server|freeradius[.\-]proxy|radiusd|freeradius[.\-]auth)\b/i.test(line)) return null;
   if (!/\b(?:user=FRD-|freeradius_alert=|nas_ip=|freeradius_version=|auth_result=Access-Accept|auth_result=Access-Reject|realm=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const user = line.match(/user=([\w.\-@/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const nasIp = line.match(/nas_ip=([\d.]+)/i)?.[1];
@@ -2751,7 +2751,7 @@ export function parsePacketFenceSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:packetfence[.\-]server|packetfence[.\-]proxy|packetfence[.\-]api|pf[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:mac=PFN-|packetfence_alert=|vlan=|packetfence_version=|status=registered|status=unregistered|role=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const mac = line.match(/mac=([\w.\-:]+)/i)?.[1];
   const user = line.match(/user=([\w.\-@]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -2771,7 +2771,7 @@ export function parseCiscoWLCSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:cisco[.\-]wlc|wlc[.\-]server|cisco[.\-]wireless|aireos[.\-]controller)\b/i.test(line)) return null;
   if (!/\b(?:ap=CWL-|wlc_alert=|ssid=|wlc_version=|auth=802\.1x|result=associated|client_mac=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const ap = line.match(/ap=([\w.\-]+)/i)?.[1];
   const clientMac = line.match(/client_mac=([\w:]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -2792,7 +2792,7 @@ export function parseMicrosoftNPSSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:microsoft[.\-]nps|nps[.\-]server|windows[.\-]nps|ias[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:user=NPS-|nps_alert=|policy=|nps_version=|result=Access-Accept|result=Access-Reject|nas_ip=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const user = line.match(/user=([\w.\-@/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const nasIp = line.match(/nas_ip=([\d.]+)/i)?.[1];
@@ -2812,7 +2812,7 @@ export function parseRuckusSmartZoneSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:ruckus[.\-]smartzone|smartzone[.\-]server|sz[.\-]controller|ruckus[.\-]controller)\b/i.test(line)) return null;
   if (!/\b(?:ap=RSZ-|smartzone_alert=|ssid=|smartzone_version=|event=client_associated|event=client_disconnected|client=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const ap = line.match(/ap=([\w.\-]+)/i)?.[1];
   const client = line.match(/client=([\w:]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -2835,7 +2835,7 @@ export function parseNotarySyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:notary[.\-]server|notary[.\-]signer|tuf[.\-]server|tuf[.\-]client)\b/i.test(line)) return null;
   if (!/\b(?:artifact=NTV-|notary_alert=|signer=|notary_version=|action=sign|action=verify|result=verified)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const artifact = line.match(/artifact=([\w.\-:/]+)/i)?.[1];
   const signer = line.match(/signer=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -2856,7 +2856,7 @@ export function parseDockerScoutSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:docker[.\-]scout|scout[.\-]server|scout[.\-]cli|scout[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:image=DST-|scout_alert=|cve_count=|scout_version=|critical_count=|policy=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const image = line.match(/image=([\w.\-:/]+)/i)?.[1];
   const cveCount = line.match(/cve_count=(\d+)/i)?.[1];
   const critCount = line.match(/critical_count=(\d+)/i)?.[1];
@@ -2876,7 +2876,7 @@ export function parseClairSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:clair[.\-]server|clair[.\-]indexer|clair[.\-]matcher|clair[.\-]notifier)\b/i.test(line)) return null;
   if (!/\b(?:image=CLR-|clair_alert=|layer=sha256:|clair_version=|vulnerabilities=|high_count=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const image = line.match(/image=([\w.\-:/]+)/i)?.[1];
   const vulnCount = line.match(/vulnerabilities=(\d+)/i)?.[1];
   const highCount = line.match(/high_count=(\d+)/i)?.[1];
@@ -2896,7 +2896,7 @@ export function parseZarfSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:zarf[.\-]agent|zarf[.\-]server|zarf[.\-]cli|zarf[.\-]registry)\b/i.test(line)) return null;
   if (!/\b(?:package=ZRF-|zarf_alert=|component=|zarf_version=|action=deploy|action=publish|result=success)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const pkg = line.match(/package=([\w.\-/]+)/i)?.[1];
   const component = line.match(/component=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -2917,7 +2917,7 @@ export function parseOpenSSFScorecardSyslog(line: string): NormalizedLog | null 
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:scorecard[.\-]server|scorecard[.\-]agent|scorecard[.\-]cli|openssf[.\-]scorecard)\b/i.test(line)) return null;
   if (!/\b(?:repo=OSS-|scorecard_alert=|score=|scorecard_version=|checks_passed=|checks_failed=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const repo = line.match(/repo=([\w.\-/:]+)/i)?.[1];
   const score = line.match(/score=([\d.]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -2939,7 +2939,7 @@ export function parseSenhaseguraSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:senhasegura[.\-]pam|senhasegura[.\-]server|senhasegura[.\-]proxy|senhasegura[.\-]auditor)\b/i.test(line)) return null;
   if (!/\b(?:credential=SHG-|senhasegura_alert=|action=checkout|action=checkin|senhasegura_version=|session_id=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const credential = line.match(/credential=([\w.\-@/]+)/i)?.[1];
   const user = line.match(/user=([\w.\-@]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -2960,7 +2960,7 @@ export function parseArconPAMSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:arcon[.\-]pam|arcon[.\-]server|arcon[.\-]proxy|arcon[.\-]gateway)\b/i.test(line)) return null;
   if (!/\b(?:account=ARC-|arcon_alert=|action=login|action=logout|arcon_version=|privilege=|session_id=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const account = line.match(/account=([\w.\-@/]+)/i)?.[1];
   const user = line.match(/user=([\w.\-@]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -2981,7 +2981,7 @@ export function parseIBMVerifySyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:ibm[.\-]verify[.\-]proxy|ibm[.\-]security[.\-]verify|verify[.\-]access|isam[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:user=ISV-|ibm_verify_alert=|tenant=|verify_version=|event=login|mfa_type=|app_id=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const user = line.match(/user=([\w.\-@/]+)/i)?.[1];
   const tenant = line.match(/tenant=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -3002,7 +3002,7 @@ export function parseRSAAuthManagerSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:rsa[.\-]auth[.\-]manager|rsa[.\-]authentication|rsa[.\-]server|rsa[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:user=RSA-|rsa_alert=|auth_result=|rsa_version=|token_type=SecurID|agent=|realm=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const user = line.match(/user=([\w.\-@/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const authResult = line.match(/auth_result=([\w]+)/i)?.[1];
@@ -3022,7 +3022,7 @@ export function parseDuoSecuritySyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:duo[.\-]auth[.\-]proxy|duo[.\-]security|duo[.\-]mfa|duo[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:user=DUO-|duo_alert=|factor=push|factor=phone|factor=passcode|duo_version=|integration=|result=ALLOW|result=DENY)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const user = line.match(/user=([\w.\-@/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const factor = line.match(/factor=([\w]+)/i)?.[1];
@@ -3044,7 +3044,7 @@ export function parseGravwellSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:gravwell[.\-]indexer|gravwell[.\-]frontend|gravwell[.\-]webserver|gravwell[.\-]ingest)\b/i.test(line)) return null;
   if (!/\b(?:well=GRV-|gravwell_alert=|query_id=|gravwell_version=|entries_indexed=|ingest_rate=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const well = line.match(/well=([\w.\-]+)/i)?.[1];
   const queryId = line.match(/query_id=([\w.\-]+)/i)?.[1];
   const user = line.match(/user=([\w.\-@]+)/i)?.[1];
@@ -3065,7 +3065,7 @@ export function parseOpenObserveSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:openobserve[.\-]server|openobserve[.\-]node|openobserve[.\-]ingester|openobserve[.\-]querier)\b/i.test(line)) return null;
   if (!/\b(?:org=OOB-|openobserve_alert=|stream=|openobserve_version=|records_ingested=|query_id=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const org = line.match(/org=([\w.\-]+)/i)?.[1];
   const stream = line.match(/stream=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -3085,7 +3085,7 @@ export function parseSigNozSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:signoz[.\-]server|signoz[.\-]collector|signoz[.\-]query|signoz[.\-]frontend)\b/i.test(line)) return null;
   if (!/\b(?:service=SNZ-|signoz_alert=|trace_id=|signoz_version=|spans_received=|error_rate=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const service = line.match(/service=([\w.\-]+)/i)?.[1];
   const traceId = line.match(/trace_id=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -3105,7 +3105,7 @@ export function parseHyperDXSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:hyperdx[.\-]server|hyperdx[.\-]collector|hyperdx[.\-]aggregator|hyperdx[.\-]ingest)\b/i.test(line)) return null;
   if (!/\b(?:team=HDX-|hyperdx_alert=|session_id=|hyperdx_version=|events_ingested=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const team = line.match(/team=([\w.\-]+)/i)?.[1];
   const sessionId = line.match(/session_id=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -3125,7 +3125,7 @@ export function parseBetterStackSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:betterstack[.\-]ingest|betterstack[.\-]server|logtail[.\-]ingest|logtail[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:source=BTK-|betterstack_alert=|token=|betterstack_version=|lines_ingested=|uptime_check=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const source = line.match(/source=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const lines = line.match(/lines_ingested=(\d+)/i)?.[1];
@@ -3147,7 +3147,7 @@ export function parseGlooGatewaySyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:gloo[.\-]proxy|gloo[.\-]gateway|gloo[.\-]edge|gloo[.\-]mesh)\b/i.test(line)) return null;
   if (!/\b(?:upstream=GLO-|gloo_alert=|virtual_host=|gloo_version=|route=|cluster=gloo)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const upstream = line.match(/upstream=([\w.\-/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
@@ -3170,7 +3170,7 @@ export function parseAmbassadorSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:ambassador[.\-]edge|ambassador[.\-]proxy|emissary[.\-]ingress|emissary[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:mapping=AMB-|ambassador_alert=|service=|ambassador_version=|path=|host=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const mapping = line.match(/mapping=([\w.\-/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const method = line.match(/method=([\w]+)/i)?.[1];
@@ -3191,7 +3191,7 @@ export function parseKumaSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:kuma[.\-]dp|kuma[.\-]cp|kuma[.\-]control[.\-]plane|kuma[.\-]ingress)\b/i.test(line)) return null;
   if (!/\b(?:policy=KUM-|kuma_alert=|mesh=|kuma_version=|action=ALLOW|action=DENY|dataplane=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const policy = _kvq(line, "policy");
   const mesh = line.match(/mesh=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -3213,7 +3213,7 @@ export function parseConsulConnectSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:consul[.\-]connect|consul[.\-]agent|consul[.\-]proxy|consul[.\-]sidecar)\b/i.test(line)) return null;
   if (!/\b(?:service=CSL-|consul_alert=|intention=|consul_version=|datacenter=|namespace=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const service = line.match(/service=([\w.\-/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
@@ -3236,7 +3236,7 @@ export function parseNGINXPlusAPISyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:nginx[.\-]plus[.\-]api|nginx[.\-]plus[.\-]proxy|nginx[.\-]plus[.\-]gateway)\b/i.test(line)) return null;
   if (!/\b(?:upstream=NPL-|nginx_plus_alert=|zone=|nginx_plus_version=|active_connections=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const upstream = line.match(/upstream=([\w.\-/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const method = line.match(/method=([\w]+)/i)?.[1];
@@ -3259,7 +3259,7 @@ export function parseCiliumSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:cilium[.\-]agent|cilium[.\-]operator|cilium[.\-]node|cilium[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:policy=CIL-|cilium_alert=|endpoint_id=|cilium_version=|action=ALLOW|action=DENY|verdict=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const policy = _kvq(line, "policy");
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
@@ -3281,7 +3281,7 @@ export function parseHubbleSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:hubble[.\-]relay|hubble[.\-]ui|hubble[.\-]server|hubble[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:flow_id=HBL-|hubble_alert=|verdict=FORWARDED|verdict=DROPPED|hubble_version=|l7_type=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const flowId = line.match(/flow_id=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
@@ -3303,7 +3303,7 @@ export function parsePixieSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:pixie[.\-]vizier|pixie[.\-]agent|pixie[.\-]cloud|pem[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:script=PXL-|pixie_alert=|cluster_id=|pixie_version=|latency_ms=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const script = line.match(/script=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
@@ -3324,7 +3324,7 @@ export function parseFalcoSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:falco[.\-]runtime|falco[.\-]agent|falco[.\-]engine|falco[.\-]daemonset)\b/i.test(line)) return null;
   if (!/\b(?:rule=FAL-|falco_alert=|proc_name=|falco_version=|priority=WARNING|priority=CRITICAL|container_id=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const rule = _kvq(line, "rule");
   const priority = line.match(/priority=([\w]+)/i)?.[1];
   const procName = line.match(/proc_name=([\w.\-]+)/i)?.[1];
@@ -3345,7 +3345,7 @@ export function parseSysdigEnterpriseSyslog(line: string): NormalizedLog | null 
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:sysdig[.\-]agent|sysdig[.\-]backend|sysdig[.\-]collector|sysdig[.\-]monitor)\b/i.test(line)) return null;
   if (!/\b(?:policy=SDG-|sysdig_alert=|container=|sysdig_version=|syscall=|proc=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const policy = _kvq(line, "policy");
   const proc = line.match(/proc=([\w.\-]+)/i)?.[1];
   const user = line.match(/user=([\w.\-@]+)/i)?.[1];
@@ -3368,7 +3368,7 @@ export function parseTemporalSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:temporal[.\-]frontend|temporal[.\-]history|temporal[.\-]matching|temporal[.\-]worker)\b/i.test(line)) return null;
   if (!/\b(?:namespace=TMP-|temporal_alert=|workflow_id=|temporal_version=|activity=|run_id=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const ns = line.match(/namespace=([\w.\-]+)/i)?.[1];
   const wfId = line.match(/workflow_id=([\w.\-]+)/i)?.[1];
   const activity = line.match(/activity=([\w.\-]+)/i)?.[1];
@@ -3389,7 +3389,7 @@ export function parseConductorSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:conductor[.\-]server|conductor[.\-]worker|conductor[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:workflow=CDR-|conductor_alert=|taskId=|conductor_version=|status=COMPLETED|status=FAILED)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const wf = line.match(/workflow=([\w.\-]+)/i)?.[1];
   const taskId = line.match(/taskId=([\w.\-]+)/i)?.[1];
   const status = line.match(/status=([\w]+)/i)?.[1];
@@ -3409,7 +3409,7 @@ export function parseZeebeSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:zeebe[.\-]broker|zeebe[.\-]gateway|zeebe[.\-]node|camunda[.\-]zeebe)\b/i.test(line)) return null;
   if (!/\b(?:process=ZBE-|zeebe_alert=|instance_key=|zeebe_version=|job_type=|partition=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const process = _kvq(line, "process");
   const jobType = line.match(/job_type=([\w.\-]+)/i)?.[1];
   const instanceKey = line.match(/instance_key=(\d+)/i)?.[1];
@@ -3429,7 +3429,7 @@ export function parseCamundaBPMSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:camunda[.\-]engine|camunda[.\-]server|camunda[.\-]bpm|camunda[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:process=CBP-|camunda_alert=|task=|camunda_version=|assignee=|duration_ms=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const process = _kvq(line, "process");
   const task = line.match(/task=([\w.\-]+)/i)?.[1];
   const assignee = line.match(/assignee=([\w.\-@]+)/i)?.[1];
@@ -3450,7 +3450,7 @@ export function parseApacheCamelSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:camel[.\-]route|camel[.\-]context|camel[.\-]server|apache[.\-]camel)\b/i.test(line)) return null;
   if (!/\b(?:route=CAM-|camel_alert=|exchange_id=|camel_version=|elapsed_ms=|status=Completed|status=Failed)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const route = line.match(/route=([\w.\-]+)/i)?.[1];
   const exchangeId = line.match(/exchange_id=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -3473,7 +3473,7 @@ export function parseRedpandaSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:redpanda[.\-]broker|redpanda[.\-]node|redpanda[.\-]cluster|redpanda[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:topic=RPD-|redpanda_alert=|partition=|redpanda_version=|producer_id=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const topic = line.match(/topic=([\w.\-/]+)/i)?.[1];
   const partition = line.match(/partition=(\d+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -3500,7 +3500,7 @@ export function parseApachePulsarSyslog(line: string): NormalizedLog | null {
   // (pulsar-broker / proxy / bookkeeper / zookeeper) establishes the product;
   // the topic shape only has to be a topic.
   if (!/\b(?:topic=(?:non-)?persistent:\/\/[^/\s]+\/[^/\s]+\/\S+|pulsar_alert=|subscription=|pulsar_version=|msg_throughput=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const topic = line.match(/topic=([\w.:\/\-]+)/i)?.[1];
   const subscription = line.match(/subscription=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -3520,7 +3520,7 @@ export function parseNATSServerSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:nats[.\-]server|nats[.\-]cluster|nats[.\-]gateway|nats[.\-]leaf)\b/i.test(line)) return null;
   if (!/\b(?:subject=NTS-|nats_alert=|client_id=|nats_version=|msgs_sent=|jetstream_enabled=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const subject = line.match(/subject=([\w.\-*>]+)/i)?.[1];
   const clientId = line.match(/client_id=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -3540,7 +3540,7 @@ export function parseKafkaConnectSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:kafka[.\-]connect|connect[.\-]worker|connect[.\-]distributed|connect[.\-]standalone)\b/i.test(line)) return null;
   if (!/\b(?:connector=KFC-|connect_alert=|task=|connect_version=|records_sent=|status=RUNNING|status=FAILED)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const connector = line.match(/connector=([\w.\-]+)/i)?.[1];
   const task = line.match(/task=(\d+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -3561,7 +3561,7 @@ export function parseDebeziumSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:debezium[.\-]engine|debezium[.\-]connector|debezium[.\-]server|dbz[.\-]engine)\b/i.test(line)) return null;
   if (!/\b(?:connector=DBZ-|debezium_alert=|table=|debezium_version=|events_captured=|snapshot_mode=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const connector = line.match(/connector=([\w.\-]+)/i)?.[1];
   const table = line.match(/table=([\w.]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];

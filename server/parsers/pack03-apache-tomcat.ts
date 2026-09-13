@@ -2011,7 +2011,7 @@ export function parsePanorama(line: string): NormalizedLog | null {
 export function parseNSXT(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/nsx|NSX-T|NSX\s*Manager|nsxmgr|nsx-manager|nsx-edge/i.test(line)) return null;
-  const m = line.match(/(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
+  const m = line.match(/(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
   const srcIp = line.match(/src[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
   const dstIp = line.match(/dst[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
   const action = line.match(/action[=:\s]+(\S+)/i)?.[1] || (line.match(/ALLOW|DENY|REJECT|DROP/i)?.[0]);

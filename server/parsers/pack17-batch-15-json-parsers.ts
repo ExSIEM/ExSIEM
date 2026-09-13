@@ -3,7 +3,7 @@
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
 import {
-  _kvq,
+  _kvq, _kvZoneSuffix,
   NormalizedLog, _isIdsAlertLine, _flexibleEventTime, _isJsonDoc, _mispIndicators, _twistlockAudit, _twistlockCommand, _twistlockPeerIp, extractHashIocs,
   extractIPs, normalizeLevel, safeIp, safePort, safeProto, safeUser, mapSeverity, worstLevel,
 } from "./common";
@@ -1570,7 +1570,7 @@ export function parseSophosXG(line: string): NormalizedLog | null {
         fwRule && fwRule !== "0" ? ` rule=${fwRule}` : ""].filter(Boolean).join("");
   const isDeny = /deny|drop|block/i.test(action || "");
   return {
-    timestamp: ts ? new Date(`${ts[1]}T${ts[2]}`) : new Date(),
+    timestamp: ts ? new Date(`${ts[1]}T${ts[2]}${_kvZoneSuffix(line)}`) : new Date(),
     source: "sophos-xg",
     level: isDeny ? "warn" : "info",
     category: /threat|malware|intrusion|ips|idp/i.test(logType || "") ? "threat" : "firewall",
@@ -1706,7 +1706,7 @@ export function parseFortiProxy(line: string): NormalizedLog | null {
   const dtype = line.match(/\btype=(\S+)/i)?.[1];
   const isDeny = /deny|block|drop/i.test(action || "");
   return {
-    timestamp: ts ? new Date(`${ts[1]}T${ts[2]}`) : new Date(),
+    timestamp: ts ? new Date(`${ts[1]}T${ts[2]}${_kvZoneSuffix(line)}`) : new Date(),
     source: "fortiproxy",
     level: isDeny ? "warn" : "info",
     category: "firewall",

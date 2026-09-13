@@ -1,0 +1,9 @@
+[
+  { "label": "fortiproxy-states-a-numeric-offset-in-tz",
+    "line": "date=2026-08-12 time=09:14:02 tz=\"-0700\" devname=\"FortiProxy-01\" devid=\"FPX1KFT000000000\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.20.30.40 dstip=93.184.216.34 srcport=51422 dstport=443 action=\"accept\" user=\"mrivera\" service=\"HTTPS\" sentbyte=8842 rcvdbyte=19204",
+    "wantFields": { "parserUsed": "fortinet-fortiproxy", "user": "mrivera" } },
+
+  { "label": "sophos-xg-states-utc-in-timezone",
+    "line": "device=\"SFW\" date=2026-08-12 time=09:15:44 timezone=\"UTC\" device_name=\"XG230\" device_id=X230000000000 log_id=010101600001 log_type=\"Firewall\" log_component=\"Firewall Rule\" log_subtype=\"Denied\" status=\"Deny\" fw_rule_id=7 src_ip=198.51.100.77 dst_ip=10.20.30.40 protocol=\"TCP\" src_port=44122 dst_port=3389",
+    "wantFields": { "parserUsed": "sophos-xg" } }
+]

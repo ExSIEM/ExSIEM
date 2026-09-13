@@ -3,7 +3,7 @@
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
 import {
-  NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _iocUrl, _isJsonDoc, _parseRfc3164Utc, _suricataObserved, decodeXmlEntities, extractHashIocs, extractIPs,
+  NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _iocUrl, _isJsonDoc, _kvZoneSuffix, _parseRfc3164Utc, _suricataObserved, decodeXmlEntities, extractHashIocs, extractIPs,
   azureText, extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser, unescapeCefValue,
   USER_PROSE_STOPWORDS,
   worstLevel,
@@ -2739,7 +2739,14 @@ export function parseFortinet(line: string): NormalizedLog | null {
     ?? fields.msg;
 
   return {
-    timestamp: fields.date && fields.time ? new Date(`${fields.date} ${fields.time}`) :
+    // FortiOS states its zone in `tz=`, one field along from the date and time
+    // this reads, and it was read by nothing — so a FortiGate in Los Angeles
+    // logging `tz=-0700` filed its events at the COLLECTOR's local time instead
+    // of the firewall's. `new Date("<date> <time>")` with no zone is local by
+    // specification; V8 treats the space and `T` forms identically, so appending
+    // the suffix is the whole change. A line stating no zone appends "" and
+    // behaves exactly as before.
+    timestamp: fields.date && fields.time ? new Date(`${fields.date} ${fields.time}${_kvZoneSuffix(line)}`) :
                fields.eventtime ? new Date(parseInt(fields.eventtime) / 1000000) : new Date(),
     source: product,
     level,
@@ -2876,7 +2883,13 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   const threatType = line.match(/(?:ThreatType|threat_type)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
   const targetFile = line.match(/(?:TargetFileName|target_file|FileName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
   const detectMethod = line.match(/(?:AnalyzerDetectionMethod|detection_method)[=:>\s]+["']?([^"'<;]+?)(?=\s+[A-Z][A-Za-z]*\s*[=:>]|["'<]|$)/i)?.[1]?.trim();
-  const timestamp = line.match(/(?:GMTTime|ReceivedUTC|timestamp|DetectedUTC)[=:>\s]+["']?(\d{4}[-/]\d{2}[-/]\d{2}[\sT]\d{2}:\d{2}:\d{2})/i)?.[1];
+  // The capture used to stop at the seconds, so the `Z` on `DetectedUTC="…Z"`
+  // was dropped and `new Date("2026-08-24T09:04:58")` — an ISO string with no
+  // zone — was read as the COLLECTOR's local time. Three of these field names
+  // say the zone out loud (GMTTime, ReceivedUTC, DetectedUTC), and the event
+  // still moved by the container's UTC offset. The zone is optional in the
+  // pattern, so a line that states none matches exactly as it did before.
+  const timestamp = line.match(/(?:GMTTime|ReceivedUTC|timestamp|DetectedUTC)[=:>\s]+["']?(\d{4}[-/]\d{2}[-/]\d{2}[\sT]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?)/i)?.[1];
 
   // Determine product type
   let mcProduct = "mcafee-epo";

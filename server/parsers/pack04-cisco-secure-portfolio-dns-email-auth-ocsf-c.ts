@@ -140,7 +140,7 @@ export function parseMilvusSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:milvus[.\-]server|milvus[.\-]node|milvus[.\-]standalone|milvus[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:collection=MLV-|milvus_alert=|operation=search|operation=insert|operation=delete|milvus_version=|nprobe=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const collection = line.match(/collection=(MLV-\S+)/)?.[1] ?? line.match(/collection=(\S+)/)?.[1];
   const operation = line.match(/operation=(\S+)/)?.[1];
   const topK = line.match(/top_k=(\d+)/)?.[1];
@@ -159,7 +159,7 @@ export function parseMeilisearchSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:meilisearch[.\-]server|meilisearch[.\-]node|meilisearch[.\-]proxy|meilisearch[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:index=MEI-|meilisearch_alert=|operation=search|operation=add_documents|operation=update_index|meilisearch_version=|hits=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const index = line.match(/index=(MEI-\S+)/)?.[1] ?? line.match(/index=(\S+)/)?.[1];
   const operation = line.match(/operation=(\S+)/)?.[1];
   const hits = line.match(/hits=(\d+)/)?.[1];
@@ -180,7 +180,7 @@ export function parseTypesenseSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:typesense[.\-]server|typesense[.\-]node|typesense[.\-]cluster|typesense[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:collection=TYP-|typesense_alert=|operation=search|operation=index|operation=delete|typesense_version=|results=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const collection = line.match(/collection=(TYP-\S+)/)?.[1] ?? line.match(/collection=(\S+)/)?.[1];
   const operation = line.match(/operation=(\S+)/)?.[1];
   const results = line.match(/results=(\d+)/)?.[1];
@@ -201,7 +201,7 @@ export function parseClickHouseSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:clickhouse[.\-]server|clickhouse[.\-]keeper|clickhouse[.\-]cluster|ch[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:clickhouse_alert=|query_kind=SELECT|query_kind=INSERT|rows_read=|error=access_denied|ch_version=|clickhouse_version=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const user = line.match(/user=(\S+)/)?.[1];
   const srcIp = line.match(/src_ip=(\S+)/)?.[1];
   const database = line.match(/database=(\S+)/)?.[1];
@@ -224,7 +224,7 @@ export function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:druid[.\-]broker|druid[.\-]coordinator|druid[.\-]overlord|druid[.\-]historical)\b/i.test(line)) return null;
   if (!/\b(?:datasource=DRD-|druid_alert=|query_type=topN|query_type=groupBy|error=query_timeout|druid_version=|rows_scanned=)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}(?!\d))?/)?.[0] ?? new Date().toISOString();
   const user = line.match(/user=(\S+)/)?.[1];
   const srcIp = line.match(/src_ip=(\S+)/)?.[1];
   const datasource = line.match(/datasource=(DRD-\S+)/)?.[1] ?? line.match(/datasource=(\S+)/)?.[1];
