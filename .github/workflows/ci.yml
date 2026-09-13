@@ -1271,6 +1271,13 @@ jobs:
         run: npx tsx tests/reachability-check.test.ts
       - name: Installers never bake an address that resolves to the endpoint (the Host header of an admin browsing on the box shipped 127.0.0.1 to the fleet; the resolver prefers a forward-confirmed DNS name, then a routable LAN address, and refuses rather than guess loopback)
         run: npx tsx tests/installer-base-url-guard.test.ts
+      # Inbound was fixed above; this is OUTBOUND. Nothing server-side read
+      # HTTPS_PROXY, so behind a corporate egress proxy every feed, the update
+      # check and every AI provider failed as "unreachable". A real CONNECT
+      # proxy, a real TLS target, real child processes: each outbound path must
+      # reach the target AND the proxy must have carried it.
+      - name: The server reaches the internet through a corporate egress proxy (guarded fetches, the web-push agent and global fetch, through a real proxy; SSRF policy unchanged; NO_PROXY direct)
+        run: npx tsx tests/egress-proxy.test.ts
       - name: Installer rebuilds on a version change (an mtime-only gate let rsync -a timestamps keep the PREVIOUS release's client bundle served after an upgrade)
         run: npx tsx tests/installer-build-stamp.test.ts
       - name: Installer names the version it installs and refuses a silent downgrade (a local source tree always wins, so re-running from an old download reinstalled old code with nothing on screen saying so)

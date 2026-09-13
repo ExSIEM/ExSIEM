@@ -679,6 +679,31 @@ used to differ between them — a webhook could be saved and then never delivere
 and an EDR collector honoured the flag when polling but not when being
 configured.
 
+### Egress proxy (server)
+
+Everything the server fetches — threat-intel feeds, the update check, AI
+providers, webhooks, EDR and cloud collectors — can go out through a corporate
+proxy. It could not before: nothing server-side read `HTTPS_PROXY`, and
+Node's `fetch` and `http.request` ignore it, so on a network that forces egress
+through a proxy every feed showed "not fetched" and every provider
+"unreachable" — indistinguishable from a wrong key or a dead service. The
+[agent had already learned this](#agents-behind-a-corporate-proxy); the server
+now uses the agent's own proxy module, so the box has one answer to "which
+proxy, and how".
+
+| Variable | Default | Description |
+|---|---|---|
+| `HTTPS_PROXY`, `HTTP_PROXY` | unset | Per-scheme proxy URL (`http://proxy.corp.example:3128`, credentials allowed as `http://user:pass@…`). https targets go through a `CONNECT` tunnel and negotiate TLS with the real server — the proxy is a pipe, not a party — so certificate verification is unchanged. http targets are asked of the proxy as absolute URLs. Lower-case `https_proxy` / `http_proxy` and `ALL_PROXY` are honoured too. |
+| `NO_PROXY` | unset | Hosts reached directly: exact host, `.suffix` or bare suffix (`corp.example` matches `siem.corp.example`, never `notcorp.example`), `host:port`, `*`. Put loopback and cluster peers here. |
+| `EXSIEM_PROXY` | unset | Beats the environment for every target; a bare `host:port` is accepted. For a service started with no environment to speak of. |
+| `EXSIEM_OFFLINE` | `false` | Air-gapped: threat-intel polling, the update check and the licence registration ping stop trying and say so, rather than failing every cycle. |
+
+Three things are worth knowing:
+
+- **The SSRF policy above is unchanged behind a proxy.** A guarded fetch resolves and checks the target *before* the tunnel is opened (every address it resolves to), so a private or cloud-metadata target is refused whether or not a proxy is configured. What a proxy cannot give back is the connect-time rebind pin — the proxy resolves the name again itself — so the pre-flight check is the honest best a tunnelled request allows.
+- **Every outbound path is covered, not just the guarded ones.** Global `fetch()` is wrapped once at boot when a proxy is configured, so the integrations that call it directly go through the same proxy. With nothing configured, `fetch` is untouched.
+- **The boot line says where egress is going**: `Egress: via http://proxy.corp.example:3128; direct for NO_PROXY=localhost,127.0.0.1` or `Egress: direct (no proxy configured …)`. Credentials are never printed. `tests/egress-proxy.test.ts` proves all of it against a real proxy and a real TLS target.
+
 ## Legacy Forwarder Ingest
 
 The BindPlane and Fluent Bit endpoints (`POST /api/bindplane/logs/:agentId`,

@@ -4,6 +4,7 @@ import { request as httpsRequest, Agent as HttpsAgent } from "https";
 import { request as httpRequest } from "http";
 import { Readable } from "stream";
 import type { LookupFunction } from "net";
+import { egressProxyFor, egressConfigured, applyEgressProxy, tunnelAgentFor } from "./egressProxy";
 
 const dnsLookup = promisify(lookup);
 
@@ -264,6 +265,62 @@ const guardedLookup: LookupFunction = (hostname, options, callback) => {
 };
 
 /**
+ * Through an egress proxy the socket goes to the PROXY, so a `lookup` option
+ * would guard the proxy's own name (and refuse a proxy at 10.x) while the
+ * target went unchecked. So when a proxy applies, the target is resolved and
+ * checked through the same guard FIRST — every address it resolves to — and
+ * only then is the request handed to the proxy. The policy is unchanged; it
+ * is applied a moment earlier. What a proxy cannot give back is the
+ * connect-time rebind protection (the proxy resolves the name again itself);
+ * the pre-flight check is the honest best a tunnelled request allows.
+ */
+async function preflightGuard(hostname: string, guard: LookupFunction): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    (guard as any)(hostname, { all: true }, (err: any) => (err ? reject(err) : resolve()));
+  });
+}
+
+/** Options for http(s).request to `url` through the egress proxy, guard already applied. */
+function proxiedOptions(url: URL, method: string, headers: Record<string, string>): Record<string, any> {
+  const options: Record<string, any> = {
+    method, headers,
+    hostname: url.hostname, port: url.port || (url.protocol === "https:" ? 443 : 80),
+    path: url.pathname + url.search,
+  };
+  applyEgressProxy(options, url.href);
+  return options;
+}
+
+/**
+ * The guarded https.Agent, proxy-aware: with no proxy configured it is exactly
+ * the original (socket resolution pinned to guardedLookup). With one, each
+ * connection resolves and checks the target through the guard first and then
+ * tunnels through the proxy; a host NO_PROXY exempts still connects directly
+ * under the guarded lookup.
+ */
+class GuardedEgressAgent extends HttpsAgent {
+  private readonly direct: HttpsAgent;
+  constructor(private readonly guard: LookupFunction) {
+    // The guard is carried as the agent's own `lookup` too: for a NO_PROXY host
+    // the direct connection resolves through it exactly as before, and the
+    // connect-time pin tests/webpush-ssrf-pin reads stays true in both modes.
+    super({ keepAlive: false, lookup: guard } as any);
+    this.direct = new HttpsAgent({ lookup: guard } as any);
+  }
+  createConnection(options: any, callback: (err: Error | null, socket?: any) => void): any {
+    const host = options.host || options.hostname;
+    const port = Number(options.port) || 443;
+    const proxy = egressProxyFor(`https://${host}:${port}/`);
+    if (!proxy) return (this.direct as any).createConnection(options, callback);
+    preflightGuard(host, this.guard).then(
+      () => (tunnelAgentFor(proxy) as any).createConnection(options, callback),
+      (err) => callback(err),
+    );
+    return undefined;
+  }
+}
+
+/**
  * A shared https.Agent whose socket DNS resolution is pinned to guardedLookup, so
  * the connected IP is the checked IP. This is for outbound libraries that expose
  * only an `agent` option (not a `lookup`/custom-`fetch`) — notably `web-push`'s
@@ -274,7 +331,25 @@ const guardedLookup: LookupFunction = (hostname, options, callback) => {
  * agent's lookup IS the socket's resolution). keepAlive stays off so every send
  * re-resolves through the guard rather than reusing a pooled socket.
  */
-export const guardedHttpsAgent = new HttpsAgent({ lookup: guardedLookup } as any);
+export const guardedHttpsAgent: HttpsAgent = egressConfigured()
+  ? new GuardedEgressAgent(guardedLookup)
+  : new HttpsAgent({ lookup: guardedLookup } as any);
+
+/**
+ * The same agent under the metadata-only guard (private targets permitted,
+ * cloud metadata / link-local still refused) — for a library that only takes
+ * an `agent` and must reach an operator-configured private endpoint.
+ */
+let _metadataOnlyAgent: HttpsAgent | null = null;
+export function guardedHttpsAgentFor(opts: { allowPrivateExceptMetadata?: boolean } = {}): HttpsAgent {
+  if (!opts.allowPrivateExceptMetadata) return guardedHttpsAgent;
+  if (!_metadataOnlyAgent) {
+    _metadataOnlyAgent = egressConfigured()
+      ? new GuardedEgressAgent(guardedLookupMetadataOnly)
+      : new HttpsAgent({ lookup: guardedLookupMetadataOnly } as any);
+  }
+  return _metadataOnlyAgent;
+}
 
 /**
  * Like guardedLookup but rejects ONLY metadata/link-local addresses (see
@@ -363,20 +438,23 @@ export async function safeFetchJson(
     return Promise.reject(new Error("The operation was aborted"));
   }
 
+  // Egress proxy: guard the target first (see preflightGuard), then send via the proxy.
+  const guard = allowPrivate ? guardedLookupMetadataOnly : guardedLookup;
+  const proxied = egressProxyFor(url) ? (await preflightGuard(url.hostname, guard), proxiedOptions(url, method, headers)) : null;
+
+  // The guard IS the socket's resolver — the connected IP is the checked IP.
+  // Under the flag this used to be `{}`: no resolver guard at all, so a
+  // public name that rebinds to the metadata address connected to it. The
+  // metadata-only resolver keeps the rebinding control while still letting
+  // the operator's intended private target through.
+  const directOptions = {
+    method,
+    headers,
+    lookup: allowPrivate ? guardedLookupMetadataOnly : guardedLookup,
+  };
+
   return await new Promise<SafeFetchResult>((resolve, reject) => {
-    const req = doRequest(
-      url,
-      {
-        method,
-        headers,
-        // The guard IS the socket's resolver — the connected IP is the checked IP.
-        // Under the flag this used to be `{}`: no resolver guard at all, so a
-        // public name that rebinds to the metadata address connected to it. The
-        // metadata-only resolver keeps the rebinding control while still letting
-        // the operator's intended private target through.
-        lookup: allowPrivate ? guardedLookupMetadataOnly : guardedLookup,
-      },
-      (res) => {
+    const onResponse = (res: import("http").IncomingMessage) => {
         const status = res.statusCode ?? 0;
         const resHeaders = flattenHeaders(res.headers as any);
         // Never follow redirects for a server-side fetch of an untrusted endpoint:
@@ -405,8 +483,8 @@ export async function safeFetchJson(
           });
         });
         res.on("error", reject);
-      },
-    );
+    };
+    const req = proxied ? doRequest(proxied, onResponse) : doRequest(url, directOptions, onResponse);
     // Honor an external AbortSignal (e.g. AbortSignal.timeout(n) that callers pass
     // in place of a raw timeout), in addition to the hard request timeout.
     if (signal) {
@@ -473,13 +551,22 @@ export function guardedFetch(
   new Headers(init.headers as any).forEach((v, k) => { headers[k] = v; });
   const doRequest = url.protocol === "https:" ? httpsRequest : httpRequest;
   const signal = (init as any).signal as AbortSignal | undefined;
+  return guardedFetchSend(url, method, headers, lookup, doRequest, signal, init);
+}
+
+async function guardedFetchSend(
+  url: URL, method: string, headers: Record<string, string>, lookup: LookupFunction,
+  doRequest: typeof httpsRequest, signal: AbortSignal | undefined, init: RequestInit,
+): Promise<Response> {
+  // Egress proxy: guard the target first (see preflightGuard), then send via the proxy.
+  const proxied = egressProxyFor(url) ? (await preflightGuard(url.hostname, lookup), proxiedOptions(url, method, headers)) : null;
 
   return new Promise<Response>((resolve, reject) => {
     if (signal?.aborted) return reject(new DOMException("The operation was aborted", "AbortError"));
     // The `lookup` IS the socket's resolver, so the connected IP is the checked
     // IP. `servername`/Host default to url.hostname, so TLS validates the cert
     // against the hostname while connecting to the guarded IP.
-    const req = doRequest(url, { method, headers, lookup }, (res) => {
+    const onResponse = (res: import("http").IncomingMessage) => {
       const status = res.statusCode ?? 0;
       const resHeaders = new Headers();
       for (const [k, v] of Object.entries(res.headers)) {
@@ -492,7 +579,8 @@ export function guardedFetch(
       // completions work; Response also buffers it for .json()/.text().
       const body = noBody ? null : (Readable.toWeb(res) as any);
       resolve(new Response(body, { status, statusText: res.statusMessage ?? "", headers: resHeaders }));
-    });
+    };
+    const req = proxied ? doRequest(proxied, onResponse) : doRequest(url, { method, headers, lookup }, onResponse);
     req.on("error", reject);
     if (signal) {
       const onAbort = () => req.destroy(new DOMException("The operation was aborted", "AbortError"));

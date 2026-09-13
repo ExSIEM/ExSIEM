@@ -2503,6 +2503,16 @@ PORT=${APP_PORT}
 HOST=0.0.0.0
 
 ${_public_base_url_block}
+
+# Outbound (egress) proxy — feeds, the update check, AI providers, webhooks and
+# collectors go through it; https via a CONNECT tunnel, TLS still verified
+# against the real server. NO_PROXY keeps loopback and cluster peers direct.
+# The boot line "Egress: …" says which is in effect. EXSIEM_OFFLINE=true for an
+# air-gapped host. See docs/CONFIGURATION.md → Egress proxy.
+# HTTPS_PROXY=http://proxy.corp.example:3128
+# HTTP_PROXY=http://proxy.corp.example:3128
+# NO_PROXY=localhost,127.0.0.1
+# EXSIEM_OFFLINE=false
 # Set COOKIE_SECURE=true after enabling HTTPS/TLS (certbot) and restart the service
 COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
@@ -2639,6 +2649,16 @@ PORT=${APP_PORT}
 HOST=0.0.0.0
 
 ${_public_base_url_block}
+
+# Outbound (egress) proxy — feeds, the update check, AI providers, webhooks and
+# collectors go through it; https via a CONNECT tunnel, TLS still verified
+# against the real server. NO_PROXY keeps loopback and cluster peers direct.
+# The boot line "Egress: …" says which is in effect. EXSIEM_OFFLINE=true for an
+# air-gapped host. See docs/CONFIGURATION.md → Egress proxy.
+# HTTPS_PROXY=http://proxy.corp.example:3128
+# HTTP_PROXY=http://proxy.corp.example:3128
+# NO_PROXY=localhost,127.0.0.1
+# EXSIEM_OFFLINE=false
 COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
@@ -2733,6 +2753,16 @@ PORT=${APP_PORT}
 HOST=0.0.0.0
 
 ${_public_base_url_block}
+
+# Outbound (egress) proxy — feeds, the update check, AI providers, webhooks and
+# collectors go through it; https via a CONNECT tunnel, TLS still verified
+# against the real server. NO_PROXY keeps loopback and cluster peers direct.
+# The boot line "Egress: …" says which is in effect. EXSIEM_OFFLINE=true for an
+# air-gapped host. See docs/CONFIGURATION.md → Egress proxy.
+# HTTPS_PROXY=http://proxy.corp.example:3128
+# HTTP_PROXY=http://proxy.corp.example:3128
+# NO_PROXY=localhost,127.0.0.1
+# EXSIEM_OFFLINE=false
 COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}

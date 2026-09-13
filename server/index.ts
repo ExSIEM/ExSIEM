@@ -8,6 +8,10 @@ import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
 import { createChildLogger } from "./logger";
+// Egress proxy for every raw fetch() in the process — wrapped once, before any
+// module has a chance to call it. No proxy configured → fetch is untouched.
+import { installGlobalFetchProxy, describeEgress } from "./lib/egressProxy";
+installGlobalFetchProxy();
 const startLog = createChildLogger("start");
 if (TZ_WAS_OVERRIDDEN) {
   startLog.info(
@@ -925,6 +929,10 @@ async function startServer(): Promise<void> {
       : `${label}${_role === "api" ? " [api]" : ""} serving on port ${port}`);
     // House tag on the boot line, once per node. Log text only — never a wire field.
     if (wid <= 1) log(`${BRAND_PRODUCT} — ${BRAND_VENDOR} ${BRAND_HASHTAG}`);
+    // Where OUTBOUND traffic goes — feeds, update checks, AI providers,
+    // webhooks — so a feed that "never fetched" behind a corporate proxy is
+    // diagnosable from the boot line. Credentials are never printed.
+    if (wid <= 1 && _role !== "ingest") log(`Egress: ${describeEgress()}`);
 
     // Say, at boot, what OTHER machines dial. The API binds 0.0.0.0 and always
     // has, so "ExSIEM is only on 127.0.0.1" was never true of the socket — it
