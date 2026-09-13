@@ -22,11 +22,16 @@ function section(n: string) { console.log(`\n── ${n} ──`); }
 async function main() {
   const { classifyAgentDetection, AGENT_DETECTION_CATEGORIES } =
     await import("../server/agentDetectionAlerts");
+  const { foldLogCategory } = await import("../shared/logCategory");
 
   // ── Set membership ──────────────────────────────────────────────────────────
   section("AGENT_DETECTION_CATEGORIES");
+  // Membership is by CONCEPT, not spelling: the agent stamps `credential-access`,
+  // the store holds `credential_access`, and the Set folds on both sides so the
+  // routing answer does not depend on which producer wrote the row. This used to
+  // pin the hyphen, i.e. the pre-fold defect.
   for (const c of ["persistence", "identity", "credential-access", "container", "network", "process", "malware"]) {
-    assert(AGENT_DETECTION_CATEGORIES.has(c), `category set includes ${c}`);
+    assert(AGENT_DETECTION_CATEGORIES.has(foldLogCategory(c)), `category set includes ${c} (as ${foldLogCategory(c)})`);
   }
   assert(!AGENT_DETECTION_CATEGORIES.has("file-integrity"), "telemetry category excluded (file-integrity)");
   assert(!AGENT_DETECTION_CATEGORIES.has("general"), "general category excluded");
