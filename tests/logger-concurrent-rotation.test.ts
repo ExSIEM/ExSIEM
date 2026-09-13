@@ -45,7 +45,7 @@ function ok(cond: boolean, msg: string, detail?: string) {
  * It holds its slot until it exits, which is what makes the two runs concurrent.
  */
 const CHILD = `
-import { writeFileSync } from "fs";
+import { writeFileSync, existsSync } from "fs";
 const logger = (await import(${JSON.stringify(join(ROOT, "server", "logger.ts"))})).default;
 const transports = logger.transports.filter((t) => typeof t.filename === "string");
 const report = {
@@ -54,6 +54,14 @@ const report = {
   symlinks: transports.filter((t) => t.options?.createSymlink).map((t) => t.options.symlinkName),
 };
 writeFileSync(process.env.REPORT_PATH, JSON.stringify(report));
+// Hold the slot until every sibling has claimed one. Without this a child
+// with nothing to write exits — and releases its lock — milliseconds after
+// reporting, so on a runner where the second child's tsx start-up lags by
+// more than that, the claims happen one after the other and BOTH take slot
+// 0 legitimately. Seen once in three CI runs; the lock was never at fault.
+const siblings = (process.env.HOLD_FOR_REPORTS || "").split(",").filter(Boolean);
+const holdUntil = Date.now() + 20000;
+while (siblings.some((f) => !existsSync(f)) && Date.now() < holdUntil) await new Promise((r) => setTimeout(r, 25));
 const bytes = Number(process.env.WRITE_BYTES || "0");
 if (bytes > 0) {
   // ~1KB per record; enough records to cross the configured rotation size
@@ -72,8 +80,9 @@ function runChildren(dir: string, count: number, writeBytes: number, env: Record
   writeFileSync(childPath, CHILD);
   // Spawn all, then wait — the slots have to be held at the SAME time; running
   // them one after another could never reproduce the collision being guarded.
+  const reportPaths = Array.from({ length: count }, (_, i) => join(dir, `report-${i}.json`));
   const procs = Array.from({ length: count }, (_, i) => {
-    const reportPath = join(dir, `report-${i}.json`);
+    const reportPath = reportPaths[i];
     const p = spawn(process.execPath, [TSX, childPath], {
       cwd: ROOT,
       env: {
@@ -82,6 +91,7 @@ function runChildren(dir: string, count: number, writeBytes: number, env: Record
         EXSIEM_LOG_MAX_SIZE: "1m",
         REPORT_PATH: reportPath,
         WRITE_BYTES: String(writeBytes),
+        HOLD_FOR_REPORTS: reportPaths.join(","),
         NODE_ENV: "production",
         ...env,
       },
