@@ -50,6 +50,7 @@ than none because they look like protection: audit sealing logs
 | `DB_CLUSTER_NODE_COUNT` | `1` | Number of **application nodes** (independent processes/hosts) sharing one PostgreSQL server. Each node sizes its pools inside `usable max_connections × 0.85 ÷ nodes`, so two nodes can never jointly exhaust the server (B39-P1-01). In production, an explicitly declared multi-node topology that cannot fit the measured ceiling **refuses to start** rather than exhausting connection slots under load. Beyond a handful of nodes, front PostgreSQL with **PgBouncer** (transaction pooling) instead of slicing the ceiling thinner. |
 | `DB_POOL_MIN` | `5` | Minimum idle connections kept warm (standard pg driver only, not Neon). |
 | `DB_IDLE_TIMEOUT` | `30000` | Milliseconds before idle connections are closed (standard pg driver only). |
+| `STARTUP_DDL_LOCK_WAIT_MS` | `120000` | How long a boot-time `CREATE TABLE` waits for the cross-process startup-DDL advisory lock before running unserialized. It used to be bounded by the pool's ordinary 30 s query timeout, and on a pristine single-node boot the last caller in line was cancelled past 30 s and ran unserialized — the lock giving up at the moment it exists for. Sized for a cold start; still bounded so a holder that never releases cannot wedge boot. |
 
 **Driver selection:** ExSIEM auto-detects the driver from `DATABASE_URL`:
 - URLs containing `neon.tech` or `neon.database` → Neon serverless driver (WebSocket-based)

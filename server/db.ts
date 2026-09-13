@@ -748,24 +748,45 @@ export { pool, db, copyPool, replicaPool, interactivePool, interactiveDb, ddlPoo
  * lock only exists to make pristine-DB cold starts deterministic and quiet.
  */
 const STARTUP_DDL_LOCK_NAME = "exsiem:startup-ddl";
+// How long a caller waits for the lock before running unserialized. The wait
+// used to be bounded by the pool's ordinary 30 s statement_timeout, and on a
+// pristine single-node boot that was not enough: every boot-time ensure*()
+// queues on this one lock while the first holder creates its tables and
+// indexes, the last in line waited past 30 s, Postgres cancelled its
+// pg_advisory_lock ("canceling statement due to statement timeout"), and it
+// ran unserialized — the lock giving up at exactly the moment it exists for.
+// Bounded still (a holder that never releases must not wedge boot), just
+// sized for a cold start rather than a query.
+const STARTUP_DDL_LOCK_WAIT_MS = Math.max(1_000, Number(process.env.STARTUP_DDL_LOCK_WAIT_MS) || 120_000);
 export async function withStartupDdlLock<T>(fn: () => Promise<T>): Promise<T> {
   let client: any = null;
+  let sessionAltered = false;
   try {
     client = await pool.connect();
+    // Session-scoped on the dedicated client, reset before it goes back to the pool.
+    await client.query(`SET statement_timeout = ${Math.floor(STARTUP_DDL_LOCK_WAIT_MS)}`);
+    sessionAltered = true;
     await client.query("SELECT pg_advisory_lock(hashtext($1))", [STARTUP_DDL_LOCK_NAME]);
   } catch (e: any) {
-    dbConnLog.warn(`[DB] startup-DDL advisory lock unavailable (${e?.message ?? String(e)}) — running unserialized`);
-    try { client?.release?.(); } catch { /* ignore */ }
+    dbConnLog.warn(`[DB] startup-DDL advisory lock unavailable after ${STARTUP_DDL_LOCK_WAIT_MS} ms (${e?.message ?? String(e)}) — running unserialized`);
+    await releaseDdlLockClient(client, sessionAltered, false);
     client = null;
   }
   try {
     return await fn();
   } finally {
-    if (client) {
-      try { await client.query("SELECT pg_advisory_unlock(hashtext($1))", [STARTUP_DDL_LOCK_NAME]); } catch { /* ignore */ }
-      try { client.release(); } catch { /* ignore */ }
-    }
+    if (client) await releaseDdlLockClient(client, sessionAltered, true);
   }
+}
+
+async function releaseDdlLockClient(client: any, sessionAltered: boolean, unlock: boolean): Promise<void> {
+  if (!client) return;
+  let destroy = false;
+  if (unlock) { try { await client.query("SELECT pg_advisory_unlock(hashtext($1))", [STARTUP_DDL_LOCK_NAME]); } catch { destroy = true; } }
+  // The pool must never be handed a session with a foreign statement_timeout;
+  // if the reset itself fails, the connection is discarded rather than reused.
+  if (sessionAltered) { try { await client.query("SET statement_timeout TO DEFAULT"); } catch { destroy = true; } }
+  try { client.release(destroy); } catch { /* ignore */ }
 }
 
 /**

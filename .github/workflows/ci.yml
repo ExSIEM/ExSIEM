@@ -1613,6 +1613,8 @@ jobs:
       # CREATE referenced at boot actually runs there, and on which worker, is
       # not a question a static check can answer — the cases-table fix was
       # itself written on a wrong static reading of exactly that.
+      - name: The startup-DDL advisory lock waits long enough for a cold start (a second session holds it; the caller waits, or gives up on its own bound, and the pooled session comes back clean)
+        run: npx tsx tests/startup-ddl-lock-wait.test.ts
       - name: Runtime-created tables exist after boot (drops them, boots the real server, polls up to 4 min)
         run: npx tsx tests/runtime-tables-exist-after-boot.test.ts
 
