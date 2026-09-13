@@ -89,6 +89,9 @@ async function main() {
   await db.execute(sql`DELETE FROM soar_playbook_steps WHERE playbook_id = ${PB}`);
   await db.execute(sql`DELETE FROM soar_playbooks WHERE id = ${PB}`);
   await db.execute(sql`DELETE FROM ioc_entries WHERE tenant_id = ${T}`);
+  // The tenant row itself: tools/run-tests.cjs named this file as the one that
+  // left one behind on the first --unwired run.
+  await db.execute(sql`DELETE FROM tenants WHERE id = ${T}`);
 }
 
 main()

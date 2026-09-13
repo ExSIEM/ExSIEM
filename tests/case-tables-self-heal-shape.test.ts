@@ -62,7 +62,11 @@ for (const t of ['healMissingColumns("cases"', 'healMissingColumns("case_activit
 }
 ok(/if \(have\.size === 0\) return/.test(code),
   "an absent table is left to CREATE TABLE — the heal only repairs existing-but-wrong");
-ok(/caseLog\.warn\(/.test(code.match(/async function healMissingColumns[\s\S]*?\n  \}/)?.[0] ?? ""),
+// The function is module-scope (hoisted with ensureCaseTables in 6c2e893b), so
+// it closes at column 0. The old `\n  }` terminator stopped at the end of its
+// retry loop — before the warn — and this gate went red without CI noticing,
+// because CI never ran it.
+ok(/caseLog\.warn\(/.test(code.match(/^async function healMissingColumns[\s\S]*?\n\}/m)?.[0] ?? ""),
   "a repair is logged with the columns it added");
 
 // The healed shape must cover every column the module's own queries reference.

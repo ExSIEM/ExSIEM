@@ -40,6 +40,15 @@
  *   node tools/run-tests.cjs --jobs 4        # concurrent (UNSAFE for DB tests)
  *   node tools/run-tests.cjs --bail          # stop at first failure
  *   node tools/run-tests.cjs --no-purge      # report leaked tenants, keep them
+ *   node tools/run-tests.cjs --unwired       # only files no workflow step names (CI's catch-all lane)
+ *   node tools/run-tests.cjs --unwired --list # print that set and exit
+ *
+ * --unwired: the CI workflow wires gates one step per file, and 213 of 839
+ * files had never been wired — two of them red for weeks (a gate broken by a
+ * hoist it was pinning, and one that a CI key policy would have refused)
+ * without a run to say so. The `unwired-gates` job runs this mode, so a test
+ * that nobody wires still runs; wiring one by name in ci.yml moves it out of
+ * this set. Comment lines in the workflows do not count as a reference.
  */
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -72,6 +81,20 @@ let files = fs.readdirSync(TESTS_DIR)
   .filter((f) => f.endsWith(".test.ts"))
   .sort();
 if (filter) files = files.filter((f) => f.includes(filter));
+
+const unwired = has("--unwired");
+if (unwired) {
+  const wfDir = path.join(__dirname, "..", ".github", "workflows");
+  const stripComments = (yaml) => yaml.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  const referenced = fs.readdirSync(wfDir)
+    .filter((f) => /\.ya?ml$/.test(f))
+    .map((f) => stripComments(fs.readFileSync(path.join(wfDir, f), "utf8")))
+    .join("\n") + "\n" + fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8");
+  files = files.filter((f) => !referenced.includes(f));
+  console.log(`[run-tests] --unwired: ${files.length} test file(s) that no workflow step or package.json script names by file`);
+  if (has("--list")) { for (const f of files) console.log(f); process.exit(0); }
+  if (files.length === 0) { console.log("[run-tests] every test file is wired by name — nothing to run here."); process.exit(0); }
+}
 
 if (files.length === 0) {
   console.error(`[run-tests] no test files matched${filter ? ` --filter ${filter}` : ""}.`);
