@@ -3,6 +3,41 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1293.0] - 2026-09-13
+
+### Fixed
+
+- **The machine dying read like a service starting, in both ingest lanes.** The
+  generic BSD-syslog fallback grades an un-vendored daemon's line from its text,
+  using a vocabulary held byte-identical between `server/parsers/common.ts` and
+  `go-processor/internal/parser/parser.go` so the two lanes cannot disagree. That
+  vocabulary was `error|critical|fatal|emerg|crit|alert` and nothing else, so a
+  kernel panic, a bare segfault, an OOM kill and an `oom-killer` invocation all
+  landed at `info`. The cases that graded correctly did so by accident — a
+  segfault line usually carries `error 4` from the fault code, a disk fault says
+  `I/O error`. Both lanes now also carry `panic`, `segfault`, `oom-killer` and
+  `out of memory`.
+
+  Bare `failure` and `failed` were deliberately left out: `0 failures reported in
+  the last hour` and `failure rate is within tolerance` are the common shapes,
+  which is why the existing auth-failure pattern already demands a noun after the
+  word. systemd's `status=1/FAILURE` therefore still reads `info` — a recorded
+  limit, not an oversight.
+
+### Testing
+
+- `tests/severity-words-both-lanes.test.ts` pins the four severe shapes to
+  `error` — both through `inferLevelFromText` and end to end through
+  `syslog3164-bsd`, asserting the record actually reaches that branch first — the
+  four benign shapes to `info`, and the two vocabularies to each other by meaning
+  as well as by string equality. Shown to fail with each lane reverted
+  separately: reverting Node alone turns the gate red 13 ways, reverting Go alone
+  5 ways plus the `security-regression` parity assertion.
+- Blast radius across the 3,206-record parser corpus: one record changed, the OOM
+  line, `info` → `error`. Rule firings measured against a control worktree on the
+  same base commit are unchanged at 740/174 (message-only conditions) and 695/175
+  (all condition fields).
+
 ## [2.1292.0] - 2026-09-12
 
 ### The sweep
