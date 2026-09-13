@@ -3,6 +3,66 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1295.0] - 2026-09-13
+
+### Fixed
+
+- **Event times moved with the collector's timezone.** Three parser packs shared
+  one copy-pasted idiom — `line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0]
+  ?? new Date().toISOString()` — whose pattern contains no zone, so a line
+  stating `2026-07-20T15:00:00Z` was captured as `2026-07-20T15:00:00`. An ISO
+  string carrying no zone is the local time of whichever machine runs the
+  collector, while the same expression's fallback is UTC: one expression, two
+  zone conventions, depending only on whether the line happened to carry a
+  timestamp. 103 sites, plus four bespoke variants:
+
+  - McAfee/Trellix ePO captured `DetectedUTC="…Z"` up to the seconds and dropped
+    the `Z` — from a field that names its zone in its own key.
+  - The FortiOS family read `date=` and `time=` and never looked at `tz=`.
+  - Sophos SFOS read `date=` and `time=` and never looked at `timezone="UTC"`,
+    a field sitting one token away in the same line.
+  - NSX-T's leading RFC 5424 timestamp was matched by an alternation that
+    stopped at the seconds.
+
+  A Sophos firewall deny logged at 14:22 UTC filed itself at 18:22 UTC on a New
+  York collector — four hours into the future, in the product whose job is
+  putting events in order. Every window-based correlation rule sees a different
+  window, and the timeline an analyst reads shows an event that has not happened.
+
+  Zones that name exactly one offset are honoured (`Z`, a numeric `±HHMM`,
+  `timezone="UTC"`/`"GMT"`). An abbreviation that does not — `IST` is +05:30 in
+  India and +02:00 in Israel — is deliberately left alone rather than guessed,
+  and a line stating no zone parses exactly as it did before.
+
+### Testing
+
+- `tests/event-time-survives-the-collectors-timezone.test.ts` parses the whole
+  corpus under three zones and asserts that no record whose line states a zone
+  moves between them — reading which records those are from the corpus rather
+  than pinning a list of parser names. It excludes parsers that legitimately
+  stamp ingest time by running the same code twice and discarding whatever
+  differs, carries a vacuity guard (476 records probed), and first checks that
+  the harness can actually move the clock, since every assertion in the file
+  would otherwise pass for the wrong reason. Each of the five changed files was
+  reverted on its own and shown to turn the gate red.
+- Blast radius across the corpus: **0 records under `TZ=UTC`** — the defect is
+  invisible in this container's zone, which is why it survived — and **12 under
+  `TZ=America/New_York`**, all of them the defect class. Measured against a
+  control worktree on the same base commit, with the 892 ingest-stamped records
+  excluded by running the control twice; before that exclusion the same
+  comparison reported a meaningless 904.
+- Rule firings are unchanged at 740/174 and 695/175: with the two added fixtures
+  held back, treatment equals control exactly.
+
+### Known, recorded, not fixed
+
+- Fifteen corpus records carry a Cisco/NX-OS year-first timestamp
+  (`<190>2026 Aug 23 10:21:00 …`) and are still stamped with ingest time.
+  `parser-universe`'s event-time probe does not see them: its pattern is
+  ISO-only, so those lines are skipped before the comparison. The probe is
+  honest about what it claims and carries its own vacuity guard — this is a
+  coverage gap in it, not a false green.
+
 ## [2.1294.0] - 2026-09-13
 
 ### Added — the CRM being dumped, and the link that needs no account
