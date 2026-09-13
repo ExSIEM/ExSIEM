@@ -1249,6 +1249,8 @@ jobs:
         run: npx tsx tests/severity-words-both-lanes.test.ts
       - name: An event's time survives the collector's timezone (a stated Z/offset was dropped, so events filed at the collector's local time)
         run: npx tsx tests/event-time-survives-the-collectors-timezone.test.ts
+      - name: A line that states when it happened is not stamped with ingest time (Cisco NX-OS year-first and C ctime reached no branch)
+        run: npx tsx tests/stated-event-times-are-not-ingest-stamped.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)

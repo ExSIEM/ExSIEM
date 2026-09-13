@@ -1243,6 +1243,58 @@ export function extractTimestamp(line: string): string {
       if (!isNaN(d.getTime())) return d.toISOString();
     }
   }
+  // `YYYY Mon DD HH:MM:SS` — the SAME wire format as the branch above with the
+  // year moved to the front, which is what Cisco NX-OS and IOS-XE emit under
+  // `logging timestamp`. Nothing here matched it: the ISO branch needs dashes,
+  // the branch above needs the year in third position, and the yearless RFC3164
+  // branch below needs a month name immediately after the PRI — so every Nexus
+  // switch event, and every product that copies the format, was dated to
+  // whenever the collector happened to read it. On network gear that destroys
+  // ordering and empties every "N events in M seconds" rule spanning a burst,
+  // exactly as the ASA case documented above.
+  //
+  // Confined to the first 48 characters and PRI-tolerant, for the same reasons
+  // the sibling branch gives: `<190>2026 Aug 23 10:21:00 sw-core-01 …` must
+  // match, while a year written inside a message body must not.
+  const yearFirst = line.slice(0, 48).match(/(?:^|[>\s])((?:19|20)\d{2})\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?\b/);
+  if (yearFirst) {
+    const mon = _RFC3164_MONTHS[yearFirst[2]];
+    if (mon !== undefined) {
+      const off = _syslogOffsetMin();
+      const d = new Date(Date.UTC(parseInt(yearFirst[1], 10), mon, parseInt(yearFirst[3], 10),
+        parseInt(yearFirst[4], 10), parseInt(yearFirst[5], 10), parseInt(yearFirst[6], 10)) - off * 60_000);
+      if (!isNaN(d.getTime())) return d.toISOString();
+    }
+  }
+  // C `ctime()` — `Ddd Mon DD HH:MM:SS[.frac] YYYY`, optionally followed by the
+  // zone. Apache and ModSecurity bracket it, osquery puts it in `calendarTime`,
+  // and Oracle's audit trail opens every record with it. All three were stamped
+  // with ingest time.
+  //
+  // The weekday is REQUIRED rather than optional, which is what lets this run
+  // unwindowed: `Mon DD HH:MM:SS … YYYY` alone is common enough in prose to be
+  // worth worrying about, but a full ctime with its leading weekday is a
+  // distinctive token. The trailing year is required too, so a yearless RFC3164
+  // header can never be captured here instead of by its own branch below.
+  const ctime = line.match(/\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?\s+((?:19|20)\d{2})\b(?:\s+(UTC|GMT|[+-]\d{2}:?\d{2}))?/);
+  if (ctime) {
+    const mon = _RFC3164_MONTHS[ctime[1]];
+    if (mon !== undefined) {
+      // A stated zone is honoured; a ctime that states none is read as UTC
+      // rather than as the collector's local time, which is the convention the
+      // RFC3164 branch below already uses via `_parseRfc3164Utc`.
+      const z = ctime[7];
+      let offMin = 0;
+      if (z && z !== "UTC" && z !== "GMT") {
+        const sign = z[0] === "-" ? -1 : 1;
+        const [hh, mm] = z.slice(1).replace(":", "").match(/\d{2}/g)!.map(Number);
+        offMin = sign * (hh * 60 + mm);
+      }
+      const d = new Date(Date.UTC(parseInt(ctime[6], 10), mon, parseInt(ctime[2], 10),
+        parseInt(ctime[3], 10), parseInt(ctime[4], 10), parseInt(ctime[5], 10)) - offMin * 60_000);
+      if (!isNaN(d.getTime())) return d.toISOString();
+    }
+  }
   // Fortinet splits the two halves across separate KV fields
   // (`date=2026-07-02 time=14:23:11`), which no single-token pattern can see.
   // FortiGate, FortiWeb and FortiAnalyzer all emit this shape.

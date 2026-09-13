@@ -4775,7 +4775,7 @@ const covered = new Set<string>();
   // already documents as unambiguous, and the identity that depended on it is
   // direction-aware: sender outbound, recipient inbound.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 489;    // may only grow
+  const FIXED_FLOOR = 490;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6039,13 +6039,38 @@ const covered = new Set<string>();
     }
   }
   const ISO = /\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\b/;
+  // This scan was ISO-only, and skipped anything it could not match before it
+  // compared — so two whole wire formats that state their time unambiguously
+  // sat outside it and were stamped with ingest time while it printed "0
+  // parsers ingest-stamping": Cisco NX-OS `YYYY Mon DD HH:MM:SS`, and C
+  // `ctime()` as Apache, osquery and Oracle emit it. Not a false green — the
+  // check was honest about what it probed — but a blind spot exactly where the
+  // defect lived.
+  //
+  // The expectation stays INDEPENDENT of the code under test: `Date.parse` is
+  // V8's own parser, never `extractTimestamp`, because a probe that derives
+  // `want` from the thing it is checking cannot fail. Zoneless forms get an
+  // explicit "Z" so the oracle is the product's documented UTC convention
+  // rather than whatever zone the runner happens to sit in.
+  const YEAR_FIRST = /(?:^|[>\s])((?:19|20)\d{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})(?:\.\d+)?/;
+  const CTIME = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})(?:\.\d+)?\s+((?:19|20)\d{2})\b(?:\s+(UTC|GMT|[+-]\d{2}:?\d{2}))?/;
+  const wantOf = (l: string): number => {
+    const iso = ISO.exec(l);
+    if (iso) return Date.parse(iso[1]);
+    const yf = YEAR_FIRST.exec(l);
+    if (yf) return Date.parse(`${yf[1]} UTC`);
+    const ct = CTIME.exec(l);
+    if (ct) {
+      const z = ct[3] && ct[3] !== "UTC" && ct[3] !== "GMT" ? ct[3] : "UTC";
+      return Date.parse(`${ct[1]} ${ct[2]} ${z}`);
+    }
+    return NaN;
+  };
   const now = Date.now();
   let probed = 0;
   const offenders = new Map<string, number>();
   for (const l of corpusLines) {
-    const m = ISO.exec(l);
-    if (!m) continue;
-    const want = Date.parse(m[1]);
+    const want = wantOf(l);
     if (!Number.isFinite(want)) continue;
     // If the line's own time is close to now, ingest-stamping is indistinguishable.
     if (Math.abs(now - want) < 6 * 3600 * 1000) continue;
