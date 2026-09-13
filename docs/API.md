@@ -1332,12 +1332,15 @@ Run returns `202` with a poll pointer (or `200` with the finished run for fast d
 Telemetry-verified ATT&CK coverage (viewer-accessible, 5-min cache):
 
 ```
-GET /api/mitre-coverage          — full heatmap + summary (naive vs telemetry-verified coverage, blind techniques, critical gaps)
-GET /api/mitre-coverage/gaps     — uncovered techniques ranked by CISA KEV priority, with remediation hints
-GET /api/mitre-coverage/export   — CSV export for auditors
+GET /api/mitre-coverage                  — full heatmap + summary (naive vs telemetry-verified coverage, blind techniques, critical gaps)
+GET /api/mitre-coverage/gaps             — uncovered techniques ranked by CISA KEV priority, with remediation hints
+GET /api/mitre-coverage/export           — CSV export for auditors
+GET /api/mitre-coverage/navigator-layer  — MITRE ATT&CK Navigator layer (JSON attachment, layer format 4.5, domain enterprise-attack)
 ```
 
 A technique is `blind` when a rule exists but its data source isn't ingesting — the summary separates `coveragePercent` (verified) from `naiveCoveragePercent`.
+
+The Navigator layer carries the same verdict as the heatmap and the CSV: one `techniques[]` entry per technique with a distinct score and colour for COVERED / BLIND / GAP / UNMONITORED (score is the coverage rank 3…0, not a percentage), a `comment` with the rule and alert counts, and `legendItems` explaining each colour. When the telemetry inventory cannot be read the cells are grey and unscored (UNVERIFIED) rather than green. Downloads as `exsiem-attack-coverage-<date>.json`; open it with *Open Existing Layer → Upload from local* in the Navigator.
 
 ---
 

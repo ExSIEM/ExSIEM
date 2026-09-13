@@ -1,12 +1,18 @@
 import { sql, eq } from "drizzle-orm";
 import { db } from "./db";
-import { correlationRules } from "@shared/schema";
+import { correlationRules, tenants } from "@shared/schema";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation, requestTenantId } from "./security";
 import { CacheService } from "./cacheService";
 import { createChildLogger } from "./logger";
 import type { Express, Request, Response } from "express";
 import { computeDataSourceCoverage, type CoverageStatus } from "./detectionCoverage";
+import {
+  buildNavigatorLayer,
+  navigatorLayerFilename,
+  navigatorStatusFor,
+  type NavigatorLayerTechniqueInput,
+} from "./attackNavigatorLayer";
 
 const mitreLog = createChildLogger("mitre-coverage");
 
@@ -824,6 +830,72 @@ export function registerMitreCoverageRoutes(app: Express): void {
       res.setHeader("Content-Type", "text/csv");
       res.setHeader("Content-Disposition", `attachment; filename="mitre-coverage-${new Date().toISOString().split("T")[0]}.csv"`);
       res.send(csv);
+    } catch (err: any) {
+      mitreLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Internal server error" });
+    }
+  });
+
+  // GET /api/mitre-coverage/navigator-layer
+  //
+  // The heatmap's verdict in the file the MITRE ATT&CK Navigator opens directly
+  // (layer format 4.5). Registered beside the CSV export with the same middleware
+  // and the same tenant handling, and built from the same computeCoverage +
+  // getTelemetryVerdict data, so the picture that ends up in a slide deck cannot
+  // paint a BLIND technique green any more than the auditor's CSV can. The layer
+  // itself is assembled by server/attackNavigatorLayer.ts, which stays
+  // import-free so tests/attack-navigator-layer.test.ts can exercise it without
+  // booting the server.
+  app.get("/api/mitre-coverage/navigator-layer", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+    try {
+      const tenantId = requestTenantId(req);
+      if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+      const stats = await computeCoverage(tenantId);
+      const verdict = await getTelemetryVerdict(tenantId);
+
+      // One row per technique: MITRE_FRAMEWORK lists a technique under every
+      // tactic it belongs to, and a Navigator entry without `tactic` already
+      // applies to all of them.
+      const seen = new Set<string>();
+      const techniques: NavigatorLayerTechniqueInput[] = [];
+      for (const tactic of MITRE_FRAMEWORK) {
+        for (const technique of tactic.techniques) {
+          if (seen.has(technique.id)) continue;
+          seen.add(technique.id);
+          const s = stats.get(technique.id) ?? { alertCount: 0, ruleCount: 0, lastDetected: null };
+          techniques.push({
+            id: technique.id,
+            name: technique.name,
+            status: navigatorStatusFor(s, verdict.verified, verdict.statusById.get(technique.id)),
+            ruleCount: s.ruleCount,
+            alertCount: s.alertCount,
+            missingDataSources: verdict.missingById.get(technique.id) ?? [],
+          });
+        }
+      }
+
+      // The tenant's display name is cosmetic — the id still identifies the
+      // layer if the lookup fails.
+      let tenantName: string | undefined;
+      try {
+        const [row] = await db.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+        tenantName = row?.name ?? undefined;
+      } catch (_e) {
+        tenantName = undefined;
+      }
+
+      const computedAt = new Date();
+      const layer = buildNavigatorLayer({
+        tenantId,
+        tenantName,
+        techniques,
+        verified: verdict.verified,
+        warning: verdict.warning,
+        computedAt,
+      });
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="${navigatorLayerFilename(computedAt)}"`);
+      res.send(JSON.stringify(layer, null, 2));
     } catch (err: any) {
       mitreLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
