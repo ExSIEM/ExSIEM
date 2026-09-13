@@ -1596,6 +1596,15 @@ jobs:
   # some number of merges (two registry attacks fired no rule) and was only
   # noticed because an unrelated change ran the gates locally. This job makes
   # that class of regression block the merge instead.
+      # LAST in this job on purpose: it drops the boot-created tables and boots the
+      # real server to prove every runtime-created table either exists after
+      # boot or is listed with the reason nothing reads it first. Whether a
+      # CREATE referenced at boot actually runs there, and on which worker, is
+      # not a question a static check can answer — the cases-table fix was
+      # itself written on a wrong static reading of exactly that.
+      - name: Runtime-created tables exist after boot (drops them, boots the real server, polls up to 4 min)
+        run: npx tsx tests/runtime-tables-exist-after-boot.test.ts
+
   detection-gates:
     runs-on: ubuntu-latest
     timeout-minutes: 25

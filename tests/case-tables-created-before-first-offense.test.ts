@@ -3,16 +3,19 @@
  *
  * The six case tables are created by server/caseRoutes.ts, not by the schema
  * push (drizzle.config.ts lists them as boot-created so the push will not drop
- * them). Until ensureCaseTables was hoisted, the only thing that ran that
- * CREATE was a case ROUTE. autoCreateCaseForOffense — fired from offense
+ * them). registerCaseRoutes fires that CREATE at registration, fire-and-forget,
+ * on the primary worker only. autoCreateCaseForOffense — fired from offense
  * creation, the offense-escalate route, UEBA and alert stitching — touched
- * `cases` directly, so on a freshly pushed schema every call failed with
- * "relation cases does not exist", was caught, logged, and forgotten: the
- * offense got no case, and kept getting none, until someone happened to open
- * the Cases page. tests/api-ingest-search-correlate-offense-e2e reproduced it
- * on its first run against a fresh schema, and tests/case-auto-create-race —
- * the one live test of this function — created the table itself before calling
- * it, which is precisely the step a fresh install never gets.
+ * `cases` directly, so anything that reached it before that CREATE landed,
+ * or from a test against a freshly pushed schema, failed with "relation cases does not exist", was caught, logged, and
+ * forgotten: the offense got no case. tests/api-ingest-search-correlate-offense-e2e
+ * reproduced it on its first run against a fresh schema, and
+ * tests/case-auto-create-race — the one live test of this function — created
+ * the table itself before calling it, which is precisely the step those
+ * callers never get. (The commit that hoisted ensureCaseTables described this
+ * as every fresh install's first offenses; on a booted primary the
+ * registration-time CREATE had in fact already run. tests/runtime-tables-exist-
+ * after-boot is the gate that established that by booting.)
  *
  * So this gate does what a fresh install does: with the case tables ABSENT, it
  * creates a tenant and a critical offense and calls autoCreateCaseForOffense
