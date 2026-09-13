@@ -753,6 +753,8 @@ jobs:
         run: npx tsx tests/agent-detection-rules-api.test.ts
       - name: Agent ATT&CK coverage (capability→technique map validity, capability-gated + rule-folded coverage, rollup math, tenant isolation, RBAC)
         run: npx tsx tests/agent-attack-coverage-api.test.ts
+      - name: ATT&CK Navigator layer export (format 4.5 shape; one colour + score per COVERED/BLIND/GAP/UNMONITORED, legend complete, BLIND never scores as COVERED; route beside the CSV export with the same middleware and read scopes; client uses apiDownload)
+        run: npx tsx tests/attack-navigator-layer.test.ts
       - name: Agent edge log pipeline (drop/sample/redact/enrich engine, deterministic sampling, fail-open, agent-own bypass)
         run: npx tsx tests/agent-logpipe.test.ts
       - name: Agent cloud metadata / IMDS enrichment (AWS IMDSv2 token flow + IMDSv1 fallback/misconfig, GCP/Azure parse, detection precedence, credential-safety, enrich, fast-fail)
