@@ -309,5 +309,89 @@ console.log("\n5. the three guards that could not match anything");
   ok(/tests\/agent-baseline\.test\.ts/.test(ci), "agent-baseline is wired into CI");
 }
 
+// ───────────────────────── 6. the writer funnel folds what every producer sends
+console.log("\n6. the log writer folds category for every producer, not only the parser");
+{
+  // Nine agent categories (file-integrity, agent-tamper, compliance-sca, …) and
+  // every server-built row reached the writer unfolded, so the store held two
+  // buckets per concept on the agent path. normalize() is the one step every
+  // enqueued row passes through; TS `private` is compile-time only.
+  const { batchLogWriter } = await import("../server/batchLogWriter");
+  const norm = (entry: any) => { (batchLogWriter as any).normalize(entry); return entry; };
+  ok(norm({ category: "file-integrity", message: "m", source: "agent", level: "info" }).category === "file_integrity",
+    "an agent's file-integrity row is stored as file_integrity");
+  ok(norm({ category: "ai-platform", message: "m", source: "agent", level: "info" }).category === "ai_platform",
+    "an agent's ai-platform row lands in the same bucket as the parser's");
+  ok(norm({ category: "Compliance-SCA", message: "m", source: "agent", level: "info" }).category === "compliance_sca",
+    "case and separators both fold at the sink");
+  ok(norm({ category: "ai_platform", message: "m", source: "agent", level: "info" }).category === "ai_platform",
+    "an already-canonical row is untouched (the parser path has folded before it gets here)");
+  const noCat = norm({ message: "m", source: "agent", level: "info" });
+  ok(noCat.category === undefined, "a row with no category stays without one — the row builders default it, not this");
+}
+
+// ───────────────────────── 7. routing decisions do not depend on which producer wrote the row
+console.log("\n7. agent-category routing answers the same for either spelling");
+{
+  const { AGENT_TELEMETRY_CATEGORIES } = await import("../server/routes");
+  const { AGENT_DETECTION_CATEGORIES, classifyAgentDetection } = await import("../server/agentDetectionAlerts");
+  for (const [name, set] of [["AGENT_TELEMETRY_CATEGORIES", AGENT_TELEMETRY_CATEGORIES], ["AGENT_DETECTION_CATEGORIES", AGENT_DETECTION_CATEGORIES]] as const) {
+    ok([...set].every((v) => v === foldLogCategory(v)), `${name} holds only canonical members (${[...set].join(", ")})`);
+  }
+  ok(AGENT_TELEMETRY_CATEGORIES.has(foldLogCategory("file-integrity")) && AGENT_TELEMETRY_CATEGORIES.has("file_integrity"),
+    "file-integrity routes as telemetry whichever way it is spelled");
+  const entry = (category: string) => ({ category, level: "error", source: "exsiem-agent", message: "credential access detected", metadata: {} });
+  const a = classifyAgentDetection(entry("credential-access") as any);
+  const b = classifyAgentDetection(entry("credential_access") as any);
+  ok(!!a && !!b, "a credential-access detection is promotable under either spelling");
+  ok(!!a && !!b && a.alertCategory === b.alertCategory && a.alertCategory !== "other",
+    `…and maps to the same alert category (${a?.alertCategory}) — not the "other" bucket a missed switch case falls into`);
+}
+
+// ───────────────────────── 8. the OCSF exporter classifies stored rows
+console.log("\n8. OCSF classification works on the category as STORED");
+{
+  const { ocsfClassForCategory } = await import("../server/ocsfMappings");
+  const stored = ocsfClassForCategory("file_integrity"), written = ocsfClassForCategory("file-integrity"), unknown = ocsfClassForCategory("no-such-category");
+  ok(stored.classUid === written.classUid, "file_integrity and file-integrity map to one OCSF class");
+  ok(stored.classUid !== unknown.classUid, "…and it is a real class, not the default an unmatched key falls to");
+  const ca = ocsfClassForCategory("credential_access"), cb = ocsfClassForCategory("credential-access");
+  ok(ca.classUid === cb.classUid && ca.classUid !== unknown.classUid, "credential_access likewise");
+}
+
+// ───────────────────────── 9. the shapes the first version of this gate missed
+console.log("\n9. no SQL equality, category Set or switch case names a spelling the store cannot hold");
+{
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const e of readdirSync(dir)) {
+      const p = join(dir, e);
+      if (e === "node_modules" || e === "parsers") continue;
+      if (statSync(p).isDirectory()) walk(p); else if (/\.tsx?$/.test(e)) files.push(p);
+    }
+  };
+  walk(join(ROOT, "server"));
+  const codeOnly = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:])\/\/[^\n]*/g, "$1 ");
+  const offenders: string[] = [];
+  for (const f of files) {
+    const src = codeOnly(readFileSync(f, "utf8")); const rel = f.replace(ROOT + "/", "");
+    // (a) a SQL equality against the stored column with an unfoldable literal
+    for (const m of src.matchAll(/eq\(\s*securityLogs\.category\s*,\s*"([^"]+)"\s*\)/g))
+      if (m[1] !== foldLogCategory(m[1])) offenders.push(`${rel}: eq(securityLogs.category, ${JSON.stringify(m[1])}) can only match rows written before the fold`);
+    // (b) a *CATEGORIES Set with a hyphenated member that is not folded on construction
+    for (const m of src.matchAll(/const (\w*CATEGOR\w*)\s*=\s*new Set\(\s*\[([^\]]*)\]\s*(\.map\(foldLogCategory\))?\s*\)/g)) {
+      const members = [...m[2].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+      if (!m[3] && members.some((v) => v !== foldLogCategory(v))) offenders.push(`${rel}: ${m[1]} holds ${members.filter((v) => v !== foldLogCategory(v)).join(", ")} unfolded`);
+    }
+    // (c) a switch on a category with a hyphenated case
+    for (const m of src.matchAll(/switch\s*\(\s*(\w*[cC]ategory\w*)\s*\)\s*\{([\s\S]*?)\n\s*\}/g))
+      for (const c of m[2].matchAll(/case\s+"([^"]+)"/g))
+        if (c[1] !== foldLogCategory(c[1])) offenders.push(`${rel}: switch (${m[1]}) has case ${JSON.stringify(c[1])}, which a stored value never equals`);
+  }
+  ok(offenders.length === 0, offenders.length === 0
+    ? "no SQL equality, category Set or switch case is pinned to a spelling the store cannot hold"
+    : `these are:\n      ${offenders.join("\n      ")}`);
+}
+
 console.log(`\n${failed === 0 ? "✅" : "❌"} log category canonical: ${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:\n" + fails.map((f) => "  - " + f).join("\n")); process.exit(1); }

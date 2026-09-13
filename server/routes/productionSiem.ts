@@ -6212,7 +6212,9 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
       }).from(securityLogs)
         .where(and(
           eq(securityLogs.tenantId, effectiveTenant),
-          eq(securityLogs.category, "compliance-sca"),
+          // Both spellings: rows are stored folded now (compliance_sca), but rows
+          // ingested before the writer folded still carry the agent's hyphen.
+          inArray(securityLogs.category, ["compliance_sca", "compliance-sca"]),
           sql`${securityLogs.rawPayload}->>'title' ILIKE ${'%' + titlePattern + '%'}`,
         ))
         .orderBy(desc(securityLogs.createdAt))

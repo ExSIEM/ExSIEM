@@ -222,7 +222,8 @@ It is refused unless it names the approving human *and* carries a justification.
 
 ## Detection
 
-Every decision is emitted as an `ai-platform` log event, so the identity layer is
+Every decision is emitted as an AI-platform log event (stored category `ai_platform`
+— the canonical spelling every category takes on its way into the store), so the identity layer is
 itself a detection surface and the existing AI rules and behavioural detectors
 cover it with no extra wiring. An audit failure never converts a fail-closed deny
 into a crash.

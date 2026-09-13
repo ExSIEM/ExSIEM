@@ -32,6 +32,7 @@
 
 import { BRAND_PRODUCT, BRAND_VENDOR } from "@shared/brand";
 import { toOcsfEvent, fromOcsfEvent } from "./ocsfMappings";
+import { foldLogCategory } from "@shared/logCategory";
 
 export const OCSF_VERSION = "1.1.0";
 
@@ -57,7 +58,7 @@ const SEVERITY_LEVEL: Record<number, "debug" | "info" | "warn" | "error"> = {
 interface OcsfClass { classUid: number; className: string; categoryUid: number; categoryName: string; }
 
 // ExSIEM category → OCSF class. Keys are lowercased ExSIEM categories.
-const CATEGORY_CLASS: Record<string, OcsfClass> = {
+const _CATEGORY_CLASS_RAW: Record<string, OcsfClass> = {
   authentication:     { classUid: 3002, className: "Authentication",        categoryUid: 3, categoryName: "Identity & Access Management" },
   auth:               { classUid: 3002, className: "Authentication",        categoryUid: 3, categoryName: "Identity & Access Management" },
   identity:           { classUid: 3001, className: "Account Change",         categoryUid: 3, categoryName: "Identity & Access Management" },
@@ -75,6 +76,13 @@ const CATEGORY_CLASS: Record<string, OcsfClass> = {
   rootcheck:          { classUid: 2004, className: "Detection Finding",      categoryUid: 2, categoryName: "Findings" },
   detection:          { classUid: 2004, className: "Detection Finding",      categoryUid: 2, categoryName: "Findings" },
 };
+// Keyed canonically: the hyphenated keys above (credential-access,
+// file-integrity) could never match a stored category once the store folded
+// separators. Folding here keeps the readable spelling and makes the lookup
+// correct for either.
+const CATEGORY_CLASS: Record<string, OcsfClass> = Object.fromEntries(
+  Object.entries(_CATEGORY_CLASS_RAW).map(([k, v]) => [foldLogCategory(k), v]),
+);
 const DEFAULT_CLASS: OcsfClass = { classUid: 2004, className: "Detection Finding", categoryUid: 2, categoryName: "Findings" };
 
 // Reverse: OCSF class_uid → an ExSIEM category. Only the classes we emit need a
@@ -129,7 +137,7 @@ export function toOcsf(log: ExsiemLogLike): Record<string, any> {
 }
 
 function toOcsfLegacy(log: ExsiemLogLike): Record<string, any> {
-  const cat = String(log.category ?? "").toLowerCase();
+  const cat = foldLogCategory(log.category);
   const cls = CATEGORY_CLASS[cat] ?? DEFAULT_CLASS;
   const level = String(log.level ?? "info").toLowerCase();
   const sev = LEVEL_SEVERITY[level] ?? { id: 0, name: "Unknown" };

@@ -29,6 +29,7 @@ import { wsManager } from "./websocket";
 import { checkPlaybookTriggers } from "./soarEngine";
 import { createChildLogger } from "./logger";
 import { dispatchAlertNotifications, createOffenseFromAlert } from "./realtimePipeline";
+import { foldLogCategory } from "@shared/logCategory";
 
 const dlog = createChildLogger("agent-detection-alerts");
 
@@ -62,7 +63,7 @@ export const AGENT_DETECTION_CATEGORIES = new Set([
   // metadata.mitre is a bare technique-id STRING (not the {techniqueId} object
   // the module detectors use); readMitreTechnique() below normalizes both.
   "detection",
-]);
+].map(foldLogCategory));
 
 // Dedup window for the ON CONFLICT fingerprint. The fingerprint folds in an
 // event-time bucket of this width so an ONGOING attack re-alerts once per
@@ -129,12 +130,12 @@ const CRITICAL_TECHNIQUE_PREFIXES: { prefix: string; why: string }[] = [
 
 /** Map an agent detection category → the alerts.category enum value. */
 function mapAgentCategoryToAlertCategory(agentCategory: string): AlertCategory {
-  switch (agentCategory) {
+  switch (foldLogCategory(agentCategory)) {
     case "malware":
     // A cryptominer is malicious software running on the host.
     case "cryptominer":
       return "malware";
-    case "credential-access":
+    case "credential_access":
     case "network":
     case "container":
     case "persistence":
@@ -181,8 +182,8 @@ function readMitreTechnique(
 
 /** Human-readable label for a bare agent category (used when no technique name). */
 function humanizeCategory(agentCategory: string): string {
-  switch (agentCategory) {
-    case "credential-access":
+  switch (foldLogCategory(agentCategory)) {
+    case "credential_access":
       return "Credential access activity";
     case "persistence":
       return "Persistence mechanism";
@@ -247,7 +248,7 @@ export function classifyAgentDetection(
   const category = String(entry.category ?? "");
 
   // Gate 1: category must be a detection category.
-  if (!AGENT_DETECTION_CATEGORIES.has(category)) return null;
+  if (!AGENT_DETECTION_CATEGORIES.has(foldLogCategory(category))) return null;
 
   const level = String(entry.level ?? "").toLowerCase();
   const { techniqueId, techniqueName } = readMitreTechnique(entry.metadata);

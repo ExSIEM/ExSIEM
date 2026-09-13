@@ -42,9 +42,13 @@ import { recordAgentDecoyEvent } from "./deceptionEngine";
  * why the set is exported rather than local: the agent-coverage audit needs it
  * to tell "no rule matches" apart from "no rule CAN match".
  */
-export const AGENT_TELEMETRY_CATEGORIES = new Set([
-  "file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security",
-]);
+// Members and lookups are both folded (shared/logCategory.ts): the agent stamps
+// `file-integrity`, the store holds `file_integrity`, and this Set must answer
+// the same for either — a routing decision that depends on which producer wrote
+// the row is the two-bucket defect wearing a different hat.
+export const AGENT_TELEMETRY_CATEGORIES = new Set(
+  ["file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security"].map(foldLogCategory),
+);
 import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, requireSuperAdmin, effectiveRoleFor } from "./rbac";
 import { redactPlatformTelemetry } from "./platformTelemetryScope";
 import { setupAuth, isAuthenticated, recordLoginEvent, invalidateAuthUserCache } from "./auth";
@@ -265,6 +269,7 @@ import { publicGeoUrl } from './geoProviderPolicy';
 import { syslogDropStats, getSyslogFairnessStats } from './syslogServer';
 import { getStagingStats } from './stagingFlusher';
 import { generateReport, ReportDataUnavailable, clampPromptField } from './reportGenerator';
+import { foldLogCategory } from "@shared/logCategory";
 
 // Browsers and operating systems disagree wildly on the MIME type for a .csv:
 // Chrome on a machine with Excel installed sends application/vnd.ms-excel,
@@ -7332,7 +7337,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           }
         }
 
-        if (AGENT_TELEMETRY_CATEGORIES.has(category)) {
+        if (AGENT_TELEMETRY_CATEGORIES.has(foldLogCategory(category))) {
           // enqueue() returns false when the lane is saturated AND the durable
           // spool is off (default) — the event is dropped and stats.totalDropped++
           // is bumped. Honor the return (as the HTTP/gated/OTLP paths do): counting
@@ -7388,7 +7393,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
             rawPayload, normalizedPayload, syslog: syslogCanonical,
           });
 
-          if (AGENT_DETECTION_CATEGORIES.has(category)) {
+          if (AGENT_DETECTION_CATEGORIES.has(foldLogCategory(category))) {
             detectionEntries.push({ category, level, source, message, timestamp, metadata: entry?.metadata || {}, logId: preLogId });
           }
 

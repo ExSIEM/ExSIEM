@@ -31,6 +31,7 @@ import { logIngestionSources } from "@shared/schema";
 import { eq, and, sql, inArray } from "drizzle-orm";
 import { createIngestSpool, workerSpoolDir, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
 import path from "path";
+import { foldLogCategory } from "@shared/logCategory";
 
 /** Event timestamps before this (1990-01-01) are treated as a broken clock. */
 export const MIN_PLAUSIBLE_EVENT_MS = Date.UTC(1990, 0, 1);
@@ -505,6 +506,17 @@ class BatchLogWriter {
   // sink a batch on replay.
   private normalize(entry: BatchLogEntry): void {
     if (!entry.id) (entry as any).id = randomUUID();
+    // One spelling per category concept, whatever produced the row. The parser
+    // folds `ai-platform` → `ai_platform` on the way out, but nine agent
+    // categories (file-integrity, agent-tamper, compliance-sca, …) and every
+    // server-built row reached this sink UNFOLDED, so the store held two
+    // buckets per concept on the agent path and a filter for one missed the
+    // other. This is the single point every such row passes through — the
+    // parser path has already folded, so the call is idempotent there.
+    if (typeof entry.category === "string") {
+      const folded = foldLogCategory(entry.category);
+      if (folded && folded !== entry.category) entry.category = folded;
+    }
     // NUL-byte strip. PostgreSQL text/jsonb cannot store a NUL (\u0000), so a
     // NUL-bearing row aborts the fast COPY path, then the unnest insert, and is
     // finally DROPPED (dead-lettered) by the bisect isolator. An attacker who gets a

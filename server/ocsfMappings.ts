@@ -58,6 +58,7 @@
 
 import { BRAND_PRODUCT, BRAND_VENDOR } from "@shared/brand";
 import type { NormalizedPayload } from "./logNormalizer";
+import { foldLogCategory } from "@shared/logCategory";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Schema constants
@@ -275,7 +276,7 @@ const PROTOCOL_BY_NUM: Record<number, string> = (() => {
  * classifyOcsf (a free-text column beats nothing, but loses to actual evidence),
  * kept because it is the only signal a bare log row from a legacy ingest path has.
  */
-const CATEGORY_CLASS: Record<string, number> = strDict({
+const _CATEGORY_CLASS_RAW: Record<string, number> = strDict({
   authentication: CLASS_AUTHENTICATION, auth: CLASS_AUTHENTICATION, login: CLASS_AUTHENTICATION,
   logon: CLASS_AUTHENTICATION, signin: CLASS_AUTHENTICATION, "sign-in": CLASS_AUTHENTICATION,
   ssh: CLASS_AUTHENTICATION, sshd: CLASS_AUTHENTICATION, "credential-access": CLASS_AUTHENTICATION,
@@ -300,6 +301,10 @@ const CATEGORY_CLASS: Record<string, number> = strDict({
   data_exfil: CLASS_DETECTION_FINDING, reconnaissance: CLASS_DETECTION_FINDING, dos: CLASS_DETECTION_FINDING,
   policy_violation: CLASS_DETECTION_FINDING,
 });
+// Keyed canonically — see server/ocsf.ts for why.
+const CATEGORY_CLASS: Record<string, number> = strDict(
+  Object.fromEntries(Object.entries(_CATEGORY_CLASS_RAW).map(([k, v]) => [foldLogCategory(k), v])),
+);
 
 /**
  * class_uid → an ExSIEM category, for import. Only classes we can name sensibly
@@ -3030,7 +3035,7 @@ export function isOcsfEvent(o: unknown): boolean {
 
 /** The OCSF class the legacy `category`-only mapping would pick. Exported for ocsf.ts. */
 export function ocsfClassForCategory(category: string | null | undefined): OcsfClassDef {
-  const uid = CATEGORY_CLASS[lc(s(category))] ?? CLASS_DETECTION_FINDING;
+  const uid = CATEGORY_CLASS[foldLogCategory(s(category))] ?? CLASS_DETECTION_FINDING;
   return OCSF_CLASSES[uid] ?? OCSF_CLASSES[CLASS_DETECTION_FINDING];
 }
 
