@@ -35,6 +35,7 @@ import { db } from "../server/db";
 import { sql } from "drizzle-orm";
 import { runTieringCycle, getStorageTierStats } from "../server/storageTieringEngine";
 import { searchColdTier } from "../server/coldTierQuery";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 let passed = 0, failed = 0;
@@ -210,6 +211,10 @@ async function main() {
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (fails.length) { console.log("FAILURES:"); fails.forEach(f => console.log(" - " + f)); }
+  // Own the cleanup: the tenant row and every per-tenant row its creation seeded
+  // (tools/run-tests.cjs named this file as leaving its tenant behind).
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), T);
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), T2);
   process.exit(failed > 0 ? 1 : 0);
 }
 main().catch((e) => { console.error(e); process.exit(1); });

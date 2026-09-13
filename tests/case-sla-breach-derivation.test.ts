@@ -52,6 +52,7 @@ import { sql, eq } from "drizzle-orm";
 import { db } from "../server/db";
 import { tenants } from "@shared/schema";
 import { isSlaBreached, SLA_TERMINAL_STATUSES, SLA_BREACHED_SQL } from "../server/caseRoutes";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -224,15 +225,14 @@ async function main() {
 
   await db.execute(sql`DELETE FROM cases WHERE tenant_id = ${T}`);
   await db.execute(sql`DELETE FROM users WHERE id = 'probe'`);
-  // The tenant row is deliberately LEFT BEHIND. Creating a tenant auto-seeds the
-  // default playbook set (52 rows here) and a good many other per-tenant tables,
-  // none of which cascade — so `DELETE FROM tenants` fails on the first foreign
-  // key it meets and takes the whole run down at the very end, after every
-  // assertion has already passed. Chasing every dependent table in a test that
-  // is about an SQL predicate is the wrong trade; the tenant is uniquely named
-  // and the insert above is onConflictDoNothing, so leaving it is idempotent.
+  // The tenant row used to be left behind because DELETE FROM tenants fails on
+  // the first of the many per-tenant tables its creation seeds. purgeTenantVia
+  // deletes those from the catalog, in as many passes as the foreign keys need.
 
   console.log(`\n${passed} passed, ${failed} failed`);
+  // Own the cleanup: the tenant row and every per-tenant row its creation seeded
+  // (tools/run-tests.cjs named this file as leaving its tenant behind).
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), T);
   if (failed > 0) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }
   console.log("ALL PASS");
   process.exit(0);

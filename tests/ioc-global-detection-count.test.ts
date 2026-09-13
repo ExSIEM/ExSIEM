@@ -23,6 +23,7 @@ process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 import { db } from "../server/db";
 import { __setIocCacheForTests, matchIpIocs, fireIocAlert } from "../server/realtimePipeline";
 import { sql } from "drizzle-orm";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -106,10 +107,13 @@ async function main() {
   await cleanup();
 }
 
-main().then(() => {
+main().then(async () => {
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  Global IOC detection count: ${passed} passed, ${failed} failed`);
   console.log("═══════════════════════════════════════════════════");
+  // Own the cleanup: the tenant row and every per-tenant row its creation seeded
+  // (tools/run-tests.cjs named this file as leaving its tenant behind).
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), T);
   if (failed > 0) { console.log("\nFailures:\n  - " + fails.join("\n  - ")); process.exit(1); }
   console.log("✅ Global and tenant indicators each keep honest detection telemetry!");
   process.exit(0);

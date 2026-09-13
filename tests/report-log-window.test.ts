@@ -21,6 +21,7 @@ import { randomUUID } from "crypto";
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -101,6 +102,9 @@ async function main() {
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  Report log date-window: ${passed} passed, ${failed} failed`);
   console.log("═══════════════════════════════════════════════════");
+  // Own the cleanup: the tenant row and every per-tenant row its creation seeded
+  // (tools/run-tests.cjs named this file as leaving its tenant behind).
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), T);
   if (failed > 0) { console.log("\nFailures:\n  - " + fails.join("\n  - ")); process.exit(1); }
   console.log("\n✅ Log-type reports window by timestamp in SQL — in-period log evidence is no longer silently dropped.");
   process.exit(0);

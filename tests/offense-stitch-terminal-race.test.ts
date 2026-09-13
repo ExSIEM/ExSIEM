@@ -27,6 +27,7 @@ process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 let db: any;
 let pool: any;
@@ -138,6 +139,9 @@ async function main() {
   await cleanup();
 
   console.log(`\n${failed === 0 ? "✅" : "❌"} offense-stitch-terminal-race: ${passed} passed, ${failed} failed`);
+  // Own the cleanup: the tenant row and every per-tenant row its creation seeded
+  // (tools/run-tests.cjs named this file as leaving its tenant behind).
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), T);
   if (failed > 0) { console.log("  - " + fails.join("\n  - ")); process.exit(1); }
 }
 

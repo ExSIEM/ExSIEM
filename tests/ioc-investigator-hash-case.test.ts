@@ -22,6 +22,7 @@ if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = random
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 
 import { sql } from "drizzle-orm";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -85,6 +86,10 @@ async function main() {
   await db.execute(sql`DELETE FROM ioc_entries WHERE tenant_id IN (${T}, ${T_OTHER})`);
 
   console.log(`\n${passed} passed, ${failed} failed`);
+  // Own the cleanup: the tenant row and every per-tenant row its creation seeded
+  // (tools/run-tests.cjs named this file as leaving its tenant behind).
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), T);
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), T_OTHER);
   if (failed > 0) { console.log("FAILURES:\n" + fails.map(f => "  - " + f).join("\n")); process.exit(1); }
   process.exit(0);
 }

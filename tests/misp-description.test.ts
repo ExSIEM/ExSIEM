@@ -14,6 +14,7 @@ process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 import { db } from "../server/db";
 import { storage } from "../server/storage";
 import { sql } from "drizzle-orm";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -45,10 +46,13 @@ async function main() {
   await db.execute(sql`DELETE FROM misp_configurations WHERE tenant_id = ${T}`);
 }
 
-main().then(() => {
+main().then(async () => {
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  MISP description: ${passed} passed, ${failed} failed`);
   console.log("═══════════════════════════════════════════════════");
+  // Own the cleanup: the tenant row and every per-tenant row its creation seeded
+  // (tools/run-tests.cjs named this file as leaving its tenant behind).
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), T);
   if (failed > 0) { console.log("\nFailures:\n  - " + fails.join("\n  - ")); process.exit(1); }
   console.log("✅ MISP description round-trip holds!");
   process.exit(0);

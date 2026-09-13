@@ -18,6 +18,7 @@ process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 import { randomUUID } from "crypto";
 import { db } from "../server/db";
 import { sql } from "drizzle-orm";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -83,10 +84,13 @@ async function main() {
   await db.execute(sql`DELETE FROM log_object_references WHERE tenant_id = ${TENANT}`);
 }
 
-main().then(() => {
+main().then(async () => {
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  cold-tier cutover atomicity: ${passed} passed, ${failed} failed`);
   console.log("═══════════════════════════════════════════════════");
+  // Own the cleanup: the tenant row and every per-tenant row its creation seeded
+  // (tools/run-tests.cjs named this file as leaving its tenant behind).
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), TENANT);
   if (failed > 0) { console.log("\nFailures:\n  - " + fails.join("\n  - ")); process.exit(1); }
   console.log("✅ cold-tier cutover atomicity holds!");
   process.exit(0);

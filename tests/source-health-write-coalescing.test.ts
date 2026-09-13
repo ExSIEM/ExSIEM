@@ -28,6 +28,7 @@ process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -156,6 +157,8 @@ async function main() {
       ok(row.status === "active", "…and the source is marked active");
     } finally {
       await db.execute(sql`DELETE FROM log_ingestion_sources WHERE id=${SID}`).catch(() => {});
+      // Own the cleanup: the tenant row and every per-tenant row its creation seeded.
+      await purgeTenantVia((t) => db.execute(sql.raw(t)), T).catch(() => {});
     }
   }
 

@@ -25,6 +25,7 @@ import { sql } from "drizzle-orm";
 // `require` is not defined in an ES module: this line threw at import time, so
 // this suite had never actually run once.
 import { randomBytes as _randomBytes } from "node:crypto";
+import { purgeTenantVia } from "./_tenant-cleanup";
 process.env.SESSION_SECRET = process.env.SESSION_SECRET
   || _randomBytes(48).toString("hex");
 
@@ -138,4 +139,7 @@ console.log("\n=== the string return shape (single-file source / test doubles) i
 await reset();
 
 console.log(`\n${passed} passed, ${failed} failed`);
+// Own the cleanup: the tenant row and every per-tenant row its creation seeded
+// (tools/run-tests.cjs named this file as leaving its tenant behind).
+await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), T1);
 process.exit(failed > 0 ? 1 : 0);

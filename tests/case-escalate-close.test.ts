@@ -18,6 +18,7 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(48).to
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = randomBytes(32).toString("hex");
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 import { sql } from "drizzle-orm";
+import { purgeTenantVia } from "./_tenant-cleanup";
 // caseRoutes transitively imports server/auth, which validates SESSION_SECRET at
 // module-load time — a static import would hoist ABOVE the env fallbacks set up
 // top, so load it (and db) dynamically after the env is in place.
@@ -95,10 +96,13 @@ async function main() {
   await db.execute(sql`DELETE FROM offenses WHERE tenant_id = ${T}`);
 }
 
-main().then(() => {
+main().then(async () => {
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  Escalate-and-close case lifecycle: ${passed} passed, ${failed} failed`);
   console.log("═══════════════════════════════════════════════════");
+  // Own the cleanup: the tenant row and every per-tenant row its creation seeded
+  // (tools/run-tests.cjs named this file as leaving its tenant behind).
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), T);
   if (failed > 0) { console.log("\nFailures:\n  - " + fails.join("\n  - ")); process.exit(1); }
   console.log("✅ No phantom open/SLA case on escalate-and-close!");
   process.exit(0);

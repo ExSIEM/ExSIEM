@@ -19,6 +19,7 @@ import { db } from "../server/db";
 import { sql } from "drizzle-orm";
 import { storage } from "../server/storage";
 import { matchDomainIocs, __setIocCacheForTests } from "../server/realtimePipeline";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -61,10 +62,13 @@ async function main() {
   await db.execute(sql`DELETE FROM ioc_entries WHERE tenant_id = ${T}`);
 }
 
-main().then(() => {
+main().then(async () => {
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  IOC domain wildcard/trailing-dot normalize: ${passed} passed, ${failed} failed`);
   console.log("═══════════════════════════════════════════════════");
+  // Own the cleanup: the tenant row and every per-tenant row its creation seeded
+  // (tools/run-tests.cjs named this file as leaving its tenant behind).
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), T);
   if (failed > 0) { console.log("\nFailures:\n  - " + fails.join("\n  - ")); process.exit(1); }
   console.log("✅ Manually-added wildcard / trailing-dot Domain IOCs now match live!");
   process.exit(0);

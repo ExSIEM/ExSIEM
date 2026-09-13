@@ -26,6 +26,7 @@ import { randomUUID } from "crypto";
 import { db } from "../server/db";
 import { sql } from "drizzle-orm";
 import { getStorageTierStats } from "../server/storageTieringEngine";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -78,6 +79,9 @@ async function main() {
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (fails.length) { console.log("FAILURES:"); fails.forEach(f => console.log(" - " + f)); }
+  // Own the cleanup: the tenant row and every per-tenant row its creation seeded
+  // (tools/run-tests.cjs named this file as leaving its tenant behind).
+  await purgeTenantVia((stmt) => db.execute(sql.raw(stmt)), TENANT);
   process.exit(failed > 0 ? 1 : 0);
 }
 main().catch((e) => { console.error(e); process.exit(1); });
