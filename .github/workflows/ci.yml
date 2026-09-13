@@ -2473,6 +2473,8 @@ jobs:
         run: npx tsx tests/installer-provides-msi-toolchain.test.ts
       - name: The MSI fetch authenticates for a PRIVATE repository (a private release asset 404s on the public URL)
         run: npx tsx tests/fetch-agent-msi-private-repo.test.ts
+      - name: 'Uninstaller tears down PM2-managed installs BEFORE the process kill, and reports a surviving PM2 boot unit (older installs ran under pm2 startup + pm2 save, so a plain kill was resurrected on the next line and on every reboot)'
+        run: npx tsx tests/uninstall-pm2-teardown.test.ts
 
   # ── ClickHouse: shipped docker configs + schema must actually work ─────────
   # Guards the exact failure class found in the 2.2.0 hardening pass: the

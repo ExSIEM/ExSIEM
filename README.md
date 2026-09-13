@@ -6355,7 +6355,7 @@ sudo bash uninstall.sh --force --remove-deps
 sudo bash uninstall.sh --dir /srv/exsiem --force
 ```
 
-The uninstaller creates a final database backup before removing data (unless `--force` is used without confirmation). It is compatible with both current and older ExSIEM versions.
+The uninstaller creates a final database backup before removing data (unless `--force` is used without confirmation). It is compatible with both current and older ExSIEM versions — including installs that ran under PM2: the app is deleted from PM2, its saved process dump overwritten and its boot unit removed *before* the process kill, so nothing resurrects on the next line or the next reboot, and a surviving PM2 unit is reported in the final verification.
 
 ---
 
