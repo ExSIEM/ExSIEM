@@ -3,6 +3,148 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1298.0] - 2026-09-13
+
+### Changed — the benign corpus decided the shape of a rule
+
+Last release named `esxcli vm process kill --type=force` as genuinely uncovered
+and said, in its own changelog, that it "belongs with the power-off case in one
+rule about mass VM shutdown". That claim was wrong, and the corpus is what
+showed it.
+
+`tests/fixtures/benign-corpus.ts` already carries two clean ESXi templates:
+
+- `vim-cmd vmsvc/power.off 1{i} issued for maintenance window on vm0{i}`
+- `esxcli vm process kill --type=soft --world-id=209831{i} for hung guest vm0{i}`
+
+**The threshold bench expands every template to 60 events an hour**, so a
+threshold of 5 in 10 minutes is tripped by arithmetic alone — the same failure
+that withdrew `Azure Network Security Rules Deleted in Bulk` two releases ago.
+
+And the corpus was not being awkward. Evacuating a host before patching it
+powers off every VM on it, five in ten minutes included, and
+`vim.VirtualMachine.powerOff` is precisely what the vSphere UI raises. A
+volumetric rule over those forms is a maintenance-window alarm.
+
+So `Hypervisor Mass Forced VM Termination` reads **forced kills only**:
+
+- `esxcli vm process kill --type=force` and `-t force` — SIGKILL, the flag
+  reached for when soft and hard have already failed on ONE guest, and the flag
+  every published ESXi ransomware script uses on all of them. `hard` is read
+  alongside it as an equal escalation.
+- Proxmox `qmstop` — the product's own word for pulling the plug, as against
+  `qmshutdown`, which asks the guest. `qmshutdown` is a new clean template.
+
+Bare `vim-cmd vmsvc/power.off` is **not** in this rule at all.
+`vSphere/ESXi Ransomware Targeting` already reads it at threshold 1 when the
+same line carries "all", "every" or a two-digit VM count; the gap was the
+unqualified case, and for power-off there is no honest volumetric answer.
+
+Gate 892 asserts that **no clean corpus template reaches the pattern**, parsed
+out of the corpus file rather than remembered, so the constraint is checked on
+every run instead of at the moment somebody thinks of it.
+
+### Fixed — a backup rule that required the NAS to say "unauthorized"
+
+`Backup Schedule Modification` was five prose chains, and every one of them also
+required the record to contain `unauthorized` or `suspicious`. A Synology,
+QNAP or TrueNAS box writes neither, ever. It was UNTESTED, and correctly so.
+
+It is `Backup or Snapshot Protection Removed` now, read as three independent
+facts — a protection **mechanism**, a **schedule or policy**, and a
+**removal** — and measured firing on:
+
+- a snapshot schedule disabled on the share holding the backups;
+- the offsite replication task deleted, so nothing leaves the box either;
+- retention wound down to 0 days, which deletes what is already stored;
+- SharePoint/OneDrive version history turned off;
+- Previous Versions removed from a file share, which is where a small
+  business's only rollback actually lives.
+
+`backup` is deliberately **not** a mechanism word: `Backup Service or Job
+Disabled or Deleted` in pack02 owns it, and two criticals for one event is the
+multiplicity problem this repo measures. Asserted, not remembered.
+
+The rename is declared in `RETIRED_RULE_NAMES`, so an existing install renames
+the row in place and keeps its id and alert history. Undeclared, the old
+definition would run under the old name forever with the new one inserted beside
+it — verified locally by watching exactly that happen to a row and then
+declaring it.
+
+### Added — admin creation on the firewall, which nothing read
+
+The library reads admin login FAILURES on firewalls and routers, config backup
+exfiltration, and default credentials in use. It did not read somebody adding
+themselves a permanent way back in — the thing that survives the password reset
+after an incident.
+
+`Network Device Administrator Account Created` reads FortiOS
+`action="Add" cfgpath="system.admin" cfgattr="accprofile[super_admin]"` and a
+Cisco IOS `username svcacct privilege 15` written straight into the running
+config, as an ACCOUNT CREATION plus a PRIVILEGE LEVEL — so a device nobody
+thought of is covered by the vocabulary rather than by a vendor list.
+
+### Fixed — two negations guarding nothing, and one guarding the wrong thing
+
+Nine mutations were reintroduced. **Two left the suite green.** In both cases
+every "stays quiet" line was rejected by a POSITIVE condition, so the negation
+was never reached — the fifth and sixth time this session, and always the same
+shape: the line chosen to prove a negation is one the positives reject anyway.
+
+The lines that do reach them are now asserted:
+
+- a snapshot schedule `disabled, then re-enabled` in one record, and retention
+  `restored to 30 days after being set to 0 by mistake`;
+- `Failed to add admin account svcacct: role superuser not permitted, request
+  denied`, and an account `created … disabled pending approval`.
+
+Chasing the second found a real defect rather than a test gap. The negation
+carried bare `login|logon|authenticat`, and every login record is already
+rejected by condition 1 — a login names no account creation — so those branches
+suppressed nothing they were put there for. What they *did* suppress is:
+
+```
+New admin account svcacct created with role superuser; first login from 203.0.113.7
+```
+
+which is the attack. Removed, and that line is asserted as a HIT.
+
+### Fixed — a `\btask\b` branch that turned seven unrelated assertions red
+
+Gate 839 buries short vendor tokens — `ESC8`, `zmap`, `xmrig` — inside longer
+words in the carrier sentence "…completed a routine task" and asserts that no
+shipped regex fires on it. A bare `\btask\b` in the new snapshot rule fires on
+the carrier, so **all seven assertions went red at once** on a branch with
+nothing to do with any of those tokens.
+
+It reads `replication task` and `snapshot job` now, which is the only form the
+NAS logs use anyway. Pinned in gate 892 as well as 839, because the failure
+appeared seven lines from its cause.
+
+### Not acted on
+
+- **Synology/QNAP shared-folder deletion** — data destruction rather than
+  schedule removal, and a different rule. Still uncovered.
+- **Hyper-V forced shutdown** — `Stop-VM -TurnOff` is the force option, but the
+  event-log shape could not be verified here, so it was left out rather than
+  guessed at. Stated as unverified, not as absent.
+
+### Measured
+
+Detection efficacy 1298 → **1306/1306**. False positives **0.00%**.
+Threshold-bench false positives **0** (coverage 23/223 threshold rules
+exercised). Alert multiplicity **1.38** with coverage 1191 → **1196**. PROVEN
+724 → **727**; UNTESTED 613 → **612** of 1,342. `rules:verify`,
+`rules:reachable`, `rules:collide`, `rules:deadbranch`, `rules:healthy`,
+`parsers:claims` clean. Security-regression gate 11,699 assertions. `tsc` clean.
+
+Nine mutations were reintroduced and shown to turn the suite red, then restored:
+dropping the forced-kill qualifier, putting power-off back into the volumetric
+rule, dropping the failed-kill negation, reducing the rule to threshold 1,
+restoring the bare `\btask\b` branch, putting `backup` back in the mechanism
+list, undeclaring the rename, and — after they were fixed — dropping each of the
+two negations and restoring the bare `login` branch.
+
 ## [2.1297.0] - 2026-09-13
 
 ### Fixed
