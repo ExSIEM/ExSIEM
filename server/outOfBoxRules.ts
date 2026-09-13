@@ -136,6 +136,14 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1297.0 ─────────────────────────────────────────────────────────────
+  // "Backup Schedule Modification" — RENAMED. Its five branches each required
+  // the log to say "unauthorized", "suspicious" or "unauthorised" about itself
+  // (`backup.*schedule.*modify.*unauth`), and it stood UNTESTED against the
+  // whole scenario corpus. The rewrite reads a snapshot, replication or
+  // retention schedule being switched off, vendor-agnostically, so the name now
+  // says what it detects: a protection removed, not a schedule "modified".
+  "Backup Schedule Modification": "Backup or Snapshot Protection Removed",
   // ── 2.1284.0 ─────────────────────────────────────────────────────────────
   // "Google Workspace Super Admin Activity" — RENAMED, not withdrawn. Its five
   // branches each required the log line to contain the product's marketing name

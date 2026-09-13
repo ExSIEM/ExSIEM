@@ -1088,11 +1088,43 @@ export const RULES_PACK08: SeedRule[] = [
 
   // ── Backup & Recovery Security ────────────────────────────────────────────
   {
-    name: "Backup Schedule Modification",
-    description: "Detects changes to backup schedules that could affect disaster recovery capabilities.",
+    name: "Backup or Snapshot Protection Removed",
+    description: "A snapshot, replication or retention schedule was switched off, deleted or set to keep nothing. This is the step that makes ransomware pay: the copies are not destroyed, the mechanism that CREATES them is, and by the time anyone looks for a restore point there is nothing to find. For a small business the backup is usually a NAS snapshot schedule — and Synology, QNAP and TrueNAS appeared nowhere in this library, whose backup rules name twelve enterprise products by hand.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(backup.*schedule.*modify.*unauth|backup.*job.*disable.*suspicious|disaster.*recovery.*schedule.*change|backup.*window.*remove.*unauthori[sz]ed|backup.*config.*change.*suspicious)" },
+      // The rule this replaces was five prose chains, every one of which
+      // required the LOG to say the quiet part: `backup.*schedule.*modify.*
+      // unauth`, `backup.*job.*disable.*suspicious`, `backup.*config.*change.*
+      // suspicious`. A NAS disabling a snapshot schedule says none of those
+      // words, and nothing in a 1,298-scenario corpus reached this rule — it
+      // stood UNTESTED.
+      //
+      // Vendor-agnostic on purpose. The three backup rules beside this one name
+      // veeam, acronis, commvault, networker, netbackup, rubrik, cohesity,
+      // datto, backupexec, bacula, arcserve and shadowprotect by hand, and a
+      // hard-coded vendor list is how coverage stops quietly — the lesson the
+      // AI pack's header already records. This reads the CONCEPT, so a NAS
+      // nobody thought of is covered on the day it ships.
+      { field: "message", operator: "regex", value: "(?i)(snapshot|replicat\\w{0,4}|retention|version\\w{0,4}[\\s_-]?histor|recycle[\\s_-]?bin|previous[\\s_-]?version)" },
+      // `backup` is deliberately NOT in the list above. "backup schedule
+      // disabled" is already read by "Backup Service or Job Disabled or
+      // Deleted" in pack02, and putting it here too would raise two alerts for
+      // one event.
+      //
+      // `task` is QUALIFIED rather than bare, and gate 839 is why. That gate
+      // takes a handful of short vendor tokens — ESC8, zmap, xmrig — buries
+      // each inside a longer word in the carrier sentence "svc-xzmap1042-node7
+      // completed a routine task", and asserts that no shipped regex fires on
+      // it. A bare `\btask\b` fires on the carrier, so all seven assertions
+      // went red at once on a branch that had nothing to do with any of those
+      // tokens. It reads `replication task` and `snapshot job` now, which is
+      // the only form the NAS logs use anyway.
+      { field: "message", operator: "regex", value: "(?i)(schedul|polic\\w{0,3}|\\bplan\\b|\\bjob\\b|\\brule\\b|\\bsetting|(replicat\\w{0,4}|snapshot|sync|copy|protect\\w{0,3})[\\s_-]?task\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(disabl\\w{0,3}|delet\\w{0,3}|remov\\w{0,3}|suspend\\w{0,2}|purg\\w{0,3}|turn\\w{0,3}[\\s_-]?off|set[\\s_-]?to[\\s_-]?0\\b|\\b0\\s?(day|copies|version|snapshot))" },
+      // The opposite direction, which uses all the same nouns: a schedule being
+      // created, enabled or lengthened is somebody improving the recovery
+      // position, and a completed run is the schedule working.
+      { field: "message", operator: "not_regex", value: "(?i)(\\benabl\\w{0,3}|\\bcreated\\b|\\bre-?enabl|\\brestored\\b|\\bincreas\\w{0,3}|\\bextend\\w{0,2}|\\bcompleted\\b|\\bsucceeded\\b|\\bfailed\\b|\\bexpired\\s+normally)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

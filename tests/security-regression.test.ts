@@ -21324,6 +21324,204 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 892. The NAS, the hypervisor, and the firewall in front of both ────────
+//
+// Three rules, and the interesting one is the rule that is NOT here.
+//
+// `Backup Schedule Modification` was five prose chains, every one of them
+// requiring the log to also say `unauthorized` or `suspicious` — a NAS writes
+// neither, ever. It is `Backup or Snapshot Protection Removed` now, read as
+// three independent facts: a protection MECHANISM, a SCHEDULE or POLICY, and a
+// REMOVAL. `backup` is deliberately absent from the mechanism list because
+// `Backup Service or Job Disabled or Deleted` already owns that word.
+//
+// `Hypervisor Mass Forced VM Termination` is volumetric, and the shape of it
+// was decided by the benign corpus rather than chosen. `vSphere/ESXi Ransomware
+// Targeting` already reads `esxcli vm process kill` and `vim-cmd
+// vmsvc/power.off` at threshold 1, qualified by "all", "every" or a two-digit
+// count on the same line; the uncovered case is the one with no qualifier,
+// where only the count says anything. But the count cannot say anything about
+// an ordinary power-off: evacuating a host before patching it powers off every
+// VM on it, and the corpus carries `vim-cmd vmsvc/power.off … for maintenance
+// window` and `esxcli vm process kill --type=soft … for hung guest` as clean
+// lines that are right to be there. So the rule reads FORCED kills only —
+// `--type=force` is SIGKILL, the flag reached for when soft and hard have
+// already failed on ONE guest — plus Proxmox's `qmstop`, which is the product's
+// own word for pulling the plug as against `qmshutdown`.
+//
+// `Network Device Administrator Account Created` covers what the library had
+// left out entirely: it read admin login FAILURES on firewalls and routers,
+// config export, and default credentials — and not somebody adding themselves a
+// permanent way back in at the top privilege level.
+{
+  const compile892 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `892: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `892: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    ok(pos.length > 0, `892: "${name}" has at least one positive condition`);
+    return (line: string) => pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+  };
+
+  const firesBk = compile892("server/rules/pack08-data-discovery-classification.ts",
+    "Backup or Snapshot Protection Removed");
+  const firesVm = compile892("server/rules/pack02-cloud-security-rules.ts",
+    "Hypervisor Mass Forced VM Termination");
+  const firesNd = compile892("server/rules/pack02-cloud-security-rules.ts",
+    "Network Device Administrator Account Created");
+
+  // ── The NAS. Every "want false" line below is one the POSITIVE conditions
+  // accept, so the negation is actually exercised — the mistake made four
+  // times earlier in this session was proving a negation with a line the
+  // positives reject anyway.
+  for (const [line, want, why] of [
+    ["Snapshot: Snapshot schedule [daily-prod] of shared folder [finance] was disabled by user [admin]", true,
+      "the snapshot schedule on the share holding the backups, switched off"],
+    ["SnapshotReplicate: Replication task [offsite-prod] was deleted by user [admin]", true,
+      "the offsite replication task deleted, so nothing leaves the box either"],
+    ["Snapshot: Snapshot retention policy for [finance] changed: keep 30 days set to 0 days", true,
+      "retention wound down to zero, which deletes what is already stored"],
+    ["Storage: version history for library Documents turned off by admin, policy updated", true,
+      "SharePoint/OneDrive version history — the same technique without a NAS"],
+    ["FileServer: Previous Versions setting for share FINANCE removed from the schedule policy", true,
+      "shadow copies, which is where a small business's only rollback lives"],
+    ["Snapshot: Snapshot schedule [daily-prod] of shared folder [finance] was enabled by user [admin]", false,
+      "the same schedule being switched ON — the opposite direction, identical vocabulary"],
+
+    // THE LINES THE NEGATION ACTUALLY GUARDS. Every other quiet line above is
+    // rejected by condition 3 (no removal word), so deleting the negation left
+    // the suite green — the fifth time this session an assertion set failed to
+    // reach the condition it was written for. These two satisfy all three
+    // positives and are held by the negation alone.
+    ["Snapshot: Snapshot schedule [daily-prod] of [finance] was disabled, then re-enabled by user [admin]", false,
+      "a schedule switched off and straight back on — an administrator changing their mind inside one record"],
+    ["Snapshot: Snapshot retention policy for [finance] restored to 30 days after being set to 0 by mistake", false,
+      "retention put BACK after a mistake, which names the mistake it is undoing"],
+    ["Snapshot: Snapshot schedule [daily-prod] completed successfully, 1 snapshot created", false,
+      "the schedule running, which is the backup working"],
+    ["Snapshot: Snapshot retention policy increased: keep 30 days extended to 90 days", false,
+      "retention lengthened — somebody buying MORE protection"],
+    ["netapp: volume vol_prod_data at 62% capacity, snapshot schedule hourly completed, 0 failed disks", false,
+      "a storage array reporting health, which names a snapshot schedule and a zero"],
+  ] as Array<[string, boolean, string]>) {
+    ok(firesBk(line) === want, `892: the snapshot-protection rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // `backup` must NOT be a mechanism branch: pack02 already owns that word, and
+  // two criticals for one event is the multiplicity problem this repo measures.
+  ok(!firesBk("Backup: backup schedule [nightly] was disabled by user [admin]"),
+    "892: …and a plain BACKUP schedule being disabled is left to Backup Service or Job Disabled or Deleted");
+
+  // A bare `\btask\b` branch in this rule turned all seven of gate 839's
+  // assertions red at once, on a branch with nothing to do with any of gate
+  // 839's tokens: that gate buries each token in the carrier sentence
+  // "…completed a routine task" and asserts no shipped regex fires on it.
+  // Pinned here as well as there, because the failure was seven lines away from
+  // its cause and the next person widening this branch deserves to be told.
+  // Built so the `task` branch is the ONLY thing in question: the mechanism and
+  // the removal both match, and the sole cond-2 candidate is the bare English
+  // word. A bare `\btask\b` fires here; the qualified form does not.
+  ok(!firesBk("snapshot for svc-xzmap1042-node7 was deleted during a routine task"),
+    "892: …and the `task` branch is qualified, so the bare English word `task` is not a schedule (gate 839's carrier sentence)");
+  ok(firesBk("snapshot replication task [offsite] was deleted by admin"),
+    "892: …while `replication task`, which is the only form the NAS logs use, still fires");
+
+  // ── The hypervisor. The two clean ESXi lines are quoted from the benign
+  // corpus, because they are the reason the rule is scoped to forced kills.
+  for (const [line, want, why] of [
+    ["shell[2098311]: esxcli vm process kill --type=force --world-id=2098311", true,
+      "a VM SIGKILLed, which is the step before the .vmdk files are encrypted"],
+    ["shell[2098312]: esxcli vm process kill -t force -w 2098315", true,
+      "the short flag form the published ESXi ransomware scripts use"],
+    ["shell[2098313]: esxcli vm process kill --type hard --world-id=2098320", true,
+      "a hard kill, equally ungraceful and equally an escalation"],
+    ["pvedaemon[1580]: <root@pam> starting task UPID:pve01:00001A2B:0000FFEE:68BC1234:qmstop:101:root@pam:", true,
+      "Proxmox pulling the plug on a guest"],
+    ["shell: esxcli vm process kill --type=soft --world-id=2098311 for hung guest vm01", false,
+      "a SOFT kill of one hung guest — a clean line in the benign corpus, and the ordinary way to clear a stuck VM"],
+    ["shell: vim-cmd vmsvc/power.off 11 issued for maintenance window on vm01", false,
+      "a single power-off for maintenance — also a clean corpus line, and the reason power-off is not in this rule at all"],
+    ["pvedaemon[1580]: <root@pam> starting task UPID:pve01:00001A2C:0000FFEF:68BC1235:qmshutdown:102:root@pam:", false,
+      "Proxmox asking the guest to shut down cleanly, which is the distinction the pattern turns on"],
+    ["shell[2098314]: esxcli vm process kill --type=force --world-id=9999 failed: world not found", false,
+      "a forced kill that FAILED — the line the negation guards, and one the positive accepts"],
+  ] as Array<[string, boolean, string]>) {
+    ok(firesVm(line) === want, `892: the forced-kill rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // The volumetric claim is only honest if the count is doing the work, and
+  // only safe if no clean template can reach it. Both are asserted.
+  {
+    const src = read("server/rules/pack02-cloud-security-rules.ts");
+    const at = src.indexOf('name: "Hypervisor Mass Forced VM Termination"');
+    const tail = src.slice(at, at + 4000);
+    const thr = /ruleLogic:\s*\{\s*threshold:\s*(\d+)\s*,\s*groupBy:\s*"host"\s*\}/.exec(tail);
+    ok(thr !== null && Number(thr[1]) >= 3,
+      `892: …and it is a COUNT on one host, not a single-event rule  [${thr?.[1] ?? "absent"}]`);
+
+    const corpus = read("tests/fixtures/benign-corpus.ts");
+    const lines = [...corpus.matchAll(/line:\s*(`(?:[^`\\]|\\.)*`|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")/g)]
+      .map((m) => m[1].slice(1, -1).replace(/\\(.)/g, "$1"));
+    ok(lines.length > 700, `892: the benign corpus parsed  [${lines.length} templates]`);
+    // The threshold bench expands EVERY template to 60 events an hour, so a
+    // single clean template matching this pattern trips a threshold of 5 on
+    // arithmetic alone. That is what withdrew the NSG bulk-delete rule.
+    const reached = lines.filter(firesVm);
+    ok(reached.length === 0,
+      `892: no clean corpus template reaches the forced-kill pattern, because the threshold bench runs every template at 60/hour  [${reached[0] ?? ""}]`);
+  }
+
+  // ── The firewall. Again the quiet lines are ones the positives accept.
+  for (const [line, want, why] of [
+    ['logdesc="Object attribute configured" action="Add" cfgpath="system.admin" cfgobj="svcacct" cfgattr="accprofile[super_admin]" msg="Add system.admin svcacct"', true,
+      "a FortiGate administrator added with a super_admin profile"],
+    ["%SYS-5-CONFIG_I: Configured from console by admin on vty0: username svcacct privilege 15 secret 5 $1$abcd$ef", true,
+      "a Cisco IOS username written straight in at privilege 15"],
+    ["admin user created: name=svcacct role=superuser by admin@10.0.0.9", true,
+      "a device nobody thought of, covered by the vocabulary rather than the product"],
+    ['logdesc="Object attribute configured" action="Delete" cfgpath="system.admin" cfgobj="svcacct" cfgattr="accprofile[super_admin]" msg="Delete system.admin svcacct"', false,
+      "the same administrator being REMOVED — offboarding, identical vocabulary"],
+    ["%SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: admin] [Source: 10.0.0.9] [privilege 15]", false,
+      "the device's own administrator logging in at privilege 15"],
+    ["Firewall Admin Login Failure: authentication failed for user admin role=super_admin from 10.0.0.9", false,
+      "a failed admin login, which another rule owns"],
+
+    // THE LINES THE NEGATION ACTUALLY GUARDS — the sixth non-discriminating
+    // negation this session. All three quiet lines above are rejected by
+    // condition 1, which names no account creation, so deleting the negation
+    // left the suite green. These two reach it.
+    ["Failed to add admin account svcacct: role superuser not permitted, request denied", false,
+      "an attempt to add a privileged administrator that the device REFUSED — nothing was created"],
+    ["New administrator account svcacct created with super_admin profile, account disabled pending approval", false,
+      "a staged account not yet switched on, which is how provisioning workflows log"],
+
+    // And the line that proved `login` had to come OUT of that negation: the
+    // creation and the first use of the account in one record is the attack,
+    // and the word `login` in it was silencing the alert.
+    ["New admin account svcacct created with role superuser; first login from 203.0.113.7", true,
+      "an account created AND used in one record — suppressed until the bare `login` branch was removed"],
+  ] as Array<[string, boolean, string]>) {
+    ok(firesNd(line) === want, `892: the device-admin rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // The rename must be DECLARED, or every existing install keeps running the
+  // old definition forever under the old name while the new one is inserted
+  // beside it. The row is renamed in place; the id and its alert history live on.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    ok(/"Backup Schedule Modification"\s*:\s*"Backup or Snapshot Protection Removed"/.test(oob),
+      "892: the rename is declared in RETIRED_RULE_NAMES, so the row is renamed rather than orphaned");
+    ok(!/name: "Backup Schedule Modification"/.test(read("server/rules/pack08-data-discovery-classification.ts")),
+      "892: …and the old name is gone from the library, which is what makes the declaration load-bearing");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

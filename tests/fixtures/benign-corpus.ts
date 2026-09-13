@@ -2281,4 +2281,25 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // ANY alert on a clean line — would call the right answer a false positive.
   // What was wrong was alerting as a VULNERABILITY SCAN, which is a question
   // about which rule fires, not whether one does. Gate 869 asks it that way.
+
+  // The routine counterparts of this batch's three rules. NOTE the one that is
+  // deliberately absent: there is no benign FORCED VM kill here, and there must
+  // not be. `Hypervisor Mass Forced VM Termination` is volumetric, and this
+  // bench expands every template to 60 events an hour, so ANY clean template
+  // matching its pattern trips a threshold of 5 on arithmetic alone. That is
+  // what forced the NSG bulk-delete rule to be withdrawn. The existing
+  // `esxi-poweroff-one-vm` and `esxi-soft-kill-hung-guest` templates are the
+  // discrimination: both are ordinary maintenance, and the rule reads neither.
+  { id: "nas-snapshot-schedule-enabled", bucket: "clean", why: "A snapshot schedule being turned ON. The rule's negation exists for this: the same vocabulary as the attack, the opposite direction.",
+    line: `<134>Sep 23 09:24:0{i} nas0{i} Snapshot: Snapshot schedule [daily-prod] of shared folder [finance] was enabled by user [admin] from [10.0.0.9]` },
+  { id: "nas-snapshot-schedule-completed", bucket: "clean", why: "The schedule running. A completed snapshot is the backup working, not the backup being removed.",
+    line: `<134>Sep 23 09:24:1{i} nas0{i} Snapshot: Snapshot schedule [daily-prod] of shared folder [finance] completed successfully, 1 snapshot created` },
+  { id: "nas-snapshot-retention-extended", bucket: "clean", why: "Retention being lengthened — somebody buying more protection, which shares every keyword with somebody removing it.",
+    line: `<134>Sep 23 09:24:2{i} nas0{i} Snapshot: Snapshot retention policy for shared folder [finance] increased: keep 30 days extended to 90 days by user [admin]` },
+  { id: "pve-qmshutdown-guest", bucket: "clean", why: "Proxmox asking a guest to shut down cleanly. `qm shutdown` is the graceful command and `qm stop` pulls the plug; the rule reads only the latter, and this line proves the distinction is load-bearing rather than decorative.",
+    line: `<134>Sep 23 09:25:0{i} pve0{i} pvedaemon[1580]: <root@pam> starting task UPID:pve0{i}:00001A2C:0000FFEF:68BC1235:qmshutdown:10{i}:root@pam:` },
+  { id: "fortigate-admin-deleted", bucket: "clean", why: "An administrator account being REMOVED — offboarding, and the same cfgpath and profile vocabulary as the creation the rule reads.",
+    line: `<189>date=2026-09-23 time=09:26:0{i} devname="FG100F" devid="FG100FTK2000123{i}" logid="0100044548" type="event" subtype="system" level="information" vd="root" logdesc="Object attribute configured" user="admin" ui="GUI(10.0.0.9)" action="Delete" cfgtid=191276{i} cfgpath="system.admin" cfgobj="svcacct" cfgattr="accprofile[super_admin]" msg="Delete system.admin svcacct"` },
+  { id: "cisco-admin-login-success", bucket: "clean", why: "The device's own administrator logging in at privilege 15. Privilege 15 is on the line, an account is not being created, and the rule has to tell those apart.",
+    line: `<134>Sep 23 09:26:1{i} rtr-core0{i} %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: admin] [Source: 10.0.0.9] [localport: 22] [privilege 15] at 09:26:10 UTC Wed Sep 23 2026` },
 ];

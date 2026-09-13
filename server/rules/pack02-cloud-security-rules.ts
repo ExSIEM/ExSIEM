@@ -12,6 +12,84 @@ import type { SeedRule } from "./types";
 export const RULES_PACK02: SeedRule[] = [
   // ── Cloud Security Rules ───────────────────────────────────────────────────
   {
+    name: "Hypervisor Mass Forced VM Termination",
+    description: "Several virtual machines were force-killed on one hypervisor inside a few minutes. This is the step before ESXi ransomware encrypts anything: a running VM holds its .vmdk open, so the crew SIGKILLs every VM first and then encrypts the flat files at rest. One forced kill is an administrator clearing a hung guest and this rule ignores it — five on one host in ten minutes is a script walking the inventory.",
+    ruleType: "threshold",
+    conditions: [
+      // FORCED kills only, and the corpus is why. `vSphere/ESXi Ransomware
+      // Targeting` already reads `esxcli vm process kill` and `vim-cmd
+      // vmsvc/power.off` at threshold 1, qualified by "all", "every" or a
+      // two-digit VM count on the same line; the gap this rule fills is the
+      // case with no qualifier, where only the COUNT says anything.
+      //
+      // The count cannot say anything about an ordinary power-off. The benign
+      // corpus carries `vim-cmd vmsvc/power.off … for maintenance window` and
+      // `esxcli vm process kill --type=soft … for hung guest` as clean lines,
+      // and they are right to be there: evacuating a host before patching it
+      // powers off every VM on it, five in ten minutes included, and so does
+      // `vim.VirtualMachine.powerOff` raised by the vSphere UI. A volumetric
+      // rule over those forms is a maintenance-window alarm.
+      //
+      // `--type=force` is SIGKILL — the flag an administrator reaches for when
+      // soft and hard have already failed on ONE guest, and the flag every
+      // published ESXi ransomware script uses on all of them. That is an
+      // exception action, so five of them in ten minutes is not a pattern
+      // maintenance produces. `hard` is read alongside it: it is equally
+      // ungraceful and equally an escalation.
+      //
+      // Proxmox is read through the same distinction the product itself draws:
+      // `qm shutdown` asks the guest, `qm stop` pulls the plug, and pvedaemon
+      // records the latter as a `qmstop` task. Nothing speculative sits in this
+      // pattern — every branch is a command or task name that a real host
+      // writes, so the dead-branch sweep can hold it honest.
+      { field: "message", operator: "regex", value: "(?i)(esxcli[^\\n]{0,40}vm[\\s_-]?process[\\s_-]?kill[^\\n]{0,50}(-t|--?type)[\\s=]{1,3}\"?(force|hard)|\\bqmstop\\b|\\bqm\\s+stop\\b)" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\bfailed\\b|\\berror\\b|\\bdenied\\b|\\bunable\\b|not[\\s_-]?found)" },
+    ],
+    // Grouped by host and not by user: the crew runs as root, and so does the
+    // administrator, so the actor tells you nothing. The host is what is being
+    // emptied.
+    ruleLogic: { threshold: 5, groupBy: "host" },
+    timeWindowMinutes: 10,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "Hypervisor Mass Forced VM Termination",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1489"],
+  },
+  {
+    name: "Network Device Administrator Account Created",
+    description: "A new administrative account was created on a firewall, router or switch. The library reads admin login FAILURES on these devices, their config being exported, and default credentials being used — and not somebody granting themselves a permanent way back in. An account added at the highest privilege level is how an intruder survives the password reset that follows an incident.",
+    ruleType: "pattern_match",
+    conditions: [
+      // The device's own vocabulary, across the four families a small business
+      // actually runs. FortiOS writes `logdesc=\"Admin user added\"` with the
+      // granted `profile=`; Cisco IOS writes a `username … privilege 15`
+      // configuration line; PAN-OS and SonicWall spell out the administrator
+      // role. Read as an ACCOUNT CREATION plus a PRIVILEGE LEVEL, so a device
+      // nobody thought of is covered by the second condition alone.
+      { field: "message", operator: "regex", value: "(?i)((admin\\w{0,10}|account|user)[^\\n]{0,40}(\\badded\\b|\\bcreated\\b|\\bnew\\b)|\\badd\\b[^\\n]{0,20}(admin|account)|username\\s+\\S{1,32}\\s+privilege|create[\\s_-]?admin)" },
+      { field: "message", operator: "regex", value: "(?i)(super[\\s_-]?admin|prof_admin|privilege\\s+15|\\brole[\\s\"'=:]{1,3}(admin|superuser|security[\\s_-]?admin)|full[\\s_-]?(access|control|admin)|\\benable\\s+secret|level[\\s\"'=:]{1,3}15\\b)" },
+      // An account being REMOVED, a refused attempt, and a staged account not
+      // yet switched on are all different events that share this vocabulary.
+      //
+      // `login`, `logon` and `authenticat` were here too and came OUT, because
+      // the mutation pass showed what they actually did. Every login record is
+      // already rejected by condition 1 — a login names no account creation —
+      // so those branches suppressed nothing they were put there for. What they
+      // DID suppress is a real detection: `New admin account svcacct created
+      // with role superuser; first login from 203.0.113.7` is the attack, and
+      // the word `login` in its own record silenced it.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bdelet\\w{0,3}|\\bremov\\w{0,3}|\\bfailed\\b|\\bdenied\\b|\\bdisabl\\w{0,3})" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "critical",
+    outputCategory: "Persistence",
+    alertTitle: "Network Device Administrator Account Created",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1136.001"],
+  },
+  {
     name: "Exchange Transport Rule Diverting Organisation Mail",
     description: "A mail-flow rule was created or repointed to copy, blind-copy or redirect messages somewhere else. An inbox rule diverts ONE mailbox; a transport rule diverts the whole organisation's mail, silently, with nothing appearing in any user's Outlook. The library read `New-TransportRule` and then tested it against INBOX-rule parameter names — ForwardTo, ForwardAsAttachmentTo, RedirectTo — none of which a transport rule takes, so the org-wide mechanism was claimed and never matched.",
     ruleType: "pattern_match",
