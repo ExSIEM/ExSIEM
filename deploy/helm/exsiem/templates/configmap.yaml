@@ -1,0 +1,50 @@
+{{- /*
+Plain settings only. Nothing under .Values.secrets, .Values.postgresql or
+clickhouse.password belongs here — tests/helm-chart.test.ts checks that.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "exsiem.fullname" . }}
+  labels:
+    {{- include "exsiem.labels" . | nindent 4 }}
+data:
+  NODE_ENV: "production"
+  PORT: {{ .Values.config.port | quote }}
+  HOST: "0.0.0.0"
+  TRUSTED_PROXY_HOPS: {{ .Values.config.trustedProxyHops | quote }}
+  {{- with .Values.config.publicBaseUrl }}
+  PUBLIC_BASE_URL: {{ . | quote }}
+  {{- end }}
+  CLUSTER_WORKERS: {{ .Values.config.clusterWorkers | quote }}
+  CLUSTER_LEADER_ELECTION: {{ include "exsiem.leaderElection" . | quote }}
+  {{- with .Values.config.ingestQueueMode }}
+  INGEST_QUEUE_MODE: {{ . | quote }}
+  {{- end }}
+  INGEST_SPOOL_ENABLED: {{ .Values.config.ingestSpoolEnabled | quote }}
+  {{- if .Values.config.offline }}
+  EXSIEM_OFFLINE: "true"
+  {{- end }}
+  {{- /* Everything the app writes to disk lives on the data volume. */}}
+  BACKUP_DIR: {{ printf "%s/backups" (include "exsiem.dataDir" .) | quote }}
+  INGEST_SPOOL_DIR: {{ printf "%s/spool" (include "exsiem.dataDir" .) | quote }}
+  COLD_STORAGE_PATH: {{ printf "%s/cold" (include "exsiem.dataDir" .) | quote }}
+  FROZEN_STORAGE_PATH: {{ printf "%s/frozen" (include "exsiem.dataDir" .) | quote }}
+  {{- /* Listeners — the same numbers the container ports and ingest Service use. */}}
+  SYSLOG_ENABLED: {{ .Values.ingest.syslog.enabled | quote }}
+  SYSLOG_PORT: {{ .Values.ingest.syslog.udpPort | quote }}
+  SYSLOG_TCP_PORT: {{ .Values.ingest.syslog.tcpPort | quote }}
+  NETFLOW_PORT: {{ .Values.ingest.netflow.port | quote }}
+  IPFIX_PORT: {{ .Values.ingest.ipfix.port | quote }}
+  BEATS_ENABLED: {{ .Values.ingest.beats.enabled | quote }}
+  BEATS_PORT: {{ .Values.ingest.beats.port | quote }}
+  ENABLE_OTLP_GRPC: {{ .Values.ingest.otlpGrpc.enabled | quote }}
+  OTLP_GRPC_PORT: {{ .Values.ingest.otlpGrpc.port | quote }}
+  {{- if .Values.clickhouse.enabled }}
+  CLICKHOUSE_URL: {{ .Values.clickhouse.url | quote }}
+  CLICKHOUSE_USER: {{ .Values.clickhouse.user | quote }}
+  CLICKHOUSE_DB: {{ .Values.clickhouse.database | quote }}
+  {{- end }}
+  {{- range $k, $v := .Values.config.extra }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}

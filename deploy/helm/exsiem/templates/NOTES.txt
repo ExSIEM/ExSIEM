@@ -1,0 +1,69 @@
+ExSIEM {{ .Chart.AppVersion }} — release {{ .Release.Name }} in namespace {{ .Release.Namespace }}
+{{- if and (not .Values.secrets.existingSecret) (or (not .Values.postgresql.externalUrl) (not .Values.secrets.sessionSecret) (not .Values.secrets.fieldEncryptionKey)) }}
+
+  !! NOT INSTALLABLE AS RENDERED !!
+  {{- if not .Values.postgresql.externalUrl }}
+  - postgresql.externalUrl is empty (DATABASE_URL)
+  {{- end }}
+  {{- if not .Values.secrets.sessionSecret }}
+  - secrets.sessionSecret is empty (SESSION_SECRET — `openssl rand -base64 64`)
+  {{- end }}
+  {{- if not .Values.secrets.fieldEncryptionKey }}
+  - secrets.fieldEncryptionKey is empty (FIELD_ENCRYPTION_KEY — `openssl rand -base64 32`)
+  {{- end }}
+  The server refuses to start without these. Set them, or pre-create a Secret
+  with those keys and name it in secrets.existingSecret (see values.yaml).
+{{- end }}
+
+Web UI / API (port {{ .Values.service.port }}):
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+  {{ if $.Values.ingress.tls }}https{{ else }}http{{ end }}://{{ .host }}
+{{- end }}
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "exsiem.fullname" . }} 5000:{{ .Values.service.port }}
+  then open http://localhost:5000
+{{- end }}
+
+First admin: register at /register. Registration is accepted only from a
+loopback or private address (TRUSTED_PROXY_HOPS={{ .Values.config.trustedProxyHops }} decides how the
+client address is derived). A port-forward as above always qualifies.
+{{- if not .Values.config.publicBaseUrl }}
+
+config.publicBaseUrl is unset: the mobile-app QR code and agent installers
+will be minted from whatever address the request arrived on. Set it to the
+URL people actually use (https://…) before enrolling phones or agents.
+{{- end }}
+
+{{- if .Values.ingestService.enabled }}
+
+Ingest listeners ({{ .Values.ingestService.type }} Service{{ if not .Values.ingestService.mixedProtocol }}s, split by protocol{{ end }}):
+  kubectl -n {{ .Release.Namespace }} get svc -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=ingest
+  {{- if .Values.ingest.syslog.enabled }}
+  syslog   udp/{{ .Values.ingest.syslog.udpPort }}  tcp/{{ .Values.ingest.syslog.tcpPort }}
+  {{- end }}
+  {{- if .Values.ingest.netflow.enabled }}
+  netflow  udp/{{ .Values.ingest.netflow.port }}
+  {{- end }}
+  {{- if .Values.ingest.ipfix.enabled }}
+  ipfix    udp/{{ .Values.ingest.ipfix.port }}
+  {{- end }}
+  {{- if .Values.ingest.beats.enabled }}
+  beats    tcp/{{ .Values.ingest.beats.port }}
+  {{- end }}
+  {{- if .Values.ingest.otlpGrpc.enabled }}
+  otlp     tcp/{{ .Values.ingest.otlpGrpc.port }} (gRPC, h2c)
+  {{- end }}
+  HEC (/services/collector) and OTLP/HTTP (/v1/logs) use the HTTP port above.
+{{- end }}
+
+{{- if gt (int .Values.replicaCount) 1 }}
+
+{{ .Values.replicaCount }} replicas: CLUSTER_LEADER_ELECTION is on (one pod runs the singleton
+engines). For durable ingest across pod restarts set config.ingestQueueMode=pg —
+see docs/HA_AND_RECOVERY.md.
+{{- end }}
+
+Health:  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+Logs:    kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "exsiem.fullname" . }} -f
+Schema:  the `migrate` init container's log if a pod stays in Init:Error.

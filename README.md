@@ -184,7 +184,9 @@ has no geo data. Turn it on with `GEOIP_PUBLIC_FALLBACK=on`, or point
 **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 
 More: **[full Ubuntu / multi-node install](#install-on-ubuntu)** (manager/ingest/DB
-roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
+roles, air-gapped mode, TLS) · **[Kubernetes with Helm](DEPLOYMENT.md#kubernetes-helm)**
+(`deploy/helm/exsiem` — bring your own PostgreSQL; the three secrets, `PUBLIC_BASE_URL`
+and the data volume are what you must decide) · **[Development setup](#development-setup)** ·
 **[Benchmarks](BENCHMARKS.md)** · **[Become a design partner](docs/DESIGN-PARTNERS.md)** ·
 **[Changelog](CHANGELOG.md)**
 
