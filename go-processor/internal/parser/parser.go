@@ -118,7 +118,11 @@ var (
 	// IP
 	reIP = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
 	// Severity keywords
-	reError = regexp.MustCompile(`\b(error|critical|fatal|emerg|crit|alert)\b`)
+	// Kept byte-identical to the TS _INFER_ERROR in server/parsers/common.ts;
+	// security-regression compares the two strings. `panic`, `segfault`,
+	// `oom-killer` and `out of memory` were added together in both lanes: a
+	// kernel panic and an OOM kill were grading `info` in each of them.
+	reError = regexp.MustCompile(`\b(error|critical|fatal|emerg|crit|alert|panic|segfault|oom-killer|out of memory)\b`)
 	reWarn  = regexp.MustCompile(`\b(warn|warning|notice)\b`)
 	// Auth failure
 	reAuthFail = regexp.MustCompile(`\b(failed|failure|invalid|incorrect)\s+(password|credential|login|auth)\b`)

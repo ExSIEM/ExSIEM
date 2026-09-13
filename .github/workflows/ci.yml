@@ -1217,6 +1217,8 @@ jobs:
         run: npx tsx tests/auditd-relayed-and-the-asset-column.test.ts
       - name: A daemon logging via syslog still reaches its own parser (MySQL/nginx/Redis behind a relay header)
         run: npx tsx tests/daemon-logs-relayed-via-syslog.test.ts
+      - name: A kernel panic is not an informational event, in either ingest lane (panic/segfault/OOM graded "info" in Node and Go alike)
+        run: npx tsx tests/severity-words-both-lanes.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)

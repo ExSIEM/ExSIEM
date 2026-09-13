@@ -1380,7 +1380,22 @@ export function _extActor(line: string): string | undefined {
  * severity, not words that describe an outcome). Kept verbatim so the two lanes
  * cannot drift; widening it is a change to BOTH or to neither.
  */
-const _INFER_ERROR = /\b(error|critical|fatal|emerg|crit|alert)\b/i;
+// `panic`, `segfault`, `oom-killer` and `out of memory` added. This vocabulary
+// grades the generic BSD-syslog fallback, which by that branch's own note
+// carries a large share of the year-less traffic in the product — and it was
+// returning `info` for a kernel panic, a segfault, and the OOM killer taking
+// out a process. Those lines state their severity in words this list simply
+// did not know; the ones it did know only worked by accident, because a
+// segfault line happens to contain `error 4` and a disk fault says `I/O error`.
+//
+// Bare `failure`/`failed` is deliberately NOT added, which is why systemd's
+// `status=1/FAILURE` still reads info: `0 failures reported in the last hour`
+// and `failure rate is within tolerance` are the common shapes, and the
+// existing _INFER_AUTHFAIL already requires a noun after it for that reason.
+//
+// MUST stay byte-identical to Go's reError — security-regression pins the two
+// strings against each other so widening one lane alone fails the build.
+const _INFER_ERROR = /\b(error|critical|fatal|emerg|crit|alert|panic|segfault|oom-killer|out of memory)\b/i;
 const _INFER_WARN = /\b(warn|warning|notice)\b/i;
 const _INFER_AUTHFAIL = /\b(failed|failure|invalid|incorrect)\s+(password|credential|login|auth)\b/i;
 export function inferLevelFromText(msg: string): "error" | "warn" | "info" {

@@ -1,0 +1,21 @@
+[
+  { "label": "kernel-panic-not-syncing",
+    "line": "Aug 15 14:22:31 db-prod-01 kernel: [12345.678901] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000009",
+    "wantFields": { "parserUsed": "syslog3164-bsd", "level": "error" } },
+
+  { "label": "kernel-segfault-bare",
+    "line": "Aug 15 14:22:31 web-01 kernel: [12345.678901] nginx[4521]: segfault at 0 ip 00007f8b4c2d1a30 sp 00007ffd3c1b2a40",
+    "wantFields": { "parserUsed": "syslog3164-bsd", "level": "error" } },
+
+  { "label": "kernel-oom-killer-invoked",
+    "line": "Aug 15 14:22:31 db-prod-01 kernel: [12345.678901] java invoked oom-killer: gfp_mask=0x100cca, order=0, oom_score_adj=0",
+    "wantFields": { "parserUsed": "syslog3164-bsd", "level": "error" } },
+
+  { "label": "benign-failure-count-stays-info",
+    "line": "Aug 15 14:22:31 app-07 batchd[91]: reconciliation complete: 0 failures reported in the last hour",
+    "wantFields": { "parserUsed": "syslog3164-bsd", "level": "info" } },
+
+  { "label": "benign-failure-rate-stays-info",
+    "line": "Aug 15 14:22:31 app-07 batchd[91]: nightly summary: failure rate is within tolerance",
+    "wantFields": { "parserUsed": "syslog3164-bsd", "level": "info" } }
+]
