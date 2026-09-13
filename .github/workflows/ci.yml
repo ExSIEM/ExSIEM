@@ -1619,8 +1619,11 @@ jobs:
   # Wire a file by name in a job above and it leaves this set. Serial, on the
   # same Postgres setup as db-simulation, with the runner's tenant purge naming
   # any file that leaks one. The ClickHouse suites skip themselves (no
-  # CLICKHOUSE_URL); everything else in the set passed here before this lane
-  # existed, so a failure is a regression, not a backlog.
+  # CLICKHOUSE_URL). The set is run against a database that a real boot has
+  # shaped once (tools/boot-once.mjs): nine of the files assume what every
+  # operator's database has — the `default` tenant, its out-of-box rules,
+  # the boot-created tables — and the lane's first run on a bare schema
+  # failed all nine on exactly that.
   unwired-gates:
     runs-on: ubuntu-latest
     # ~10 min serial locally; GitHub runners are slower and the set only grows.
@@ -1657,6 +1660,8 @@ jobs:
         run: npx drizzle-kit push --force
       - name: Build dist/ (two files in the set boot the production bundle)
         run: npm run build
+      - name: Boot the server once so the database looks like a first install (default tenant, out-of-box rules, boot-created tables)
+        run: node tools/boot-once.mjs
       - name: List the set (what this lane is about to run)
         run: node tools/run-tests.cjs --unwired --list
       - name: Run every test file no other step names

@@ -615,10 +615,12 @@ export function normalizeAction(action: unknown): string | undefined {
   // "none"/"noaction" are deliberately NOT here — those mean the product
   // considered the event and took no action, which is an outcome.
   if (/^(?:unknown|unspecified|undefined|null|nil|n\/?a|not.?applicable|-{1,3}|\?+)$/.test(a)) return undefined;
-  // `delivered` is an email gateway saying the message went THROUGH — the same
-  // verdict as `allow`, and the natural opposite of the `blocked` the same
-  // parser emits one branch earlier.
-  if (/^(allow|allowed|accept|accepted|permit|permitted|pass|passed|forward|forwarded|trust|trusted|ok|success|succeeded|built|build|open|opened|established|connect|connected|grant|granted|authorize|authorized|clean|safe|none|noaction|no.action|skip|skipped|exempt|exempted|whitelist|whitelisted|delivered|deliver)$/.test(a)) return "allow";
+  // `deliver` is an email-flow value in its own right (receive / deliver /
+  // reject / process — exim, postfix and sendmail all emit it, and the parser
+  // corpus pins it). a9a63e19 folded it into `allow` and the corpus went red
+  // behind an earlier failing step. The past tense folds to it; it stays.
+  if (a === "delivered") return "deliver";
+  if (/^(allow|allowed|accept|accepted|permit|permitted|pass|passed|forward|forwarded|trust|trusted|ok|success|succeeded|built|build|open|opened|established|connect|connected|grant|granted|authorize|authorized|clean|safe|none|noaction|no.action|skip|skipped|exempt|exempted|whitelist|whitelisted)$/.test(a)) return "allow";
   // `teardown` is NOT here, and that is the same distinction the note below
   // draws for Alert_Erase: calling it a block claims the request was stopped
   // when it was not. A teardown is how a session normally ENDS — no vendor uses
@@ -677,12 +679,16 @@ export function normalizeAction(action: unknown): string | undefined {
   // unmapped — so the rule that fires on a canonical block/quarantine verdict
   // could not see a SentinelOne mitigation at all.
   if (/^(quarantine|quarantined|isolate|isolated|sandbox|sandboxed|contain|contained|remediate|remediated|mitigate|mitigated|clean|cleaned|cleanedup|cleaned.up|cleanup)$/.test(a)) return "quarantine";
-  // `login_failed`/`logon_failed`: two parsers (the PAM/sshd auth parser and the
-  // LOGIN_FAILED event-type mapper) emit the compound literally, and it fell
-  // through unmapped — so a rule keying the canonical `fail` verdict could not
-  // see a failed login from either, which is the one event that verdict exists
-  // for. Measured by the verdict-vocabulary audit in tests/action-verdict-vocabulary.test.ts.
-  if (/^(fail|failed|failure|error|unauthorized|unauthenticated|invalid|invalid.credential|expire|expired|lockout|locked.out|locked|ban|banned|revoke|revoked|login[_-]?failed|logon[_-]?failed|auth(?:entication)?[_-]?failed)$/.test(a)) return "fail";
+  // `login_failed` is a documented value in its own right — README's
+  // syslog-auth section, the ExQL `action:login_failed` shortcut (whose synonym
+  // table maps `logon_failed` TO it), the seeded brute-force rule's
+  // `in fail,block,login_failed` — and a login failure carries more than a
+  // generic `fail` does. a9a63e19 folded it into `fail`; sshd rows stopped
+  // matching the documented query and three gates went red. The spelling
+  // variants fold to the documented value instead; `login_failed` itself
+  // passes through as it always did.
+  if (/^(logon[_-]?failed|login[_-]failed|auth(?:entication)?[_-]?failed)$/.test(a)) return "login_failed";
+  if (/^(fail|failed|failure|error|unauthorized|unauthenticated|invalid|invalid.credential|expire|expired|lockout|locked.out|locked|ban|banned|revoke|revoked)$/.test(a)) return "fail";
   if (/^(challenge|challenged|mfa|prompt|prompted|step.up|redirect|redirected|verify|verified|captcha|2fa|otp)$/.test(a)) return "challenge";
   // Unrecognised values are returned as-is so no data is lost — but as the
   // COERCED string, never the caller's original object.

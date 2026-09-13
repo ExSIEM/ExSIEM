@@ -42,6 +42,7 @@
  *   node tools/run-tests.cjs --no-purge      # report leaked tenants, keep them
  *   node tools/run-tests.cjs --unwired       # only files no workflow step names (CI's catch-all lane)
  *   node tools/run-tests.cjs --unwired --list # print that set and exit
+ *   node tools/run-tests.cjs --tail 6000     # chars of output printed per failing file (default 2500)
  *
  * --unwired: the CI workflow wires gates one step per file, and 213 of 839
  * files had never been wired — two of them red for weeks (a gate broken by a
@@ -66,6 +67,7 @@ const filter = flag("--filter", null);
 const jobs = Math.max(1, parseInt(flag("--jobs", "1"), 10) || 1);
 const bail = has("--bail");
 const timeoutMs = parseInt(flag("--timeout", "300000"), 10) || 300_000;
+const TAIL_CHARS = parseInt(flag("--tail", "2500"), 10) || 2500;
 
 if (!process.env.DATABASE_URL) {
   console.error("[run-tests] DATABASE_URL is not set — most tests need a live Postgres. Aborting.");
@@ -298,8 +300,13 @@ function runOne(file) {
   if (failures.length) {
     console.log("\nFailing files:");
     for (const f of failures) console.log(`  - ${f.file} (exit ${f.code})`);
-    console.log("\n--- output of first failure ---");
-    console.log(failures[0].out.slice(-4000));
+    // Every failure's tail, not just the first: the unwired-gates lane's first
+    // CI run listed ten failing files and showed the output of one, so the
+    // other nine had to be reproduced locally to be read at all.
+    for (const f of failures) {
+      console.log(`\n--- ${f.file} (exit ${f.code}) — last ${TAIL_CHARS} chars ---`);
+      console.log(f.out.slice(-TAIL_CHARS));
+    }
     process.exit(1);
   }
   process.exit(0);

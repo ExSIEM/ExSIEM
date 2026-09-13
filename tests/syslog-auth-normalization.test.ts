@@ -15,6 +15,7 @@ if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".re
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 
 import { parseLogLine } from "../server/logParsers";
+import { normalizeAction } from "../server/parsers/common";
 
 let passed = 0, failed = 0;
 const ok = (c: any, m: string) => { if (c) { passed++; console.log("  ✅ " + m); } else { failed++; console.log("  ❌ " + m); } };
@@ -50,5 +51,17 @@ function main() {
 
   console.log(`\n${failed === 0 ? "✅" : "❌"} syslog-auth-normalization: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
+  console.log("\n── login_failed is a value, not a spelling of fail ──");
+  {
+    // a9a63e19 folded login_failed into `fail`; the README's syslog-auth
+    // section, the ExQL action:login_failed shortcut and the seeded
+    // brute-force rule all key the documented value. Spelling variants fold
+    // TO it; it never folds away.
+    ok(normalizeAction("login_failed") === "login_failed", "login_failed passes through unchanged");
+    for (const v of ["logon_failed", "auth_failed", "authentication_failed", "login-failed", "LOGON_FAILED"]) {
+      ok(normalizeAction(v) === "login_failed", `${v} folds to login_failed (got ${normalizeAction(v)})`);
+    }
+    ok(normalizeAction("failed") === "fail", "a bare `failed` is still the generic fail verdict");
+  }
 }
 main();

@@ -98,11 +98,16 @@ async function main() {
     // Drive the LIVE gate — the exact function the batch/syslog/agent ingest
     // routes call — not the parser engine directly. This is what B47-P1-01 broke.
     const { gateLog } = await import("../server/logGate");
+    const { sameLogCategory } = await import("../shared/logCategory");
 
     const resA = await gateLog(CEF_LINE, "firepower-cef-audit", "error", "security", A);
     ok(resA.parserUsed === `custom:${PARSER_NAME}`,
       `live gate attributes Tenant A's line to Tenant A's custom parser (got ${resA.parserUsed})`);
-    ok(resA.category === "lgtcp-tenant-a-tuned",
+    // Folded: parseLogLine canonicalises every category it returns
+    // (`-`/space → `_`, lower-case) so one concept is one bucket, custom
+    // parsers included — the tenant's default_category is stored as
+    // `lgtcp_tenant_a_tuned`. Compare the concept, not the spelling.
+    ok(sameLogCategory(resA.category, "lgtcp-tenant-a-tuned"),
       `live gate stores the custom parser's category for Tenant A (got ${resA.category})`);
     ok(resA.parsedFields.sourceIp === "91.92.240.113" && resA.parsedFields.destinationIp === "10.20.30.80",
       "live gate carries the custom parser's extracted IPs for Tenant A");
@@ -114,7 +119,7 @@ async function main() {
       `Tenant A's parser is NOT applied to Tenant B's identical live line (got ${resB.parserUsed})`);
     ok((resB.parserUsed ?? "").startsWith("custom:") === false,
       "Tenant B's line falls through to a built-in parser, not any custom attribution");
-    ok(resB.category !== "lgtcp-tenant-a-tuned",
+    ok(!sameLogCategory(resB.category, "lgtcp-tenant-a-tuned"),
       `Tenant B does not inherit Tenant A's tuned category (got ${resB.category})`);
 
     // No tenant context at all (system/global lines): must not pick up A's parser.

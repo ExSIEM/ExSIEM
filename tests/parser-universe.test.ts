@@ -991,10 +991,11 @@ const covered = new Set<string>();
   for (const [n, r] of [["AUTH-PAM", ovpnPam], ["TLS Auth Error", ovpnTls]] as [string, any][]) {
     if (!r || String(r.parserUsed) === "raw") { bad.push(`openvpn ${n}: falls through to the raw parser`); continue; }
     if (r.category !== "vpn") bad.push(`openvpn ${n}: category=${r.category}, not vpn`);
-    // The canonical verdict. This pinned the raw `auth_failed`, which
-    // normalizeAction now folds to `fail` — the whole point being that a rule
-    // keying the verdict column sees every rejected credential the same way.
-    if (r.action !== "fail") bad.push(`openvpn ${n}: a rejected credential has action=${r.action}, not the canonical fail`);
+    // The documented login-failure value. The parser's raw `auth_failed` is a
+    // spelling variant; normalizeAction folds it to `login_failed` (as ExQL's
+    // own synonym table does for `logon_failed`), so a rule or query keyed on
+    // the documented value sees a rejected VPN credential too.
+    if (r.action !== "login_failed") bad.push(`openvpn ${n}: a rejected credential has action=${r.action}, not login_failed`);
     if (r.level === "info") bad.push(`openvpn ${n}: an auth failure is level info`);
   }
   if (ovpnPam && ovpnPam.user !== "jdoe") bad.push(`openvpn AUTH-PAM: the rejected account is dropped (${ovpnPam.user})`);

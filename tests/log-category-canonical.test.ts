@@ -395,3 +395,6 @@ console.log("\n9. no SQL equality, category Set or switch case names a spelling 
 
 console.log(`\n${failed === 0 ? "✅" : "❌"} log category canonical: ${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:\n" + fails.map((f) => "  - " + f).join("\n")); process.exit(1); }
+// Explicit: against a LIVE DATABASE_URL the writer's pool keeps the event loop
+// alive and the process never exits (seen: green output, then a 300 s timeout).
+process.exit(0);

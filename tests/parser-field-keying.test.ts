@@ -72,6 +72,10 @@ async function main() {
       allByLabel.set(e.label, [...(allByLabel.get(e.label) ?? []), e.line]);
     }
   }
+  // `fields.senderAddress` and the like: a dotted key reaches into the parsed
+  // record, so a case can pin where the attacker address went once it is no
+  // longer the principal.
+  const at = (o: any, k: string): any => k.split(".").reduce((a, seg) => (a == null ? undefined : a[seg]), o);
   const pick = (label: string, contains?: string) =>
     contains ? (allByLabel.get(label) ?? []).find((l) => l.includes(contains)) : byLabel.get(label);
 
@@ -139,12 +143,19 @@ async function main() {
     { label: "agari-dmarc-reject-json", parser: "parseAgariEmailJson",
       expect: { action: "block" },   // normalised downstream from "reject"
       why: "policy_action is the outcome of a DMARC evaluation — \"how many did we reject for this domain\" could not be asked" },
+    // d14fe1c1: on an email detection the PRINCIPAL is the recipient inside
+    // the organisation; the sender of a phish is the attacker and goes to
+    // fields.senderAddress, never to `user` (tests/email-principal-is-the-
+    // recipient pins both halves). These flat records carry no recipient, so
+    // `user` is empty — what this once pinned (user = the attacker) was the
+    // defect that commit removed, and this gate went red behind an earlier
+    // failing step without anyone seeing it.
     { label: "area1-malicious-json", parser: "parseArea1EmailJson",
-      expect: { action: "MALICIOUS", user: "attacker@evil.io" },
-      why: "`sender` was computed into a local that is never referenced — the giveaway that this parser's field plumbing was never finished" },
+      expect: { action: "MALICIOUS", user: "", "fields.senderAddress": "attacker@evil.io" },
+      why: "`sender` was once computed into a local that is never referenced; the verdict reaches action and the attacker reaches fields.senderAddress, not the principal column" },
     { label: "vade-phishing-json", parser: "parseVadeSecureJson",
-      expect: { action: "block", user: "attacker@evil.io" },
-      why: "same unfinished plumbing as Area1: dead `sender` local, verdict set as no field" },
+      expect: { action: "block", user: "", "fields.senderAddress": "attacker@evil.io" },
+      why: "same plumbing as Area1: verdict on action, attacker on fields.senderAddress, no principal invented from the sender" },
     { label: "stackrox-acs-json", parser: "stackrox-acs-json",
       expect: { application: "prod-payments/payments-api", hostname: "prod-east-1" },
       why: "\"which cluster is violating this policy, and how often\" needed a substring search of the message" },
@@ -183,9 +194,9 @@ async function main() {
       continue;
     }
     const wrong = Object.entries(c.expect).filter(([k, v]) =>
-      typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
+      typeof v === "number" ? at(p, k) !== v : String(at(p, k) ?? "").toLowerCase() !== String(v).toLowerCase());
     ok(wrong.length === 0,
-      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
+      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(at(p, k))}`).join(", ")}]` : ""));
   }
 
   // ── RICH is a floor, not a clean bill of health ──────────────────────────
@@ -241,9 +252,9 @@ async function main() {
     if (!p) { ok(false, `${c.label} still parses`); continue; }
     if (p.parserUsed !== c.parser) { ok(false, `${c.label} routes to the expected parser — wanted ${c.parser}, got ${p.parserUsed}`); continue; }
     const wrong = Object.entries(c.expect).filter(([k, v]) =>
-      typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
+      typeof v === "number" ? at(p, k) !== v : String(at(p, k) ?? "").toLowerCase() !== String(v).toLowerCase());
     ok(wrong.length === 0,
-      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
+      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(at(p, k))}`).join(", ")}]` : ""));
   }
   const PARTIAL_CASES_2: Array<{ label: string; parser: string; expect: Expect; why: string }> = [
     { label: "elastic-agent-winlog", parser: "parseWindowsLogonJson",
@@ -276,9 +287,9 @@ async function main() {
     if (!p) { ok(false, `${c.label} still parses`); continue; }
     if (p.parserUsed !== c.parser) { ok(false, `${c.label} routes to the expected parser — wanted ${c.parser}, got ${p.parserUsed}`); continue; }
     const wrong = Object.entries(c.expect).filter(([k, v]) =>
-      typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
+      typeof v === "number" ? at(p, k) !== v : String(at(p, k) ?? "").toLowerCase() !== String(v).toLowerCase());
     ok(wrong.length === 0,
-      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
+      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(at(p, k))}`).join(", ")}]` : ""));
   }
   const PARTIAL_CASES_3: Array<{ label: string; parser: string; expect: Expect; why: string }> = [
     // destinationIp, not sourceIp. A Nessus finding says "this asset has this
@@ -318,9 +329,9 @@ async function main() {
     if (!p) { ok(false, `${c.label} still parses`); continue; }
     if (p.parserUsed !== c.parser) { ok(false, `${c.label} routes to the expected parser — wanted ${c.parser}, got ${p.parserUsed}`); continue; }
     const wrong = Object.entries(c.expect).filter(([k, v]) =>
-      typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
+      typeof v === "number" ? at(p, k) !== v : String(at(p, k) ?? "").toLowerCase() !== String(v).toLowerCase());
     ok(wrong.length === 0,
-      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
+      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(at(p, k))}`).join(", ")}]` : ""));
   }
   const PARTIAL_CASES_4: Array<{ label: string; parser: string; expect: Expect; why: string }> = [
     { label: "parseCheckPointExtJson", parser: "parseCheckPointExtJson",
@@ -348,9 +359,9 @@ async function main() {
     if (!p) { ok(false, `${c.label} still parses`); continue; }
     if (p.parserUsed !== c.parser) { ok(false, `${c.label} routes to the expected parser — wanted ${c.parser}, got ${p.parserUsed}`); continue; }
     const wrong = Object.entries(c.expect).filter(([k, v]) =>
-      typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
+      typeof v === "number" ? at(p, k) !== v : String(at(p, k) ?? "").toLowerCase() !== String(v).toLowerCase());
     ok(wrong.length === 0,
-      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
+      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(at(p, k))}`).join(", ")}]` : ""));
   }
   {
     // Nagios output that merely mentions a dotted quad must not manufacture one.

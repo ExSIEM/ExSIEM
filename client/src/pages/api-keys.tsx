@@ -223,10 +223,13 @@ export default function ApiKeys() {
     };
   }, [keys]);
 
-  if (!user) return null;
   // The address a SCRIPT will call, which is not necessarily the one this
   // browser is pointed at. See client/src/hooks/useExternalAddress.ts.
+  // Above the early return: a hook called after `if (!user) return null`
+  // changes the hook count between renders once the user resolves, which is
+  // the EXPANDED-V78-001 shape tests/offense-detail-hook-order flags.
   const address = useExternalAddress();
+  if (!user) return null;
   const origin = address.origin || "https://your-exsiem";
 
   return (

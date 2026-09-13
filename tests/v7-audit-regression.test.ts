@@ -60,7 +60,9 @@ for (const c of SECURITY_CATS) {
 // The stale literal that broke the audited build must not be what gates
 // acceptance: acceptance is category-driven via the two sets, not a hardcoded
 // {telemetry,system,audit} allowlist that rejects everything else.
-ok(/AGENT_DETECTION_CATEGORIES\.has\(category\)/.test(routes), "log ingestion routes security categories to detection, not a reject-by-default allowlist");
+// The lookup folds the spelling first (ff05269a: `credential-access` and
+// `credential_access` are one bucket), so the shape is .has(foldLogCategory(category)).
+ok(/AGENT_DETECTION_CATEGORIES\.has\((?:foldLogCategory\()?category\)?\)/.test(routes), "log ingestion routes security categories to detection, not a reject-by-default allowlist");
 
 // ── 3. enrich/investigate registered exactly once, before the /api catch-all ──
 section("alert enrich/investigate reachable (no shadowing / duplicate)");

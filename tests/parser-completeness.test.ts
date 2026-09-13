@@ -120,11 +120,10 @@ async function main(): Promise<void> {
       user: "root",
       sourceIp: "203.0.113.42",
       hostname: "web01",
-      // The canonical verdict, not the pre-normalisation literal. This pinned
-      // /login_failed|failed/ — spellings normalizeAction now folds to `fail`, so
-      // the expectation described the parser's raw output rather than what a
-      // rule keying the verdict column can actually see.
-      action: /^fail$/,
+      // The documented value (README, ExQL `action:login_failed`), exactly —
+      // not the looser /login_failed|failed/ this once was, and not the `fail`
+      // a9a63e19 folded it into, which broke the documented query.
+      action: /^login_failed$/,
     }, parseLogLine);
 
   await check("Linux sshd password success",
