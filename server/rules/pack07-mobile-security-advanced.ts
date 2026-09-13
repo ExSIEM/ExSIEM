@@ -650,7 +650,25 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects ProxyShell exploitation chain targeting Microsoft Exchange servers.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ProxyShell.*exploit|CVE-2021-34473.*Exchange|autodiscover.*json.*powershell|Exchange.*EWS.*autodiscover.*mapi.*exploit|Exchange.*webshell.*ProxyShell)" },
+      // Every branch used to require the LOG to name the exploit or the CVE —
+      // `ProxyShell.*exploit`, `CVE-2021-34473.*Exchange`,
+      // `Exchange.*webshell.*ProxyShell`. An IIS log of the actual attack names
+      // neither; it names a URL. Measured MISS on a real request.
+      //
+      // What ProxyShell and ProxyNotShell both leave behind is PATH CONFUSION:
+      // `/autodiscover/autodiscover.json` with a payload that routes the
+      // request to a backend endpoint it should never reach. Two signatures,
+      // both unambiguous:
+      //
+      //   · the autodiscover path followed by a backend endpoint in the same
+      //     URL — /powershell, /mapi/nspi, /EWS/ — or Exchange's own
+      //     `X-Rps-CAT` PowerShell auth token in the query;
+      //   · the Email parameter CONTAINING `autodiscover/autodiscover.json`,
+      //     which is the confusion payload itself.
+      //
+      // A bare `@` is deliberately not a branch: Outlook's own autodiscover
+      // request carries `?Email=user@corp.com` on every mailbox, every day.
+      { field: "message", operator: "regex", value: "(?i)(ProxyShell[^\\n]{0,30}exploit|CVE-2021-(34473|34523|31207)|CVE-2022-4104[01]|autodiscover\\.json[^\\n]{0,200}(\\/powershell|\\/mapi\\/nspi|\\/EWS\\/|X-Rps-CAT)|Email=[^\\n&]{0,60}autodiscover\\/autodiscover\\.json|X-Rps-CAT=)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

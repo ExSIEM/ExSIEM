@@ -12,6 +12,37 @@ import type { SeedRule } from "./types";
 export const RULES_PACK02: SeedRule[] = [
   // ── Cloud Security Rules ───────────────────────────────────────────────────
   {
+    name: "Exchange Transport Rule Diverting Organisation Mail",
+    description: "A mail-flow rule was created or repointed to copy, blind-copy or redirect messages somewhere else. An inbox rule diverts ONE mailbox; a transport rule diverts the whole organisation's mail, silently, with nothing appearing in any user's Outlook. The library read `New-TransportRule` and then tested it against INBOX-rule parameter names — ForwardTo, ForwardAsAttachmentTo, RedirectTo — none of which a transport rule takes, so the org-wide mechanism was claimed and never matched.",
+    ruleType: "pattern_match",
+    conditions: [
+      // `Set-TransportRule` is here because repointing an EXISTING rule leaves
+      // no new rule for anyone to notice, and it appeared nowhere in the
+      // library. `Remove-` is not: deleting a diversion rule is the cleanup.
+      { field: "message", operator: "regex", value: "(?i)\\b(New|Set)-TransportRule\\b" },
+      // The words Exchange actually uses to divert mail. `RedirectTo` — which
+      // the inbox rules read — is not a substring of `RedirectMessageTo`, so
+      // the parameter that looked closest matched nothing either. `BlindCopyTo`
+      // is the worst of them: a silent BCC of every message the rule matches,
+      // invisible to sender and recipient alike.
+      { field: "message", operator: "regex", value: "(?i)\\b(BlindCopyTo|RedirectMessageTo|AddToRecipients|CopyTo|AddBccRecipient)\\b" },
+      // `$null` is the REMEDIATION, and it is the only form that reaches this
+      // negation at all. `Remove-TransportRule` never does — the first
+      // condition rejects it, which is why a mutation deleting this line left
+      // the gate green until a case the positives accept was written. Clearing
+      // the diversion is spelled `Set-TransportRule -BlindCopyTo $null`, which
+      // satisfies both conditions and is somebody undoing the attack.
+      { field: "message", operator: "not_regex", value: "(?i)(Remove-TransportRule|(BlindCopyTo|RedirectMessageTo|AddToRecipients|CopyTo)[^\\n]{0,4}[=:\\s][^\\n]{0,4}(\\$null|\\{\\}|\\s*$|,)|\\bfailed\\b|\\bdenied\\b|\\berror\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "critical",
+    outputCategory: "Collection",
+    alertTitle: "Exchange Transport Rule Diverting Organisation Mail",
+    mitreTactics: ["TA0009"],
+    mitreTechniqueIds: ["T1114.003"],
+  },
+  {
     name: "SaaS CRM Bulk Record Export",
     description: "Tens of thousands of records pulled out of a SaaS business system in one operation — a Salesforce Bulk API query, a report export, a full data export. For most small businesses this is where the customer list actually lives, and the library had a rule for a database being dumped and none for the CRM being dumped. The volume is the signal: a five-figure export is not somebody looking something up.",
     ruleType: "pattern_match",

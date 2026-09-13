@@ -2264,6 +2264,17 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: "{\"kind\": \"admin#reports#activity\", \"id\": {\"applicationName\": \"drive\", \"time\": \"2026-09-21T09:10:00Z\"}, \"actor\": {\"email\": \"hr@corp.com\"}, \"ipAddress\": \"203.0.113.7\", \"events\": [{\"type\": \"acl_change\", \"name\": \"change_document_visibility\", \"parameters\": [{\"name\": \"doc_title\", \"value\": \"Payroll 2026\"}, {\"name\": \"visibility\", \"value\": \"people_within_domain_with_link\"}]}]}" },
   { id: "sharepoint-anonymous-link-removed", bucket: "clean", why: "An anonymous link being removed \u2014 somebody closing the hole.",
     line: "{\"CreationTime\": \"2026-09-21T09:10:00\", \"Operation\": \"AnonymousLinkRemoved\", \"UserId\": \"admin@corp.com\", \"Workload\": \"SharePoint\", \"ObjectId\": \"/sites/hr/payroll.xlsx\", \"ClientIP\": \"203.0.113.7\"}" },
+
+  // Mail-flow administration, and Outlook's own autodiscover — the request
+  // whose URL the exploit imitates.
+  { id: "exchange-transport-rule-removed", bucket: "clean", why: "A diversion rule being REMOVED. Same cmdlet family, and this is the cleanup.",
+    line: "{\"CreationTime\": \"2026-09-22T09:20:00\", \"Operation\": \"Remove-TransportRule\", \"UserId\": \"admin@corp.com\", \"Workload\": \"Exchange\", \"Parameters\": [{\"Name\": \"Identity\", \"Value\": \"Journal\"}], \"ClientIP\": \"10.0.0.9\"}" },
+  { id: "exchange-transport-rule-disclaimer", bucket: "clean", why: "A transport rule appending a legal disclaimer \u2014 what transport rules are mostly for. No diversion parameter, so nothing fires.",
+    line: "{\"CreationTime\": \"2026-09-22T09:20:00\", \"Operation\": \"New-TransportRule\", \"UserId\": \"admin@corp.com\", \"Workload\": \"Exchange\", \"Parameters\": [{\"Name\": \"Name\", \"Value\": \"Disclaimer\"}, {\"Name\": \"ApplyHtmlDisclaimerText\", \"Value\": \"Confidential\"}], \"ClientIP\": \"10.0.0.9\"}" },
+  { id: "iis-autodiscover-json-outlook", bucket: "clean", why: "Outlook asking autodiscover where a mailbox lives. It carries an `@` in the query on every request of every day, which is exactly why a bare `@` is not a branch of the ProxyShell rule.",
+    line: `<13>Sep 22 09:23:0{i} EXCH0{i} IIS: 2026-09-22 09:23:00 10.0.0.5 GET /autodiscover/autodiscover.json?Email=jdoe@corp.com&Protocol=ActiveSync 443 CORP\\jdoe 10.0.0.44 Outlook/16.0 200` },
+  { id: "iis-autodiscover-xml-outlook", bucket: "clean", why: "The older autodiscover endpoint, equally routine.",
+    line: `<13>Sep 22 09:23:1{i} EXCH0{i} IIS: 2026-09-22 09:23:10 10.0.0.5 GET /autodiscover/autodiscover.xml 443 CORP\\bsmith 10.0.0.45 Microsoft-Outlook 200` },
   // The Microsoft-ZAP collision is NOT a decoy here and must not become one:
   // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` is a real
   // phishing event, so alerting on it is correct and this bench — which counts

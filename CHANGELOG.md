@@ -3,6 +3,102 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1296.0] - 2026-09-13
+
+### Added — the transport rule that diverts everybody's mail
+
+Two BEC rules claimed `New-TransportRule` and then tested it against **inbox**
+rule parameters: `ForwardTo`, `ForwardAsAttachmentTo`, `RedirectTo`. A transport
+rule takes none of those. Exchange diverts mail at the organisation level with:
+
+- **`BlindCopyTo`** — a silent BCC of every message the rule matches, invisible
+  to sender and recipient alike;
+- `RedirectMessageTo`, `AddToRecipients`, `CopyTo`.
+
+`RedirectTo` is not a substring of `RedirectMessageTo`, so even the parameter
+that looked closest matched nothing. And **`Set-TransportRule` appeared nowhere
+in the library** — repointing an existing rule leaves no new rule for anyone to
+notice, which is the quieter half of the technique.
+
+An inbox rule diverts one mailbox. A transport rule diverts the whole
+organisation's mail, with nothing appearing in any user's Outlook.
+
+`Exchange Transport Rule Diverting Organisation Mail` is a separate rule at
+critical, and **that was forced rather than chosen**: adding the parameters to
+`Business Email Compromise Setup` took its pattern to 566 characters against a
+500 cap, which drops the condition at runtime and disables the whole rule. That
+rule already stands at 491 — nine characters of headroom — and gate 891 asserts
+both numbers rather than trusting this paragraph.
+
+### Fixed — the ProxyShell rule required the log to name the CVE
+
+Every branch wanted `ProxyShell.*exploit`, `CVE-2021-34473.*Exchange`,
+`autodiscover.*json.*powershell` or `Exchange.*webshell.*ProxyShell`. An IIS
+record of the actual attack names a URL and nothing else.
+
+It now reads the path confusion that ProxyShell and ProxyNotShell both leave
+behind: the autodiscover endpoint routed to a backend it should never reach
+(`/powershell`, `/mapi/nspi`, `/EWS/`), Exchange's own `X-Rps-CAT` PowerShell
+auth token in the query, and the confusion payload carried inside the `Email`
+parameter. The CVE ids stay as branches — a product that genuinely names one is
+real evidence — and CVE-2022-41040/41 join them.
+
+**A bare `@` is deliberately not a branch.** Outlook's own autodiscover request
+is `?Email=user@corp.com` on every mailbox, every day. A mutation adding that
+branch turns the gate red on exactly that line.
+
+### Fixed — a negation guarding nothing, for the fourth time this session
+
+Deleting the new rule's `not_regex` left the gate green. `Remove-TransportRule`
+is rejected by the *first* condition, so every revocation line in the test set
+was already handled before the negation was reached — the check was pinned to
+cases that could not exercise it.
+
+Chasing that found the case that does reach it: clearing the diversion **in
+place**. `Set-TransportRule -Identity Journal -BlindCopyTo $null` satisfies both
+positive conditions and is somebody undoing the attack — the rule would have
+fired on its own remediation. Both the `$null` forms are assertions now.
+
+This is the fourth negation this session whose assertion did not discriminate,
+and the pattern is always the same: the line chosen to prove the negation is one
+the positive conditions reject anyway. Worth stating plainly, because the fix is
+a habit rather than a patch — a negation can only be tested with a line the
+positives accept.
+
+### Not acted on — six misses from the sweep
+
+Named rather than quietly dropped:
+
+- **ESXi `vim.VirtualMachine.powerOff`** — powering off a VM is routine
+  administration; the ransomware shape is *many* in a window, which needs a
+  volumetric form this batch could not verify without tripping the threshold
+  bench.
+- **`esxcli vm process kill --type=force`** — genuinely the ransomware step, and
+  genuinely uncovered. It belongs with the power-off case in one rule about mass
+  VM shutdown, not bolted on alone.
+- **Synology shared-folder deletion and snapshot-schedule disable** — backup
+  destruction on a NAS. The library covers Veeam and cloud snapshots and not
+  this; it needs its own batch with real Synology and QNAP log shapes.
+- **FortiGate admin user added with a `super_admin` profile** — a firewall
+  backdoor. `Network Device Config Backup Exfiltration` and
+  `Firewall Admin Login Failure` exist; admin *creation* does not.
+
+Each was measured MISS on a real vendor line, so the next sweep starts from
+evidence rather than a guess.
+
+### Measured
+
+Detection efficacy 1294 → **1298/1298**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity **1.38** with coverage
+1187 → **1191**. PROVEN 723 → **724**; UNTESTED flat at 613. `rules:healthy` and
+dead-branch sweeps clean. Security-regression gate 11,636 assertions. `tsc`
+clean.
+
+Five mutations were reintroduced and shown to turn the suite red, then restored:
+swapping the transport parameters back to inbox names, dropping
+`Set-TransportRule`, dropping the `$null` negation, restoring the ProxyShell
+prose chain, and adding the bare-`@` branch.
+
 ## [2.1295.0] - 2026-09-13
 
 ### Fixed
