@@ -1818,6 +1818,12 @@ jobs:
       - name: 'Audit seal concurrent sealers (V90-003) — the periodic timer and the admin seal route (on another worker/node) share no in-process state, so two callers interleaving across the multi-statement protocol both derived the same seq and one seal failed, leaving the tail unsealed and the trail reporting a false divergence; the whole protocol now runs under one pg_advisory_xact_lock'
         run: npx tsx tests/audit-seal-concurrent-sealers.test.ts
         timeout-minutes: 10
+      - name: 'Correlation-rule grouping persistence (V90-001, behavioural) — a rule authored through the documented API ({ threshold, groupBy }) stored threshold 1 because the handler destructured and dropped it; groupBy/uniqueField persist in ruleLogic, PATCH merges rather than erases, null clears, a conflicting top-level/nested pair is a 400, and every read mirrors them for the editor'
+        run: npx tsx tests/correlation-rule-grouping-persistence.test.ts
+        timeout-minutes: 10
+      - name: 'Session revoke effective role (V90-002, behavioural) — a view-only MSSP grant cannot terminate the customer tenant''s sessions, and home administration still can; the v91 source gate pins the code shape, this one drives the route'
+        run: npx tsx tests/session-revoke-effective-role.test.ts
+        timeout-minutes: 10
       - name: 'EX25-001 acceptance — a REAL multi-worker ingest node (scaled to the runner): one enrollment token for the host, survives kill -9, keeps forwarding (regressing to per-worker identity delivers only ~1/8 of telemetry)'
         run: npx tsx tests/ingest-node-live-acceptance.test.ts
         timeout-minutes: 12

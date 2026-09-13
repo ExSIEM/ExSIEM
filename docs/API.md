@@ -572,7 +572,9 @@ POST   /api/siem/correlation-rules/ai-generate     — draft a rule from natural
 POST   /api/siem/correlation-rules/:id/suppress    — attach a suppression window (content_developer+)
 ```
 
-**Create request:** `{ "name" (required), "description"?, "ruleType"?: "threshold|sequence|aggregation|pattern_match|baseline_deviation", "severity"?: "medium", "category"?, "conditions"?: [...], "timeWindow"?: 1–86400 (seconds, default 300), "threshold"?, "mitreTechniqueIds"?, "ruleLogic"? }`. Conditions using `regex`/`not_regex` operators are rejected unless the pattern passes the ReDoS safety check (rules run on the ingest hot path).
+**Create request:** `{ "name" (required), "description"?, "ruleType"?: "threshold|sequence|aggregation|pattern_match|baseline_deviation", "severity"?: "medium", "category"?, "conditions"?: [...], "timeWindow"?: 1–86400 (seconds, default 300), "threshold"?, "groupBy"?, "uniqueField"?, "mitreTechniqueIds"?, "ruleLogic"? }`. Conditions using `regex`/`not_regex` operators are rejected unless the pattern passes the ReDoS safety check (rules run on the ingest hot path).
+
+`threshold`, `groupBy` and `uniqueField` may be given at the top level or inside `ruleLogic` — the engine compiles from `ruleLogic`, and the server folds the top-level values into it (synthesising a `ruleLogic` when none is sent). A top-level and nested `groupBy`/`uniqueField` that disagree are a `400 Conflicting grouping`; for `threshold` an explicitly sent nested value wins. On `PATCH`, grouping fields merge into the stored `ruleLogic` (patching one does not erase the other), and `null` clears a grouping field. Every read (`GET` list, `GET /:id`, and the create/patch responses) mirrors `threshold`, `groupBy` and `uniqueField` to the top level.
 
 **Sigma import:** `POST /api/siem/sigma/import` (bulk-convert Sigma YAML to correlation rules, content_developer+), `POST /api/siem/sigma/preview` (convert without persisting), `GET /api/siem/sigma/rules`, `DELETE /api/siem/sigma/rules/:id`.
 

@@ -278,15 +278,18 @@ const correlationRuleSchema = z.object({
   // Declared in BOTH positions because both are in use: the handlers validate
   // the top-level form, the engine reads the ruleLogic form, and an explicit
   // top-level value wins when a payload carries both.
-  groupBy: z.string().max(100).optional(),
-  uniqueField: z.string().max(100).optional(),
+  // `null` is an explicit CLEAR on PATCH ("stop grouping"); absent means
+  // "leave it alone". Without nullable() the only way to remove a grouping was
+  // to resend the whole ruleLogic, and a PATCH { uniqueField: null } was a 400.
+  groupBy: z.string().max(100).nullable().optional(),
+  uniqueField: z.string().max(100).nullable().optional(),
   // Support for custom expression logic
   ruleLogic: z.object({
     conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRegexConditions),
     timeWindow: z.number().optional().default(300),
     threshold: z.number().optional().default(1),
-    groupBy: z.string().max(100).optional(),
-    uniqueField: z.string().max(100).optional(),
+    groupBy: z.string().max(100).nullable().optional(),
+    uniqueField: z.string().max(100).nullable().optional(),
     customExpression: z.string().max(10000).optional().default("")
   }).optional()
 });
@@ -2467,13 +2470,7 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
       .offset(offset);
 
     // Map DB column names to what the frontend expects
-    const enriched = rules.map((rule: any) => ({
-      ...rule,
-      severity: rule.outputSeverity || 'medium',
-      category: rule.outputCategory || 'threat_detection',
-      matchCount: rule.triggerCount || 0,
-      mitreAttackIds: rule.mitreTechniqueIds || [],
-    }));
+    const enriched = rules.map((rule: any) => presentCorrelationRule(rule));
 
     const payload = { rules: enriched, total, limit, offset };
     cache.set('query', cacheKey, payload);
@@ -2584,10 +2581,47 @@ function mergeGroupingIntoRuleLogic(
   uniqueField: unknown,
 ): any {
   if (groupBy === undefined && uniqueField === undefined) return ruleLogic;
+  const out: any = { ...(ruleLogic && typeof ruleLogic === "object" ? ruleLogic : {}) };
+  // A string sets, `null` clears, `undefined` leaves the stored value alone.
+  if (groupBy !== undefined) { if (groupBy === null) delete out.groupBy; else out.groupBy = groupBy; }
+  if (uniqueField !== undefined) { if (uniqueField === null) delete out.uniqueField; else out.uniqueField = uniqueField; }
+  return out;
+}
+
+/**
+ * A payload that says two different things about the same grouping — a
+ * top-level `groupBy` AND a `ruleLogic.groupBy` that disagree — is refused, not
+ * silently resolved. Whichever one the server picked, the author meant the
+ * other half the time, and a rule that groups by the wrong entity is exactly
+ * the V90-001 harm (fires on five users' single failures, or never fires) with
+ * a 201 to say it worked. Returns the name of the conflicting property, or null.
+ */
+function conflictingGrouping(d: any): string | null {
+  for (const k of ["groupBy", "uniqueField"] as const) {
+    const top = d?.[k];
+    const nested = d?.ruleLogic?.[k];
+    if (top !== undefined && nested !== undefined && top !== nested) return k;
+  }
+  return null;
+}
+
+/**
+ * The engine reads grouping and threshold from ruleLogic; the editor and the
+ * API's own create contract speak of them at the top level. Every read surface
+ * (create, patch, list, get) mirrors them up so a client never has to know
+ * which JSON column the engine happens to compile from.
+ */
+function presentCorrelationRule(rule: any): any {
+  const rl = (rule?.ruleLogic && typeof rule.ruleLogic === "object") ? rule.ruleLogic : {};
   return {
-    ...(ruleLogic && typeof ruleLogic === "object" ? ruleLogic : {}),
-    ...(groupBy !== undefined ? { groupBy } : {}),
-    ...(uniqueField !== undefined ? { uniqueField } : {}),
+    ...rule,
+    severity: rule.outputSeverity || 'medium',
+    category: rule.outputCategory || 'threat_detection',
+    matchCount: rule.triggerCount || 0,
+    mitreAttackIds: rule.mitreTechniqueIds || [],
+    groupBy: rl.groupBy ?? null,
+    uniqueField: rl.uniqueField ?? null,
+    threshold: Number.isFinite(Number(rl.threshold)) && Number(rl.threshold) >= 1 ? Number(rl.threshold) : 1,
   };
 }
 
@@ -2631,9 +2665,39 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
     }
 
     const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, groupBy, uniqueField, ...rest } = validation.data as any;
+    {
+      const conflict = conflictingGrouping(validation.data);
+      if (conflict) {
+        return res.status(400).json({
+          error: "Conflicting grouping",
+          message: `${conflict} is given at the top level and inside ruleLogic with different values — send one, or the same value in both.`,
+          conflict,
+        });
+      }
+    }
     // groupBy/uniqueField are destructured OUT of `rest` deliberately: there is no
     // column for them, so leaving them in the spread is what silently dropped them.
-    const persistedRuleLogic = mergeGroupingIntoRuleLogic(ruleLogic, groupBy, uniqueField);
+    //
+    // The same was true of `threshold`: destructured, validated, and then never
+    // written anywhere. The engine reads `ruleLogic.threshold || 1`, so a rule
+    // authored through the documented API contract ({ threshold: 5, groupBy })
+    // with no nested ruleLogic block stored as threshold 1 and fired on the FIRST
+    // event. When the author gave no ruleLogic, one is synthesized from the
+    // top-level fields; an explicitly sent top-level threshold also wins over a
+    // nested one (zod's default(1) is not "explicit", so the raw body decides).
+    // Precedence when both are sent explicitly: the nested value wins — ruleLogic
+    // is the engine's own location, and a client that spreads a GET (which
+    // mirrors threshold to the top level) into a PATCH after editing the nested
+    // one must not have its edit overridden by the stale mirror.
+    const nestedThresholdSent = req.body?.ruleLogic?.threshold !== undefined;
+    const explicitThreshold = (req.body?.threshold !== undefined && !nestedThresholdSent) ? threshold : undefined;
+    const baseLogic: any = ruleLogic
+      ? { ...ruleLogic }
+      : { conditions: conditions ?? [], timeWindow: timeWindow ?? 5, customExpression: "" };
+    if (explicitThreshold !== undefined || baseLogic.threshold === undefined) {
+      baseLogic.threshold = explicitThreshold ?? threshold ?? 1;
+    }
+    const persistedRuleLogic = mergeGroupingIntoRuleLogic(baseLogic, groupBy, uniqueField);
 
     const [rule] = await db.insert(correlationRules).values({
       ...rest,
@@ -2654,13 +2718,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
     });
 
     CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
-    res.status(201).json({
-      ...rule,
-      severity: rule.outputSeverity,
-      category: rule.outputCategory,
-      matchCount: rule.triggerCount || 0,
-      mitreAttackIds: rule.mitreTechniqueIds || [],
-    });
+    res.status(201).json(presentCorrelationRule(rule));
   } catch (error: any) {
     siemLog.error(`Error creating correlation rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create rule" });
@@ -2708,6 +2766,16 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
 
 
     const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, groupBy, uniqueField, ...rest } = validation.data as any;
+    {
+      const conflict = conflictingGrouping(validation.data);
+      if (conflict) {
+        return res.status(400).json({
+          error: "Conflicting grouping",
+          message: `${conflict} is given at the top level and inside ruleLogic with different values — send one, or the same value in both.`,
+          conflict,
+        });
+      }
+    }
     const updateFields: any = { ...rest, updatedAt: new Date() };
     if (severity !== undefined) updateFields.outputSeverity = severity;
     if (category !== undefined) updateFields.outputCategory = category;
@@ -2724,14 +2792,21 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     // ruleLogic is the base — merging onto `undefined` would drop whatever else
     // it holds (conditions, timeWindow) and turn a grouping edit into a partial
     // wipe. Read it only in that case, so the common path keeps one round-trip.
-    if (ruleLogic !== undefined || groupBy !== undefined || uniqueField !== undefined) {
+    if (ruleLogic !== undefined || groupBy !== undefined || uniqueField !== undefined || threshold !== undefined) {
       let base = ruleLogic;
       if (ruleLogic === undefined) {
+        // A partial PATCH merges INTO the stored ruleLogic: patching uniqueField
+        // must not erase groupBy or the threshold sitting beside it.
         const [current] = await db.select({ ruleLogic: correlationRules.ruleLogic })
           .from(correlationRules)
           .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
           .limit(1);
         base = current?.ruleLogic;
+      }
+      // Under .partial() a top-level threshold is only defined when it was sent;
+      // an explicitly sent nested one wins over it (see the create handler).
+      if (threshold !== undefined && req.body?.ruleLogic?.threshold === undefined) {
+        base = { ...(base && typeof base === "object" ? base : {}), threshold };
       }
       updateFields.ruleLogic = mergeGroupingIntoRuleLogic(base, groupBy, uniqueField);
     }
@@ -2752,13 +2827,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     });
 
     CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
-    res.json({
-      ...rule,
-      severity: rule.outputSeverity,
-      category: rule.outputCategory,
-      matchCount: rule.triggerCount || 0,
-      mitreAttackIds: rule.mitreTechniqueIds || [],
-    });
+    res.json(presentCorrelationRule(rule));
   } catch (error: any) {
     siemLog.error(`Error updating correlation rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to update rule" });
@@ -6759,7 +6828,7 @@ router.get("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, as
     );
     const [rule] = await db.select().from(correlationRules).where(where);
     if (!rule) return res.status(404).json({ error: "Rule not found" });
-    res.json(rule);
+    res.json(presentCorrelationRule(rule));
   } catch (error: any) {
     siemLog.error(`GET /correlation-rules/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch rule" });
