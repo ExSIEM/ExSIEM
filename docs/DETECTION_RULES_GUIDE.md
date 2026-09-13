@@ -464,3 +464,27 @@ See `docs/` SOAR/playbook material for authoring the response steps themselves.
 
 *This guide reflects the engine as implemented. If you extend the matcher,
 operators, or `ruleLogic` handling, update this document alongside the code.*
+
+## Version history and rollback
+
+Every change to a correlation rule's *detection shape* — name, description, enabled
+state, type, conditions, `ruleLogic` (threshold, window, grouping, custom
+expression), severity, category, alert title and ATT&CK mapping — is recorded as an
+immutable version: a full snapshot, a field-level diff against the previous
+version, and who made it (a user, an API key, the Sigma importer or a scheduled
+content source, or the detection engine itself when the regex safety gate
+disables a rule). Match statistics are not versioned; they change on every hit.
+
+Open the clock icon on a rule in **Correlation Rules** to see its history and
+restore any version. Restoring records a *new* version (nothing is lost), goes
+through the same regex-safety and field-catalogue gates an edit does, and puts a
+deleted rule back under its original id so its alerts and offenses still point at
+it. Rules that shipped with ExSIEM have no history until their first edit, at
+which point the pre-edit state is captured as a baseline so the first diff is real.
+
+API: `GET /api/siem/correlation-rules/:id/versions`,
+`GET …/versions/:version`, `POST …/versions/:version/restore` — see
+[docs/API.md](API.md). Storage: `correlation_rule_versions`, created by `db:push`
+on a fresh install, by `migrations/0025_correlation_rule_versions.sql` on a
+managed upgrade, and at boot for a worker that restarts onto new code first.
+

@@ -3671,6 +3671,29 @@ export const correlationRules = pgTable("correlation_rules", {
   index("idx_correlation_rules_type").on(table.ruleType),
 ]);
 
+// Correlation-rule version history: one immutable row per change to a rule's
+// detection shape, with a full snapshot and a field diff. No FK to
+// correlation_rules on purpose — a deleted rule's history is what restores it.
+// Written by server/ruleVersioning.ts; also created at boot for upgraded installs
+// and by migrations/0025_correlation_rule_versions.sql.
+export const correlationRuleVersions = pgTable("correlation_rule_versions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  ruleId: varchar("rule_id").notNull(),
+  version: integer("version").notNull(),
+  action: text("action").notNull(), // created | updated | enabled | disabled | deleted | restored | imported | auto_disabled
+  snapshot: jsonb("snapshot").notNull(),
+  diff: jsonb("diff"),
+  actorType: text("actor_type").default("system").notNull(), // user | api_key | system | engine
+  actorId: varchar("actor_id"),
+  actorLabel: text("actor_label"),
+  note: text("note"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("uq_correlation_rule_versions_rule_version").on(table.ruleId, table.version),
+  index("idx_correlation_rule_versions_tenant_rule").on(table.tenantId, table.ruleId, sql`${table.version} DESC`),
+]);
+
 // MITRE ATT&CK Framework Reference
 export const mitreAttackTechniques = pgTable("mitre_attack_techniques", {
   id: varchar("id").primaryKey(), // e.g., "T1566.001"

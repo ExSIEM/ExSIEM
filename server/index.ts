@@ -85,6 +85,7 @@ import { startThreatIntelHub } from "./threatIntelHub";
 import { startDetectionContentHub } from "./detectionContentHub";
 import { registerDetectionContentRoutes } from "./detectionContentRoutes";
 import { db, warmupPool, withStartupDdlLock } from "./db";
+import { ensureRuleVersionsTable } from "./ruleVersioning";
 import { storage } from "./storage";
 import * as schema from "../shared/schema";
 import { sql } from "drizzle-orm";
@@ -501,6 +502,12 @@ async function startServer(): Promise<void> {
   // Enterprise API-key columns (allowlist, usage telemetry, rotation lineage) —
   // idempotent ALTER so existing installs gain them without a manual migration.
   ensureApiKeyColumns().catch((e: any) => startLog.warn(`api_keys columns ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // Correlation-rule version history. Fresh installs get the table from
+  // shared/schema.ts and managed upgrades from migrations/0025; a worker that
+  // restarts onto new code before either has run must not fail its first rule
+  // edit, and the runtime-tables gate expects it present after boot.
+  ensureRuleVersionsTable()
+    .catch((e: any) => startLog.warn(`correlation_rule_versions table creation skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   ]); });
 
   // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)

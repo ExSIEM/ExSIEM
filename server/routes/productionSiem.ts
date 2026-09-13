@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { db, pool } from "../db";
+import { recordRuleVersion, listRuleVersions, getRuleVersion, actorFromRequest, VERSIONED_RULE_FIELDS } from "../ruleVersioning";
 import { workerId, getClusterStats } from "../cluster";
 
 /**
@@ -2716,6 +2717,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       ruleId: rule.id,
       tenantId
     });
+    await recordRuleVersion({ tenantId, ruleId: rule.id, rule, action: "created", actor: actorFromRequest(req) });
 
     CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
     res.status(201).json(presentCorrelationRule(rule));
@@ -2792,16 +2794,21 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     // ruleLogic is the base — merging onto `undefined` would drop whatever else
     // it holds (conditions, timeWindow) and turn a grouping edit into a partial
     // wipe. Read it only in that case, so the common path keeps one round-trip.
+    // The row as it is BEFORE this change: the version history diffs against
+    // it, and a rule that predates the history (seeded, or older than this
+    // feature) gets its baseline captured from it on first edit.
+    const [previousRow] = await db.select().from(correlationRules)
+      .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
+      .limit(1);
+    if (!previousRow) {
+      return res.status(404).json({ error: "Rule not found" });
+    }
     if (ruleLogic !== undefined || groupBy !== undefined || uniqueField !== undefined || threshold !== undefined) {
       let base = ruleLogic;
       if (ruleLogic === undefined) {
         // A partial PATCH merges INTO the stored ruleLogic: patching uniqueField
         // must not erase groupBy or the threshold sitting beside it.
-        const [current] = await db.select({ ruleLogic: correlationRules.ruleLogic })
-          .from(correlationRules)
-          .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
-          .limit(1);
-        base = current?.ruleLogic;
+        base = previousRow.ruleLogic;
       }
       // Under .partial() a top-level threshold is only defined when it was sent;
       // an explicitly sent nested one wins over it (see the create handler).
@@ -2825,6 +2832,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
       ruleId: rule.id,
       tenantId
     });
+    await recordRuleVersion({ tenantId, ruleId: rule.id, rule, previousRule: previousRow, action: "updated", actor: actorFromRequest(req) });
 
     CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
     res.json(presentCorrelationRule(rule));
@@ -2862,6 +2870,8 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
       ruleId: req.params.id,
       tenantId
     });
+    // The final snapshot is what a restore recreates the rule from.
+    await recordRuleVersion({ tenantId, ruleId: deleted.id, rule: deleted, previousRule: deleted, action: "deleted", actor: actorFromRequest(req) });
     CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
     res.status(204).send();
   } catch (error: any) {
@@ -2871,6 +2881,125 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
 });
 
 // POST /api/siem/correlation-rules/:id/backtest — run rule against historical logs
+// ── Version history ─────────────────────────────────────────────────────────
+// Every change to a rule's detection shape is an immutable version with a
+// snapshot and a diff (server/ruleVersioning.ts). Reads are analyst+ like the
+// rule itself; restore is content_developer+ like an edit, and goes through the
+// same safety gates an edit does — a snapshot that was valid when it was taken
+// may carry a regex the gate has since learned to refuse.
+
+router.get("/correlation-rules/:id/versions", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = requestTenantId(req);
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? "50"), 10) || 50, 1), 200);
+    const offset = Math.max(parseInt(String(req.query.offset ?? "0"), 10) || 0, 0);
+    // A rule that exists must belong to this tenant; a rule that no longer
+    // exists is readable only through versions that do — the query below is
+    // tenant-scoped, so a foreign rule id simply has no history here.
+    const { versions, total } = await listRuleVersions(tenantId, req.params.id, { limit, offset });
+    if (total === 0) {
+      const [rule] = await db.select({ id: correlationRules.id }).from(correlationRules)
+        .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId))).limit(1);
+      if (!rule) return res.status(404).json({ error: "Rule not found" });
+    }
+    res.set("Cache-Control", "no-store");
+    res.json({ ruleId: req.params.id, versions, total, limit, offset });
+  } catch (error: any) {
+    siemLog.error(`GET /correlation-rules/:id/versions failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to list rule versions" });
+  }
+});
+
+router.get("/correlation-rules/:id/versions/:version", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = requestTenantId(req);
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const version = parseInt(String(req.params.version), 10);
+    if (!Number.isInteger(version) || version < 1) return res.status(400).json({ error: "version must be a positive integer" });
+    const row = await getRuleVersion(tenantId, req.params.id, version);
+    if (!row) return res.status(404).json({ error: "Version not found" });
+    res.set("Cache-Control", "no-store");
+    res.json(row);
+  } catch (error: any) {
+    siemLog.error(`GET /correlation-rules/:id/versions/:version failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to read rule version" });
+  }
+});
+
+router.post("/correlation-rules/:id/versions/:version/restore", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = requestTenantId(req);
+    const userId = (req.user as any)?.id;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const version = parseInt(String(req.params.version), 10);
+    if (!Number.isInteger(version) || version < 1) return res.status(400).json({ error: "version must be a positive integer" });
+    const target = await getRuleVersion(tenantId, req.params.id, version);
+    if (!target?.snapshot) return res.status(404).json({ error: "Version not found" });
+    const snap: any = target.snapshot;
+
+    // The same gates an edit passes. A snapshot was valid when taken; the regex
+    // safety gate and the field catalogue may have tightened since, and a
+    // restore must not be the way an unusable rule gets back in.
+    const conditions = Array.isArray(snap.conditions) && snap.conditions.length ? snap.conditions : (snap.ruleLogic?.conditions ?? []);
+    const badRe = rejectedRegexConditions(conditions);
+    if (badRe.length) {
+      return res.status(400).json({
+        error: "Rejected by the regex safety gate",
+        message: `version ${version} cannot be restored: ${badRe.map((r: { index: number; field: string; operator: string }) => `condition ${r.index} (${r.field} ${r.operator})`).join(", ")} — a rule with an unusable regex would never match.`,
+        rejectedRegex: badRe,
+      });
+    }
+    const bad = unsupportedRuleFieldUses(conditions, snap.ruleLogic?.groupBy, snap.ruleLogic?.uniqueField);
+    if (bad.length) {
+      return res.status(400).json({
+        error: "Unsupported field/operator combination",
+        message: `version ${version} cannot be restored: ${bad.map((f) => `${f.field} ${f.use}`).join(", ")} — a rule using one would never match.`,
+        unsupported: bad,
+      });
+    }
+
+    const fields: any = {};
+    for (const f of VERSIONED_RULE_FIELDS) if (snap[f] !== undefined) fields[f] = snap[f];
+    if (!fields.name || !fields.ruleType) return res.status(400).json({ error: "Version snapshot is incomplete and cannot be restored" });
+    fields.conditions = fields.conditions ?? [];
+
+    const [existing] = await db.select().from(correlationRules)
+      .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId))).limit(1);
+    let rule: any;
+    if (existing) {
+      [rule] = await db.update(correlationRules)
+        .set({ ...fields, updatedAt: new Date() })
+        .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
+        .returning();
+    } else {
+      // Deleted rules come back under their original id, so alerts, offenses
+      // and the rest of the history still point at the same rule.
+      [rule] = await db.insert(correlationRules).values({
+        ...fields,
+        id: req.params.id,
+        tenantId,
+        createdBy: userId ?? null,
+      }).returning();
+    }
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
+      action: existing ? 'correlation_rule_restored' : 'correlation_rule_restored_from_deleted',
+      ruleId: rule.id,
+      tenantId,
+      restoredVersion: version,
+    });
+    const recorded = await recordRuleVersion({
+      tenantId, ruleId: rule.id, rule, previousRule: existing ?? null, action: "restored",
+      actor: actorFromRequest(req), note: `restored from v${version}${existing ? "" : " (rule had been deleted)"}`,
+    });
+    CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
+    res.json({ ...presentCorrelationRule(rule), restoredFromVersion: version, version: recorded?.version ?? null, recreated: !existing });
+  } catch (error: any) {
+    siemLog.error(`POST /correlation-rules/:id/versions/:version/restore failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to restore rule version" });
+  }
+});
+
 router.post("/correlation-rules/:id/backtest", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = requestTenantId(req);
@@ -5915,7 +6044,7 @@ router.post("/sigma/import", isAuthenticated, requireContentDev, enforceTenantIs
     if (!yamlText || typeof yamlText !== 'string') {
       return res.status(400).json({ error: "Request body must contain a 'yaml' string field" });
     }
-    const result = await importSigmaRules(yamlText, tenantId);
+    const result = await importSigmaRules(yamlText, tenantId, { actor: actorFromRequest(req) });
     res.json(result);
   } catch (error: any) {
     siemLog.error(`Error importing Sigma rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -5992,6 +6121,7 @@ router.delete("/sigma/rules/:id", isAuthenticated, requireContentDev, enforceTen
       ruleId: req.params.id,
       tenantId,
     });
+    await recordRuleVersion({ tenantId, ruleId: deleted.id, rule: deleted, previousRule: deleted, action: "deleted", actor: actorFromRequest(req) });
     res.status(204).send();
   } catch (error: any) {
     siemLog.error(`Error deleting Sigma rule: ${error?.message ?? String(error)}`, { stack: error?.stack });

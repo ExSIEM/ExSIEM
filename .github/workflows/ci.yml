@@ -1824,6 +1824,9 @@ jobs:
       - name: 'Session revoke effective role (V90-002, behavioural) — a view-only MSSP grant cannot terminate the customer tenant''s sessions, and home administration still can; the v91 source gate pins the code shape, this one drives the route'
         run: npx tsx tests/session-revoke-effective-role.test.ts
         timeout-minutes: 10
+      - name: 'Correlation-rule version history — every create/patch/delete/import and engine auto-disable writes an immutable snapshot with a field diff and an actor; a seeded rule gets its baseline captured on first edit; restore puts a rule (even a deleted one) back to exactly a chosen version through the same safety gates; history is tenant-scoped'
+        run: npx tsx tests/correlation-rule-versions.test.ts
+        timeout-minutes: 10
       - name: 'EX25-001 acceptance — a REAL multi-worker ingest node (scaled to the runner): one enrollment token for the host, survives kill -9, keeps forwarding (regressing to per-worker identity delivers only ~1/8 of telemetry)'
         run: npx tsx tests/ingest-node-live-acceptance.test.ts
         timeout-minutes: 12

@@ -43,6 +43,8 @@ import {
   Check,
   FlaskConical,
   History,
+  Clock,
+  RotateCcw,
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -234,6 +236,7 @@ export default function CorrelationRules() {
   const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
   const [copiedExample, setCopiedExample] = useState<string | null>(null);
   const [testRule, setTestRule] = useState<CorrelationRule | null>(null);
+  const [historyRule, setHistoryRule] = useState<CorrelationRule | null>(null);
   const [formData, setFormData] = useState({
     name: "",
     description: "",
@@ -288,6 +291,31 @@ export default function CorrelationRules() {
 
   const { data: rulesStats } = useQuery<{ total: number; active: number; mitreTechniques: number }>({
     queryKey: ['/api/siem/correlation-rules/stats'],
+  });
+
+  // Version history for the rule whose History dialog is open. Every change to
+  // a rule's detection shape is an immutable snapshot + diff on the server; the
+  // dialog lists them newest first and lets a content developer restore one.
+  const { data: historyData, isLoading: historyLoading } = useQuery<{
+    versions: Array<{ version: number; action: string; changedFields: string[]; actorType: string; actorLabel: string | null; note: string | null; createdAt: string }>;
+    total: number;
+  }>({
+    queryKey: ['/api/siem/correlation-rules', historyRule?.id, 'versions'],
+    queryFn: () => apiJson(`/api/siem/correlation-rules/${historyRule!.id}/versions?limit=100`),
+    enabled: !!historyRule,
+  });
+
+  const restoreMutation = useMutation({
+    mutationFn: async ({ id, version }: { id: string; version: number }) =>
+      apiJson(`/api/siem/correlation-rules/${id}/versions/${version}/restore`, 'POST', {}),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules/stats'] });
+      toast({ title: "Rule restored", description: `Restored to version ${vars.version}. The engine picks it up on its next rules refresh.` });
+    },
+    onError: (err: any) => {
+      toast({ title: "Restore refused", description: err?.message || "Failed to restore this version.", variant: "destructive" });
+    }
   });
 
   const createMutation = useMutation({
@@ -711,6 +739,16 @@ export default function CorrelationRules() {
                             ) : (
                               <History className="h-4 w-4" />
                             )}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setHistoryRule(rule)}
+                            data-testid={`btn-history-${rule.id}`}
+                            aria-label={`Version history for ${rule.name}`}
+                            title="Version history — every change to this rule, with a diff, and restore"
+                          >
+                            <Clock className="h-4 w-4" />
                           </Button>
                           <Button
                             size="sm"
@@ -1236,6 +1274,65 @@ export default function CorrelationRules() {
       </Dialog>
 
       {/* Rule Tester */}
+      <Dialog open={!!historyRule} onOpenChange={(open) => { if (!open) setHistoryRule(null); }}>
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto" data-testid="dialog-rule-history">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Clock className="h-5 w-5" />
+              Version history — {historyRule?.name}
+            </DialogTitle>
+          </DialogHeader>
+          {historyLoading ? (
+            <div className="flex items-center gap-2 text-muted-foreground py-6"><Loader2 className="h-4 w-4 animate-spin" /> Loading history…</div>
+          ) : !historyData?.versions?.length ? (
+            <p className="text-sm text-muted-foreground py-6">
+              No versions recorded yet. History starts with this rule's next change; a rule that shipped with ExSIEM gets its baseline captured on first edit.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {historyData.versions.map((v) => (
+                <div key={v.version} className="flex items-start justify-between gap-3 rounded-md border border-border p-3" data-testid={`rule-version-${v.version}`}>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Badge variant="outline">v{v.version}</Badge>
+                      <Badge variant={v.action === 'deleted' || v.action === 'auto_disabled' || v.action === 'disabled' ? 'destructive' : 'secondary'}>
+                        {v.action.replace('_', ' ')}
+                      </Badge>
+                      <span className="text-xs text-muted-foreground">
+                        {new Date(v.createdAt).toLocaleString()} · {v.actorType === 'user' ? (v.actorLabel || 'a user') : v.actorType === 'engine' ? `engine (${v.actorLabel || 'detection engine'})` : v.actorLabel || v.actorType}
+                      </span>
+                    </div>
+                    {v.changedFields.length > 0 && (
+                      <p className="text-xs text-muted-foreground mt-1 truncate">Changed: {v.changedFields.join(', ')}</p>
+                    )}
+                    {v.note && <p className="text-xs text-muted-foreground mt-1">{v.note}</p>}
+                  </div>
+                  <RoleGuard minimum="content_developer">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={restoreMutation.isPending}
+                      onClick={() => {
+                        if (confirm(`Restore "${historyRule?.name}" to version ${v.version}? This records a new version; nothing is lost.`)) {
+                          restoreMutation.mutate({ id: historyRule!.id, version: v.version });
+                        }
+                      }}
+                      data-testid={`btn-restore-${v.version}`}
+                      title={`Restore to v${v.version}`}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 mr-1" /> Restore
+                    </Button>
+                  </RoleGuard>
+                </div>
+              ))}
+              {historyData.total > historyData.versions.length && (
+                <p className="text-xs text-muted-foreground">Showing the newest {historyData.versions.length} of {historyData.total} versions.</p>
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
       <RuleTesterDialog
         rule={testRule}
         open={!!testRule}

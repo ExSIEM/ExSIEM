@@ -9,6 +9,7 @@
 
 import yaml from 'js-yaml';
 import { db } from './db';
+import { recordInitialVersions, type RuleVersionActor } from "./ruleVersioning";
 import { correlationRules } from '@shared/schema';
 import { isSafeRegex, isSafeRegexShape } from './customParserEngine';
 import type { InsertCorrelationRule } from '@shared/schema';
@@ -743,6 +744,9 @@ export interface SigmaImportOptions {
    */
   isEnabled?: boolean;
   provenance?: SigmaImportProvenance;
+  /** Who is importing, for the rule version history (server/ruleVersioning.ts).
+   *  Defaults to the provenance source (scheduled) or "system". */
+  actor?: RuleVersionActor;
 }
 
 export function convertSigmaToCorrelationRule(
@@ -863,23 +867,34 @@ export async function importSigmaRules(
 
   if (toInsert.length > 0) {
     const BATCH_SIZE = 500;
+    const inserted: Array<Record<string, unknown> & { id: string }> = [];
     for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
       const chunk = toInsert.slice(i, i + BATCH_SIZE);
       try {
-        await db.insert(correlationRules).values(chunk);
+        const rows = await db.insert(correlationRules).values(chunk).returning();
         result.imported += chunk.length;
+        inserted.push(...(rows as any[]));
       } catch (err: any) {
         // Fall back to per-row inserts on batch failure so a single bad row doesn't kill all
         for (const row of chunk) {
           try {
-            await db.insert(correlationRules).values(row);
+            const [r] = await db.insert(correlationRules).values(row).returning();
             result.imported++;
+            if (r) inserted.push(r as any);
           } catch (rowErr: any) {
             result.errors.push(`Rule "${row.name ?? 'unknown'}": ${rowErr.message}`);
           }
         }
       }
     }
+    // Every imported rule opens its history at version 1, attributed to the
+    // person who pasted it or the scheduled source that pulled it.
+    const actor: RuleVersionActor = options.actor
+      ?? (options.provenance
+        ? { type: "system", id: options.provenance.sourceId, label: options.provenance.sourceName }
+        : { type: "system", id: null, label: "sigma import" });
+    await recordInitialVersions(tenantId, inserted, "imported", actor,
+      options.provenance ? `imported from ${options.provenance.sourceName}` : "imported from Sigma YAML");
   }
 
   return result;

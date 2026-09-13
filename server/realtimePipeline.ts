@@ -36,6 +36,7 @@ import { wsManager } from "./websocket";
 import { isOtlpExportActive, exportAlert } from "./otlpExporter";
 import { checkPlaybookTriggers } from "./soarEngine";
 import { db, pool } from "./db";
+import { recordRuleVersion } from "./ruleVersioning";
 import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsightsTable, securityAuditEvents } from "@shared/schema";
 import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -1352,6 +1353,22 @@ async function refreshCorrelationRules(): Promise<void> {
         for (const rule of unusableRules) {
           const bad = rejectedCompiledRegexConditions(rule);
           const where = bad.map((b) => `condition ${b.index} (${b.field} ${b.operator})`).join(", ");
+          // The version history records WHAT was disabled and by whom (the
+          // engine), so an analyst can see the rule as it was and restore it
+          // once the regex is fixed — the audit row below only says that it
+          // happened. Best effort; never blocks the refresh.
+          const raw = rules.find((r: any) => r.id === rule.id);
+          if (raw && raw.tenantId) {
+            void recordRuleVersion({
+              tenantId: raw.tenantId,
+              ruleId: raw.id,
+              rule: { ...raw, isEnabled: false },
+              previousRule: { ...raw, isEnabled: true },
+              action: "auto_disabled",
+              actor: { type: "engine", id: null, label: "regex safety gate" },
+              note: `${where} was refused by the regex safety gate, so the rule could never match`,
+            });
+          }
           plog.error(
             `Correlation rule "${rule.name}" DISABLED: ${where} was refused by the regex safety gate, so the rule can never match`,
             { ruleId: rule.id, tenantId: rule.tenantId, rejectedRegex: bad });
