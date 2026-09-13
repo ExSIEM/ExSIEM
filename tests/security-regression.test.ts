@@ -21119,6 +21119,120 @@ function goCaseWords(src: string, probe: string): string[] {
     `889: …and it sits at ${aLen} of 500 characters, which is why ESC4 is a separate rule and not another branch on it`);
 }
 
+
+// ── 890. A database being dumped had a rule; the CRM being dumped did not ──
+//
+// Two ways data leaves a small business that nothing in the library read.
+//
+//   A five-figure export out of a SaaS business system. `Database Bulk Data
+//   Export` reads mysqldump, pg_dump, bcp, expdp — database tooling, all of it.
+//   For most small businesses the customer list lives in a CRM, and 482,137
+//   Account records leaving through the Bulk API matched nothing.
+//
+//   A link that needs no account to open. That is an exfiltration channel with
+//   no recipient to audit, no sign-in to correlate and no revocation trail, and
+//   `public link` appeared nowhere in the rule library.
+//
+// A parser gap had to go first, and it is the same defect this repo has now
+// found three times: an audit record's PARAMETERS dropped, leaving every
+// instance of an event identical. The Workspace parser's allow-list — added
+// two releases ago for admin events — did not carry Drive's lowercase names,
+// so `visibility` never reached the message.
+//
+// parseGoogleDrive in another pack looked like the place to fix that and is
+// NOT: the generic Workspace parser claims these records first, so that body
+// is unreachable on real input. Checked rather than assumed, after a mutation
+// to it left this gate green.
+{
+  const { parseLogLine } = await import("../server/logParsers");
+  const compile890 = (name: string) => {
+    const src = read("server/rules/pack02-cloud-security-rules.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `890: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `890: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return (line: string) => pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+  };
+  const firesExport = compile890("SaaS CRM Bulk Record Export");
+  const firesLink = compile890("File Shared by Public Link");
+
+  // ── The Salesforce parser: BulkApi is Bulk API 1.0's event type and was
+  // missing beside BulkApiRequest (2.0's). 1.0 is still fully supported, so the
+  // classic API — the commoner one — filed a half-million-row export at `info`
+  // while the new one filed the identical export at `warn`.
+  const sf = (et: string, rows: number) => JSON.stringify({
+    EVENT_TYPE: et, TIMESTAMP: "20260921091008.000", USER_ID: "005000000000001AAA",
+    USER_NAME: "a@corp.com", CLIENT_IP: "203.0.113.7", ROWS_PROCESSED: rows,
+    ENTITY_NAME: "Account", OPERATION: "query", ORGANIZATION_ID: "00D0001",
+  });
+  for (const et of ["BulkApi", "BulkApiRequest", "ReportExport", "DataExport"]) {
+    const p: any = parseLogLine(sf(et, 482137));
+    ok(p?.level === "warn",
+      `890: a 482,137-row ${et} is graded warn — BulkApi was info while the other three were warn, for the identical export  [${p?.level}]`);
+  }
+  const small: any = parseLogLine(sf("BulkApi", 120));
+  ok(small?.level === "info", "890: …and a 120-row insert is not, because the volume is the signal");
+
+  for (const [line, want, why] of [
+    ["BulkApi user=a@corp.com rows=482137", true, "a five-figure Bulk API export"],
+    ["ReportExport user=a@corp.com rows=42100", true, "a five-figure report export"],
+    ["BulkApi user=etl@corp.com rows=120", false, "a nightly ETL inserting 120 records"],
+    ["BulkApi user=a@corp.com rows=482137 failed", false, "an export that failed"],
+    ["Login user=a@corp.com rows=482137", false,
+      "a row count beside an unrelated event — the operation is required, not just a big number"],
+  ] as Array<[string, boolean, string]>) {
+    ok(firesExport(line) === want, `890: the export rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // ── Drive's parameters were dropped, so a document made PUBLIC and one made
+  // private were byte-identical. The rule reads the visibility VALUE rather
+  // than the event name, because change_document_visibility is emitted for
+  // every direction.
+  const gd = (vis: string) => JSON.stringify({
+    kind: "admin#reports#activity", id: { applicationName: "drive", time: "2026-09-21T09:10:00Z" },
+    actor: { email: "a@corp.com" }, ipAddress: "203.0.113.7",
+    events: [{ type: "acl_change", name: "change_document_visibility",
+      parameters: [{ name: "doc_title", value: "Payroll 2026" }, { name: "visibility", value: vis }] }],
+  });
+  const pub = String(parseLogLine(gd("people_with_link"))?.message ?? "");
+  ok(/visibility=people_with_link/.test(pub) && /doc=Payroll 2026/.test(pub),
+    `890: a Drive sharing change names the document and the new visibility — without them public and private are one record  [${pub}]`);
+  ok(!/visibility=people_with_link/.test(String(parseLogLine(gd("private"))?.message ?? "")),
+    "890: …and making it private says so");
+
+  for (const [line, want, why] of [
+    ["file_public_link_created: file=payroll.xlsx user=a@corp.com", true, "Slack's public-link creation"],
+    ["SharePoint: AnonymousLinkCreated by a@corp.com object=payroll.xlsx", true, "the Microsoft 365 spelling"],
+    ["change_document_visibility by a@corp.com doc=X visibility=people_with_link", true, "Drive's anyone-with-the-link value"],
+    ["change_document_visibility by a@corp.com doc=X visibility=public_on_the_web", true, "…and its fully public one"],
+    ["change_document_visibility by a@corp.com doc=X visibility=people_within_domain_with_link", false,
+      "a link that still needs a company account — internal, and not a substring of the value above"],
+    ["change_document_visibility by a@corp.com doc=X visibility=private", false, "a document being made private"],
+    ["file_public_link_revoked: file=payroll.xlsx user=a@corp.com", false, "the link being revoked"],
+    ["SharePoint: AnonymousLinkRemoved by admin@corp.com object=payroll.xlsx", false, "…and removed"],
+    ["file_downloaded: file=payroll.xlsx user=a@corp.com", false,
+      "an ordinary download — nothing became public, and this rule is about the link"],
+
+    // The case the revocation negation actually guards, and the reason it is
+    // here: the first three revocation lines above are all rejected by the
+    // POSITIVE condition, so the negation was guarding nothing and a mutation
+    // removing it left this gate green. Drive records the previous value too,
+    // so taking a document back to private renders BOTH — and the token inside
+    // `oldVisibility` matched until the pattern grew a leading boundary.
+    ["change_document_visibility by a@corp.com doc=X oldVisibility=people_with_link visibility=private", false,
+      "a document being taken BACK to private, which names the public value it is leaving"],
+    ["change_document_visibility by a@corp.com doc=X visibility=people_with_link oldVisibility=private", true,
+      "…while the same pair in the other order is the document being made public"],
+  ] as Array<[string, boolean, string]>) {
+    ok(firesLink(line) === want, `890: the public-link rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

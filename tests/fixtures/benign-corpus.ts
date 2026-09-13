@@ -2249,6 +2249,21 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Sep 21 09:21:2{i} CA01 Microsoft-Windows-Security-Auditing: EventID=4900 Certificate Services template security was updated: Template=WebServer Write removed for CORP\\jdoe` },
   { id: "adcs-template-validity-changed", bucket: "clean", why: "A template's validity period being changed. Same event id, same template, and not a security descriptor.",
     line: `<13>Sep 21 09:21:3{i} CA01 Microsoft-Windows-Security-Auditing: EventID=4899 Certificate Services template was updated: Template=UserAuth validity period changed to 2 years by CORP\\admin` },
+
+  // SaaS sharing and export, in the shape and the direction a business uses
+  // them every day.
+  { id: "salesforce-bulkapi-small-etl", bucket: "clean", why: "A nightly ETL inserting 120 records. Same event type, same API \u2014 the volume is the whole signal.",
+    line: "{\"EVENT_TYPE\": \"BulkApi\", \"TIMESTAMP\": \"20260921091008.000\", \"USER_ID\": \"005000000000001AAA\", \"USER_NAME\": \"etl@corp.com\", \"CLIENT_IP\": \"10.0.0.9\", \"ROWS_PROCESSED\": 120, \"ENTITY_NAME\": \"Account\", \"OPERATION\": \"query\", \"ORGANIZATION_ID\": \"00D0001\"}" },
+  { id: "slack-public-link-revoked", bucket: "clean", why: "A public link being REVOKED. Same nouns, opposite direction.",
+    line: "{\"id\": \"a1\", \"date_create\": 1789100010, \"action\": \"file_public_link_revoked\", \"actor\": {\"type\": \"user\", \"user\": {\"id\": \"U1\", \"name\": \"attacker\", \"email\": \"attacker@corp.com\"}}, \"entity\": {\"type\": \"file\", \"file\": {\"id\": \"F1\", \"name\": \"2026-payroll.xlsx\", \"filetype\": \"xlsx\"}}, \"context\": {\"location\": {\"type\": \"workspace\", \"id\": \"T1\", \"name\": \"corp\"}, \"ip_address\": \"203.0.113.7\"}}" },
+  { id: "slack-file-downloaded-internally", bucket: "clean", why: "An ordinary download inside the workspace \u2014 no link was created and nothing became public.",
+    line: "{\"id\": \"a1\", \"date_create\": 1789100010, \"action\": \"file_downloaded\", \"actor\": {\"type\": \"user\", \"user\": {\"id\": \"U1\", \"name\": \"attacker\", \"email\": \"attacker@corp.com\"}}, \"entity\": {\"type\": \"file\", \"file\": {\"id\": \"F1\", \"name\": \"2026-payroll.xlsx\", \"filetype\": \"xlsx\"}}, \"context\": {\"location\": {\"type\": \"workspace\", \"id\": \"T1\", \"name\": \"corp\"}, \"ip_address\": \"203.0.113.7\"}}" },
+  { id: "gdrive-visibility-set-private", bucket: "clean", why: "A document being made PRIVATE. Drive emits change_document_visibility for every direction, which is why the rule reads the value.",
+    line: "{\"kind\": \"admin#reports#activity\", \"id\": {\"applicationName\": \"drive\", \"time\": \"2026-09-21T09:10:00Z\"}, \"actor\": {\"email\": \"attacker@corp.com\"}, \"ipAddress\": \"203.0.113.7\", \"events\": [{\"type\": \"acl_change\", \"name\": \"change_document_visibility\", \"parameters\": [{\"name\": \"doc_title\", \"value\": \"Payroll 2026\"}, {\"name\": \"visibility\", \"value\": \"private\"}]}]}" },
+  { id: "gdrive-visibility-domain-link", bucket: "clean", why: "A document shared by link WITHIN the domain. Still requires a company account, and `people_within_domain_with_link` is deliberately not on the list.",
+    line: "{\"kind\": \"admin#reports#activity\", \"id\": {\"applicationName\": \"drive\", \"time\": \"2026-09-21T09:10:00Z\"}, \"actor\": {\"email\": \"hr@corp.com\"}, \"ipAddress\": \"203.0.113.7\", \"events\": [{\"type\": \"acl_change\", \"name\": \"change_document_visibility\", \"parameters\": [{\"name\": \"doc_title\", \"value\": \"Payroll 2026\"}, {\"name\": \"visibility\", \"value\": \"people_within_domain_with_link\"}]}]}" },
+  { id: "sharepoint-anonymous-link-removed", bucket: "clean", why: "An anonymous link being removed \u2014 somebody closing the hole.",
+    line: "{\"CreationTime\": \"2026-09-21T09:10:00\", \"Operation\": \"AnonymousLinkRemoved\", \"UserId\": \"admin@corp.com\", \"Workload\": \"SharePoint\", \"ObjectId\": \"/sites/hr/payroll.xlsx\", \"ClientIP\": \"203.0.113.7\"}" },
   // The Microsoft-ZAP collision is NOT a decoy here and must not become one:
   // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` is a real
   // phishing event, so alerting on it is correct and this bench — which counts

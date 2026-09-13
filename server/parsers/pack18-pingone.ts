@@ -804,6 +804,20 @@ export function parseGoogleDrive(obj: any): NormalizedLog | null {
     source: "google-drive",
     level: isRisky ? "warn" : "info",
     category: "application",
+    // NOTE: this parser is SHADOWED for the records it was written for.
+    // parseGoogleWorkspace (pack02-sonicwall) accepts any `admin#reports#
+    // activity` document carrying `id.applicationName`, and runs first — so a
+    // Drive ACL change is claimed there, not here, and this body is unreachable
+    // on real input. The same shadowing the Azure generic parser had over its
+    // resource-specific siblings, and the same shadowing the Workspace ADMIN
+    // parser has one pack over.
+    //
+    // It is left alone deliberately. Drive's parameters DO now reach the
+    // message, through the allow-list in _gwParams that the claiming parser
+    // uses. Rewriting this body as well would be a change nothing exercises,
+    // and this repo has twice recorded that a parser widened without a record
+    // to prove it is not a fix. Changing the dispatch order is the real repair
+    // and it needs its own batch.
     message: `${ev.name || "event"}: user=${obj.actor?.email || ""} ip=${obj.ipAddress || ""}`,
     sourceIp: safeIp(obj.ipAddress),
     user: safeUser(obj.actor?.email),

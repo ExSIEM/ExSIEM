@@ -3,6 +3,91 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1294.0] - 2026-09-13
+
+### Added — the CRM being dumped, and the link that needs no account
+
+Two ways data leaves a small business that nothing in the library read.
+
+**A five-figure export out of a SaaS business system.** `Database Bulk Data
+Export` reads mysqldump, pg_dump, bcp, expdp — database tooling, all of it. For
+most small businesses the customer list lives in a CRM, and 482,137 Account
+records leaving through the Salesforce Bulk API matched nothing. The volume is
+the signal: `SaaS CRM Bulk Record Export` requires both the operation and a
+five-digit row count, which is the same ten-thousand floor the Salesforce parser
+already uses to decide the event is worth a `warn`. A nightly ETL inserting 120
+records stays quiet, and so does a row count sitting beside an unrelated event —
+the operation is required, not just a big number.
+
+**A link that needs no account to open.** No recipient to audit, no sign-in to
+correlate, no revocation trail — the file simply becomes readable by anyone
+holding a URL. `public link` appeared nowhere in the rule library.
+`File Shared by Public Link` reads one concept in five vendor spellings: Slack's
+`file_public_link_created`, Google Drive's visibility values, Dropbox's
+`shared_link_create`, Microsoft 365's `AnonymousLinkCreated` and `SharingSet`
+with an audience of Anyone, and Box's open `SHARE`.
+
+Drive is read by its visibility **value** rather than its event name, because
+`change_document_visibility` is emitted for every direction including making a
+document private. `people_with_link` and `public_on_the_web` need no account;
+`people_within_domain_with_link` still requires a company account and is
+deliberately absent. Every vendor's revocation — revoked, removed, disabled,
+expired — is suppressed. Sharing publicly is a legitimate thing teams do, so
+this is medium: the value is that every such link is attributable afterwards.
+
+### Fixed — Drive's parameters never reached the message
+
+The same defect this repo has now found three times: an audit record's
+parameters dropped, leaving every instance of an event identical. The Workspace
+parser's allow-list was added for ADMIN events two releases ago and carried none
+of Drive's lowercase names, so `visibility`, `doc_title` and the rest never
+reached the message — a document made public and one made private were
+byte-identical, and no rule could have told them apart.
+
+### Fixed — Salesforce `BulkApi` was missing beside `BulkApiRequest`
+
+`BulkApiRequest` is Bulk API 2.0's event type; `BulkApi` is 1.0's. 1.0 is still
+fully supported and is what an org that has not migrated emits — the commoner of
+the two. So a 482,137-row query of the Account object filed at `info` on the
+classic API and at `warn` on the new one, for the identical export. The parser's
+own comment calls six figures of rows "the Salesforce exfil shape"; it was
+reading half the orgs.
+
+### Two of my own mistakes, both found by mutations that should have failed
+
+**A fix that changed nothing.** I rewrote `parseGoogleDrive` to surface its
+parameters. Restoring the old body left the gate green — because the generic
+Workspace parser accepts any `admin#reports#activity` document carrying
+`id.applicationName` and runs first, so `parseGoogleDrive` is unreachable for
+the records it was written for. The edit is **reverted**, the shadowing is
+recorded in that parser's source, and the fix that actually works is the
+allow-list one pack over. Changing the dispatch order is the real repair and
+needs its own batch; this repo has twice recorded that a parser widened without
+a record to prove it is not a fix.
+
+**A false positive in a rule I had just written.** Removing the public-link
+rule's revocation negation also left the gate green, because all three
+revocation lines in the test set were already rejected by the positive
+condition — the negation was guarding nothing I had checked. Chasing that found
+the real case: Drive records the previous value as well, so a document taken
+**back** to private renders `oldVisibility=people_with_link visibility=private`,
+and the token inside `oldVisibility` matched. The rule fired on its own
+remediation. It now requires a boundary before `visibility`, and both that line
+and its mirror image are assertions.
+
+### Measured
+
+Detection efficacy 1288 → **1294/1294**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity 1.39 → **1.38** with
+coverage 1181 → **1187**. PROVEN 721 → **723**; UNTESTED flat at 613.
+`rules:healthy`, parser mis-claim and parser-universe sweeps clean.
+Security-regression gate 11,609 assertions. `tsc` clean.
+
+Six mutations were reintroduced and shown to turn the suite red, then restored:
+removing `BulkApi` from the export set, removing Drive's names from the
+allow-list, dropping the row-count condition, dropping the Drive visibility
+values, widening them to any link value, and removing the leading boundary.
+
 ## [2.1293.0] - 2026-09-13
 
 ### Fixed

@@ -2578,6 +2578,14 @@ export function _gwParams(event: any): string {
     SERVICE_NAME: "service", SETTING_NAME: "setting",
     NEW_VALUE: "newValue", OLD_VALUE: "oldValue",
     APP_NAME: "app", app_name: "app", client_id: "clientId", scope: "scope",
+    // Drive's ACL parameters, which are lowercase. `visibility` is the entire
+    // security content of a sharing change: without it a document made
+    // PUBLIC and one made private are the same record. The allow-list was
+    // added for ADMIN events two releases ago and carried none of these, so
+    // Drive records reached the message with the event name and nothing else.
+    doc_title: "doc", doc_type: "docType", visibility: "visibility",
+    old_visibility: "oldVisibility", target_domain: "targetDomain",
+    target_user: "targetUser", owner: "owner", visibility_change: "visibilityChange",
   };
   const out: string[] = [];
   for (const p of params) {

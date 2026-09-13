@@ -3835,7 +3835,14 @@ export function parseSalesforce(obj: any): NormalizedLog | null {
   // fired on report exports at all, so 42,100 contacts leaving in one export
   // was filed at `info` — the single event this test exists to catch.
   const bulkRows = Number(obj.NUMBER_OF_ROWS ?? obj.ROWS_PROCESSED ?? 0);
-  const isBulkExport = /^(ReportExport|DataExport|BulkApiRequest)$/i.test(String(obj.EVENT_TYPE))
+  // `BulkApi` was missing beside `BulkApiRequest`, and it is the COMMONER of
+  // the two: `BulkApiRequest` is Bulk API 2.0's event type, `BulkApi` is
+  // 1.0's — still fully supported, and what an org that has not migrated
+  // emits. So a 482,137-row query of the Account object filed at `info` on the
+  // classic API and at `warn` on the new one, for the identical export. The
+  // comment above calls six figures of rows "the Salesforce exfil shape"; it
+  // was reading only half the orgs.
+  const isBulkExport = /^(ReportExport|DataExport|BulkApi|BulkApiRequest)$/i.test(String(obj.EVENT_TYPE))
     && bulkRows >= 10000;
   // An administrator opening a session AS another user is a privileged
   // impersonation, and it read at `info` — the same level as that user's own

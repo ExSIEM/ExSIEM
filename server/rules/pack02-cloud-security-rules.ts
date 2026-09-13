@@ -12,6 +12,68 @@ import type { SeedRule } from "./types";
 export const RULES_PACK02: SeedRule[] = [
   // ── Cloud Security Rules ───────────────────────────────────────────────────
   {
+    name: "SaaS CRM Bulk Record Export",
+    description: "Tens of thousands of records pulled out of a SaaS business system in one operation — a Salesforce Bulk API query, a report export, a full data export. For most small businesses this is where the customer list actually lives, and the library had a rule for a database being dumped and none for the CRM being dumped. The volume is the signal: a five-figure export is not somebody looking something up.",
+    ruleType: "pattern_match",
+    conditions: [
+      // The operation, by the names these platforms write. Salesforce's
+      // EventLogFile uses BulkApi (Bulk API 1.0) and BulkApiRequest (2.0) —
+      // both, because 1.0 is still supported and is what an org that has not
+      // migrated emits.
+      { field: "message", operator: "regex", value: "(?i)\\b(BulkApi|BulkApiRequest|ReportExport|DataExport|bulk[\\s_-]?export|mass[\\s_-]?export|full[\\s_-]?export)\\b" },
+      // …and the volume, read off the row count the parser surfaces. Five
+      // digits is ten thousand records, which is the same floor the Salesforce
+      // parser uses to decide this is worth a `warn` — one number, one place to
+      // change it. A regex cannot compare numbers, but it can count digits.
+      { field: "message", operator: "regex", value: "(?i)(\\brows?[=:\\s]{1,3}\\d{5,}|\\b\\d{5,}\\s+rows?\\b|NUMBER_OF_ROWS[\"'\\s:=]{1,4}\\d{5,})" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\bfailed\\b|\\berror\\b|\\baborted\\b|\\bdenied\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 15,
+    outputSeverity: "high",
+    outputCategory: "Data Exfiltration",
+    alertTitle: "SaaS CRM Bulk Record Export",
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1567.002"],
+  },
+  {
+    name: "File Shared by Public Link",
+    description: "A file was given a link that needs no account to open. That is an exfiltration channel with no recipient to audit, no sign-in to correlate and no revocation trail — the file simply becomes readable by anyone holding a URL, and the platform records the sharing but nothing in this library read it. Sharing publicly is a legitimate thing teams do, so this is medium: the value is that every such link is attributable afterwards, which is what an investigation needs and could not previously get.",
+    ruleType: "pattern_match",
+    conditions: [
+      // One concept, five vendor spellings. Slack writes
+      // file_public_link_created; Google Drive ADD_LINK_SHARING with a
+      // visibility of anyone_with_link; Dropbox shared_link_create;
+      // Microsoft 365 AnonymousLinkCreated, and SharingSet when the audience
+      // is "Anyone"; Box a SHARE with open access.
+      //
+      // Drive is read by its visibility VALUE rather than its event name,
+      // because `change_document_visibility` is emitted for every direction —
+      // including making a document private. `people_with_link` and
+      // `public_on_the_web` are the two that need no account;
+      // `people_within_domain_with_link` is internal and deliberately absent,
+      // and it is not a substring of the first, so the alternation is safe.
+      //
+      // The leading boundary is NOT decoration. Drive records the previous
+      // value as well, so a document being taken BACK to private renders
+      // `oldVisibility=people_with_link visibility=private` — and without the
+      // guard the token inside `oldVisibility` matched, making the rule fire on
+      // its own remediation. Found by chasing a mutation that should have
+      // failed and did not.
+      { field: "message", operator: "regex", value: "(?i)(file_public_link_created|public[\\s_-]?link[\\s_-]?(created|generated|added)|ADD_LINK_SHARING|link_visibility_change[^\\n]{0,60}anyone|anyone[\\s_-]?with[\\s_-]?(the[\\s_-]?)?link|shared_link_create|AnonymousLinkCreated|SharingSet[^\\n]{0,60}\\bAnyone\\b|shared[\\s_-]?link[^\\n]{0,30}\\bpublic\\b|(?<![A-Za-z_])visibility[=:\\s]{1,3}(people_with_link|public_on_the_web)\\b)" },
+      // The link being taken away is the remediation, and every vendor spells
+      // it with the same nouns.
+      { field: "message", operator: "not_regex", value: "(?i)(revoked|_removed|remove[\\s_-]?link|REMOVE_LINK_SHARING|AnonymousLinkRemoved|shared_link_disable|link[\\s_-]?(expired|deleted|disabled)|\\bfailed\\b|\\bdenied\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 15,
+    outputSeverity: "medium",
+    outputCategory: "Data Exfiltration",
+    alertTitle: "File Shared by Public Link",
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1567.002"],
+  },
+  {
     name: "Certificate Template Security Descriptor Modified (ESC4)",
     description: "The security descriptor on an Active Directory certificate template was changed. Write access to a template IS the ESC4 escalation: whoever holds it can set the template to supply its own subject, enrol as any user in the domain, and mint a certificate for a Domain Admin — turning a template nobody audits into a path to the whole directory. The library's ADCS rule is named ESC1-8 and reads ESC1, ESC6 and ESC8; the template ACL, which is ESC4, reached it through none of its branches.",
     ruleType: "pattern_match",
