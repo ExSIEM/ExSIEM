@@ -19,6 +19,7 @@ import MetricsCard from "@/components/MetricsCard";
 import { useState, useEffect, useMemo } from "react";
 import { copyText } from "@/lib/copyText";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { ReadinessCard } from "@/components/ReadinessCard";
 import type { SystemMetrics, AiModelStatus } from "@shared/schema";
 import {
   SecurityGauge,
@@ -1216,6 +1217,10 @@ export default function Dashboard() {
         {/* Main Content Area */}
         <main className="flex-1">
           <PageContainer wide>
+          {/* Readiness: shown only while a required setup check is unverified
+              (a real source, a tested alert channel, a completed backup,
+              admin MFA). Measured server-side; never green for "configured". */}
+          <ReadinessCard hideWhenReady className="mb-6" />
           {/* Top Metrics Row */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-6">
             <MetricsCard

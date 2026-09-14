@@ -1849,6 +1849,9 @@ jobs:
       - name: 'Correlation-rule version history — every create/patch/delete/import and engine auto-disable writes an immutable snapshot with a field diff and an actor; a seeded rule gets its baseline captured on first edit; restore puts a rule (even a deleted one) back to exactly a chosen version through the same safety gates; history is tenant-scoped'
         run: npx tsx tests/correlation-rule-versions.test.ts
         timeout-minutes: 10
+      - name: 'Readiness model (ADM-01/02/07/08/09) — a tenant is "monitoring" only when a REAL source delivered (demo rows do not count), a channel PASSED a send test, a backup completed and every admin has MFA; the wizard writes through (invite creates a real account, channel test outcome is remembered), deployment shape is recorded, listener addresses come from the running config; tenant B sees only its own state'
+        run: npx tsx tests/readiness-model.test.ts
+        timeout-minutes: 12
       - name: 'EX25-001 acceptance — a REAL multi-worker ingest node (scaled to the runner): one enrollment token for the host, survives kill -9, keeps forwarding (regressing to per-worker identity delivers only ~1/8 of telemetry)'
         run: npx tsx tests/ingest-node-live-acceptance.test.ts
         timeout-minutes: 12

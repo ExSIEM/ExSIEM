@@ -85,6 +85,7 @@ import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
 import { db, readQuery } from "./db";
+import { invalidateReadiness } from "./readiness";
 import { sql, and, eq, inArray, desc, ilike, or } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
 import { broadcastToTenant } from "./webPushService";
@@ -10660,6 +10661,27 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Test the model
       const testResult = await testAiModel(model);
 
+      // A passed test is a measured fact worth remembering: the readiness model
+      // counts a model as "answered" from ai_model_status, and a status row that
+      // only the background health check writes leaves a freshly-tested model
+      // reading "never answered" until the next cycle.
+      try {
+        const ok = !!(testResult as any)?.success;
+        const prev = (await storage.getAiModelStatuses()).find((st: any) => st.modelId === id) as any;
+        await storage.updateAiModelStatus(id, {
+          modelId: id,
+          status: ok ? "active" : "error",
+          lastHealthCheck: new Date(),
+          successCount: Number(prev?.successCount ?? 0) + (ok ? 1 : 0),
+          errorCount: Number(prev?.errorCount ?? 0) + (ok ? 0 : 1),
+          lastError: ok ? null : String((testResult as any)?.message ?? (testResult as any)?.error ?? "test failed").slice(0, 500),
+          responseTime: Number((testResult as any)?.responseTime ?? (testResult as any)?.latencyMs ?? 0) || null,
+        } as any);
+        invalidateReadiness(tenantId);
+      } catch (e: any) {
+        routeLog.warn(`could not record AI model test outcome: ${e?.message ?? String(e)}`);
+      }
+
       res.json(testResult);
     } catch (error: any) {
       routeLog.error(`POST /api/ai-models/:id/test failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -12040,6 +12062,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
         default:
           result = { success: false, message: `Channel type '${channelType}' not supported for testing` };
+      }
+
+      // The outcome is remembered on the channel. The readiness model reads it:
+      // a channel that has never PASSED a test is configured, not verified.
+      try {
+        await db.execute(sql`
+          UPDATE notification_channels
+          SET last_test_at = NOW(), last_test_ok = ${!!result.success}, last_test_error = ${result.success ? null : String(result.message ?? "").slice(0, 500)}
+          WHERE id = ${id}`);
+        invalidateReadiness(tenantId);
+      } catch (e: any) {
+        routeLog.warn(`could not record channel test outcome: ${e?.message ?? String(e)}`);
       }
 
       if (result.success) {

@@ -99,6 +99,7 @@ import { registerTicketWebhookRoute, startTicketSyncScheduler, stopTicketSyncSch
 import { startAssetDiscovery } from "./assetDiscovery";
 import { scheduleAssetRiskScoring } from "./assetRiskEngine";
 import { registerCaseRoutes, ensureCaseTables } from "./caseRoutes";
+import { registerReadinessRoutes } from "./readinessRoutes";
 import { registerNetflowRoutes } from "./netflowRoutes";
 import { startNetflowCollector } from "./netflowCollector";
 import { initDeceptionEngine, mountHoneypotDispatcher } from "./deceptionEngine";
@@ -504,6 +505,14 @@ async function startServer(): Promise<void> {
   // Enterprise API-key columns (allowlist, usage telemetry, rotation lineage) —
   // idempotent ALTER so existing installs gain them without a manual migration.
   ensureApiKeyColumns().catch((e: any) => startLog.warn(`api_keys columns ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // Notification channels remember their last send test; the readiness model
+  // reads it (a channel that never passed a test is not verified delivery).
+  db.execute(sql.raw("ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS last_test_at TIMESTAMP"))
+    .catch((e: any) => startLog.warn(`notification_channels last_test_at column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  db.execute(sql.raw("ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS last_test_ok BOOLEAN"))
+    .catch((e: any) => startLog.warn(`notification_channels last_test_ok column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  db.execute(sql.raw("ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS last_test_error TEXT"))
+    .catch((e: any) => startLog.warn(`notification_channels last_test_error column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Correlation-rule version history. Fresh installs get the table from
   // shared/schema.ts and managed upgrades from migrations/0025; a worker that
   // restarts onto new code before either has run must not fail its first rule
@@ -829,6 +838,7 @@ async function startServer(): Promise<void> {
 
   // Register new feature route modules
   registerCaseRoutes(app);
+  registerReadinessRoutes(app);
   registerNetflowRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerDeceptionRoutes(app);
   registerFederatedRoutes(app);

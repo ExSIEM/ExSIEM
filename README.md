@@ -6743,7 +6743,28 @@ fetch('/api/demo/seed', {
 
 Scenarios: `ssh_brute_force` | `ransomware` | `insider_threat` | `data_exfil` | `all`
 
+### 2a. Watch the readiness checks, not the wizard
+
+Finishing the setup wizard records an organisation profile; it does not make the
+platform *monitoring*. The dashboard (and the wizard's last step) shows a
+**readiness card** with the conditions that do: a real source delivered an event
+(demo data does not count), an alert channel passed a send test, a backup
+completed, every administrator has MFA — each verified by measurement, each linking
+to the page that makes it true. The sidebar carries a one-line setup strip until
+all four are green. The wizard itself now writes through: its team step creates
+real accounts (a one-time password, emailed when `SENDGRID_API_KEY` is set,
+otherwise shown once), its alert step creates a channel *and sends the test*, its
+AI step saves a model and runs its test, its assets step creates asset records, and
+its organisation question sets the deployment shape (a single organisation gets no
+tenant switcher).
+
 ### 3. Connect a log source
+
+**Log Sources → "How to send logs"** shows where *this* install listens — syslog
+UDP/TCP/TLS ports, OTLP, the HEC endpoint, Beats, NetFlow, the agent installer —
+read from the running configuration, with copy-paste snippets for rsyslog,
+syslog-ng, appliances, Filebeat and curl. A configured source reads *waiting for
+first event* until something arrives.
 
 **Syslog (UDP, any device):**
 ```bash

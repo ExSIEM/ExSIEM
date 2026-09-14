@@ -584,6 +584,28 @@ POST   /api/siem/correlation-rules/:id/suppress    — attach a suppression wind
 
 **Suppression rules:** `GET|POST /api/siem/suppression-rules`, `GET|DELETE /api/siem/suppression-rules/:id`, `POST /api/siem/suppression-rules/suggest` (propose suppressions from recent noise).
 
+### Readiness & First Run
+
+```
+GET  /api/setup/readiness          — is this tenant monitoring? named conditions, each verified by measurement
+POST /api/setup/readiness/recheck  — recompute now (admin)
+GET  /api/deployment-shape         — { shape: "single_org" | "mssp" | "unset", tenantCount }
+PUT  /api/deployment-shape         — { shape } (admin); a single-org install hides the tenant switcher
+POST /api/onboarding/invite        — { email, role?, firstName?, lastName? } → creates the account with a one-time
+                                     temporary password; emailed when SENDGRID_API_KEY is set, otherwise returned ONCE
+                                     with `emailed: false` (admin; role ≤ caller's; 409 if the email exists anywhere)
+GET  /api/log-sources/listeners    — where THIS install listens (syslog/OTLP/HEC/Beats/NetFlow/agent), from the running config
+```
+
+`GET /api/setup/readiness` returns `{ ready, requiredTotal, requiredVerified, conditions[], computedAt }`. Each condition is
+`{ key, label, required, status: "verified" | "unverified" | "attention", message, href, verifiedAt, detail }`. Required
+conditions: `source` (a real, non-demo event reached this tenant — rows written by the demo seeder are excluded via
+`demo_seed_ledger`), `alerting` (a notification channel PASSED a send test — `POST /api/notification-channels/:id/test`
+records `last_test_at` / `last_test_ok` / `last_test_error` on the channel), `backup` (a backup completed; a restore is
+proven only by restoring), `admin_mfa` (every active admin in the tenant has MFA). Optional: `ai_model` (a model answered
+its test — `POST /api/ai-models/:id/test` now records the outcome in `ai_model_status`), `team` (more than one active user).
+`ready` is true only when every required condition is verified. Cached 20 s per tenant.
+
 ### Reference Data, SLA, Integrations & More
 
 ```

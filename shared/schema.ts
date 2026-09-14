@@ -1190,6 +1190,12 @@ export const notificationChannels = pgTable("notification_channels", {
   createdBy: varchar("created_by").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
+  // Outcome of the last "send a test" from the channel's page or the setup
+  // wizard. The readiness model reads these: a channel that has never passed a
+  // send test is not verified alert delivery, however it is configured.
+  lastTestAt: timestamp("last_test_at"),
+  lastTestOk: boolean("last_test_ok"),
+  lastTestError: text("last_test_error"),
 });
 
 // Alert rules and escalation policies

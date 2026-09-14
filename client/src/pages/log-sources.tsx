@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
+import { SourceActivationGuide } from "@/components/SourceActivationGuide";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useToast } from "@/hooks/use-toast";
@@ -47,6 +48,7 @@ import {
   Activity,
   Clock,
   CheckCircle2,
+  Cable,
 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -447,6 +449,7 @@ export default function LogSources() {
   const externalOrigin = externalAddress.origin;
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   // Set only when a rotation succeeded server-side but the clipboard copy did
   // not. Holds the one and only copy of the new plaintext token.
   const [uncopiedToken, setUncopiedToken] = useState<string | null>(null);
@@ -1000,6 +1003,10 @@ export default function LogSources() {
                 <RefreshCw className="h-4 w-4 mr-2" />
                 Refresh
               </Button>
+              <Button variant="outline" onClick={() => setGuideOpen(true)} data-testid="btn-activation-guide" title="Where this install listens, with copy-paste configuration for each transport">
+                <Cable className="h-4 w-4 mr-2" />
+                How to send logs
+              </Button>
               <Button variant="outline" onClick={() => setIsBulkUploadOpen(true)} data-testid="btn-bulk-import">
                 <Upload className="h-4 w-4 mr-2" />
                 Bulk Import
@@ -1178,8 +1185,12 @@ export default function LogSources() {
                                 {source.eventsPerSecond != null && (
                                   <span className="text-blue-500 dark:text-blue-400 font-medium">{source.eventsPerSecond} EPS</span>
                                 )}
-                                {source.lastEventAt && !isNaN(new Date(source.lastEventAt).getTime()) && (
+                                {source.lastEventAt && !isNaN(new Date(source.lastEventAt).getTime()) ? (
                                   <span>Last event: {new Date(source.lastEventAt).toLocaleString()}</span>
+                                ) : (
+                                  <span className="text-amber-700 dark:text-amber-300" data-testid={`waiting-first-event-${source.id}`} title="This source is configured but nothing has arrived from it yet">
+                                    Waiting for first event…
+                                  </span>
                                 )}
                                 {source.listenPort && (
                                   <span title="Shared syslog listener port">Port: {source.listenPort}</span>
@@ -1557,6 +1568,8 @@ export default function LogSources() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <SourceActivationGuide open={guideOpen} onOpenChange={setGuideOpen} />
 
       <Dialog open={isCreateOpen || !!selectedSource} onOpenChange={(open) => {
         if (!open) {

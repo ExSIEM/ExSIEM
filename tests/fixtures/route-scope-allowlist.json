@@ -933,6 +933,18 @@
     "route": "POST /api/integrations/tickets/webhook/:provider",
     "file": "server/ticketSync.ts",
     "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential — the Jira/ServiceNow integration's own webhookToken (constant-time), tenant taken from that integration, ticket looked up inside it"
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential \u2014 the Jira/ServiceNow integration's own webhookToken (constant-time), tenant taken from that integration, ticket looked up inside it"
+  },
+  {
+    "route": "GET /api/deployment-shape",
+    "file": "server/readinessRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide setting (system_settings.deployment_shape) with no tenant rows; read by every signed-in user to shape navigation, written by admins only"
+  },
+  {
+    "route": "PUT /api/deployment-shape",
+    "file": "server/readinessRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide setting (system_settings.deployment_shape) with no tenant rows; read by every signed-in user to shape navigation, written by admins only"
   }
 ]

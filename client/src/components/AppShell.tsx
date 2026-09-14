@@ -11,6 +11,7 @@ import {
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
 import { NAV_SECTIONS, effectiveMinRole } from "@/lib/navigation";
+import { ReadinessStrip } from "@/components/ReadinessCard";
 import { GlobalSearch } from "@/components/GlobalSearch";
 import { DashboardTabs } from "@/components/DashboardTabs";
 import { useTheme } from "@/contexts/ThemeContext";
@@ -164,6 +165,9 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
 
       {/* Nav sections */}
       <div className="flex-1 py-2 space-y-0.5 overflow-y-auto">
+        {/* Setup progress: one strip until every required readiness check is
+          verified by measurement (ADM-10). Hidden when collapsed. */}
+        {!collapsed && <div className="px-2 pb-2"><ReadinessStrip /></div>}
         {visibleSections.map((section) => {
           const sectionFolded = !collapsed && !!collapsedSections[section.label];
           const containsActive = section.items.some(
@@ -379,6 +383,9 @@ function TenantSwitcher() {
 }
 
 function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
+  const { data: shape } = useQuery<{ shape: "single_org" | "mssp" | "unset"; tenantCount: number }>({
+    queryKey: ["/api/deployment-shape"], staleTime: 5 * 60_000,
+  });
   const { user } = useAuth();
   const { roleLabel, role } = useRole();
   const { theme, toggleTheme } = useTheme();
@@ -433,7 +440,11 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
 
       <div className="ml-auto flex items-center gap-3">
         {/* Tenant view switcher (superadmin only) */}
-        {role === "superadmin" ? <TenantSwitcher /> : <GrantedTenantSwitcher />}
+        {/* A single-organisation install with one tenant has nothing to switch
+            between; the MSSP control is noise there (ADM-07). */}
+        {!(shape?.shape === "single_org" && (shape?.tenantCount ?? 1) <= 1) && (
+          role === "superadmin" ? <TenantSwitcher /> : <GrantedTenantSwitcher />
+        )}
 
         {/* Threat level */}
         <div className="flex items-center gap-1.5">
