@@ -1658,6 +1658,15 @@ jobs:
         run: npx tsx tests/startup-ddl-lock-wait.test.ts
       - name: Runtime-created tables exist after boot (drops them, boots the real server, polls up to 4 min)
         run: npx tsx tests/runtime-tables-exist-after-boot.test.ts
+      # Per-tenant SSO: boots the real server against a throwaway IdP (SAML with
+      # an openssl-generated certificate, OIDC with a local JWKS issuer) and
+      # drives whole logins. The cross-tenant claim is the one that needs a live
+      # server: an assertion minted for tenant A's configuration is presented at
+      # tenant B's callback and must be refused, and the SAME assertion is then
+      # accepted at A's own callback so the refusal is attributable to the
+      # configuration rather than to the assertion.
+      - name: Per-tenant SSO login (SAML + OIDC against a throwaway IdP)
+        run: npx tsx tests/per-tenant-sso-login.test.ts
 
   # ── Every test file that no step above names, run anyway ───────────────────
   # The workflow wires gates one step per file, which is the right shape: a red

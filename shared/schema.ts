@@ -262,6 +262,28 @@ export const users = pgTable("users", {
   index("idx_users_email").on(table.email),
 ]);
 
+// SSO identity links — the durable binding between an IdP identity and an
+// ExSIEM account. (config_id, subject) is the IdP-side identity: config_id is
+// the sso_configs row (or "env:saml" / "env:oidc" for the process-wide env
+// configuration) and subject is the SAML NameID / OIDC `sub`. Once a link
+// exists, a login through that config binds to the linked user BY SUBJECT and
+// never by email again — an email edited at the IdP can no longer be pointed at
+// a different account (review D-06). Created by the login path; also created at
+// boot in server/index.ts for installs that predate it.
+export const ssoIdentityLinks = pgTable("sso_identity_links", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  configId: text("config_id").notNull(),
+  tenantId: varchar("tenant_id").notNull(),
+  protocol: text("protocol").notNull(),
+  subject: text("subject").notNull(),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at").defaultNow(),
+  lastLoginAt: timestamp("last_login_at"),
+}, (table) => [
+  uniqueIndex("sso_identity_links_config_subject_uniq").on(table.configId, table.subject),
+  index("sso_identity_links_user_idx").on(table.userId),
+]);
+
 // Installation registration — tracks phone-home attempts for support/lead capture
 export const installationRegistrations = pgTable("installation_registrations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()::text`),

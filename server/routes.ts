@@ -51,7 +51,7 @@ export const AGENT_TELEMETRY_CATEGORIES = new Set(
 );
 import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, requireSuperAdmin, effectiveRoleFor } from "./rbac";
 import { redactPlatformTelemetry } from "./platformTelemetryScope";
-import { setupAuth, isAuthenticated, recordLoginEvent, invalidateAuthUserCache } from "./auth";
+import { setupAuth, isAuthenticated, recordLoginEvent, recordSessionCreation, invalidateAuthUserCache } from "./auth";
 
 const routeLog = createChildLogger("routes");
 
@@ -210,7 +210,8 @@ import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlp
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from './otlpProtobuf';
 import { startOtlpGrpcServer } from './otlpGrpc';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig, ensureTenantSamlStrategy } from './samlAuth';
-import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus } from './ssoConfig';
+import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus, ssoCallbackPath } from './ssoConfig';
+import { registerSsoLoginRoutes } from './ssoLogin';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
@@ -17747,10 +17748,17 @@ Be specific, actionable, and concise. Use security terminology.`;
    *     is the only safe answer; a transient DB blip must not silently re-point
    *     an SSO login.
    *  3. **A tenant DB config wins over env** for that tenant, and is registered
-   *     lazily under `saml:<tenantId>` with a fingerprint so an edited IdP or a
-   *     rotated certificate takes effect without a restart.
+   *     lazily under `saml:cfg:<configId>` with a fingerprint so an edited IdP or
+   *     a rotated certificate takes effect without a restart.
+   *  4. **The legacy callback is the env strategy's alone.** A stored config's
+   *     ACS is its per-config path (/api/auth/sso/<id>/callback, ssoLogin.ts),
+   *     where the id in the path — not a request-supplied hint — selects the
+   *     strategy that verifies the assertion. Letting ?tenant= or the Host
+   *     header pick a stored config HERE would let an assertion be judged by
+   *     whichever tenant's rules the sender named, so a stored config resolved
+   *     for the legacy callback is refused with the URL to register instead.
    */
-  async function resolveSamlStrategy(req: any): Promise<{ name: string; tenantId: string } | { error: { status: number; message: string } }> {
+  async function resolveSamlStrategy(req: any, opts: { legacyCallback?: boolean } = {}): Promise<{ name: string; tenantId: string } | { error: { status: number; message: string } }> {
     // Hint precedence: an explicit ?tenant= (an operator-shared login link or the
     // IdP's RelayState) beats the Host header, which beats nothing.
     const hint = (typeof req.query?.tenant === "string" && req.query.tenant) || req.hostname || "";
@@ -17775,6 +17783,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Rule 1: the historical strategy, unchanged.
       if (!isSamlEnabled()) return { error: { status: 503, message: "SAML SSO is not configured" } };
       return { name: "saml", tenantId: resolution.tenantId };
+    }
+    if (opts.legacyCallback) {
+      // Rule 4 above.
+      routeLog.warn(`SAML assertion for stored config ${cfg.id} presented at the legacy callback — refused; its ACS is ${ssoCallbackPath(cfg)}`);
+      return { error: { status: 400, message: `This organization's SAML callback is ${ssoCallbackPath(cfg)} — register that Assertion Consumer Service URL at the identity provider` } };
     }
     try {
       const name = ensureTenantSamlStrategy(
@@ -17819,6 +17832,10 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Per-tenant SSO login plane: e-mail-first discovery, per-config start and
+  // the per-config callbacks / metadata (server/ssoLogin.ts).
+  registerSsoLoginRoutes(app, { authLimiter });
+
   // GET /api/auth/saml — redirect to IdP
   app.get("/api/auth/saml", authLimiter, async (req, res, next) => {
     const r = await resolveSamlStrategy(req);
@@ -17826,9 +17843,10 @@ Be specific, actionable, and concise. Use security terminology.`;
     passport.authenticate(r.name)(req, res, next);
   });
 
-  // POST /api/auth/saml/callback — handle IdP assertion
+  // POST /api/auth/saml/callback — handle IdP assertion (env-configured strategy only;
+  // a stored config's assertions arrive at its own /api/auth/sso/<id>/callback)
   app.post("/api/auth/saml/callback", authLimiter, async (req: any, res, next) => {
-    const resolved = await resolveSamlStrategy(req);
+    const resolved = await resolveSamlStrategy(req, { legacyCallback: true });
     if ("error" in resolved) return res.status(resolved.error.status).json({ message: resolved.error.message });
     passport.authenticate(resolved.name, (err: any, user: any) => {
       if (err || !user) {
@@ -17857,6 +17875,11 @@ Be specific, actionable, and concise. Use security terminology.`;
           // detection) with the DB-resolved identity — parity with native/OIDC.
           recordLoginEvent({ sub: user.id, email: user.email, tenant_id: (user as any).tenantId }, true, req)
             .catch((e: any) => routeLog.warn(`SAML success login-event record failed: ${e?.message ?? String(e)}`));
+          // Session-audit row (max-concurrent-sessions cap, admin session list,
+          // bulk revoke) — the OIDC callback and native login record it; the
+          // env SAML callback did not, so SAML sessions were invisible to all three.
+          recordSessionCreation(req.sessionID, user.id, (user as any).tenantId || "", req)
+            .catch((e: any) => routeLog.warn(`SAML session-audit record failed: ${e?.message ?? String(e)}`));
           res.redirect("/");
         });
       });

@@ -53,9 +53,11 @@ prompt (local model or API; falls back to a deterministic generator — and says
 when no model is configured); every built-in dashboard is grouped under the single
 **DASHBOARD HUB** sidebar section, each dashboard page carries a tab strip for
 one-click switching between them, and every sidebar section collapses to keep the
-menu short · multi-tenancy with per-tenant isolation · SAML/OIDC SSO (per-tenant IdP
-configuration is a working, encrypted config plane; the login path still reads the
-process-wide `SAML_*`/`OIDC_*` env config — see CHANGELOG 2.741.0) · SCIM 2.0 user
+menu short · multi-tenancy with per-tenant isolation · **per-tenant SAML/OIDC SSO** —
+each tenant's stored IdP configuration now drives the login itself, so one install
+can serve several organisations each signing in against their own identity provider,
+with the tenant taken from the configuration rather than from the request (the
+process-wide `SAML_*`/`OIDC_*` env config still works and is unchanged) · SCIM 2.0 user
 provisioning, so Okta or Entra ID can create, update and deactivate accounts under a
 per-tenant role ceiling (`SCIM_ENABLED=true`; see
 [docs/USER_MANAGEMENT_GUIDE.md](docs/USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id)) ·
