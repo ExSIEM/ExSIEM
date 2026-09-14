@@ -1456,6 +1456,15 @@ jobs:
         run: npx tsx tests/alerts-offense-index.test.ts
       - name: Session advisory locks are held on a pinned connection (a pooled unlock lands on another backend, returns false, and leaks the lock forever)
         run: npx tsx tests/advisory-lock-pinned-connection.test.ts
+      # The runner's --isolate mode: every test file in its own CREATE DATABASE
+      # … TEMPLATE clone, so --jobs N cannot cross-talk. Lives here because the
+      # live half clones THIS job's database (exsiem_ci — its role has CREATEDB
+      # from the setup step above) and needs the template idle: it runs two
+      # files that both TRUNCATE the same table concurrently and checks each saw
+      # only its own rows. The serial lanes are NOT switched to --isolate by this
+      # change; that is a separate decision (CONTRIBUTING.md, "Running the suite").
+      - name: run-tests --isolate gives every file a private database clone (two TRUNCATE-ing files run concurrently, each sees only its own rows; --jobs alone still warns)
+        run: npx tsx tests/run-tests-isolation.test.ts
       - name: Threat-intel feeds are actually fetched (no fabricated "active"/ingested counts; API key encrypted at rest and sent on the wire; SSRF guard re-applied at poll time)
         run: npx tsx tests/threat-intel-feed-fetch.test.ts
       - name: Support access can be withdrawn (revoke really deletes the stored grant, is scoped to license_key, and reports honestly when there was nothing to remove)
