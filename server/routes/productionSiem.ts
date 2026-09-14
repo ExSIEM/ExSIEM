@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import { db, pool } from "../db";
 import { recordRuleVersion, listRuleVersions, getRuleVersion, actorFromRequest, VERSIONED_RULE_FIELDS } from "../ruleVersioning";
+import { correlationRuleToSigma, correlationRulesToSigma, sigmaExportFilename } from "../sigmaExporter";
 import { workerId, getClusterStats } from "../cluster";
 
 /**
@@ -75,7 +76,7 @@ import {
 } from "@shared/schema";
 import { BUILT_IN_DATA_FIELDS } from "../dataFieldCatalog";
 import { discoverFieldsForTenant } from "../fieldDiscovery";
-import { eq, and, or, desc, sql, ilike, inArray, gte, lte, count, isNull } from "drizzle-orm";
+import { eq, and, or, desc, asc, sql, ilike, inArray, gte, lte, count, isNull } from "drizzle-orm";
 import { invalidateCaseSlaPolicyCache } from "../caseRoutes";
 
 /**
@@ -2881,6 +2882,62 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
 });
 
 // POST /api/siem/correlation-rules/:id/backtest — run rule against historical logs
+// ── Sigma export ────────────────────────────────────────────────────────────
+// The inverse of the importer: a rule as portable Sigma YAML, with ExSIEM's
+// lossless native form under x-exsiem so export → import is exact. Reads are
+// analyst+ like the rule list. `sigma-export` is registered BEFORE `/:id`
+// routes so Express does not read it as an id.
+
+router.post("/correlation-rules/sigma-export", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = requestTenantId(req);
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const body = (req.body ?? {}) as { ids?: unknown; enabledOnly?: unknown; imported?: unknown };
+    const ids = Array.isArray(body.ids) ? body.ids.filter((x): x is string => typeof x === "string").slice(0, 5000) : null;
+    const enabledOnly = body.enabledOnly === true;
+    const imported = body.imported === "only" || body.imported === "exclude" ? body.imported : "include";
+    const where = [eq(correlationRules.tenantId, tenantId)];
+    if (ids && ids.length) where.push(inArray(correlationRules.id, ids));
+    if (enabledOnly) where.push(eq(correlationRules.isEnabled, true));
+    if (imported === "only") where.push(sql`${correlationRules.ruleLogic}->>'sigmaId' IS NOT NULL`);
+    if (imported === "exclude") where.push(sql`${correlationRules.ruleLogic}->>'sigmaId' IS NULL`);
+    const rules = await db.select().from(correlationRules).where(and(...where)).orderBy(asc(correlationRules.name)).limit(5000);
+    const out = correlationRulesToSigma(rules as any[]);
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.set("Content-Type", "application/x-yaml; charset=utf-8");
+    res.set("Content-Disposition", `attachment; filename="exsiem-rules-${stamp}.yml"`);
+    res.set("X-ExSIEM-Rule-Count", String(out.count));
+    res.set("Cache-Control", "no-store");
+    res.send(out.yaml);
+  } catch (error: any) {
+    siemLog.error(`POST /correlation-rules/sigma-export failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to export rules as Sigma" });
+  }
+});
+
+router.get("/correlation-rules/:id/sigma", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = requestTenantId(req);
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const [rule] = await db.select().from(correlationRules)
+      .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId))).limit(1);
+    if (!rule) return res.status(404).json({ error: "Rule not found" });
+    const out = correlationRuleToSigma(rule as any);
+    if (req.query.format === "json") {
+      res.set("Cache-Control", "no-store");
+      return res.json({ yaml: out.yaml, notes: out.notes, correlation: !!out.correlation });
+    }
+    res.set("Content-Type", "application/x-yaml; charset=utf-8");
+    if (req.query.download === "1") res.set("Content-Disposition", `attachment; filename="${sigmaExportFilename(rule.name)}"`);
+    if (out.notes.length) res.set("X-ExSIEM-Export-Notes", String(out.notes.length));
+    res.set("Cache-Control", "no-store");
+    res.send(out.yaml);
+  } catch (error: any) {
+    siemLog.error(`GET /correlation-rules/:id/sigma failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to export rule as Sigma" });
+  }
+});
+
 // ── Version history ─────────────────────────────────────────────────────────
 // Every change to a rule's detection shape is an immutable version with a
 // snapshot and a diff (server/ruleVersioning.ts). Reads are analyst+ like the

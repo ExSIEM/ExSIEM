@@ -763,6 +763,8 @@ jobs:
         run: npx tsx tests/agent-attack-coverage-api.test.ts
       - name: ATT&CK Navigator layer export (format 4.5 shape; one colour + score per COVERED/BLIND/GAP/UNMONITORED, legend complete, BLIND never scores as COVERED; route beside the CSV export with the same middleware and read scopes; client uses apiDownload)
         run: npx tsx tests/attack-navigator-layer.test.ts
+      - name: 'Sigma export round-trips (a rule exports as portable Sigma with its lossless native form under x-exsiem; export → import is exact while the body is untouched and the edited body wins otherwise; the importer now negates a single-field filter exactly instead of dropping it, and keeps catalogued field names)'
+        run: npx tsx tests/sigma-export-roundtrip.test.ts
       - name: Agent edge log pipeline (drop/sample/redact/enrich engine, deterministic sampling, fail-open, agent-own bypass)
         run: npx tsx tests/agent-logpipe.test.ts
       - name: Agent cloud metadata / IMDS enrichment (AWS IMDSv2 token flow + IMDSv1 fallback/misconfig, GCP/Azure parse, detection precedence, credential-safety, enrich, fast-fail)

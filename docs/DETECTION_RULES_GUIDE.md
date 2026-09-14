@@ -488,3 +488,37 @@ API: `GET /api/siem/correlation-rules/:id/versions`,
 on a fresh install, by `migrations/0025_correlation_rule_versions.sql` on a
 managed upgrade, and at boot for a worker that restarts onto new code first.
 
+## Detection as code: Sigma export and import
+
+Every correlation rule exports as Sigma YAML — the download icon on a rule, or
+**Export Sigma** at the top of the Correlation Rules page for the whole tenant —
+so a rule library can live in a git repository, be reviewed as a diff, and be
+handed to another SIEM.
+
+One file, two audiences:
+
+- The **Sigma body** is the portable approximation any Sigma consumer reads:
+  `detection.selection` with `|contains`, `|startswith`, `|endswith`, `|re` and
+  `|all`, value lists for OR, `filter_N` selections with `and not` for negated
+  conditions, `|gt`/`|lt` for numeric comparisons (Sigma v2), `logsource`,
+  `level`, `attack.*` tags, and — when the rule counts events — a second Sigma v2
+  `correlation` document (`event_count`, `group-by`, `timespan`).
+- **`x-exsiem`** is the lossless native form: threshold, window, grouping, custom
+  expression, rule type, category, the exact conditions, and a hash of the
+  detection block as exported. On import, the exact conditions are used only while
+  that hash still matches; if someone edited the Sigma body in git, the body wins,
+  because the body is what the reviewer approved. The engine-only settings are
+  restored either way.
+
+What Sigma cannot say is never dropped silently: reference-set membership and
+custom expressions are listed under `x-exsiem.unexported` and in the export notes
+(`?format=json` returns them). Re-importing an untouched export is exact — the CI
+gate `tests/sigma-export-roundtrip.test.ts` checks it for every operator.
+
+Two importer improvements ride along: a Sigma `filter` that is a single-field
+selection (`selection and not filter`) is now imported as an exact negated
+condition (`not_equals`, `not_contains`, `not_regex`, `not_in`) instead of being
+dropped — and equality inside a negation stays exact, since a widened filter
+suppresses alerts; and a field name the data-field catalogue knows (`action`,
+`event.outcome`, `source`) is kept as itself rather than folded into `message`.
+

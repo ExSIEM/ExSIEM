@@ -16,7 +16,7 @@ import {
 } from "@/lib/ruleBuilderOptions";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiDownload } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import {
   Plus,
@@ -45,6 +45,7 @@ import {
   History,
   Clock,
   RotateCcw,
+  FileDown,
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -548,6 +549,21 @@ export default function CorrelationRules() {
                 <Sparkles className="h-4 w-4 mr-2" />
                 AI Generate
               </Button>
+              <Button
+                variant="outline"
+                onClick={async () => {
+                  try {
+                    await apiDownload("/api/siem/correlation-rules/sigma-export", `exsiem-rules-${new Date().toISOString().slice(0, 10)}.yml`, "POST", {});
+                  } catch (err: any) {
+                    toast({ title: "Export failed", description: err?.message || "Could not export rules as Sigma.", variant: "destructive" });
+                  }
+                }}
+                data-testid="btn-export-sigma-all"
+                title="Export every rule in this tenant as Sigma YAML (one multi-document file, re-importable losslessly)"
+              >
+                <FileDown className="h-4 w-4 mr-2" />
+                Export Sigma
+              </Button>
               <Button onClick={() => setIsCreateOpen(true)} data-testid="btn-create-rule">
                 <Plus className="h-4 w-4 mr-2" />
                 Create Rule
@@ -739,6 +755,22 @@ export default function CorrelationRules() {
                             ) : (
                               <History className="h-4 w-4" />
                             )}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={async () => {
+                              try {
+                                await apiDownload(`/api/siem/correlation-rules/${rule.id}/sigma?download=1`, `${rule.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60) || "rule"}.yml`);
+                              } catch (err: any) {
+                                toast({ title: "Export failed", description: err?.message || "Could not export this rule as Sigma.", variant: "destructive" });
+                              }
+                            }}
+                            data-testid={`btn-sigma-${rule.id}`}
+                            aria-label={`Export ${rule.name} as Sigma`}
+                            title="Export as Sigma YAML"
+                          >
+                            <FileDown className="h-4 w-4" />
                           </Button>
                           <Button
                             size="sm"

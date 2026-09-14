@@ -1354,6 +1354,14 @@ const ARRAY_MEMBER_OPERATORS: ReadonlySet<string> = new Set([
 
 const OBJECT_OPERATORS: ReadonlySet<string> = new Set(["exists"]);
 
+/** Whether the built-in catalogue carries this field name (case-insensitive).
+ *  The Sigma importer keeps a catalogued name as itself instead of folding it
+ *  into `message`, so an exported ExSIEM rule on `action` or `event.outcome`
+ *  comes back on the same field. */
+export function isCataloguedField(fieldName: string): boolean {
+  return BUILT_IN_FIELDS_BY_NAME.has(String(fieldName ?? "").toLowerCase());
+}
+
 /** The declared shape of a catalogued field, defaulting to scalar for names the
  *  catalog does not carry (custom parser fields, vendor labels). */
 export function fieldValueShape(fieldName: string): FieldValueShape {

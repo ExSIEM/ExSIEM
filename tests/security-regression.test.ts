@@ -4217,9 +4217,17 @@ function goCaseWords(src: string, probe: string): string[] {
   const si = read("server/sigmaImporter.ts");
   // |cidr, |base64, |gt, … fell through to a literal `contains` on the raw value → an
   // enabled rule that never matches. Must throw so importSigmaRules records it in errors[].
-  ok(/const KNOWN_MODIFIERS = new Set\(\['all', 'any', 'contains', 'startswith', 'endswith', 're'\]\)/.test(si) &&
+  // |gt/|gte/|lt/|lte joined the known set once they mapped onto the engine's
+  // own comparison operators (they are Sigma v2 modifiers the engine could
+  // always evaluate); the property this invariant holds is unchanged — a
+  // modifier outside the set throws, and a comparison never degrades to
+  // `contains`.
+  ok(/const KNOWN_MODIFIERS = new Set\(\['all', 'any', 'contains', 'startswith', 'endswith', 're', 'gt', 'gte', 'lt', 'lte'\]\)/.test(si) &&
      /if \(unsupported\.length > 0\) \{[\s\S]{0,120}throw new Error/.test(si),
-    "sigmaImporter.ts parseFieldModifier: must throw on any modifier outside {all,any,contains,startswith,endswith,re} rather than silently emitting a dead `contains`");
+    "sigmaImporter.ts parseFieldModifier: must throw on any modifier outside {all,any,contains,startswith,endswith,re,gt,gte,lt,lte} rather than silently emitting a dead `contains`");
+  ok(/const comparison = modifiers\.find\(\(m\) => m === 'gt' \|\| m === 'gte' \|\| m === 'lt' \|\| m === 'lte'\)/.test(si) &&
+     /conditions\.push\(\{ field: exsiemField, operator: comparison, value: String\(n\) \}\)/.test(si),
+    "sigmaImporter.ts parseFieldModifier: a |gt/|gte/|lt/|lte modifier must become the matching engine operator (never a substring match on the number)");
 }
 
 // ── 279. tenant-health + bulk-alert lifecycle must use the full active status vocab ─

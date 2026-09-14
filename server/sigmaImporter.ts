@@ -9,11 +9,13 @@
 
 import yaml from 'js-yaml';
 import { db } from './db';
+import { isCataloguedField } from "./dataFieldCatalog";
+import { detectionHash } from "./sigmaExporter";
 import { recordInitialVersions, type RuleVersionActor } from "./ruleVersioning";
-import { correlationRules } from '@shared/schema';
+import { correlationRules, securityLogs, RULE_CONDITION_OPERATORS } from '@shared/schema';
 import { isSafeRegex, isSafeRegexShape } from './customParserEngine';
 import type { InsertCorrelationRule } from '@shared/schema';
-import { eq, and, sql, inArray } from 'drizzle-orm';
+import { eq, and, sql, inArray, getTableColumns } from 'drizzle-orm';
 import { createChildLogger } from './logger';
 
 const sigmaLog = createChildLogger('sigma-importer');
@@ -177,8 +179,19 @@ function mapField(sigmaField: string): string {
     answer: 'message',
     '*': 'message',
   };
-  return fieldMap[sigmaField] ?? 'message';
+  if (fieldMap[sigmaField]) return fieldMap[sigmaField];
+  // An ExSIEM field name (the exporter emits them verbatim: `action`,
+  // `event.outcome`, `source`) comes back as itself, not folded into `message`:
+  // either a column of the logs table the engine reads directly, or a name the
+  // ECS-aligned data-field catalogue carries. Everything else still lands on
+  // `message`, which is where a flattened vendor field can be found.
+  if (ENGINE_LOG_COLUMNS.has(sigmaField) || isCataloguedField(sigmaField)) return sigmaField;
+  return 'message';
 }
+
+/** The logs table's own column names (camelCase, as rules spell them), read
+ *  from the schema so this cannot drift from what the engine can evaluate. */
+const ENGINE_LOG_COLUMNS: ReadonlySet<string> = new Set(Object.keys(getTableColumns(securityLogs)));
 
 // ── Detection Parsing ──────────────────────────────────────────────────────────
 
@@ -194,7 +207,8 @@ interface ParsedCondition {
  */
 function parseFieldModifier(
   fieldExpr: string,
-  value: unknown
+  value: unknown,
+  mode: 'positive' | 'negative' = 'positive',
 ): ParsedCondition[] {
   const parts = fieldExpr.split('|');
   const fieldName = parts[0];
@@ -219,7 +233,12 @@ function parseFieldModifier(
   // that could never fire, with no error surfaced. Throw so the per-rule catch in
   // importSigmaRules records it in errors[] (matching this file's fail-loud handling of
   // other unsupported constructs), rather than shipping a dead detection.
-  const KNOWN_MODIFIERS = new Set(['all', 'any', 'contains', 'startswith', 'endswith', 're']);
+  // |gt / |gte / |lt / |lte (Sigma v2 numeric comparison) map straight onto the
+  // engine's own gt/gte/lt/lte operators; they used to be refused here as if
+  // the engine lacked them, so an exported ExSIEM rule with a score threshold
+  // could not come back once its body had been edited.
+  const KNOWN_MODIFIERS = new Set(['all', 'any', 'contains', 'startswith', 'endswith', 're', 'gt', 'gte', 'lt', 'lte']);
+  const comparison = modifiers.find((m) => m === 'gt' || m === 'gte' || m === 'lt' || m === 'lte');
   const unsupported = modifiers.filter((m) => !KNOWN_MODIFIERS.has(m));
   if (unsupported.length > 0) {
     throw new Error(`Unsupported Sigma field modifier(s) [${unsupported.join(', ')}] on field '${fieldName}': the correlation engine cannot represent these, and silently treating the value as a substring would yield a rule that never matches. Rewrite the rule without them (or implement the modifier) before importing.`);
@@ -229,6 +248,21 @@ function parseFieldModifier(
 
   for (const v of values) {
     const strVal = String(v);
+    if (comparison) {
+      const n = Number(strVal);
+      if (!Number.isFinite(n)) {
+        throw new Error(`Sigma |${comparison} on field '${fieldName}' needs a number, got "${strVal}"`);
+      }
+      conditions.push({ field: exsiemField, operator: comparison, value: String(n) });
+      continue;
+    }
+    // Sigma `Field: null` means "the field is absent". The engine says that
+    // as not_exists (and, under a negated filter, exists) — it used to be
+    // refused together with the empty string, which really has no operator.
+    if (v === null || v === undefined) {
+      conditions.push({ field: exsiemField, operator: 'not_exists', value: '' });
+      continue;
+    }
     if (isRe) {
       // Validate the raw regex before storing it. Without this an unsafe pattern
       // (e.g. `(a|a)+$`) is persisted and later compiled onto the ingest hot
@@ -278,19 +312,24 @@ function parseFieldModifier(
       }
       conditions.push({ field: exsiemField, operator: 'regex', value: rx });
     } else {
-      // Sigma `Field: ''` means "the field is exactly empty" and `Field: null`
-      // means "the field is absent". Stringified, both became `contains ""` /
-      // `contains "null"` — and an empty needle is true for EVERY event, so an
+      // Sigma `Field: ''` means "the field is exactly empty". Stringified it
+      // became `contains ""` — an empty needle is true for EVERY event, so an
       // imported (and enabled-by-default) rule alerted on all traffic. The
-      // engine has no exact-empty / absent operator for message-flattened
-      // fields, so fail loud like |cidr rather than import a rule that fires
-      // on everything or on the literal word "null".
-      if (v === null || v === undefined || strVal.trim() === "") {
-        throw new Error(`Sigma value for field '${fieldName}' is ${v === null || v === undefined ? "null (field absent)" : "empty"}: the correlation engine cannot express that, and a substring match on '' would fire on every event. Rewrite the selection before importing.`);
+      // engine has no exact-empty operator, so fail loud rather than import a
+      // rule that fires on everything. (`Field: null`, "absent", is handled
+      // above as not_exists.)
+      if (strVal.trim() === "") {
+        throw new Error(`Sigma value for field '${fieldName}' is empty: the correlation engine cannot express "exactly empty", and a substring match on '' would fire on every event. Rewrite the selection before importing.`);
       }
       // Plain literal equality → substring match (recall-favoring for message-flattened
       // fields). EventID and other non-glob values land here unchanged.
-      conditions.push({ field: exsiemField, operator: 'contains', value: strVal });
+      //
+      // Inside a NEGATED selection ("selection and not filter") the direction
+      // flips: a filter that is too wide SUPPRESSES alerts, so plain equality is
+      // kept exact there (`equals`, negated to `not_equals`) rather than widened
+      // to a substring — `not (User contains SYSTEM)` would also silence
+      // SYSTEMADMIN, which the Sigma author never said.
+      conditions.push({ field: exsiemField, operator: mode === 'negative' ? 'equals' : 'contains', value: strVal });
     }
   }
 
@@ -305,10 +344,31 @@ function parseFieldModifier(
   // Collapse an OR value-list on the one field into a single alternation regex so
   // the flat-AND engine preserves the intended OR. |all keeps them ANDed.
   if (conditions.length > 1 && !isAll) {
+    // A negated equality list is `not_in`, exactly; a regex collapse would do,
+    // but `in` is what the engine has for it and what the exporter writes.
+    if (mode === 'negative' && conditions.every((c) => c.operator === 'equals')) {
+      return [{ field: exsiemField, operator: 'in', value: JSON.stringify(conditions.map((c) => c.value)) }];
+    }
     return [orCollapseToRegex(exsiemField, conditions)];
   }
   return conditions;
 }
+
+/** Positive operator → the operator that says the opposite. Absent when the
+ *  engine has no exact negation for it. */
+const NEGATED_OPERATOR: Record<string, string> = {
+  contains: 'not_contains',
+  contains_any: 'not_contains_any',
+  equals: 'not_equals',
+  regex: 'not_regex',
+  in: 'not_in',
+  exists: 'not_exists',
+  not_exists: 'exists',
+  gt: 'lte',
+  gte: 'lt',
+  lt: 'gte',
+  lte: 'gt',
+};
 
 /**
  * Combine several single-field conditions (all OR alternatives on the same
@@ -478,7 +538,7 @@ function globAwareCondition(
 /**
  * Parse a Sigma detection map (one selection block) into a flat list of conditions.
  */
-function parseSelectionBlock(block: Record<string, unknown>): ParsedCondition[] {
+function parseSelectionBlock(block: Record<string, unknown>, mode: 'positive' | 'negative' = 'positive'): ParsedCondition[] {
   const conditions: ParsedCondition[] = [];
   for (const [key, value] of Object.entries(block)) {
     if (key === 'keywords') {
@@ -497,7 +557,7 @@ function parseSelectionBlock(block: Record<string, unknown>): ParsedCondition[] 
       }
       continue;
     }
-    const parsed = parseFieldModifier(key, value);
+    const parsed = parseFieldModifier(key, value, mode);
     conditions.push(...parsed);
   }
   return conditions;
@@ -521,8 +581,10 @@ function parseDetection(detection: Record<string, unknown>): ParsedCondition[] {
 
   // Collect all named selections (exclude 'condition' key)
   const selections: Record<string, ParsedCondition[]> = {};
+  const rawBlocks: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(detection)) {
     if (key === 'condition') continue;
+    rawBlocks[key] = value;
     if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
       selections[key] = parseSelectionBlock(value as Record<string, unknown>);
     } else if (Array.isArray(value)) {
@@ -559,6 +621,35 @@ function parseDetection(detection: Record<string, unknown>): ParsedCondition[] {
   // Parse the condition expression
   const resolved = resolveConditionExpression(conditionExpr, selections);
 
+  // "selection and not filter": the flat-AND engine CAN say "not X" when X is a
+  // single-field selection — one negated condition. The negation stripper
+  // above used to drop every `not` outright, so a Sigma filter (the
+  // mechanism by which SigmaHQ rules exclude the known-benign case) imported
+  // as a wider rule than written. A filter whose block is a single-key map is
+  // negated exactly (equality stays exact inside a negation — see
+  // parseFieldModifier); a multi-key filter is NOT(a AND b) = (not a) OR
+  // (not b), which the flat model cannot express, and is dropped with a
+  // warning as before.
+  // A negation needs a positive selection to negate against: "not filter" on
+  // its own is a rule that fires on everything except one thing, and stays the
+  // loud failure the zero-conditions check below turns it into.
+  for (const negated of resolved.length > 0 ? negatedSelectionNames(conditionExpr) : []) {
+    const block = rawBlocks[negated];
+    if (!block || typeof block !== 'object' || Array.isArray(block)) continue;
+    const parsed = parseSelectionBlock(block as Record<string, unknown>, 'negative');
+    if (parsed.length !== 1) {
+      sigmaLog.warn('Sigma negated selection spans several conditions; the flat-AND engine cannot negate it and it was dropped', { selection: negated, conditions: parsed.length });
+      continue;
+    }
+    const c = parsed[0];
+    const op = NEGATED_OPERATOR[c.operator];
+    if (!op) {
+      sigmaLog.warn('Sigma negated selection uses an operator with no exact negation; dropped', { selection: negated, operator: c.operator });
+      continue;
+    }
+    resolved.push({ field: c.field, operator: op, value: c.value });
+  }
+
   // A condition that references selection blocks but resolves to ZERO flat conditions
   // compiles to () => false (realtimePipeline compileRule) — an enabled rule that can never
   // fire. This is the dominant "1 of selection_* and not 1 of filter_*" idiom the flat model
@@ -568,6 +659,18 @@ function parseDetection(detection: Record<string, unknown>): ParsedCondition[] {
     throw new Error(`Sigma condition "${conditionExpr}" resolved to no matchable conditions (unsupported by the flat-AND engine)`);
   }
   return resolved;
+}
+
+/** The selection names a condition expression negates: `sel and not f1 and not f2` → [f1, f2].
+ *  Only bare names — `not 1 of filter_*` and parenthesised forms are left to the stripper. */
+export function negatedSelectionNames(expr: string): string[] {
+  const out: string[] = [];
+  for (const m of expr.matchAll(/\bnot\s+([A-Za-z_][\w]*)\b/gi)) {
+    const name = m[1];
+    if (/^(1|all|of|and|or|not)$/i.test(name)) continue;
+    out.push(name);
+  }
+  return out;
 }
 
 function resolveConditionExpression(
@@ -755,18 +858,34 @@ export function convertSigmaToCorrelationRule(
   options: SigmaImportOptions = {}
 ): InsertCorrelationRule {
   const detection = (sigma.detection ?? {}) as Record<string, unknown>;
-  const conditions = parseDetection(detection);
+
+  // A document ExSIEM exported carries its lossless native form under
+  // `x-exsiem` (sigmaExporter.ts). The exact conditions are used only while the
+  // detection block still hashes to what was exported — a hand-edited body is
+  // what the reviewer read, so the body wins then. The engine-only settings
+  // (threshold, window, grouping, custom expression, type, category) have no
+  // Sigma spelling and are restored regardless.
+  const native = readNativeBlock((sigma as any)['x-exsiem']);
+  const bodyUntouched = !!native && native.detectionHash === detectionHash(detection);
+  const conditions = bodyUntouched && native!.conditions
+    ? validateNativeConditions(native!.conditions)
+    : parseDetection(detection);
 
   const severity = mapLevel(sigma.level);
-  const category = mapLogsource(sigma.logsource);
+  const category = native?.category ?? mapLogsource(sigma.logsource);
   const mitreTechniqueIds = extractMitreTechniques(sigma.tags);
   const mitreTactics = extractMitreTactics(sigma.tags);
+  const threshold = native?.threshold ?? 1;
+  const timeWindow = native?.timeWindow ?? 5;
 
   // Build ruleLogic to store sigma metadata
   const ruleLogic: Record<string, unknown> = {
     conditions,
-    timeWindow: 5,
-    threshold: 1,
+    timeWindow,
+    threshold,
+    ...(native?.groupBy ? { groupBy: native.groupBy } : {}),
+    ...(native?.uniqueField ? { uniqueField: native.uniqueField } : {}),
+    ...(native?.customExpression ? { customExpression: native.customExpression } : {}),
     sigmaId: sigma.id ?? null,
     sigmaStatus: sigma.status ?? null,
     sigmaAuthor: sigma.author ?? null,
@@ -780,17 +899,86 @@ export function convertSigmaToCorrelationRule(
     name: sigma.title,
     description: sigma.description ?? `Imported from SigmaHQ: ${sigma.title}`,
     isEnabled: options.isEnabled !== false,
-    ruleType: 'pattern_match',
+    ruleType: (native?.ruleType ?? 'pattern_match') as any,
     conditions: conditions as unknown as any[],
     ruleLogic: ruleLogic as unknown as any,
-    timeWindowMinutes: 5,
+    timeWindowMinutes: timeWindow,
     outputSeverity: severity,
     outputCategory: category,
-    alertTitle: sigma.title,
+    alertTitle: native?.alertTitle ?? sigma.title,
     mitreTactics,
     mitreTechniqueIds,
     createdBy: null,
   };
+}
+
+/** A Sigma v2 correlation document (event_count over other rules) has no
+ *  detection of its own. The flat engine carries the count in the base rule's
+ *  threshold (restored from x-exsiem), so these are skipped, not errors. */
+export function isCorrelationDocument(doc: unknown): boolean {
+  const d = doc as any;
+  return !!d && typeof d === 'object' && !!d.correlation && typeof d.correlation === 'object' && !d.detection;
+}
+
+interface NativeBlock {
+  conditions?: unknown;
+  threshold?: number;
+  timeWindow?: number;
+  groupBy?: string;
+  uniqueField?: string;
+  customExpression?: string;
+  ruleType?: string;
+  category?: string;
+  alertTitle?: string;
+  detectionHash?: string;
+}
+
+const RULE_TYPES = new Set(['sequence', 'threshold', 'aggregation', 'baseline_deviation', 'pattern_match']);
+
+function readNativeBlock(x: unknown): NativeBlock | null {
+  if (!x || typeof x !== 'object' || (x as any).engine !== 'exsiem') return null;
+  const o = x as Record<string, unknown>;
+  const num = (v: unknown, lo: number, hi: number): number | undefined => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= lo && n <= hi ? Math.floor(n) : undefined;
+  };
+  const str = (v: unknown, max: number): string | undefined =>
+    typeof v === 'string' && v.trim() && v.length <= max ? v : undefined;
+  return {
+    conditions: Array.isArray(o.conditions) ? o.conditions : undefined,
+    threshold: num(o.threshold, 1, 1_000_000),
+    timeWindow: num(o.timeWindow, 1, 1_000_000),
+    groupBy: str(o.groupBy, 100),
+    uniqueField: str(o.uniqueField, 100),
+    customExpression: str(o.customExpression, 10_000),
+    ruleType: typeof o.ruleType === 'string' && RULE_TYPES.has(o.ruleType) ? o.ruleType : undefined,
+    category: str(o.category, 100),
+    alertTitle: str(o.alertTitle, 500),
+    detectionHash: str(o.detectionHash, 64),
+  };
+}
+
+/** The native conditions pass the same gates a pasted selection does: known
+ *  operator, bounded field/value, and a regex the safety gate accepts. */
+function validateNativeConditions(raw: unknown): ParsedCondition[] {
+  const out: ParsedCondition[] = [];
+  if (!Array.isArray(raw)) return out;
+  if (raw.length > 200) throw new Error('x-exsiem.conditions carries more than 200 conditions');
+  for (const c of raw) {
+    const field = typeof c?.field === 'string' && c.field.trim() ? c.field.slice(0, 200) : null;
+    const operator = typeof c?.operator === 'string' ? c.operator : 'contains';
+    if (!field) throw new Error('x-exsiem.conditions: a condition has no field');
+    if (!(RULE_CONDITION_OPERATORS as readonly string[]).includes(operator)) {
+      throw new Error(`x-exsiem.conditions: unknown operator "${operator}"`);
+    }
+    const value = c?.value === undefined || c?.value === null ? '' : (typeof c.value === 'string' ? c.value : JSON.stringify(c.value));
+    if (value.length > 10_000) throw new Error(`x-exsiem.conditions: value on "${field}" exceeds 10000 characters`);
+    if ((operator === 'regex' || operator === 'not_regex') && !isSafeRegex(value.replace(/^\(\?[imsx]+\)/i, ''))) {
+      throw new Error(`Unsafe regex in x-exsiem.conditions for field '${field}' (ReDoS risk)`);
+    }
+    out.push({ field, operator, value });
+  }
+  return out;
 }
 
 // ── Import Orchestration ───────────────────────────────────────────────────────
@@ -847,6 +1035,11 @@ export async function importSigmaRules(
   const toInsert: any[] = [];
   const seenKeys = new Set<string>();
   for (const sigma of sigmaRules) {
+    if (isCorrelationDocument(sigma)) {
+      // The count lives in the base rule's threshold (x-exsiem); nothing to import.
+      result.skipped++;
+      continue;
+    }
     try {
       // boundedKey (not JSON.stringify): detection may be a YAML anchor/alias DAG
       // whose shared references JSON.stringify would expand exponentially, freezing
