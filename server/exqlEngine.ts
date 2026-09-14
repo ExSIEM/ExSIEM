@@ -82,7 +82,9 @@ import { createHash } from "crypto";
 import {
   securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries,
   networkAssets, correlationRules, users, soarPlaybooks, agents, tenants,
+  referencesets, referenceSetEntries,
 } from "@shared/schema";
+import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { escapeLike } from "./storage";
@@ -259,9 +261,18 @@ interface Filter {
   rawField?: string; // Pre-normalization field name — used to detect user-defined rex/extract field names
   operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "not_in_numeric" | "regex"
           | "not_regex" | "between" | "not_between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
-          | "startswith" | "endswith" | "not_startswith" | "not_endswith" | "or_contains" | "not_or_contains" | "ilike" | "not_ilike" | "like" | "not_like";
+          | "startswith" | "endswith" | "not_startswith" | "not_endswith" | "or_contains" | "not_or_contains" | "ilike" | "not_ilike" | "like" | "not_like"
+          | "in_referenceset" | "not_in_referenceset";
   value: string;
   value2?: string; // used by "between"
+  /**
+   * Reference-set membership (`in_referenceset` / `not_in_referenceset`): the
+   * tenant the set was resolved in and its lower-cased members, attached by
+   * withReferenceSetsResolved() at execution time onto a per-execution CLONE of
+   * the parsed filter — never onto the cached parse, which is shared across
+   * tenants. Absent (unresolved) → both operators fail closed (match nothing).
+   */
+  _refSet?: ExqlRefSetResolution;
   // Lazily compiled at first use, cached on the Filter so subsequent rows
   // in a multi-million-row scan don't rebuild the regex on every row.
   _ilikeRegex?: RegExp;
@@ -310,6 +321,7 @@ export const EXQL_NEGATED_OP: Readonly<Partial<Record<FilterOp, FilterOp>>> = Ob
   contains: "not_contains", not_contains: "contains",
   in: "not_in", not_in: "in",
   in_numeric: "not_in_numeric", not_in_numeric: "in_numeric",
+  in_referenceset: "not_in_referenceset", not_in_referenceset: "in_referenceset",
   or_contains: "not_or_contains", not_or_contains: "or_contains",
   between: "not_between", not_between: "between",
   ilike: "not_ilike", not_ilike: "ilike",
@@ -499,6 +511,192 @@ export class ExQLUnsupportedNegationError extends Error {
     super(`The "${shortcut}:" shortcut has no negated form — it selects a data source rather than comparing a value. Remove NOT, or exclude with an explicit "| where <field> != …" clause.`);
     this.name = "ExQLUnsupportedNegationError";
   }
+}
+
+// ── Reference-set membership (`in_referenceset` / `not_in_referenceset`) ─────
+//
+// The correlation engine has tested rule conditions against a tenant's named
+// reference sets for a long time (realtimePipeline's referenceSetHas); ExQL had
+// no way to ask the same question, so an analyst tuning a rule against a set
+// could not first SEE which events the set would catch. The operator form
+// mirrors `in` / `not_in` — `<field> in_referenceset "Set name"` in the base
+// segment or a `| where` clause — and compiles, per tier:
+//
+//   hot/warm (Postgres)      a tenant-scoped, parameterised subquery over
+//                            reference_set_entries — the set name and tenant are
+//                            bind parameters, never interpolated;
+//   ClickHouse / cold Parquet a RESIDUAL filter: those tiers get no push-down
+//                            for it, so the page they return is re-filtered in
+//                            Node by filterTierRows → applyInMemoryFilter against
+//                            the members loaded below (the same residual path
+//                            `action:`/`port:` already take — see the plan's
+//                            "re-applied in memory" reason);
+//   computed / eval fields   the same in-memory test.
+//
+// Membership is exact and case-insensitive, matching the engine's cache: a
+// CIDR entry is a literal string, not a prefix (the engine's lookupCidr serves
+// the IOC cache, not reference sets). The set is read LIVE from the database on
+// every query, so — unlike the engine's 120 s cache — ExQL sees an edit at once.
+//
+// An unknown set name is a typed REFUSAL, not an empty result: "0 rows" would
+// read as "nothing in that list is here", which is the v76 silent-zero defect
+// exactly. The refusal names the tenant's sets so the analyst can fix the query.
+export interface ExqlRefSetResolution {
+  tenantId: string;
+  nameLower: string;
+  /** Lower-cased members for the in-memory paths; bounded by REFERENCE_SET_LIMITS.entriesPerSet. */
+  members: Set<string>;
+}
+
+export class ExQLReferenceSetError extends Error {
+  readonly code = "EXQL_REFERENCE_SET";
+  constructor(message: string, readonly exqlSource: string, readonly availableSets: string[]) {
+    super(message);
+    this.name = "ExQLReferenceSetError";
+  }
+}
+
+const REFERENCE_SET_OPS: ReadonlySet<string> = new Set(["in_referenceset", "not_in_referenceset"]);
+export function isReferenceSetFilter(f: { operator?: string } | null | undefined): boolean {
+  return !!f && REFERENCE_SET_OPS.has(String(f.operator));
+}
+
+/** Every Filter a parsed query carries — base filters, `where` pipes and the legs of `where_or` groups. */
+function collectQueryFilters(parsed: ParsedQuery): Filter[] {
+  const out: Filter[] = [...parsed.filters];
+  for (const p of parsed.pipes) {
+    if (p.type === "where") out.push(p.args as unknown as Filter);
+    else if (p.type === "where_or") for (const g of ((p.args as any).orGroups as Filter[][]) ?? []) out.push(...g);
+  }
+  return out;
+}
+
+/** The set name as the analyst wrote it, lower-cased and unquoted — the key the engine's cache uses too. */
+function referenceSetNameKey(value: unknown): string {
+  return String(value ?? "").trim().replace(/^["']|["']$/g, "").trim().toLowerCase();
+}
+
+async function listReferenceSetNames(tenantId: string): Promise<string[]> {
+  const rows: Array<{ name: string }> = await db.select({ name: referencesets.name }).from(referencesets)
+    .where(eq(referencesets.tenantId, tenantId)).orderBy(asc(referencesets.name)).limit(200);
+  return [...new Set(rows.map((r: { name: string }) => String(r.name)))];
+}
+
+/**
+ * Members of every set in `tenantId` named `nameLower` (case-insensitive — the
+ * name is not unique per tenant in the schema, and the engine's cache folds
+ * same-named sets together, so this does the same). `undefined` when no such
+ * set exists, which the caller turns into a refusal.
+ */
+async function loadReferenceSetMembers(tenantId: string, nameLower: string): Promise<Set<string> | undefined> {
+  const [exists] = await db.select({ n: sql<number>`count(*)::int` }).from(referencesets)
+    .where(and(eq(referencesets.tenantId, tenantId), sql`lower(${referencesets.name}) = ${nameLower}`));
+  if (!Number(exists?.n ?? 0)) return undefined;
+  const rows: Array<{ v: string }> = await db.select({ v: sql<string>`lower(${referenceSetEntries.value})` })
+    .from(referenceSetEntries)
+    .innerJoin(referencesets, eq(referencesets.id, referenceSetEntries.referenceSetId))
+    .where(and(
+      eq(referenceSetEntries.tenantId, tenantId),
+      eq(referencesets.tenantId, tenantId),
+      sql`lower(${referencesets.name}) = ${nameLower}`,
+    ))
+    .limit(REFERENCE_SET_LIMITS.entriesPerSet);
+  return new Set(rows.map((r: { v: string }) => String(r.v)));
+}
+
+/**
+ * Resolve every reference-set filter in a parsed query for `tenantId`, on a
+ * per-execution clone. The clone is not optional: parseExQL() caches
+ * ParsedQuery objects by query text across tenants, so a resolution written
+ * onto a cached Filter would be served, members and all, to the next tenant
+ * that types the same query. Returns the input untouched when the query has no
+ * reference-set filter (the common case pays one array scan).
+ */
+export async function withReferenceSetsResolved(parsed: ParsedQuery, tenantId: string | null): Promise<ParsedQuery> {
+  if (!collectQueryFilters(parsed).some(isReferenceSetFilter)) return parsed;
+  const cloneF = (f: Filter): Filter => ({ ...f });
+  const clone: ParsedQuery = {
+    ...parsed,
+    filters: parsed.filters.map(cloneF),
+    pipes: parsed.pipes.map((p) =>
+      p.type === "where" ? { ...p, args: cloneF(p.args as unknown as Filter) as unknown as Record<string, any> }
+      : p.type === "where_or" ? { ...p, args: { ...p.args, orGroups: (((p.args as any).orGroups as Filter[][]) ?? []).map((g) => g.map(cloneF)) } }
+      : p),
+  };
+  if (clone.source !== "logs") {
+    throw new ExQLReferenceSetError(
+      `in_referenceset / not_in_referenceset apply to the logs source only (this query reads "${clone.source}")`,
+      clone.source, []);
+  }
+  if (!tenantId) {
+    throw new ExQLReferenceSetError(
+      "in_referenceset / not_in_referenceset need a tenant context — a reference set is resolved by name inside one tenant, so a cross-tenant query cannot use them",
+      clone.source, []);
+  }
+  const loaded = new Map<string, Set<string> | undefined>();
+  for (const f of collectQueryFilters(clone)) {
+    if (!isReferenceSetFilter(f)) continue;
+    const nameLower = referenceSetNameKey(f.value);
+    if (!nameLower) {
+      throw new ExQLReferenceSetError(
+        `${f.operator} needs a reference-set name, e.g. ${f.field} ${f.operator} "Known scanners"`,
+        clone.source, await listReferenceSetNames(tenantId));
+    }
+    if (!loaded.has(nameLower)) loaded.set(nameLower, await loadReferenceSetMembers(tenantId, nameLower));
+    const members = loaded.get(nameLower);
+    if (!members) {
+      const available = await listReferenceSetNames(tenantId);
+      throw new ExQLReferenceSetError(
+        `No reference set named "${String(f.value).trim()}" in this tenant${available.length ? ` — sets available: ${available.map((n) => `"${n}"`).join(", ")}` : " — none exist yet; create one on the Reference Sets page"}`,
+        clone.source, available);
+    }
+    f._refSet = { tenantId, nameLower, members };
+  }
+  return clone;
+}
+
+/**
+ * `(SELECT lower(value) …)` for a resolved filter: tenant-scoped on BOTH tables
+ * and matched by the lower-cased set name, with every value a bind parameter.
+ */
+function referenceSetMembersSubquery(r: ExqlRefSetResolution): any {
+  return sql`(SELECT lower(e.value) FROM reference_set_entries e INNER JOIN referencesets s ON s.id = e.reference_set_id WHERE s.tenant_id = ${r.tenantId} AND e.tenant_id = ${r.tenantId} AND lower(s.name) = ${r.nameLower})`;
+}
+
+/**
+ * SQL for `<column> in_referenceset / not_in_referenceset` on a plain column.
+ * Exported so the gate can render it and assert the set name never appears in
+ * the SQL text (only in the parameter list). Unresolved → `1=0` in BOTH
+ * directions: a negation that cannot see its set must not pass every row.
+ * The negation is NULL-inclusive, like every other not_* operator here.
+ */
+export function referenceSetMembershipSql(colExpr: any, filter: Filter): any {
+  const r = filter._refSet;
+  if (!r || !r.tenantId || !r.nameLower) return sql`1=0`;
+  const members = referenceSetMembersSubquery(r);
+  const lowered = sql`lower((${colExpr})::text)`;
+  if (filter.operator === "not_in_referenceset") return sql`(${colExpr} IS NULL OR NOT (${lowered} IN ${members}))`;
+  return sql`${lowered} IN ${members}`;
+}
+
+/** The same test for a normalized_payload node that may be an array (member-wise) or a scalar. */
+function referenceSetMembershipJsonSql(jsonNode: any, jsonExpr: any, filter: Filter): any {
+  const r = filter._refSet;
+  if (!r || !r.tenantId || !r.nameLower) return sql`1=0`;
+  const members = referenceSetMembersSubquery(r);
+  const any = sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
+    THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE lower(_m.v) IN ${members})
+    ELSE lower(${jsonExpr}) IN ${members} END)`;
+  if (filter.operator === "not_in_referenceset") return sql`(${jsonExpr} IS NULL OR NOT ${any})`;
+  return any;
+}
+
+/** In-memory membership for residual (historical-tier) and computed-field rows. */
+function referenceSetMembershipInMemory(rowStr: string, f: Filter): boolean {
+  const m = f._refSet?.members;
+  if (!m) return false; // unresolved → fail closed, both directions
+  const present = rowStr !== "" && m.has(rowStr.toLowerCase());
+  return f.operator === "not_in_referenceset" ? !present : present;
 }
 
 type PipeType =
@@ -1698,7 +1896,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // silently does not filter is worse than one that errors: an analyst narrowing
   // to a suspicious pattern gets back the whole haystack with no signal that
   // their expression was ignored.
-  const kvTextMatches = baseSegment.matchAll(/(\w+)\s+(contains|not_contains|starts_with|startswith|ends_with|endswith|not_regex|regex|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
+  // `in_referenceset` / `not_in_referenceset` sit ahead of `in` / `not_in` so
+  // the alternation cannot stop at the shorter spelling.
+  const kvTextMatches = baseSegment.matchAll(/(\w+)\s+(in_referenceset|not_in_referenceset|contains|not_contains|starts_with|startswith|ends_with|endswith|not_regex|regex|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
   for (const m of kvTextMatches) {
     const field = m[1].toLowerCase();
     if (KV_ALLOWED_FIELDS.has(field)) {
@@ -1813,7 +2013,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const _kwStructural = stripDeclaredShortcuts(baseSegment)
     // strip field=value / field op value patterns first — before word-level strips eat the value token
     .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s|]+)/g, "")
-    .replace(/\w+\s+(?:contains|not_contains|in|regex|starts_with|ends_with)\s+(?:"[^"]*"|'[^']*'|[^"\s|]+)/gi, "")
+    .replace(/\w+\s+(?:in_referenceset|not_in_referenceset|contains|not_contains|in|regex|starts_with|ends_with)\s+(?:"[^"]*"|'[^']*'|[^"\s|]+)/gi, "")
     // strip ALL colon-shortcut patterns first (BEFORE word-level strips eat the prefix word)
     .replace(/\buser:\S+/g, "")
     .replace(/\bip:\S+/g, "")
@@ -2073,6 +2273,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
               "contains": "not_contains", "not_contains": "contains",
               "ilike": "not_ilike", "not_ilike": "ilike",
               "in": "not_in", "not_in": "in",
+              "in_referenceset": "not_in_referenceset", "not_in_referenceset": "in_referenceset",
               "regex": "not_regex", "not_regex": "regex",
               "is_null": "is_not_null", "is_not_null": "is_null",
               // Pattern operators had no negated entry, so `NOT x startswith "y"`
@@ -2097,7 +2298,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           if (bMatch) { const nf = normalizeField(bMatch[1]); return { field: nf, rawField: bMatch[1] !== nf ? bMatch[1] : undefined, operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() }; }
           const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
           if (nMatch) { const nf = normalizeField(nMatch[1]); return { field: nf, rawField: nMatch[1] !== nf ? nMatch[1] : undefined, operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" }; }
-          const wMatch = clause.match(/^([\w.]+)\s*(=~|!~|==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
+          const wMatch = clause.match(/^([\w.]+)\s*(=~|!~|==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in_referenceset|in_referenceset|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
           if (wMatch) {
             const nf = normalizeField(wMatch[1]);
             const rawOp = wMatch[2].toLowerCase().replace(/\s+/g, "_");
@@ -3246,7 +3447,9 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
   } catch { /* fall through to the guarded parse+execute below */ }
 
   try {
-    const parsed = parseExQL(query);
+    // Reference-set filters are resolved here, for THIS tenant, on a clone of
+    // the (cross-tenant, cached) parse — see withReferenceSetsResolved.
+    const parsed = await withReferenceSetsResolved(parseExQL(query), tenantId);
     let rows: any[] = [];
     let totalCount = 0;
     let fanoutMeta: { enabled: boolean; pgRows: number; chRows: number } | undefined;
@@ -5663,6 +5866,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       ...(err instanceof ExQLUnsupportedNegationError
         ? { errorCode: err.code, errorSource: err.exqlSource }
         : {}),
+      // A reference set the tenant does not have (or no tenant to look in) is a
+      // refusal that carries the sets that DO exist, on the same wire field the
+      // unsupported-field refusal uses for its alternatives.
+      ...(err instanceof ExQLReferenceSetError
+        ? { errorCode: err.code, errorSource: err.exqlSource, supportedFields: err.availableSets }
+        : {}),
     };
   }
 }
@@ -7849,6 +8058,11 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       const nocLc = rowStr.toLowerCase();
       return !f.value.split(",").map(t => t.trim().toLowerCase()).filter(Boolean).some(t => nocLc.includes(t));
     }
+    // Reference-set membership on a historical-tier or computed-field row: the
+    // members were loaded for this tenant at execution time; without them both
+    // directions fail closed rather than passing every row.
+    case "in_referenceset":
+    case "not_in_referenceset": return referenceSetMembershipInMemory(rowStr, f);
     default:             return true; // unknown operator — pass through
   }
 }
@@ -8152,6 +8366,8 @@ function buildCondition(table: any, filter: Filter): any {
           THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE _m.v ~* ${filter.value})
           ELSE ${jsonExpr} ~* ${filter.value} END)`;
       }
+      case "in_referenceset":
+      case "not_in_referenceset": return referenceSetMembershipJsonSql(jsonNode, jsonExpr, filter);
       default: return anyMember(escapeLike(filter.value));
     }
   }
@@ -8187,6 +8403,8 @@ function buildCondition(table: any, filter: Filter): any {
         if (!safeRegex(filter.value)) return sql`1=0`;
         return sql`${jsonExpr} ~* ${filter.value}`;
       }
+      case "in_referenceset":
+      case "not_in_referenceset": return referenceSetMembershipSql(jsonExpr, filter);
       default: return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
     }
   }
@@ -8395,6 +8613,8 @@ function buildCondition(table: any, filter: Filter): any {
       // `NOT port:22,23` must still return non-network events whose port is NULL.
       return sql`(${col} IS NULL OR ${not(inArray(col as any, ni_nums))})`;
     }
+    case "in_referenceset":
+    case "not_in_referenceset": return referenceSetMembershipSql(col, filter);
     default: return eq(col, filter.value);
   }
 }
@@ -9453,7 +9673,7 @@ export function structuredExQLPreflight(query: string): { status: number; body: 
 // ── Syntax Help ──────────────────────────────────────────────────────────────
 
 export const EXQL_SYNTAX_HELP = {
-  version: "3.1",
+  version: "3.2",
   examples: [
     // ── Threat Hunting ──────────────────────────────────────────────────────
     { category: "Threat Hunting", query: "firewall action=block last 1h | count by sourceIp | head 20", description: "Top 20 IPs blocked by firewall in last hour" },
@@ -9922,6 +10142,8 @@ export const EXQL_SYNTAX_HELP = {
     { op: "regex",          description: "PostgreSQL case-insensitive regex (~*)" },
     { op: "not_regex",      description: "Does NOT match regex pattern" },
     { op: "in",             description: "Match any value from comma-separated list" },
+    { op: "in_referenceset \"Set name\"",     description: "Field value is a member of the named reference set (this tenant's sets; exact, case-insensitive; read live). Logs source only — e.g. sourceIp in_referenceset \"Known scanners\"" },
+    { op: "not_in_referenceset \"Set name\"", description: "Field value is NOT in the named reference set (a missing/empty field counts as not in it)" },
   ],
   statsFunctions: [
     { fn: "count",    description: "Count of rows in group" },

@@ -38,7 +38,11 @@ ingest throughput on the same host, at the cost of a bounded crash-loss window
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
-Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL ·
+Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL · named
+**reference sets** (allow/deny/watch lists) that correlation rules test with
+`in_referenceset` / `not_in_referenceset`, ExQL queries with the same operators
+(`sourceIp in_referenceset "Known scanners"`), and a **Reference Sets** page
+maintains — tune the list, not the rule ·
 statistical UEBA (self-baseline **and**
 peer-group cohort analysis) · agentic AI triage (bring your own model — local LLMs
 supported; when the model does not return a usable write-up the investigation
@@ -8416,7 +8420,7 @@ Pipes transform results after the initial query. Chain as many as you need with 
 
 | Pipe | Syntax | Description |
 |---|---|---|
-| `where` | `where field op value` | Filter rows — ops: `=` `!=` `>` `<` `>=` `<=` `contains` `not_contains` `starts_with` `ends_with` `regex` `not_regex` `in` `between X and Y` `is_null` `is_not_null` |
+| `where` | `where field op value` | Filter rows — ops: `=` `!=` `>` `<` `>=` `<=` `contains` `not_contains` `starts_with` `ends_with` `regex` `not_regex` `in` `in_referenceset` `not_in_referenceset` `between X and Y` `is_null` `is_not_null` |
 | `search` | `search "keyword"` | Full-text search on message field |
 | `dedup` | `dedup field` | Remove duplicate rows by field value |
 
@@ -8545,6 +8549,8 @@ eval event_date = strftime("%Y-%m-%d", timestamp)
 | `regex` | Case-insensitive regex match |
 | `not_regex` | Does not match regex |
 | `in` | Match any in comma-separated list |
+| `in_referenceset "Set name"` | Value is a member of one of this tenant's **reference sets** (exact, case-insensitive; read live). Works in the base query (`logs sourceIp in_referenceset "Known scanners" last 24h`) and in `where`. Logs source only; an unknown set name is refused with the names that exist, never an empty result |
+| `not_in_referenceset "Set name"` | Value is not in the set (a missing field counts as not in it). Over the ClickHouse / cold tiers both operators run as a residual filter in Node after the page is fetched |
 | `between X and Y` | Inclusive range |
 | `is_null` | Field is null or missing |
 | `is_not_null` | Field has a non-null value |

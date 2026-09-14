@@ -37,6 +37,7 @@ import { isOtlpExportActive, exportAlert } from "./otlpExporter";
 import { checkPlaybookTriggers } from "./soarEngine";
 import { db, pool } from "./db";
 import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsightsTable, securityAuditEvents } from "@shared/schema";
+import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { ClusterRateLimiter } from "./clusterRateLimiter";
@@ -221,8 +222,12 @@ export async function refreshReferenceSets(): Promise<void> {
   }
 }
 
+// The interval is the ONLY refresh trigger — no write path pokes the cache, and
+// it is per worker, so an entry edit reaches the engine within one interval on
+// every node. The Reference Sets page prints the same constant so the note it
+// shows ("takes effect within N s") is the number used here, not a guess.
 let _refSetTimer: NodeJS.Timeout | null = null;
-export function startReferenceSetRefresher(intervalMs = 120_000): void {
+export function startReferenceSetRefresher(intervalMs: number = REFERENCE_SET_LIMITS.cacheRefreshMs): void {
   if (_refSetTimer) return;
   void refreshReferenceSets();
   _refSetTimer = setInterval(() => void refreshReferenceSets(), intervalMs);

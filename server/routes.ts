@@ -80,6 +80,7 @@ import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
+import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable , planRolloutWaves } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
@@ -16913,12 +16914,25 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  // Reference set management API endpoints
+  // Reference set management API endpoints.
+  //
+  // The list carries what the Reference Sets page needs to be a tuning surface
+  // rather than a metadata card: how many values each set holds and how many
+  // correlation rules name it (`usedByRules`) — the second is what tells an
+  // analyst that emptying or deleting a set changes a detection. Both come from
+  // one query each over the tenant, not one per set.
   app.get("/api/reference-sets", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const referenceSets = await storage.getReferenceSets(tenantId);
-      res.json(referenceSets);
+      const [counts, usage] = tenantId
+        ? await Promise.all([storage.getReferenceSetEntryCounts(tenantId), storage.getReferenceSetRuleUsage(tenantId)])
+        : [new Map<string, number>(), new Map<string, Array<{ id: string; name: string; isEnabled: boolean }>>()];
+      res.json(referenceSets.map((s: any) => ({
+        ...s,
+        entryCount: counts.get(String(s.id)) ?? 0,
+        usedByRules: usage.get(String(s.name ?? "").toLowerCase().trim())?.length ?? 0,
+      })));
     } catch (error: any) {
       routeLog.error(`Error fetching reference sets: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch reference sets" });
@@ -16947,6 +16961,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!result.success) {
         return res.status(400).json({ message: "Invalid reference set data", errors: result.error });
       }
+      // Rules and ExQL name a set, case-insensitively; two sets with one name
+      // would be tested as one list by the engine and shown as two here.
+      if (!String(result.data.name ?? "").trim()) return res.status(400).json({ message: "name required" });
+      const clash = (req as any).tenantId ? await storage.findReferenceSetByName((req as any).tenantId, result.data.name) : undefined;
+      if (clash) return res.status(409).json({ message: `A reference set named "${clash.name}" already exists`, referenceSetId: clash.id });
 
       const refSet = await storage.createReferenceSet(result.data);
       auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: refSet.id, name: refSet.name }, req);
@@ -16970,6 +16989,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       // today, so allowing it to be toggled is a latent footgun.
       const { name, description, category, tags } = req.body;
       const updateData: Record<string, any> = {};
+      if (name !== undefined) {
+        if (!String(name).trim()) return res.status(400).json({ message: "name cannot be empty" });
+        const clash = (req as any).tenantId ? await storage.findReferenceSetByName((req as any).tenantId, String(name)) : undefined;
+        if (clash && clash.id !== id) return res.status(409).json({ message: `A reference set named "${clash.name}" already exists`, referenceSetId: clash.id });
+      }
       if (name        !== undefined) updateData.name        = name;
       if (description !== undefined) updateData.description = description;
       if (category    !== undefined) updateData.category    = category;
@@ -16984,6 +17008,29 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Delete a set (its entries and IOC mappings cascade). A rule that names the
+  // set keeps compiling — `in_referenceset` against a missing set simply never
+  // matches, and `not_in_referenceset` matches everything — so the response
+  // reports which rules were pointing at it rather than pretending the delete
+  // was free. The page asks for confirmation with that same count beforehand.
+  app.delete("/api/reference-sets/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const existing = await storage.getReferenceSet(id);
+      if (!existing) return res.status(404).json({ message: "Reference set not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "reference set")) return;
+      const tenantId = (req as any).tenantId;
+      const usage = tenantId ? await storage.getReferenceSetRuleUsage(tenantId) : new Map();
+      const rules = usage.get(String((existing as any).name ?? "").toLowerCase().trim()) ?? [];
+      await storage.deleteReferenceSet(id, tenantId);
+      auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: id, name: (existing as any).name, deleted: true, rulesReferencing: rules.length }, req);
+      res.json({ deleted: true, rulesReferencing: rules });
+    } catch (error: any) {
+      routeLog.error(`Error deleting reference set: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(400).json({ message: "Failed to delete reference set" });
+    }
+  });
+
   // ── Reference-set entries (the membership VALUES). A rule's in_referenceset
   // operator tests a log field against these; empty until populated here. All
   // tenant-scoped via the parent set, mirroring the reference-set PATCH gate.
@@ -16994,10 +17041,40 @@ Be specific, actionable, and concise. Use security terminology.`;
     return true;
   };
 
+  // Which correlation rules test this set — the "used by N rules" detail.
+  app.get("/api/reference-sets/:id/usage", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const existing = await storage.getReferenceSet(req.params.id);
+      if (!existing) return res.status(404).json({ message: "Reference set not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "reference set")) return;
+      const tenantId = (req as any).tenantId;
+      const usage = tenantId ? await storage.getReferenceSetRuleUsage(tenantId) : new Map();
+      const rules = usage.get(String((existing as any).name ?? "").toLowerCase().trim()) ?? [];
+      res.json({ referenceSetId: req.params.id, name: (existing as any).name, rules });
+    } catch (error: any) {
+      routeLog.error(`Error reading reference-set usage: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to read reference-set usage" });
+    }
+  });
+
+  // Entries, paged and searchable (`?q=` substring, case-insensitive; `?limit=`
+  // ≤ 10,000; `?offset=`). The body stays the plain array earlier callers read;
+  // the page reads the matching total from X-Total-Count (the cases list's
+  // convention) so it can show "12 of 4,310" without a second request.
   app.get("/api/reference-sets/:id/entries", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       if (!(await refSetGuard(req, res))) return;
-      const entries = await storage.listReferenceSetEntries(req.params.id, (req as any).tenantId);
+      const tenantId = (req as any).tenantId;
+      const q = typeof req.query?.q === "string" ? req.query.q.slice(0, REFERENCE_SET_LIMITS.valueLength) : undefined;
+      const limitRaw = Number(req.query?.limit);
+      const offsetRaw = Number(req.query?.offset);
+      const limit = Number.isFinite(limitRaw) ? limitRaw : undefined;
+      const offset = Number.isFinite(offsetRaw) ? offsetRaw : undefined;
+      const [entries, total] = await Promise.all([
+        storage.listReferenceSetEntries(req.params.id, tenantId, { q, limit, offset }),
+        storage.countReferenceSetEntries(req.params.id, tenantId, q),
+      ]);
+      res.set("X-Total-Count", String(total));
       res.json(entries);
     } catch (error: any) {
       routeLog.error(`Error listing reference-set entries: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -17012,10 +17089,33 @@ Be specific, actionable, and concise. Use security terminology.`;
       const raw = req.body?.values ?? (req.body?.value !== undefined ? [req.body.value] : []);
       const values = Array.isArray(raw) ? raw.map((v: any) => String(v)) : [];
       if (values.length === 0) return res.status(400).json({ message: "value or values[] required" });
+      // Two bounds, both from shared/referenceSets.ts so the page chunks to the
+      // same numbers: one call carries at most `entriesPerRequest` values (the
+      // storage layer would otherwise accept 100,000 in one INSERT), and a set
+      // may not grow past `entriesPerSet` — every member is held in memory on
+      // every engine node. The cap check is count-then-insert, so two concurrent
+      // callers can overshoot by at most one request; it is a ceiling, not a
+      // ledger.
+      if (values.length > REFERENCE_SET_LIMITS.entriesPerRequest) {
+        return res.status(413).json({
+          message: `At most ${REFERENCE_SET_LIMITS.entriesPerRequest} values per request (got ${values.length}) — send them in batches`,
+          limit: REFERENCE_SET_LIMITS.entriesPerRequest,
+        });
+      }
+      const tenantId = (req as any).tenantId;
+      const existingCount = await storage.countReferenceSetEntries(req.params.id, tenantId);
+      const distinct = new Set(values.map((v: string) => v.trim()).filter(Boolean)).size;
+      if (existingCount + distinct > REFERENCE_SET_LIMITS.entriesPerSet) {
+        return res.status(413).json({
+          message: `A reference set holds at most ${REFERENCE_SET_LIMITS.entriesPerSet} values; this one has ${existingCount} and the request adds up to ${distinct}`,
+          entryCount: existingCount,
+          cap: REFERENCE_SET_LIMITS.entriesPerSet,
+        });
+      }
       const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
-      const added = await storage.addReferenceSetEntries(req.params.id, (req as any).tenantId, values, userId);
+      const added = await storage.addReferenceSetEntries(req.params.id, tenantId, values, userId);
       auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: req.params.id, entriesAdded: added }, req);
-      res.status(201).json({ added });
+      res.status(201).json({ added, entryCount: existingCount + added, cacheRefreshMs: REFERENCE_SET_LIMITS.cacheRefreshMs });
     } catch (error: any) {
       routeLog.error(`Error adding reference-set entries: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to add reference-set entries" });
@@ -17030,7 +17130,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const removed = await storage.removeReferenceSetEntry(req.params.id, (req as any).tenantId, String(value));
       if (!removed) return res.status(404).json({ message: "Value not found in set" });
       auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: req.params.id, entryRemoved: String(value) }, req);
-      res.json({ removed: true });
+      res.json({ removed: true, cacheRefreshMs: REFERENCE_SET_LIMITS.cacheRefreshMs });
     } catch (error: any) {
       routeLog.error(`Error removing reference-set entry: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to remove reference-set entry" });
