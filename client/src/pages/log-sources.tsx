@@ -267,7 +267,8 @@ type PlatformKey =
   | "crowdstrike" | "sentinelone" | "ms_defender" | "aws_securityhub"
   | "okta" | "github_audit" | "cloudflare" | "duo" | "azure_entra"
   | "gcp_audit" | "palo_alto" | "splunk" | "carbon_black" | "elastic"
-  | "cisco_umbrella" | "m365_audit" | "ms_sentinel";
+  | "cisco_umbrella" | "m365_audit" | "ms_sentinel"
+  | "m365_mailbox" | "gmail_mailbox";
 
 interface PlatformApiMeta {
   label: string;
@@ -395,6 +396,29 @@ const PLATFORM_API_META: Record<PlatformKey, PlatformApiMeta> = {
       { key: "azure_subscription_id",     label: "Subscription ID",   placeholder: "Azure Subscription ID", extra: true },
       { key: "azure_resource_group",      label: "Resource Group",    placeholder: "RG containing the Sentinel workspace", extra: true },
       { key: "sentinel_workspace_name",   label: "Workspace Name",    placeholder: "Log Analytics workspace name", extra: true },
+    ] },
+  // Reported-phishing mailboxes — server/mailboxPoller.ts. Setup steps (Entra
+  // app registration + Application Access Policy; Google service account +
+  // domain-wide delegation) are in docs/LOG_INGESTION_GUIDE.md.
+  m365_mailbox:    { label: "Microsoft 365 Reported-Phishing Mailbox", color: "text-amber-300", authNote: "Entra App Reg (OAuth2) + Mail.Read application permission",
+    setupGuide: "Entra admin center → App registrations → New registration → API permissions → Microsoft Graph → Application permissions → Mail.Read → Grant admin consent → Certificates & secrets → New client secret. Then scope the app to this ONE mailbox with an Exchange Online Application Access Policy (New-ApplicationAccessPolicy -AccessRight RestrictAccess). Test fetches the newest message and shows the parsed event without storing it. See docs/LOG_INGESTION_GUIDE.md → Reported phishing mailbox.",
+    fields: [
+      { key: "clientId",        label: "App (client) ID",  placeholder: "Entra app client ID" },
+      { key: "clientSecret",    label: "Client Secret",    type: "password" },
+      { key: "azure_tenant_id", label: "Azure Tenant ID",  placeholder: "Directory (tenant) ID", extra: true },
+      { key: "mailbox",         label: "Mailbox address",  placeholder: "phishing@corp.example", extra: true, help: "The mailbox users forward phish to. Events are stored with source mailbox:<address>." },
+      { key: "mail_folder",     label: "Folder (optional)", placeholder: "inbox", extra: true, help: "Well-known folder name or folder id. Default: inbox." },
+      { key: "mark_as_read",    label: "Mark as read after ingest", placeholder: "false", extra: true, help: "true/false. Default: neither mark nor move — the poller cursors by receivedDateTime." },
+      { key: "move_to_folder",  label: "Move to folder after ingest (optional)", placeholder: "archive (well-known name or folder id)", extra: true },
+    ] },
+  gmail_mailbox:   { label: "Google Workspace Reported-Phishing Mailbox", color: "text-red-300", authNote: "Service account + domain-wide delegation (gmail.readonly)",
+    setupGuide: "Google Cloud console → IAM & Admin → Service Accounts → Create → Keys → Add key (JSON). Enable the Gmail API on the project. Google Admin console → Security → Access and data control → API controls → Domain-wide delegation → Add new: the service account's client ID with scope https://www.googleapis.com/auth/gmail.readonly (gmail.modify if you enable mark-as-read or move). Paste the JSON key below. Test fetches the newest message and shows the parsed event without storing it. See docs/LOG_INGESTION_GUIDE.md → Reported phishing mailbox.",
+    fields: [
+      { key: "service_account_credential", label: "Service-account JSON key", type: "password", placeholder: "Paste the downloaded JSON key file", extra: true, help: "Stored encrypted; only client_email and private_key are read from it." },
+      { key: "mailbox",         label: "Mailbox address",  placeholder: "phishing@corp.example", extra: true, help: "The mailbox the service account impersonates (must be in the delegated domain)." },
+      { key: "mail_folder",     label: "Label (optional)", placeholder: "INBOX", extra: true, help: "Gmail label id. Default: INBOX." },
+      { key: "mark_as_read",    label: "Mark as read after ingest", placeholder: "false", extra: true, help: "true/false. Default: neither mark nor move — the poller cursors by historyId." },
+      { key: "move_to_folder",  label: "Move to label after ingest (optional)", placeholder: "Label id, e.g. Label_12345", extra: true },
     ] },
 };
 
