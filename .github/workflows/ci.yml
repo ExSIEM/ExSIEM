@@ -425,7 +425,9 @@ jobs:
   # ── TypeScript: compile + all DB-free test suites ──────────────────────────
   typecheck-and-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 20 before the lint ratchet was added; the type-aware full run is ~3 min
+    # on a 4-core box plus the red-proof's own eslint start (~20 s).
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -435,6 +437,13 @@ jobs:
       - run: npm ci
       - name: Typecheck
         run: npx tsc --noEmit
+      # Type-aware ESLint (no-floating-promises above all) held to
+      # tests/fixtures/lint-baseline.json: no rule and no file may gain a
+      # finding. The gate also proves the rule is live (a copy of a server file
+      # with one unawaited call must be reported) before the ~3-minute full run.
+      # Fix what you touch; `npm run lint:baseline` only ever tightens.
+      - name: Lint ratchet (no rule and no file above its baseline; red-proof that no-floating-promises is live)
+        run: npx tsx tests/lint-ratchet.test.ts
       - name: Smoke tests
         run: npx tsx tests/smoke.test.ts
       - name: Chunk-reload self-heal (stale-chunk import recovery, no reload loop)

@@ -77,3 +77,7 @@ agent-dist/
 # (server/agentExe.ts) and to serve air-gapped endpoint installs
 # (tools/fetch-node-dist.sh). Tens of megabytes of upstream artifacts.
 node-dist/
+
+# Output of `npm run coverage` (c8: lcov.info + tmp v8 dumps). Regenerated per run, read by
+# tools/coverage-report.mjs; never source.
+coverage/

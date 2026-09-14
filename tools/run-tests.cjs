@@ -42,7 +42,17 @@
  *   node tools/run-tests.cjs --no-purge      # report leaked tenants, keep them
  *   node tools/run-tests.cjs --unwired       # only files no workflow step names (CI's catch-all lane)
  *   node tools/run-tests.cjs --unwired --list # print that set and exit
+ *   node tools/run-tests.cjs --db-free       # only files that never mention a database (no DATABASE_URL needed)
+ *   node tools/run-tests.cjs --db-free --list # print that set and exit
  *   node tools/run-tests.cjs --tail 6000     # chars of output printed per failing file (default 2500)
+ *
+ * --db-free: the subset `npm run coverage` measures. A file is in it when its
+ * source mentions neither `requireLiveDb` nor `DATABASE_URL` — a textual test,
+ * deliberately: a file that stubs DATABASE_URL to import server modules (the
+ * smoke test does) is excluded too, because "does not mention a database" is
+ * a claim that can be checked by reading the file, and "does not need one" is
+ * not. DATABASE_URL is not required in this mode, and no tenant tracking runs
+ * because there is no database to track.
  *
  * --unwired: the CI workflow wires gates one step per file, and 213 of 839
  * files had never been wired — two of them red for weeks (a gate broken by a
@@ -68,9 +78,11 @@ const jobs = Math.max(1, parseInt(flag("--jobs", "1"), 10) || 1);
 const bail = has("--bail");
 const timeoutMs = parseInt(flag("--timeout", "300000"), 10) || 300_000;
 const TAIL_CHARS = parseInt(flag("--tail", "2500"), 10) || 2500;
+const dbFree = has("--db-free");
 
-if (!process.env.DATABASE_URL) {
+if (!process.env.DATABASE_URL && !dbFree) {
   console.error("[run-tests] DATABASE_URL is not set — most tests need a live Postgres. Aborting.");
+  console.error("[run-tests] (--db-free runs only the files that never mention one.)");
   process.exit(1);
 }
 if (!process.env.SESSION_SECRET) {
@@ -83,6 +95,16 @@ let files = fs.readdirSync(TESTS_DIR)
   .filter((f) => f.endsWith(".test.ts"))
   .sort();
 if (filter) files = files.filter((f) => f.includes(filter));
+
+if (dbFree) {
+  const DB_MARKERS = ["requireLiveDb", "DATABASE_URL"];
+  files = files.filter((f) => {
+    const src = fs.readFileSync(path.join(TESTS_DIR, f), "utf8");
+    return !DB_MARKERS.some((m) => src.includes(m));
+  });
+  console.log(`[run-tests] --db-free: ${files.length} test file(s) mention neither ${DB_MARKERS.join(" nor ")}`);
+  if (has("--list")) { for (const f of files) console.log(f); process.exit(0); }
+}
 
 const unwired = has("--unwired");
 if (unwired) {
@@ -122,6 +144,7 @@ const leaks = [];              // { file, tenants: string[] }
 let tenantClient = null;
 
 async function openTenantClient() {
+  if (dbFree) return null; // nothing to track: these files never open a database
   try {
     const pg = require("pg");
     const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
