@@ -1041,7 +1041,7 @@ export async function ensureDailyPartitions(daysAhead = 7, table = "security_log
 export async function verifySecurityLogsPartitioning(): Promise<{ enabled: boolean; partitioned: boolean }> {
   const enabled = partitionSecurityLogsEnabled();
   if (!enabled) return { enabled, partitioned: false };
-  let partitioned = false;
+  let partitioned: boolean;
   try { partitioned = await isPartitionedTable("security_logs"); } catch { partitioned = false; }
   if (!partitioned) {
     dlog.error(
