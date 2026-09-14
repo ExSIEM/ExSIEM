@@ -53,6 +53,7 @@ import { ensureAttackChainsTable } from "./attackChainPredictor";
 import { ensureMaintenanceTable, startMaintenanceMonitor } from "./maintenanceMonitor";
 import { ensureApiKeyColumns } from "./apiKeyService";
 import { ensureScimSchema } from "./scimRoutes";
+import { ensurePasskeySchema } from "./passkeys";
 import { seedOutOfBoxPlaybooks } from "./outOfBoxPlaybooks";
 import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
@@ -544,6 +545,10 @@ async function startServer(): Promise<void> {
   // install has them before the first IdP call (fresh installs get them from
   // db:push; both are declared in shared/schema.ts).
   ensureScimSchema().catch((e: any) => startLog.warn(`scim schema ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // Passkeys: webauthn_credentials, so an upgraded install has it before the
+  // first registration (fresh installs get it from db:push, managed upgrades
+  // from migrations/0029; all three are declared in shared/schema.ts).
+  ensurePasskeySchema().catch((e: any) => startLog.warn(`passkey schema ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   ]); });
 
   // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)

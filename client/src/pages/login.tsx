@@ -6,6 +6,7 @@ import { z } from "zod";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Shield, Eye, EyeOff, Loader2, KeyRound, UserPlus, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PasskeyButton } from "@/components/PasskeyButton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -274,6 +275,10 @@ export default function LoginPage() {
                     )}
                   </Button>
                 </form>
+                <PasskeyButton
+                  onSignedIn={() => { window.location.href = "/"; }}
+                  onError={(m) => setErrorMsg(m)}
+                />
               </CardContent>
             </Card>
           )}

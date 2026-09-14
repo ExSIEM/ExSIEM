@@ -212,6 +212,7 @@ import { startOtlpGrpcServer } from './otlpGrpc';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig, ensureTenantSamlStrategy } from './samlAuth';
 import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus, ssoCallbackPath } from './ssoConfig';
 import { registerSsoLoginRoutes } from './ssoLogin';
+import { registerPasskeyRoutes } from './passkeys';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
@@ -17867,6 +17868,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Per-tenant SSO login plane: e-mail-first discovery, per-config start and
   // the per-config callbacks / metadata (server/ssoLogin.ts).
   registerSsoLoginRoutes(app, { authLimiter });
+  // Passkeys (WebAuthn). The login half is unauthenticated by definition and
+  // rides authLimiter, the same bucket the password login uses.
+  registerPasskeyRoutes(app, { authLimiter });
 
   // GET /api/auth/saml — redirect to IdP
   app.get("/api/auth/saml", authLimiter, async (req, res, next) => {

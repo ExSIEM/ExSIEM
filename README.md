@@ -57,7 +57,11 @@ menu short · multi-tenancy with per-tenant isolation · **per-tenant SAML/OIDC 
 each tenant's stored IdP configuration now drives the login itself, so one install
 can serve several organisations each signing in against their own identity provider,
 with the tenant taken from the configuration rather than from the request (the
-process-wide `SAML_*`/`OIDC_*` env config still works and is unchanged) · SCIM 2.0 user
+process-wide `SAML_*`/`OIDC_*` env config still works and is unchanged) · **passkeys
+(WebAuthn)** for console login — passwordless and phishing-resistant, because the browser
+will only sign for this install's real address, so a convincing copy of the login page gets
+nothing (pin `WEBAUTHN_RP_ID` before registering any: a passkey is bound to the address it
+was created for) · SCIM 2.0 user
 provisioning, so Okta or Entra ID can create, update and deactivate accounts under a
 per-tenant role ceiling (`SCIM_ENABLED=true`; see
 [docs/USER_MANAGEMENT_GUIDE.md](docs/USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id)) ·

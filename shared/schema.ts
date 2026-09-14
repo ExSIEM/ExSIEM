@@ -284,6 +284,48 @@ export const ssoIdentityLinks = pgTable("sso_identity_links", {
   index("sso_identity_links_user_idx").on(table.userId),
 ]);
 
+// WebAuthn / passkey credentials (server/passkeys.ts).
+//
+// One row per authenticator a user has registered. A passkey is a key pair the
+// authenticator holds; ExSIEM stores only the PUBLIC half, so this table is not
+// a credential store in the sense a password hash table is — nothing here can be
+// replayed, and a full dump of it authenticates nobody.
+//
+// `credentialId` is the authenticator's own handle, unique across the whole
+// install: a discoverable ("resident") credential is presented WITHOUT a
+// username, so the credential id is what resolves the account, and two users
+// could not be allowed to claim the same one.
+//
+// `counter` is the authenticator's signature counter. An authenticator that
+// implements it increments on every assertion; a counter that goes BACKWARDS
+// means two things are signing with the same key, i.e. the credential has been
+// cloned. Stored so that can be detected (server/passkeys.ts refuses it). Many
+// platform authenticators — Touch ID, Windows Hello, iCloud Keychain — always
+// send 0, which is not a regression and is not treated as one.
+//
+// `backedUp` records whether the credential is synced to the vendor's cloud
+// (an iCloud/Google-synced passkey), because an administrator deciding whether a
+// passkey may stand alone as a factor needs to know that it exists on more than
+// the one device that registered it.
+export const webauthnCredentials = pgTable("webauthn_credentials", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  tenantId: varchar("tenant_id"),
+  credentialId: text("credential_id").notNull(),
+  publicKey: text("public_key").notNull(),          // base64url COSE key
+  counter: integer("counter").notNull().default(0),
+  transports: jsonb("transports").$type<string[]>().default(sql`'[]'::jsonb`),
+  deviceType: text("device_type"),                   // 'singleDevice' | 'multiDevice'
+  backedUp: boolean("backed_up").notNull().default(false),
+  name: text("name"),                                // operator-supplied label
+  createdAt: timestamp("created_at").defaultNow(),
+  lastUsedAt: timestamp("last_used_at"),
+}, (table) => [
+  uniqueIndex("webauthn_credentials_credential_id_uniq").on(table.credentialId),
+  index("webauthn_credentials_user_idx").on(table.userId),
+]);
+export type WebauthnCredential = typeof webauthnCredentials.$inferSelect;
+
 // Installation registration — tracks phone-home attempts for support/lead capture
 export const installationRegistrations = pgTable("installation_registrations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()::text`),

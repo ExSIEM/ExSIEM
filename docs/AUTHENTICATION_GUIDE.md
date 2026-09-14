@@ -187,7 +187,75 @@ class SecurityAgent {
 }
 ```
 
-### 3. Per-tenant SSO (SAML 2.0 and OIDC)
+### 3. Passkeys (WebAuthn)
+
+A passkey is a key pair the user's device holds and never releases. ExSIEM
+stores only the public half, so `webauthn_credentials` is not a credential store
+the way a password-hash table is: nothing in it can be replayed, and a full dump
+of it authenticates nobody.
+
+The property worth having in a SOC console is that **a passkey cannot be
+phished**. The browser signs only for the origin it is actually on, so a
+pixel-perfect copy of the login page on another domain gets no signature at all
+— unlike a password or a TOTP code, both of which a user will happily type into
+the wrong site.
+
+#### Setting it up
+
+1. **Pin the relying-party id first.** Set `WEBAUTHN_RP_ID` (or
+   `PUBLIC_BASE_URL`) before anyone registers a passkey. A credential is created
+   for one rpId and does not travel to another: a passkey registered while the
+   server answers on an IP stops working the day you move to a hostname.
+   `GET /api/auth/passkeys/support` reports which source is in effect, and the
+   management panel warns when the rpId is being inferred from the request.
+2. **Each user adds their own**, from the MFA page. The ceremony is
+   authenticated and the new credential is bound to the caller's own id, never
+   to a user named in the request.
+3. **Sign in** with "Sign in with a passkey" on the login page. No e-mail is
+   typed and none is sent.
+
+#### How a passkey login is decided
+
+- **The relying-party id comes from configuration, never from the request.** A
+  caller who can set the `Host` header would otherwise register or verify a
+  credential scoped to a domain they control, which is exactly the property the
+  browser's origin check exists to provide.
+- **The challenge is server-side and single-use.** It lives in the session,
+  carries a five-minute expiry, and is consumed by the ATTEMPT rather than by
+  its success — so a failed ceremony cannot be ground against until something
+  verifies.
+- **User verification is required.** A passwordless login has no second factor
+  behind it, so the authenticator must prove a human presented a PIN or a
+  biometric, not merely that a key was present.
+- **A signature counter that goes backwards is a cloned authenticator** and the
+  login is refused, with a `signature_counter_regression` event written to the
+  security audit trail — an incident an analyst can search for, not a generic
+  failed login. Many platform authenticators (Touch ID, Windows Hello, iCloud
+  Keychain) always report `0`; that is not a regression and is not treated as
+  one.
+- **Login is DISCOVERABLE**, so the options endpoint takes no username and
+  returns no `allowCredentials` list. One that answered per e-mail would be an
+  oracle for which addresses have an account and how many keys each has.
+- **Every refusal looks the same.** Unknown credential, bad signature, wrong
+  origin, unverified user and deactivated account all return the identical
+  status and body.
+- **A user-verified passkey satisfies the tenant MFA requirement.** It is
+  already multi-factor — the authenticator plus the PIN or biometric that
+  unlocked it — and phishing-resistant, so demanding a TOTP code on top would
+  add a weaker, phishable factor to a stronger one.
+- The session it mints is the ordinary native session, with the same absolute
+  expiry and the same session-audit row, so concurrency caps and revocation
+  apply exactly as they do to a password login.
+
+#### Losing a device
+
+Passkeys marked *synced* (iCloud Keychain, Google Password Manager) exist on the
+user's other devices already. One marked *this device only* does not: if it was
+the only credential, the user signs in with their password and registers a new
+one. An administrator can remove a departed user's credentials by deactivating
+the account, which refuses the passkey login like any other.
+
+### 4. Per-tenant SSO (SAML 2.0 and OIDC)
 
 One ExSIEM install can serve several organisations, each signing in against
 **their own** identity provider. The tenant is taken from the stored
@@ -246,7 +314,7 @@ deliberately not an oracle for whether an account exists: an unknown domain, a
 domain with no SSO, and a domain whose SSO is disabled all receive the identical
 empty answer.
 
-### 4. SCIM Bearer Tokens (identity-provider provisioning)
+### 5. SCIM Bearer Tokens (identity-provider provisioning)
 
 `/scim/v2` — the SCIM 2.0 provisioning surface Okta or Entra ID call to create, update and deactivate users — accepts exactly one credential: a SCIM token (`Authorization: Bearer exsiem_scim_…`) minted by a tenant admin at `POST /api/scim/tokens`. Sessions, cookies and API keys are never accepted there, and the surface is mounted only when `SCIM_ENABLED=true`.
 

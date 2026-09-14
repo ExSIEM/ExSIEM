@@ -88,6 +88,8 @@ const UNCLASSIFIED_BASELINE: Record<string, string> = {
   "/api/auth/mfa-status": "The caller's own MFA state.",
   "/api/auth/mfa/status": "Alias of /api/auth/mfa-status — the caller's own MFA state.",
   "/api/auth/sso/providers": "The provider buttons the login page renders; needed before any session exists.",
+  "/api/auth/passkeys/support": "Whether this install does passkeys and which relying-party id it is configured for \u2014 read by the login page before any session exists, and disclosing only what the ceremony is about to tell every browser anyway.",
+  "/api/auth/passkeys": "The caller's OWN registered passkeys, narrowed by req.user.id.",
   "/api/auth/sso/start": "Begins a per-tenant SSO login by redirecting to the IdP; no session exists yet, and the tenant comes from the stored config named by ?config=, never from the request.",
   "/api/auth/sso/:configId/callback": "The IdP's redirect target, consumed by the browser mid-login. The assertion must name THIS config's ACS or it is refused, so it discloses nothing to a caller who does not already hold a valid assertion for it.",
   "/api/auth/sso/:configId/metadata": "SP metadata for one stored config \u2014 entity id, ACS URL and SP certificate \u2014 fetched by the customer's IdP administrator before any account exists, and all of it about to be handed to that IdP anyway.",

@@ -1685,6 +1685,15 @@ jobs:
       # configuration rather than to the assertion.
       - name: Per-tenant SSO login (SAML + OIDC against a throwaway IdP)
         run: npx tsx tests/per-tenant-sso-login.test.ts
+      # Passkeys: boots the real server and drives complete WebAuthn ceremonies
+      # with a software authenticator (P-256 key, COSE public key, real ECDSA
+      # signatures over authData ‖ SHA-256(clientDataJSON)). Every property worth
+      # having here is a property of the VERIFICATION, which no source-read can
+      # check: the rpId comes from configuration and not the request, the
+      # challenge is consumed by the attempt, user verification is required, and
+      # a counter that goes backwards is a cloned authenticator.
+      - name: Passkey login (WebAuthn ceremonies against a software authenticator)
+        run: npx tsx tests/passkey-login.test.ts
 
   # ── Every test file that no step above names, run anyway ───────────────────
   # The workflow wires gates one step per file, which is the right shape: a red

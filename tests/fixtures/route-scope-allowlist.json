@@ -1030,5 +1030,47 @@
     "file": "server/scimRoutes.ts",
     "scope": "unauthenticated",
     "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET /api/auth/passkeys/support",
+    "file": "server/passkeys.ts",
+    "scope": "unauthenticated",
+    "reason": "pre-login: the login page asks whether this install can do passkeys and which relying-party id it is configured for, before any session exists. It discloses only what the server is about to tell every browser anyway during the ceremony, and nothing about who has an account."
+  },
+  {
+    "route": "POST /api/auth/passkeys/login/options",
+    "file": "server/passkeys.ts",
+    "scope": "unauthenticated",
+    "reason": "begins a login, so by definition no session exists yet. The ceremony is DISCOVERABLE — no username is accepted and no allowCredentials list is returned — so it cannot be used to ask whether an address has an account."
+  },
+  {
+    "route": "POST /api/auth/passkeys/login/verify",
+    "file": "server/passkeys.ts",
+    "scope": "unauthenticated",
+    "reason": "completes a login with no session. The account comes from the credential id inside the signed assertion, never from the request body, and the signature must be over a challenge THIS session was issued and for the configured relying-party id and origin."
+  },
+  {
+    "route": "POST /api/auth/passkeys/register/options",
+    "file": "server/passkeys.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's OWN passkeys. Every query is narrowed by req.user.id, so the path parameter cannot name another account's credential — a cross-account delete is a 404, the same answer as one that does not exist. There is no tenant query to isolate."
+  },
+  {
+    "route": "POST /api/auth/passkeys/register/verify",
+    "file": "server/passkeys.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's OWN passkeys. Every query is narrowed by req.user.id, so the path parameter cannot name another account's credential — a cross-account delete is a 404, the same answer as one that does not exist. There is no tenant query to isolate. The new credential is bound to req.user.id, never to a user named in the request."
+  },
+  {
+    "route": "GET /api/auth/passkeys",
+    "file": "server/passkeys.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's OWN passkeys. Every query is narrowed by req.user.id, so the path parameter cannot name another account's credential — a cross-account delete is a 404, the same answer as one that does not exist. There is no tenant query to isolate."
+  },
+  {
+    "route": "DELETE /api/auth/passkeys/:id",
+    "file": "server/passkeys.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's OWN passkeys. Every query is narrowed by req.user.id, so the path parameter cannot name another account's credential — a cross-account delete is a 404, the same answer as one that does not exist. There is no tenant query to isolate."
   }
 ]
