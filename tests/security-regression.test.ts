@@ -425,7 +425,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // hostile listing cannot redirect the fetch at internal space either.
   ok(/async function fetchOne\(url: string[\s\S]{0,200}if \(!isAllowedFetchUrl\(url\)\)/.test(dch),
     "detectionContentHub.ts: every fetched URL must be SSRF-checked at POLL time, not only when the source was added (DNS can be repointed afterwards)");
-  ok(/return fetchOne\(source\.url, source\.apiKey\)/.test(dch) && /docs\.push\(await fetchOne\(fileUrl, source\.apiKey, sourceOrigin\(source\.url\)\)\)/.test(dch) && /if \(trusted\.has\(origin\)\) headers\.Authorization/.test(dch),
+  // Both the single-object source and every file a directory listing names go
+  // through fetchOne (the SSRF-checked, credential-scoped path), and the
+  // credential is measured against the ONE registered origin on every call —
+  // tests/detection-hub-token-same-origin.test.ts drives the behaviour itself.
+  ok(/return fetchOne\(source\.url, source\.apiKey, credentialOrigin, fetchImpl\)/.test(dch) && /docs\.push\(await fetchOne\(fileUrl, source\.apiKey, credentialOrigin, fetchImpl\)\)/.test(dch) && /if \(trusted\.has\(origin\)\) headers\.Authorization/.test(dch),
     "detectionContentHub.ts: …including each file a directory listing names");
   ok(/if \(!isAllowedFetchUrl\(src\.url\)\)/.test(dch),
     "detectionContentHub.ts: …and rejected at write time too, so a bad URL fails where the operator can see it");

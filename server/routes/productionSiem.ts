@@ -2490,14 +2490,18 @@ router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, 
   try {
     const tenantId = (req as any).tenantId;
     const isSuperAdmin = (req as any).isSuperAdmin;
-    const conditions = isSuperAdmin ? [] : [eq(correlationRules.tenantId, tenantId)];
+    if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
+    // The caller's WORKSPACE, not their role. This used to be
+    // `isSuperAdmin ? [] : [eq(tenantId)]`, so a superadmin who had selected a
+    // customer workspace (X-Selected-Tenant) still got platform-wide counts on
+    // the rules page while the list beside them showed only that tenant's rules.
+    // workspacePredicate() is undefined only for the explicit "All tenants" view.
+    const scope = workspacePredicate(correlationRules.tenantId, req);
 
     const [totalRes] = await db.select({ count: count() }).from(correlationRules)
-      .where(conditions.length > 0 ? and(...conditions) : undefined);
+      .where(scope);
     const [activeRes] = await db.select({ count: count() }).from(correlationRules)
-      .where(conditions.length > 0
-        ? and(...conditions, eq(correlationRules.isEnabled, true))
-        : eq(correlationRules.isEnabled, true));
+      .where(and(scope, eq(correlationRules.isEnabled, true)));
 
     // Distinct MITRE techniques mapped BY THE RULES themselves. The UI counter
     // previously read /api/siem/mitre-techniques (the global ATT&CK reference
@@ -2509,7 +2513,7 @@ router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, 
       FROM (
         SELECT UNNEST(mitre_technique_ids) AS t
         FROM correlation_rules
-        ${isSuperAdmin ? sql`` : sql`WHERE tenant_id = ${tenantId}`}
+        ${scope ? sql`WHERE ${scope}` : sql``}
       ) s
     `);
     const mitreTechniques = Number((mitreRes.rows ?? mitreRes)[0]?.n ?? 0);

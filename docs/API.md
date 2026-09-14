@@ -1060,11 +1060,28 @@ GET  /api/soc-metrics/me                   — caller's metrics + rank + achieve
 GET  /api/soc-metrics/analyst/:userId      — one analyst's metrics
 GET  /api/soc-metrics/achievements         — achievement catalog
 GET  /api/soc-metrics/achievements/earned  — earned achievements, tenant-wide
-POST /api/soc-metrics/record               — record an action & award points (analyst+)
+POST /api/soc-metrics/record               — score a VERIFIED action (analyst+)
 GET  /api/soc-metrics/team-summary         — tenant roll-up (MTTR, FP rate, top performer, coverage)
 ```
 
-**Record request:** `{ "action": "alert_triaged" | "alert_correctly_closed" | "false_positive_identified" | "offense_resolved" | "offense_created_from_hunt" | "mttr_under_30min" | "mttr_under_5min" | "streak_day" | "playbook_executed" | "true_positive_found" | "threat_hunt_completed", "metadata"?: { "mttrMinutes"? } }` → `{ "pointsEarned", "newScore", "newRank", "newAchievements", "rankInfo" }`.
+**Record request:** `{ "action", "entityId" }` → `{ "pointsEarned", "newScore", "newRank", "newAchievements", "rankInfo", "verified": { "action", "entityId", "evidence", "actedAt" }, "streakExtended" }`.
+
+Points are awarded only for an action the server can verify against the product's own record — the caller names the entity the action was performed on, and the server checks that **this** user performed **that** action on it within the last 7 days. The points are the catalogue's (`alert_triaged` 2, `alert_correctly_closed` 5, `false_positive_identified` 3, `true_positive_found` 8, `offense_resolved` 15, `offense_created_from_hunt` 20, `threat_hunt_completed` 12, `playbook_executed` 3); nothing in the body can change them.
+
+| `action` | `entityId` | What the server checks |
+|---|---|---|
+| `alert_triaged` | alert id | the alert's `assignedTo` is the caller and it was acknowledged in the window, or the caller's own acknowledge left a status-change note |
+| `alert_correctly_closed` | alert id | the alert is resolved/closed in the window and the caller resolved it (their note) or is its assignee |
+| `false_positive_identified` | alert id | the alert is `false_positive` and the caller's resolve/feedback note is on it |
+| `true_positive_found` | alert id | the caller's feedback marked it a true positive |
+| `offense_resolved` | offense id | the offense is resolved/closed in the window and the caller is its assignee or the durable `offense_updated` audit event shows the caller changed its status. **MTTR is derived** from the offense's own `resolvedAt − createdAt`; the fast-MTTR bonus (`mttr_under_5min` 25, `mttr_under_30min` 10) is added on top when it applies. |
+| `offense_created_from_hunt` | offense id | the caller created the offense and a threat hunt escalated to it |
+| `threat_hunt_completed` | hunt id | the hunt is concluded in the window and assigned to the caller |
+| `playbook_executed` | execution id | the execution completed in the window and the caller triggered or approved it |
+
+`mttr_under_30min`, `mttr_under_5min` and `streak_day` are **derived, never claimed** (400): the MTTR bonus comes from the offense's clock, and a streak extends by itself when a verified action lands on the day after the last one (the `streak_day` points are then added and `streakExtended` is true).
+
+Responses: `400` malformed body, unknown or derived action; `404` the entity is not in the caller's workspace; `403` the record shows no such action by the caller (`reason` says what was looked for; `pointsEarned` is 0); `409` this (user, action, entity) was already scored (`soc_scored_actions` keeps one row per credited action). Bulk-acknowledged/closed alerts leave no actor on the row and are not scoreable.
 
 ---
 

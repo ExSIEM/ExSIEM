@@ -89,6 +89,26 @@ export const socAchievements = pgTable("soc_achievements", {
   uniqueIndex("soc_achievements_tenant_user_achievement_uniq").on(table.tenantId, table.userId, table.achievementId),
 ]);
 
+/**
+ * One row per (tenant, user, action, entity) the server has ALREADY scored.
+ * POST /record awards points only for an action it can verify against the
+ * product's own record (see verifyClaim), and this table is what stops the
+ * same verified action being claimed twice: the INSERT runs inside the scoring
+ * transaction with ON CONFLICT DO NOTHING, and no inserted row means no points.
+ */
+export const socScoredActions = pgTable("soc_scored_actions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  userId: varchar("user_id").notNull(),
+  action: text("action").notNull(),
+  entityId: varchar("entity_id").notNull(),
+  points: integer("points").notNull().default(0),
+  evidence: text("evidence"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  uniqueIndex("soc_scored_actions_tenant_user_action_entity_uniq").on(table.tenantId, table.userId, table.action, table.entityId),
+]);
+
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface AnalystMetrics {
@@ -408,6 +428,25 @@ export async function ensureTables(): Promise<void> {
       ON soc_achievements (tenant_id, user_id, achievement_id)
   `).catch((e: any) => gamLog.warn(`achievements unique index skipped: ${e?.message ?? String(e)}`));
 
+  // The scored-action ledger (dedup for POST /record). Declared in this file,
+  // so — like everything above — created here, not by drizzle-kit push.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS soc_scored_actions (
+      id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id varchar REFERENCES tenants(id) ON DELETE CASCADE,
+      user_id varchar NOT NULL,
+      action text NOT NULL,
+      entity_id varchar NOT NULL,
+      points integer NOT NULL DEFAULT 0,
+      evidence text,
+      created_at timestamp DEFAULT now()
+    )
+  `);
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS soc_scored_actions_tenant_user_action_entity_uniq
+      ON soc_scored_actions (tenant_id, user_id, action, entity_id)
+  `).catch((e: any) => gamLog.warn(`scored-actions unique index skipped: ${e?.message ?? String(e)}`));
+
   // These three are declared on the pgTables above and had never existed: a
   // `pgTable` declared in server/ rather than shared/schema.ts is invisible to
   // `drizzle-kit push`, so nothing applies its `index(...)` clauses. Each answers
@@ -546,6 +585,181 @@ async function purgeSeededDemoAnalysts(tenantId: string): Promise<void> {
     gamLog.error(`[soc-metrics] Failed to purge demo analyst rows: ${err?.message ?? String(err)}`);
   }
 }
+
+// ─── Verified scoring ─────────────────────────────────────────────────────────
+//
+// POST /record used to accept `{ action }` and award ACTION_POINTS[action] to the
+// caller on their say-so: an analyst could POST `offense_resolved` with
+// `metadata.mttrMinutes: 1` in a loop and collect 40 points per request for
+// offenses that did not exist. Nothing in the product ever called that endpoint
+// — every point it awarded came from a hand-made request.
+//
+// A claim now names the ENTITY the action was performed on, and the server
+// checks the product's own record that THIS user performed THAT action on it
+// recently: the alert row's assignee and the alert_notes trail the acknowledge/
+// resolve/feedback paths write; the offense row's resolution and the durable
+// audit event the PATCH writes; the hunt's assignee and conclusion; the
+// execution's trigger/approver. The points are the catalogue's, never the
+// body's; MTTR is derived from the offense's own timestamps; a streak is
+// derived from the metrics row's last verified activity; and a (user, action,
+// entity) that was already scored is refused.
+
+type ClaimableAction = Exclude<AnalystAction, "mttr_under_30min" | "mttr_under_5min" | "streak_day">;
+const CLAIMABLE_ACTIONS: ReadonlySet<string> = new Set<ClaimableAction>([
+  "alert_triaged", "alert_correctly_closed", "false_positive_identified", "true_positive_found",
+  "offense_resolved", "offense_created_from_hunt", "threat_hunt_completed", "playbook_executed",
+]);
+// Awarded by derivation only (see the handler), never by claim.
+const DERIVED_ACTIONS: ReadonlySet<string> = new Set<AnalystAction>(["mttr_under_30min", "mttr_under_5min", "streak_day"]);
+// How recent the verified action must be. Long enough that a Friday's work can
+// be claimed on Monday; short enough that an old record cannot be mined.
+export const CLAIM_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type ClaimVerdict =
+  | { ok: true; evidence: string; actedAt: Date; mttrMinutes?: number }
+  | { ok: false; notFound?: boolean; reason: string };
+
+const rowsOf = (r: any): any[] => (r?.rows ?? r) as any[];
+
+/**
+ * Does the product's own record show that `userId` performed `action` on
+ * `entityId`, in `tenantId`, within the claim window?
+ *
+ * Every branch is tenant-scoped on the entity first (an entity outside the
+ * caller's workspace is `notFound`, exactly as the by-id routes answer), then
+ * looks for the actor evidence that the real code path leaves behind.
+ */
+export async function verifyClaim(action: ClaimableAction, entityId: string, userId: string, tenantId: string): Promise<ClaimVerdict> {
+  const since = new Date(Date.now() - CLAIM_WINDOW_MS);
+  const recent = (d: Date | null | undefined) => !!d && new Date(d).getTime() >= since.getTime();
+
+  switch (action) {
+    case "alert_triaged":
+    case "alert_correctly_closed":
+    case "false_positive_identified":
+    case "true_positive_found": {
+      const [alert] = rowsOf(await db.execute(sql`
+        SELECT id, status, assigned_to, acknowledged_at, resolved_at, metadata
+        FROM alerts WHERE id = ${entityId} AND tenant_id = ${tenantId} LIMIT 1
+      `));
+      if (!alert) return { ok: false, notFound: true, reason: "alert not found in this workspace" };
+      // The acknowledge, resolve and feedback paths each write an alert_notes
+      // row carrying the acting user: that is the trail.
+      const notes = rowsOf(await db.execute(sql`
+        SELECT note_type, content, created_at FROM alert_notes
+        WHERE alert_id = ${entityId} AND user_id = ${userId} AND created_at >= ${since}
+        ORDER BY created_at DESC LIMIT 20
+      `));
+      const noteOf = (pred: (n: any) => boolean) => notes.find(pred);
+
+      if (action === "alert_triaged") {
+        const ack = noteOf((n) => n.note_type === "status_change");
+        if (alert.assigned_to === userId && recent(alert.acknowledged_at)) {
+          return { ok: true, evidence: "alerts.assigned_to = caller and acknowledged_at within window", actedAt: new Date(alert.acknowledged_at) };
+        }
+        if (ack) return { ok: true, evidence: "alert_notes status_change by caller", actedAt: new Date(ack.created_at) };
+        return { ok: false, reason: "no record of this user acknowledging this alert within the window" };
+      }
+      if (action === "alert_correctly_closed") {
+        if (alert.status !== "resolved" && alert.status !== "closed") return { ok: false, reason: `alert is ${alert.status}, not resolved/closed` };
+        if (!recent(alert.resolved_at)) return { ok: false, reason: "alert was not resolved within the window" };
+        const act = noteOf((n) => n.note_type === "action" || n.note_type === "status_change");
+        if (act) return { ok: true, evidence: "alert resolved; alert_notes action by caller", actedAt: new Date(alert.resolved_at) };
+        if (alert.assigned_to === userId) return { ok: true, evidence: "alert resolved; alerts.assigned_to = caller", actedAt: new Date(alert.resolved_at) };
+        return { ok: false, reason: "no record of this user resolving this alert" };
+      }
+      if (action === "false_positive_identified") {
+        if (alert.status !== "false_positive") return { ok: false, reason: `alert is ${alert.status}, not false_positive` };
+        const fp = noteOf((n) => n.note_type === "action");
+        if (fp) return { ok: true, evidence: "alert false_positive; alert_notes action by caller", actedAt: new Date(fp.created_at) };
+        return { ok: false, reason: "no record of this user marking this alert a false positive" };
+      }
+      // true_positive_found: only the explicit feedback verdict counts — a plain
+      // "resolved" says nothing about whether the detection was true.
+      const tp = noteOf((n) => n.note_type === "action" && /^Marked as true positive/.test(String(n.content ?? "")));
+      const fb = alert.metadata?.feedback;
+      if (tp && fb && fb.isFalsePositive === false) return { ok: true, evidence: "feedback verdict true positive by caller", actedAt: new Date(tp.created_at) };
+      return { ok: false, reason: "no true-positive feedback by this user on this alert within the window" };
+    }
+
+    case "offense_resolved": {
+      const [off] = rowsOf(await db.execute(sql`
+        SELECT id, status, assigned_to, resolved_at, created_at
+        FROM offenses WHERE id = ${entityId} AND tenant_id = ${tenantId} LIMIT 1
+      `));
+      if (!off) return { ok: false, notFound: true, reason: "offense not found in this workspace" };
+      if (off.status !== "resolved" && off.status !== "closed") return { ok: false, reason: `offense is ${off.status}, not resolved/closed` };
+      if (!recent(off.resolved_at)) return { ok: false, reason: "offense was not resolved within the window" };
+      // MTTR from the offense's own clock — never from the body.
+      const mttrMinutes = (new Date(off.resolved_at).getTime() - new Date(off.created_at).getTime()) / 60_000;
+      if (off.assigned_to === userId) {
+        return { ok: true, evidence: "offense resolved; offenses.assigned_to = caller", actedAt: new Date(off.resolved_at), mttrMinutes };
+      }
+      // PATCH /api/offenses/:id writes a durable `offense_updated` audit event
+      // naming the caller and the changed fields.
+      const [ev] = rowsOf(await db.execute(sql`
+        SELECT created_at FROM security_audit_events
+        WHERE event_type = 'offense_updated' AND user_id = ${userId} AND resource_id = ${entityId}
+          AND tenant_id = ${tenantId} AND created_at >= ${since}
+          AND (details -> 'changes') ? 'status'
+        ORDER BY created_at DESC LIMIT 1
+      `));
+      if (ev) return { ok: true, evidence: "offense resolved; offense_updated audit event by caller changed status", actedAt: new Date(off.resolved_at), mttrMinutes };
+      return { ok: false, reason: "no record of this user resolving this offense" };
+    }
+
+    case "offense_created_from_hunt": {
+      const [off] = rowsOf(await db.execute(sql`
+        SELECT o.id, o.created_by, o.created_at,
+               EXISTS (SELECT 1 FROM threat_hunts h WHERE h.related_offense_id = o.id AND h.tenant_id = o.tenant_id) AS from_hunt
+        FROM offenses o WHERE o.id = ${entityId} AND o.tenant_id = ${tenantId} LIMIT 1
+      `));
+      if (!off) return { ok: false, notFound: true, reason: "offense not found in this workspace" };
+      if (off.created_by !== userId) return { ok: false, reason: "offense was not created by this user" };
+      if (!recent(off.created_at)) return { ok: false, reason: "offense was not created within the window" };
+      if (!off.from_hunt) return { ok: false, reason: "no threat hunt escalated to this offense" };
+      return { ok: true, evidence: "offense created by caller from a hunt (threat_hunts.related_offense_id)", actedAt: new Date(off.created_at) };
+    }
+
+    case "threat_hunt_completed": {
+      const [hunt] = rowsOf(await db.execute(sql`
+        SELECT id, status, assigned_to, concluded_at
+        FROM threat_hunts WHERE id = ${entityId} AND tenant_id = ${tenantId} LIMIT 1
+      `));
+      if (!hunt) return { ok: false, notFound: true, reason: "hunt not found in this workspace" };
+      if (hunt.status !== "concluded") return { ok: false, reason: `hunt is ${hunt.status}, not concluded` };
+      if (!recent(hunt.concluded_at)) return { ok: false, reason: "hunt was not concluded within the window" };
+      if (hunt.assigned_to !== userId) return { ok: false, reason: "hunt is not assigned to this user" };
+      return { ok: true, evidence: "hunt concluded; threat_hunts.assigned_to = caller", actedAt: new Date(hunt.concluded_at) };
+    }
+
+    case "playbook_executed": {
+      const [ex] = rowsOf(await db.execute(sql`
+        SELECT id, status, triggered_by, approved_by, completed_at
+        FROM soar_playbook_executions WHERE id = ${entityId} AND tenant_id = ${tenantId} LIMIT 1
+      `));
+      if (ex) {
+        if (ex.status !== "completed" && ex.status !== "success") return { ok: false, reason: `execution is ${ex.status}, not completed` };
+        if (!recent(ex.completed_at)) return { ok: false, reason: "execution did not complete within the window" };
+        if (ex.triggered_by === userId) return { ok: true, evidence: "execution completed; triggered_by = caller", actedAt: new Date(ex.completed_at) };
+        if (ex.approved_by === userId) return { ok: true, evidence: "execution completed; approved_by = caller", actedAt: new Date(ex.completed_at) };
+        return { ok: false, reason: "execution was neither triggered nor approved by this user" };
+      }
+      const [legacy] = rowsOf(await db.execute(sql`
+        SELECT id, status, triggered_by, end_time
+        FROM playbook_executions WHERE id = ${entityId} AND tenant_id = ${tenantId} LIMIT 1
+      `));
+      if (!legacy) return { ok: false, notFound: true, reason: "execution not found in this workspace" };
+      if (legacy.status !== "completed" && legacy.status !== "success") return { ok: false, reason: `execution is ${legacy.status}, not completed` };
+      if (!recent(legacy.end_time)) return { ok: false, reason: "execution did not complete within the window" };
+      if (legacy.triggered_by !== userId) return { ok: false, reason: "execution was not triggered by this user" };
+      return { ok: true, evidence: "execution completed; triggered_by = caller", actedAt: new Date(legacy.end_time) };
+    }
+  }
+  return { ok: false, reason: "action is not claimable" };
+}
+
+const dayKey = (d: Date) => new Date(d).toISOString().slice(0, 10);
 
 // ─── Route Registration ───────────────────────────────────────────────────────
 
@@ -736,15 +950,40 @@ export function registerSOCGamificationRoutes(app: Express): void {
     }
   });
 
-  // POST /api/soc-metrics/record — record an analyst action
+  // POST /api/soc-metrics/record — score a VERIFIED analyst action.
+  //
+  // Body: { action, entityId }. The action must be one of CLAIMABLE_ACTIONS and
+  // the entity must be the alert / offense / hunt / execution it was performed
+  // on; verifyClaim() checks the product's own record that this caller did it
+  // within CLAIM_WINDOW_MS. Points come from ACTION_POINTS only. The MTTR bonus
+  // and the streak are derived here, never claimed. A (user, action, entity)
+  // already in soc_scored_actions is refused with 409.
   app.post("/api/soc-metrics/record", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.id || req.user?.claims?.sub;
       if (!userId) return res.status(400).json({ error: "No user ID" });
+      if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
-      const { action, metadata = {} } = req.body as { action: AnalystAction; metadata?: any };
-      const points = ACTION_POINTS[action] ?? 0;
+      const body = (req.body ?? {}) as { action?: unknown; entityId?: unknown };
+      const action = typeof body.action === "string" ? body.action : "";
+      const entityId = typeof body.entityId === "string" ? body.entityId.trim() : "";
+      if (DERIVED_ACTIONS.has(action)) {
+        return res.status(400).json({ error: `${action} is derived by the server (from the offense's own timestamps, or from consecutive days of verified activity) and cannot be claimed` });
+      }
+      if (!CLAIMABLE_ACTIONS.has(action)) {
+        return res.status(400).json({ error: "Unknown action", claimable: [...CLAIMABLE_ACTIONS] });
+      }
+      if (!entityId || entityId.length > 200) {
+        return res.status(400).json({ error: "entityId is required: the alert, offense, hunt or playbook execution the action was performed on" });
+      }
+
+      const verdict = await verifyClaim(action as ClaimableAction, entityId, userId, tenantId);
+      if (!verdict.ok) {
+        if (verdict.notFound) return res.status(404).json({ error: "Entity not found", reason: verdict.reason });
+        return res.status(403).json({ error: "Action not verifiable for this user", reason: verdict.reason, pointsEarned: 0 });
+      }
+      const points = ACTION_POINTS[action as AnalystAction] ?? 0;
 
       // Ensure the all-time record exists (its own, pre-existing create path), then
       // do the whole read-modify-write UNDER A ROW LOCK inside a transaction. This
@@ -757,7 +996,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
       // txn blocks until the first commits, then reads the already-incremented value.
       const base = await getOrCreateAllTimeRecord(userId, tenantId);
 
-      const { newScore, newRank, newAchievements, rankInfo } = await db.transaction(async (tx: any) => {
+      const outcome = await db.transaction(async (tx: any) => {
         const [record] = await tx
           .select()
           .from(socAnalystMetrics)
@@ -766,13 +1005,24 @@ export function registerSOCGamificationRoutes(app: Express): void {
         if (!record) throw new Error("all-time metrics row not found under lock");
         const metrics = rowToMetrics(record);
 
+        // Dedup FIRST, under the same row lock: the ledger insert either lands
+        // (this is the first time this verified action is scored) or conflicts
+        // (it was scored before), and only the first case continues.
+        const inserted = await tx.insert(socScoredActions).values({
+          id: randomUUID(), tenantId, userId, action, entityId, points, evidence: verdict.evidence,
+        }).onConflictDoNothing({
+          target: [socScoredActions.tenantId, socScoredActions.userId, socScoredActions.action, socScoredActions.entityId],
+        }).returning({ id: socScoredActions.id });
+        if (inserted.length === 0) return { duplicate: true as const, score: metrics.score || 0 };
+
         // Apply increments
         const updates: any = {
           score: (metrics.score || 0) + points,
           updatedAt: new Date(),
         };
+        let bonus = 0;
 
-        switch (action) {
+        switch (action as ClaimableAction) {
           case "alert_triaged":
             updates.alertsTriaged = (metrics.alertsTriaged || 0) + 1;
             break;
@@ -789,10 +1039,12 @@ export function registerSOCGamificationRoutes(app: Express): void {
           case "offense_resolved":
             updates.offensesResolved = (metrics.offensesResolved || 0) + 1;
             {
-              // Clamp the client-reported MTTR to a finite, non-negative value. A negative
-              // value would both earn the fast-MTTR bonus and drag the running average
-              // below zero; a NaN/Infinity would permanently corrupt meanTimeToResolve.
-              const rawMttr = Number(metadata?.mttrMinutes);
+              // MTTR is DERIVED by verifyClaim from the offense's own resolved_at −
+              // created_at; the body cannot supply it. Still clamp to a finite,
+              // non-negative value: a skewed clock could make the difference
+              // negative, which would both earn the fast-MTTR bonus and drag the
+              // running average below zero.
+              const rawMttr = Number(verdict.mttrMinutes);
               const mttrMinutes = Number.isFinite(rawMttr) && rawMttr >= 0 ? rawMttr : undefined;
               if (mttrMinutes !== undefined) {
                 // Weight by the count of resolutions that actually carried an MTTR,
@@ -808,9 +1060,9 @@ export function registerSOCGamificationRoutes(app: Express): void {
 
                 // Bonus for fast MTTR
                 if (mttrMinutes < 5) {
-                  updates.score += ACTION_POINTS["mttr_under_5min"];
+                  bonus += ACTION_POINTS["mttr_under_5min"];
                 } else if (mttrMinutes < 30) {
-                  updates.score += ACTION_POINTS["mttr_under_30min"];
+                  bonus += ACTION_POINTS["mttr_under_30min"];
                 }
               }
             }
@@ -827,10 +1079,27 @@ export function registerSOCGamificationRoutes(app: Express): void {
           case "true_positive_found":
             updates.truePositivesFound = (metrics.truePositivesFound || 0) + 1;
             break;
-          case "streak_day":
-            updates.streakDays = (metrics.streakDays || 0) + 1;
-            break;
         }
+
+        // Streak: derived from the row's last VERIFIED activity (updatedAt only
+        // moves here). A verified action on the day after the last one extends
+        // the streak and earns the streak points; the same day changes nothing;
+        // a gap starts over at one.
+        const prevStreak = metrics.streakDays || 0;
+        const today = dayKey(new Date());
+        const last = dayKey(metrics.updatedAt);
+        const yesterday = dayKey(new Date(Date.now() - 86_400_000));
+        let streakExtended = false;
+        if (prevStreak > 0 && last === yesterday) {
+          updates.streakDays = prevStreak + 1;
+          bonus += ACTION_POINTS["streak_day"];
+          streakExtended = true;
+        } else if (prevStreak > 0 && last === today) {
+          // same day: unchanged
+        } else {
+          updates.streakDays = 1;
+        }
+        updates.score += bonus;
 
         // Update rank
         const rank = getRankForScore(updates.score);
@@ -873,15 +1142,20 @@ export function registerSOCGamificationRoutes(app: Express): void {
           .set(updates)
           .where(and(eq(socAnalystMetrics.id, record.id), eq(socAnalystMetrics.tenantId, tenantId)));
 
-        return { newScore: updates.score, newRank: updates.rank, newAchievements: achievements, rankInfo: rank };
+        return { duplicate: false as const, newScore: updates.score, newRank: updates.rank, newAchievements: achievements, rankInfo: rank, bonus, streakExtended };
       });
 
+      if (outcome.duplicate) {
+        return res.status(409).json({ error: "Already scored: this action on this entity has been credited to you before", pointsEarned: 0, newScore: outcome.score });
+      }
       res.json({
-        pointsEarned: points,
-        newScore,
-        newRank,
-        newAchievements,
-        rankInfo,
+        pointsEarned: points + outcome.bonus,
+        newScore: outcome.newScore,
+        newRank: outcome.newRank,
+        newAchievements: outcome.newAchievements,
+        rankInfo: outcome.rankInfo,
+        verified: { action, entityId, evidence: verdict.evidence, actedAt: verdict.actedAt.toISOString() },
+        streakExtended: outcome.streakExtended,
       });
     } catch (err: any) {
       gamLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });
