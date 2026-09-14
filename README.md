@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1298.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,353 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1299.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,353 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -38,7 +38,11 @@ ingest throughput on the same host, at the cost of a bounded crash-loss window
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
-Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL ·
+Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL · named
+**reference sets** (allow/deny/watch lists) that correlation rules test with
+`in_referenceset` / `not_in_referenceset`, ExQL queries with the same operators
+(`sourceIp in_referenceset "Known scanners"`), and a **Reference Sets** page
+maintains — tune the list, not the rule ·
 statistical UEBA (self-baseline **and**
 peer-group cohort analysis) · agentic AI triage (bring your own model — local LLMs
 supported; when the model does not return a usable write-up the investigation
@@ -49,10 +53,19 @@ prompt (local model or API; falls back to a deterministic generator — and says
 when no model is configured); every built-in dashboard is grouped under the single
 **DASHBOARD HUB** sidebar section, each dashboard page carries a tab strip for
 one-click switching between them, and every sidebar section collapses to keep the
-menu short · multi-tenancy with per-tenant isolation · SAML/OIDC SSO (per-tenant IdP
-configuration is a working, encrypted config plane; the login path still reads the
-process-wide `SAML_*`/`OIDC_*` env config — see CHANGELOG 2.741.0) ·
-Sigma import · AES-256-GCM encryption at rest · a 1,609-invariant
+menu short · multi-tenancy with per-tenant isolation · **per-tenant SAML/OIDC SSO** —
+each tenant's stored IdP configuration now drives the login itself, so one install
+can serve several organisations each signing in against their own identity provider,
+with the tenant taken from the configuration rather than from the request (the
+process-wide `SAML_*`/`OIDC_*` env config still works and is unchanged) · **passkeys
+(WebAuthn)** for console login — passwordless and phishing-resistant, because the browser
+will only sign for this install's real address, so a convincing copy of the login page gets
+nothing (pin `WEBAUTHN_RP_ID` before registering any: a passkey is bound to the address it
+was created for) · SCIM 2.0 user
+provisioning, so Okta or Entra ID can create, update and deactivate accounts under a
+per-tenant role ceiling (`SCIM_ENABLED=true`; see
+[docs/USER_MANAGEMENT_GUIDE.md](docs/USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id)) ·
+Sigma import **and export** (a rule leaves as portable Sigma YAML with a lossless native block, so a library can live in git and come back exactly) · every rule edit, disable, delete and engine auto-disable is an immutable **version** with a field diff and an actor, restorable from the rule list (a deleted rule comes back under its original id) · AES-256-GCM encryption at rest · a 1,609-invariant
 security-regression gate run on every change.
 
 **Ingest surfaces:** syslog (UDP/TCP/TLS, with log sources auto-discovered on a
@@ -64,7 +77,13 @@ OTLP over HTTP **and** gRPC · NetFlow
 v5/v9 + IPFIX · Kafka/Redpanda · a zero-dependency endpoint agent (Windows/Linux/
 macOS/AIX, with eBPF and ETW add-ons) · **Splunk HEC receiver** · **Elastic Beats /
 Lumberjack v2** · **server-side file tailing** · 18 EDR/SaaS pull integrations
-(CrowdStrike, SentinelOne, Defender, Okta, Entra, GCP, M365, …) · **AWS CloudTrail**
+(CrowdStrike, SentinelOne, Defender, Okta, Entra, GCP, M365, …) · a
+**reported-phishing mailbox** (Microsoft Graph or Gmail, no IMAP — every message a
+user forwards to `phishing@` becomes one `email_reported` event with the sender,
+the reporter, SPF/DKIM/DMARC verdicts, every link with Safe Links and URL Defense
+wrappers unwrapped, and attachment hashes the IOC matcher reads; setup in
+[docs/LOG_INGESTION_GUIDE.md](docs/LOG_INGESTION_GUIDE.md#reported-phishing-mailbox)) ·
+**AWS CloudTrail**
 (S3 + CloudWatch Logs) · **Azure Event Hub** (via its Kafka endpoint) — and OTLP /
 HEC / webhook / CEF / LEEF **egress**, so it can run in shadow mode beside your
 current SIEM.
@@ -94,6 +113,11 @@ playbooks address *your* IdP, WAF and mail gateway by relative path, so point
 until you do, those steps fail naming the endpoint they wanted instead of
 reporting a containment that never happened
 ([configuration reference](docs/CONFIGURATION.md#soar-integration-endpoints)).
+Ticketing is two-way: a Jira issue or ServiceNow incident raised for a case
+stays linked to it — the service desk's status changes flow back into the case
+through a token-authenticated webhook (or a poll fallback), and resolving the
+case posts the resolution to the ticket
+([two-way ticketing](docs/CONFIGURATION.md#two-way-ticketing-jira--servicenow)).
 
 **AI playbooks obey the boundary you set:** ask the generator for something
 local-only — "do not contact external systems", "no containment", "read-only" —
@@ -109,7 +133,9 @@ say nothing at all to be deny-by-default too.
 catch-all) · ECS normalization on every ingest path · compliance reporting for
 SOC 2 / ISO 27001 / PCI / HIPAA / NIST CSF **with a control→detection-rule
 coverage matrix** · data-source-aware ATT&CK coverage that separates *covered*
-from **blind** (a rule exists but its telemetry is not arriving) · a rule test
+from **blind** (a rule exists but its telemetry is not arriving), and exports
+as a MITRE ATT&CK Navigator layer as well as CSV so the shared picture carries
+the same verdict · a rule test
 harness with positive **and** negative corpora · a multi-node cluster benchmark
 with an automated kill-the-leader failover drill.
 
@@ -184,7 +210,9 @@ has no geo data. Turn it on with `GEOIP_PUBLIC_FALLBACK=on`, or point
 **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 
 More: **[full Ubuntu / multi-node install](#install-on-ubuntu)** (manager/ingest/DB
-roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
+roles, air-gapped mode, TLS) · **[Kubernetes with Helm](DEPLOYMENT.md#kubernetes-helm)**
+(`deploy/helm/exsiem` — bring your own PostgreSQL; the three secrets, `PUBLIC_BASE_URL`
+and the data volume are what you must decide) · **[Development setup](#development-setup)** ·
 **[Benchmarks](BENCHMARKS.md)** · **[Become a design partner](docs/DESIGN-PARTNERS.md)** ·
 **[Changelog](CHANGELOG.md)**
 
@@ -201,7 +229,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1298.0)** — **the benign corpus decided the shape of a rule, and was right to.** Last release named `esxcli vm process kill --type=force` as genuinely uncovered and said it belonged in one volumetric rule with the power-off case. It does not. The corpus already carries `vim-cmd vmsvc/power.off … for maintenance window` and `esxcli vm process kill --type=soft … for hung guest` as clean lines, and **the threshold bench runs every template at 60 events an hour**, so a count of 5 in 10 minutes is tripped by arithmetic alone — the same failure that withdrew the NSG bulk-delete rule two releases ago. The corpus was not being awkward: evacuating a host before patching it powers off every VM on it, and `vim.VirtualMachine.powerOff` is what the vSphere UI raises. So `Hypervisor Mass Forced VM Termination` reads **forced kills only** — `--type=force` is SIGKILL, the flag reached for when soft and hard have already failed on ONE guest and the flag every published ESXi ransomware script uses on all of them — plus Proxmox's `qmstop`, which is that product's own word for pulling the plug as against `qmshutdown`. **`Backup Schedule Modification` was five prose chains that each also required the log to say `unauthorized` or `suspicious`.** A NAS writes neither, ever. It is `Backup or Snapshot Protection Removed` now, read as three independent facts — a protection mechanism, a schedule or policy, and a removal — and it fires on a Synology snapshot schedule disabled, a replication task deleted, retention wound to 0 days, SharePoint version history turned off and Previous Versions removed. `backup` is deliberately **not** a mechanism word: pack02 already owns it. The rename is declared in `RETIRED_RULE_NAMES`, so existing installs rename the row rather than orphan it. **And admin CREATION on a firewall was absent from the whole library** while admin login failure, config export and default credentials were all present — so `Network Device Administrator Account Created` reads FortiOS `accprofile[super_admin]` and a Cisco `username … privilege 15`. **Two of nine mutations left the suite green, which is the fifth and sixth non-discriminating negation this session** — and chasing the second one found a real defect: the negation's bare `login` branch suppressed `New admin account svcacct created with role superuser; first login from 203.0.113.7`, which is the attack. Removed, with the line asserted as a HIT. A bare `\btask\b` branch also turned all seven of gate 839's assertions red at once, seven lines from its cause. Efficacy 1298 → **1306/1306**, false positives **0.00%**, threshold-bench FPs **0**, multiplicity **1.38** with coverage 1191 → **1196**. PROVEN 724 → **727**, UNTESTED 613 → **612**. New gate 892; nine mutations shown red and restored. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.1299.0)** — **A quoted value is the whole value, and "would be blocked" is not a block.** The ePO parser read its fields with a capture that accepts an opening quote and then forbids whitespace, so it stopped at the first space *inside* the quotes. `AnalyzerName="Trellix Endpoint Security"` became "Trellix" — and that field picks the `source` every dashboard groups by, so one product filed under two different sources depending on whether its name had a space. Seven product classifications were wrong. Separately, ENS's report-only verdicts ("would be blocked") now state no verdict at all, because nothing was blocked.
+
+> **2.1298.0** — **the benign corpus decided the shape of a rule, and was right to.** Last release named `esxcli vm process kill --type=force` as genuinely uncovered and said it belonged in one volumetric rule with the power-off case. It does not. The corpus already carries `vim-cmd vmsvc/power.off … for maintenance window` and `esxcli vm process kill --type=soft … for hung guest` as clean lines, and **the threshold bench runs every template at 60 events an hour**, so a count of 5 in 10 minutes is tripped by arithmetic alone — the same failure that withdrew the NSG bulk-delete rule two releases ago. The corpus was not being awkward: evacuating a host before patching it powers off every VM on it, and `vim.VirtualMachine.powerOff` is what the vSphere UI raises. So `Hypervisor Mass Forced VM Termination` reads **forced kills only** — `--type=force` is SIGKILL, the flag reached for when soft and hard have already failed on ONE guest and the flag every published ESXi ransomware script uses on all of them — plus Proxmox's `qmstop`, which is that product's own word for pulling the plug as against `qmshutdown`. **`Backup Schedule Modification` was five prose chains that each also required the log to say `unauthorized` or `suspicious`.** A NAS writes neither, ever. It is `Backup or Snapshot Protection Removed` now, read as three independent facts — a protection mechanism, a schedule or policy, and a removal — and it fires on a Synology snapshot schedule disabled, a replication task deleted, retention wound to 0 days, SharePoint version history turned off and Previous Versions removed. `backup` is deliberately **not** a mechanism word: pack02 already owns it. The rename is declared in `RETIRED_RULE_NAMES`, so existing installs rename the row rather than orphan it. **And admin CREATION on a firewall was absent from the whole library** while admin login failure, config export and default credentials were all present — so `Network Device Administrator Account Created` reads FortiOS `accprofile[super_admin]` and a Cisco `username … privilege 15`. **Two of nine mutations left the suite green, which is the fifth and sixth non-discriminating negation this session** — and chasing the second one found a real defect: the negation's bare `login` branch suppressed `New admin account svcacct created with role superuser; first login from 203.0.113.7`, which is the attack. Removed, with the line asserted as a HIT. A bare `\btask\b` branch also turned all seven of gate 839's assertions red at once, seven lines from its cause. Efficacy 1298 → **1306/1306**, false positives **0.00%**, threshold-bench FPs **0**, multiplicity **1.38** with coverage 1191 → **1196**. PROVEN 724 → **727**, UNTESTED 613 → **612**. New gate 892; nine mutations shown red and restored. See [CHANGELOG.md](CHANGELOG.md).
 
 > **2.1297.0** — **If the line says when it happened, the record says when it happened.** Two whole wire formats reached no branch of the shared timestamp extractor and fell through to its ingest-time fallback: Cisco NX-OS `2026 Aug 23 10:21:00` — the RFC3164 shape with the year moved to the front — and C `ctime()`, as Apache/ModSecurity, osquery and Oracle's audit trail emit it. A Nexus switch's own clock was replaced by whenever the collector happened to read the line. Fourteen corpus records rescued, no record with a working timestamp disturbed. The blind spot that hid it — an ISO-only probe that printed "0 parsers ingest-stamping" while these sat outside it — is closed in the same change.
 
@@ -6355,7 +6385,7 @@ sudo bash uninstall.sh --force --remove-deps
 sudo bash uninstall.sh --dir /srv/exsiem --force
 ```
 
-The uninstaller creates a final database backup before removing data (unless `--force` is used without confirmation). It is compatible with both current and older ExSIEM versions.
+The uninstaller creates a final database backup before removing data (unless `--force` is used without confirmation). It is compatible with both current and older ExSIEM versions — including installs that ran under PM2: the app is deleted from PM2, its saved process dump overwritten and its boot unit removed *before* the process kill, so nothing resurrects on the next line or the next reboot, and a surviving PM2 unit is reported in the final verification.
 
 ---
 
@@ -6520,6 +6550,8 @@ npm install
 npm run db:push        # creates required extensions (pg_trgm) + all tables
 npm run dev            # hot-reload dev server on http://localhost:5000
 ```
+
+Before you push: `npm run lint` checks the files you changed (type-aware ESLint, no formatting rules) and `npm run lint:ratchet` is the CI gate — no rule and no file may gain a finding over the committed baseline. See **[CONTRIBUTING.md → Linting](CONTRIBUTING.md#linting)**.
 
 Two more `.env` settings matter on a **from-source** install, because `install.sh`
 normally handles both and a `git clone` does not:
@@ -6728,7 +6760,28 @@ fetch('/api/demo/seed', {
 
 Scenarios: `ssh_brute_force` | `ransomware` | `insider_threat` | `data_exfil` | `all`
 
+### 2a. Watch the readiness checks, not the wizard
+
+Finishing the setup wizard records an organisation profile; it does not make the
+platform *monitoring*. The dashboard (and the wizard's last step) shows a
+**readiness card** with the conditions that do: a real source delivered an event
+(demo data does not count), an alert channel passed a send test, a backup
+completed, every administrator has MFA — each verified by measurement, each linking
+to the page that makes it true. The sidebar carries a one-line setup strip until
+all four are green. The wizard itself now writes through: its team step creates
+real accounts (a one-time password, emailed when `SENDGRID_API_KEY` is set,
+otherwise shown once), its alert step creates a channel *and sends the test*, its
+AI step saves a model and runs its test, its assets step creates asset records, and
+its organisation question sets the deployment shape (a single organisation gets no
+tenant switcher).
+
 ### 3. Connect a log source
+
+**Log Sources → "How to send logs"** shows where *this* install listens — syslog
+UDP/TCP/TLS ports, OTLP, the HEC endpoint, Beats, NetFlow, the agent installer —
+read from the running configuration, with copy-paste snippets for rsyslog,
+syslog-ng, appliances, Filebeat and curl. A configured source reads *waiting for
+first event* until something arrives.
 
 **Syslog (UDP, any device):**
 ```bash
@@ -7574,7 +7627,7 @@ is honest — and the docs say so in the same words.
 | **BLADE / UEBA** | 22 behavioral anomaly detectors: Z-score baselines, impossible travel, lateral hopping, data staging, off-hours privileged access, mass file access; per-entity risk timeline and peer comparison |
 | **Threat Hunting** | Hypothesis-driven hunt management, query tracking, AI-assisted analysis, escalation |
 | **MITRE ATT&CK** | Live coverage heatmap across all 14 tactics, gap analysis, recommended rules |
-| **Cases** | Full incident management: evidence upload, activity timeline, offense linking; **auto-created** on high/critical offense escalation with SLA deadlines |
+| **Cases** | Full incident management: evidence upload, activity timeline, offense linking; **auto-created** on high/critical offense escalation with SLA deadlines; linked Jira/ServiceNow tickets sync status both ways |
 | **Network Hierarchy** | Asset and network segment management, attack path visualization |
 | **Network Baseline** (`/network-baseline`) | 30-day statistical profiling per IP; 3σ volume spike detection; off-hours detection; active hours heatmap |
 | **NetFlow** | Layer-3 flow analysis, top talkers, traffic timeline (NetFlow v5/v9/IPFIX) |
@@ -8416,7 +8469,7 @@ Pipes transform results after the initial query. Chain as many as you need with 
 
 | Pipe | Syntax | Description |
 |---|---|---|
-| `where` | `where field op value` | Filter rows — ops: `=` `!=` `>` `<` `>=` `<=` `contains` `not_contains` `starts_with` `ends_with` `regex` `not_regex` `in` `between X and Y` `is_null` `is_not_null` |
+| `where` | `where field op value` | Filter rows — ops: `=` `!=` `>` `<` `>=` `<=` `contains` `not_contains` `starts_with` `ends_with` `regex` `not_regex` `in` `in_referenceset` `not_in_referenceset` `between X and Y` `is_null` `is_not_null` |
 | `search` | `search "keyword"` | Full-text search on message field |
 | `dedup` | `dedup field` | Remove duplicate rows by field value |
 
@@ -8545,6 +8598,8 @@ eval event_date = strftime("%Y-%m-%d", timestamp)
 | `regex` | Case-insensitive regex match |
 | `not_regex` | Does not match regex |
 | `in` | Match any in comma-separated list |
+| `in_referenceset "Set name"` | Value is a member of one of this tenant's **reference sets** (exact, case-insensitive; read live). Works in the base query (`logs sourceIp in_referenceset "Known scanners" last 24h`) and in `where`. Logs source only; an unknown set name is refused with the names that exist, never an empty result |
+| `not_in_referenceset "Set name"` | Value is not in the set (a missing field counts as not in it). Over the ClickHouse / cold tiers both operators run as a residual filter in Node after the page is fetched |
 | `between X and Y` | Inclusive range |
 | `is_null` | Field is null or missing |
 | `is_not_null` | Field has a non-null value |

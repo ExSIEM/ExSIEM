@@ -142,6 +142,51 @@ We welcome contributions in these areas:
 - Follow OWASP security guidelines
 - Test for common vulnerabilities
 
+### Linting
+
+ESLint runs type-aware over `server/`, `shared/`, `client/src/`, `tests/` and
+`tools/` (`eslint.config.js`). It is a correctness linter, not a formatter: the
+rules are `@typescript-eslint/no-floating-promises`, `no-misused-promises`,
+`no-unused-vars` (a leading `_` marks a parameter as deliberately unused),
+`eqeqeq`, `no-var`, `prefer-const`, `no-constant-condition`, `no-debugger`,
+`no-unreachable` and the `@eslint/js` recommended set. There are no stylistic
+rules and no Prettier — nothing reformats the tree.
+
+```bash
+npm run lint            # the files your branch changed, readable output
+npm run lint:ratchet    # what CI runs: the whole tree against the baseline (~3 min)
+npm run lint:baseline   # rewrite the baseline — only after you have FIXED findings
+```
+
+**The ratchet contract.** The tree had thousands of findings the day the linter
+was switched on, and they are not being fixed wholesale. Instead
+`tests/fixtures/lint-baseline.json` records the count per rule and per file, and
+`tools/lint-ratchet.mjs` fails CI when **any rule's count or any file's count is
+above the baseline** — it names the rule, the file and the findings. A file that
+is not in the baseline has a baseline of zero. So:
+
+- New code is held to every rule. A dropped promise in a new function fails the
+  build even though the file next to it has forty of them.
+- Old code is held to not getting worse. Touch a file with a baseline of 12 and
+  leave it at 13, and CI says so.
+- When you fix findings, run `npm run lint:baseline` and commit the result so
+  they stay fixed. The ratchet prints a reminder whenever the tree is cleaner
+  than the baseline records. The count may only go down: `--write` refuses a
+  higher total (adding a rule or a directory to scope is the exception, and
+  needs `--allow-increase` and a commit message that says why).
+- A promise you *mean* to drop is `void promise; // why` — the operator is the
+  comment's proof that someone decided. `.catch(() => {})` is not the same
+  thing; it swallows.
+
+`tests/lint-ratchet.test.ts` is the gate CI runs (`typecheck-and-tests`, after
+`tsc`). Before the full run it proves the rule is live: a copy of a small server
+file with one unawaited call must be reported by `no-floating-promises`, and the
+ratchet must exit 1 on a saved result carrying that one extra finding.
+
+`tests/tsconfig.json` and `tools/tsconfig.json` exist only so the TypeScript
+project service can type files the root `tsconfig.json` excludes; `npx tsc`
+and `tsx` do not read them.
+
 ## File Structure
 
 ```
@@ -166,6 +211,97 @@ We welcome contributions in these areas:
 ```
 
 ## Testing Guidelines
+
+### Running the suite
+
+Every file under `tests/` is a standalone `tsx` script; `tools/run-tests.cjs`
+runs a set of them and reports a summary (`node tools/run-tests.cjs --help`
+lists the flags). Two modes matter:
+
+```bash
+node tools/run-tests.cjs                      # serial, one shared database — what CI's db lanes do today
+node tools/run-tests.cjs --isolate --jobs 3   # parallel, SAFE: one CREATE DATABASE … TEMPLATE clone per file
+node tools/run-tests.cjs --isolate --keep-failed --filter offense   # keep a failing file's clone, debug it in place
+node tools/run-tests.cjs --jobs 3             # parallel, UNSAFE: files share one database, and the runner says so
+```
+
+**Why serial is the default.** About 490 of the files need a live Postgres, and
+they all use the one database `DATABASE_URL` names. Some `TRUNCATE`, drop or
+replace tables that the others are mid-way through using; run concurrently they
+produce failures that look like product defects and are pure cross-talk
+(observed: `tenants` left with 3 of its 12 columns; 48 of 459 files red in one
+run from a single `DROP TABLE`). Serial is safe by discipline, and discipline is
+exactly what a `--jobs` flag removes — so `--jobs` on its own still prints an
+UNSAFE warning.
+
+**What `--isolate` does.** For the N-th file it runs `CREATE DATABASE
+<base>_t<N> TEMPLATE <base>`, spawns the file with `DATABASE_URL` rewritten to
+the clone, and drops the clone afterwards (`DROP DATABASE … WITH (FORCE)`, stray
+backends terminated first). A server the file boots inherits the rewritten URL
+through `...process.env` — verified by watching `pg_stat_activity` during a run:
+the real server's pools (`exsiem-main` ×28, `exsiem-ddl`, `exsiem-interactive`)
+appeared on the clone and nothing ever appeared on the template. Nothing a file
+does can reach another file, so `--jobs N` is safe and the runner's tenant-leak
+report attributes exactly (the clone was private; the purge is the drop). The
+clone is disposable by construction, so the runner sets
+`ALLOW_DESTRUCTIVE_DB_TESTS=1` for it, and the six files behind
+`tests/_destructive-guard.ts` actually run — against a shared database they skip.
+Requirements: the role needs `CREATEDB` (CI's `exsiem_ci` has it), `postgres` or
+`template1` must be connectable for the maintenance connection, and the template
+must have no other session — a server left running, a `psql` in another terminal.
+The runner waits 10 s for a just-killed process's backends to go, then aborts and
+lists the sessions; it never works around a busy template. The detail is in the
+header of `tools/run-tests.cjs`.
+
+**Measured** (September 2026; 4 vCPU shared with other work, PostgreSQL 16,
+30 MB template). The 12 files: `ingest-queue-resend-charge` (TRUNCATE),
+`alerts-offense-index` (drops and replaces `alerts`/`offenses`),
+`case-tables-created-before-first-offense` (drops boot-created tables),
+`fresh-boot-detection` and `runtime-tables-exist-after-boot` (boot the real
+server), `leader-election`, `audit-tamper-evidence`, `mfa-backup-code-atomic`,
+`exql-sort-nulls-last`, `offense-stitch-dedup-race`, `startup-ddl-lock-wait`,
+`session-cookie-http`.
+
+| Run | Wall clock | Result |
+|---|---|---|
+| 12 files, serial (default mode) | 202.6 s | 12/12 pass |
+| 12 files, `--isolate --jobs 3` | 190.3 s | 12/12 pass — same files, same outcomes, same leaked tenant named |
+| 11 files (without the 3-minute boot poll), serial | 24.1 s | 11/11 pass |
+| 11 files, `--isolate --jobs 3` | 17.8 s | 11/11 pass |
+| 18 files, serial, `ALLOW_DESTRUCTIVE_DB_TESTS=1` on the shared database | 36.6 s | 16/18 — two collateral failures |
+
+Clone overhead: over the 12-file run, create avg 150 ms (max 292) and drop avg
+360 ms (max 911) — 6.1 s in total; over the 11-file run 9.0 s (create avg
+185 ms, drop avg 636 ms, max 1.6 s — a forced drop costs more while two other
+workers are busy). Creates are serialized, drops are not, and both are largely
+hidden behind the other workers. The 12-file wall clock is the one 180-second
+boot poll in either mode; the parallelism shows in the 11-file rows, and on
+this shared 4-vCPU box three `tsx` processes compete for CPU with each other
+and with everything else running, so 1.35× is what `--jobs 3` bought here.
+The point of the mode is the row below, not the speed-up.
+
+The 18-file row is why the mode exists. With the destructive guard lifted on a
+shared database, `alerts-offense-index` replaced `alerts` and `offenses` with
+stubs, and two later files died on `column "title" of relation "offenses" does
+not exist` and `column "severity" does not exist`. The same files pass under
+`--isolate`, where those stubs die with their clone.
+
+**Recommendation.** Locally, `--isolate --jobs 3`. In CI the serial
+`db-simulation` lanes are deliberately unchanged by the change that added the
+mode; switching them is a separate decision. The natural first candidate is
+`unwired-gates`, the only lane that already runs the runner (serial, ~10 min
+locally): `--isolate --jobs 2` on a 2-vCPU GitHub runner should roughly halve
+it. Two consequences to weigh first: the guarded destructive files would run in
+CI for the first time (they may be red for reasons nobody has looked at), and any
+earlier step that leaves a server connected to the CI database would trip the
+busy-template abort — loudly, which is the intended failure.
+
+The gate is `tests/run-tests-isolation.test.ts`: source pins and DB-free
+behaviour without a database, plus — with one — two files that both `TRUNCATE`
+the same table run concurrently under `--isolate --jobs 2` and must each see
+only their own rows, `--keep-failed` keeping a clone, a busy template refused,
+and the same pair without `--isolate` warned about (never asserted to fail: a
+shared-database race can pass by luck).
 
 ### Running the database-backed gates in a sandbox (no systemd)
 
@@ -236,6 +372,27 @@ install:
 ```bash
 sudo EXSIEM_ALLOW_UNSUPPORTED_OS=1 bash install.sh --yes --offline
 ```
+
+### Coverage — which modules no test reads
+
+```bash
+npm run coverage          # DB-free test subset under c8 → text summary + coverage/lcov.info
+npm run coverage:report   # server/*.ts modules at 0% line coverage, largest first
+```
+
+`npm run coverage` runs `tools/run-tests.cjs --db-free` — every `tests/*.test.ts`
+whose source mentions neither `requireLiveDb` nor `DATABASE_URL` (a textual
+test, on purpose: it can be checked by reading the file) — with `--jobs 4` under
+`c8 --all`, so a `server/` or `shared/` module nothing imported is reported at
+0% rather than left out. `tools/coverage-report.mjs` reads `coverage/lcov.info`
+and lists those modules sorted by size: a module at 40% has a test that at least
+loads it; a module at 0% has never been executed by anything that runs without a
+database. The DB-backed gates in CI cover more than this number shows.
+
+It is informational. Nothing gates on a percentage — a threshold is met by the
+cheapest test that raises the number, not by the test that matters. Read the
+zero-coverage list instead, and write the test for the largest module on it that
+can be exercised without Postgres.
 
 ### Unit Tests
 - Write tests for utility functions

@@ -1,0 +1,13 @@
+[
+  { "label": "epo-vse-classifies-as-vse",
+    "line": "<134>2026 Aug 24 09:05:00 epo01 EPOEvents: ThreatName=\"EICAR test file\" ThreatType=\"Virus\" ThreatSeverity=\"2\" ThreatActionTaken=\"Deleted\" SourceHostName=\"WKS-21\" SourceIPV4=\"10.4.9.21\" TargetUserName=\"CORP\\\\mrivera\" TargetFileName=\"C:\\\\Program Files\\\\Acme Reader\\\\eicar.com\" AnalyzerName=\"McAfee VirusScan Enterprise\" AnalyzerVersion=\"8.8.0\"",
+    "wantFields": { "parserUsed": "mcafee-mcafee-vse", "source": "mcafee-vse", "hostname": "WKS-21" } },
+
+  { "label": "epo-report-only-verdict-states-no-enforcement",
+    "line": "<134>2026 Aug 24 09:07:00 epo01 EPOEvents: ThreatName=\"Generic Trojan\" ThreatType=\"Trojan\" ThreatActionTaken=\"would be blocked\" SourceHostName=\"WKS-22\" SourceIPV4=\"10.4.9.22\" TargetUserName=\"CORP\\\\jdoe\" TargetFileName=\"C:\\\\Users\\\\jdoe\\\\My Documents\\\\invoice.exe\" AnalyzerName=\"Trellix Endpoint Security\"",
+    "wantFields": { "parserUsed": "mcafee-mcafee-ens", "source": "mcafee-ens", "hostname": "WKS-22" } },
+
+  { "label": "epo-real-block-still-states-the-verdict",
+    "line": "<134>2026 Aug 24 09:08:00 epo01 EPOEvents: ThreatName=\"Exploit CVE-2021-44228\" ThreatType=\"Exploit\" ThreatActionTaken=\"blocked\" SourceHostName=\"SRV-APP-09\" SourceIPV4=\"10.20.32.9\" TargetFileName=\"C:\\\\Program Files\\\\Java\\\\jre\\\\lib\\\\ext\\\\log4j.jar\" AnalyzerName=\"Trellix Endpoint Security\"",
+    "wantFields": { "parserUsed": "mcafee-mcafee-ens", "source": "mcafee-ens", "action": "block", "hostname": "SRV-APP-09" } }
+]

@@ -23,6 +23,44 @@ if (process.env.SENDGRID_API_KEY) {
   mailService.setApiKey(process.env.SENDGRID_API_KEY);
 }
 
+/** Whether outbound email can be sent at all (SendGrid configured). The setup
+ *  wizard's invite step asks this before promising to email anyone. */
+export function isEmailConfigured(): boolean {
+  return !!process.env.SENDGRID_API_KEY;
+}
+
+/**
+ * Team invitation from the setup wizard: a login URL and a one-time temporary
+ * password. Returns false when email is not configured, in which case the
+ * caller hands the password to the administrator instead (and says so).
+ */
+export async function sendInviteEmail(opts: {
+  to: string; firstName?: string | null; invitedBy?: string | null; loginUrl: string; temporaryPassword: string; organisation?: string | null;
+}): Promise<boolean> {
+  if (!process.env.SENDGRID_API_KEY) return false;
+  const who = escapeHtml(opts.firstName || opts.to);
+  const org = opts.organisation ? escapeHtml(opts.organisation) : "ExSIEM";
+  const by = opts.invitedBy ? ` by ${escapeHtml(opts.invitedBy)}` : "";
+  const text = `You have been invited${opts.invitedBy ? ` by ${opts.invitedBy}` : ""} to ${opts.organisation ?? "ExSIEM"}.\n\nSign in: ${opts.loginUrl}\nEmail: ${opts.to}\nTemporary password: ${opts.temporaryPassword}\n\nChange this password after your first sign-in, and enable multi-factor authentication under your profile.`;
+  const html = `<p>Hello ${who},</p><p>You have been invited${by} to <strong>${org}</strong>.</p>
+<p><a href="${escapeHtml(opts.loginUrl)}">Sign in</a> with <code>${escapeHtml(opts.to)}</code> and the temporary password below, then change it and enable multi-factor authentication under your profile.</p>
+<p><code style="font-size:1.1em">${escapeHtml(opts.temporaryPassword)}</code></p>`;
+  try {
+    await mailService.send({
+      to: opts.to,
+      from: process.env.EMAIL_FROM || 'alerts@exsiem.io',
+      subject: `You have been invited to ${opts.organisation ?? "ExSIEM"}`,
+      text,
+      html,
+    });
+    emailLog.info(`Invite email sent to ${opts.to}`);
+    return true;
+  } catch (e: any) {
+    emailLog.error(`Invite email to ${opts.to} failed: ${e?.message ?? String(e)}`);
+    return false;
+  }
+}
+
 export async function sendThreatAlertEmail(
   tenant: Tenant,
   insights: AiInsight[]

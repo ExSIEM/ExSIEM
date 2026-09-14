@@ -114,6 +114,10 @@ complete):
 | `gt` / `lt` / `gte` / `lte` | numeric compare (`field <op> value`) | both sides coerced to Number; non-numeric → no match |
 | `in` | field equals one of a comma-separated list | case-insensitive; e.g. `value: "4624,4625,4634"` |
 | `not_in` | field is not in the comma-separated list | case-insensitive |
+| `contains_any` | field contains any term of a comma-separated list | case-insensitive substring |
+| `not_contains_any` | field contains none of the terms | case-insensitive |
+| `in_referenceset` | field is a member of the **reference set** named by `value` | exact, case-insensitive; see [Reference sets](#reference-sets) |
+| `not_in_referenceset` | field is not a member of that set | a missing/empty field counts as not in it |
 | `exists` | field is present and non-empty | ignores `value` |
 | `not_exists` | field is absent, null, or empty | ignores `value` |
 
@@ -141,6 +145,50 @@ Notes:
 For `groupBy`/`uniqueField` the engine normalizes common aliases to canonical
 names (e.g. `src_ip`, `source_ip`, `srcip`, `src` → `sourceIp`), so you can use
 whichever spelling your team is used to.
+
+---
+
+## Reference sets
+
+A reference set is a named list of values — scanner IPs, service accounts,
+VIP users, approved admin workstations, known-bad hashes — that a rule tests
+membership against instead of carrying the list inline. It is the tuning
+primitive: when the list changes, the rule does not.
+
+```json
+{ "field": "sourceIp", "operator": "not_in_referenceset", "value": "Approved vulnerability scanners" }
+```
+
+- **Where they live.** *Content Development → Reference Sets* (`/reference-sets`)
+  lists every set with its type, entry count, last update and how many rules
+  test it; create, rename and delete sets there and manage their values by
+  single add/remove, paste-many (one per line) or a small CSV upload (first
+  column; a leading header cell such as `value`/`ip` is skipped). The API is
+  `GET|POST /api/reference-sets`, `PATCH|DELETE /api/reference-sets/:id`,
+  `GET /api/reference-sets/:id/usage` and `GET|POST|DELETE
+  /api/reference-sets/:id/entries` (see `docs/API.md`). Reads need any role;
+  writes need `content_developer`.
+- **Naming.** `value` is the set's **name**, matched case-insensitively and
+  unique per tenant. The rule builder offers a picker of the tenant's sets for
+  these two operators rather than a free-text box, because a name that matches
+  no set is not an error to the engine: `in_referenceset` then matches
+  nothing and `not_in_referenceset` matches everything.
+- **Matching.** Exact and case-insensitive on the whole value. A CIDR entry is
+  a literal string, not a prefix — put the individual addresses in the set, or
+  use a `regex` condition for a range.
+- **Propagation.** Every detection node rebuilds its membership cache from the
+  database on an interval (`REFERENCE_SET_LIMITS.cacheRefreshMs`,
+  120 s) and nothing refreshes it on write, so an entry change reaches rules
+  within that long; the page says so next to the editor. ExQL reads sets live
+  on every query and sees a change immediately.
+- **Bounds.** One `POST …/entries` call carries at most 10,000 values (the
+  page chunks larger pastes), a set holds at most 100,000, and a value is at
+  most 1 KiB — every member is held in memory on every engine node.
+- **Searching with a set.** ExQL accepts the same operators on the `logs`
+  source, in the base query or a `where` pipe:
+  `logs sourceIp in_referenceset "Known scanners" last 24h`,
+  `auth last 7d | where user not_in_referenceset "Service accounts"`. This is
+  the way to see what a set would catch before a rule depends on it.
 
 ---
 
@@ -464,3 +512,61 @@ See `docs/` SOAR/playbook material for authoring the response steps themselves.
 
 *This guide reflects the engine as implemented. If you extend the matcher,
 operators, or `ruleLogic` handling, update this document alongside the code.*
+
+## Version history and rollback
+
+Every change to a correlation rule's *detection shape* — name, description, enabled
+state, type, conditions, `ruleLogic` (threshold, window, grouping, custom
+expression), severity, category, alert title and ATT&CK mapping — is recorded as an
+immutable version: a full snapshot, a field-level diff against the previous
+version, and who made it (a user, an API key, the Sigma importer or a scheduled
+content source, or the detection engine itself when the regex safety gate
+disables a rule). Match statistics are not versioned; they change on every hit.
+
+Open the clock icon on a rule in **Correlation Rules** to see its history and
+restore any version. Restoring records a *new* version (nothing is lost), goes
+through the same regex-safety and field-catalogue gates an edit does, and puts a
+deleted rule back under its original id so its alerts and offenses still point at
+it. Rules that shipped with ExSIEM have no history until their first edit, at
+which point the pre-edit state is captured as a baseline so the first diff is real.
+
+API: `GET /api/siem/correlation-rules/:id/versions`,
+`GET …/versions/:version`, `POST …/versions/:version/restore` — see
+[docs/API.md](API.md). Storage: `correlation_rule_versions`, created by `db:push`
+on a fresh install, by `migrations/0025_correlation_rule_versions.sql` on a
+managed upgrade, and at boot for a worker that restarts onto new code first.
+
+## Detection as code: Sigma export and import
+
+Every correlation rule exports as Sigma YAML — the download icon on a rule, or
+**Export Sigma** at the top of the Correlation Rules page for the whole tenant —
+so a rule library can live in a git repository, be reviewed as a diff, and be
+handed to another SIEM.
+
+One file, two audiences:
+
+- The **Sigma body** is the portable approximation any Sigma consumer reads:
+  `detection.selection` with `|contains`, `|startswith`, `|endswith`, `|re` and
+  `|all`, value lists for OR, `filter_N` selections with `and not` for negated
+  conditions, `|gt`/`|lt` for numeric comparisons (Sigma v2), `logsource`,
+  `level`, `attack.*` tags, and — when the rule counts events — a second Sigma v2
+  `correlation` document (`event_count`, `group-by`, `timespan`).
+- **`x-exsiem`** is the lossless native form: threshold, window, grouping, custom
+  expression, rule type, category, the exact conditions, and a hash of the
+  detection block as exported. On import, the exact conditions are used only while
+  that hash still matches; if someone edited the Sigma body in git, the body wins,
+  because the body is what the reviewer approved. The engine-only settings are
+  restored either way.
+
+What Sigma cannot say is never dropped silently: reference-set membership and
+custom expressions are listed under `x-exsiem.unexported` and in the export notes
+(`?format=json` returns them). Re-importing an untouched export is exact — the CI
+gate `tests/sigma-export-roundtrip.test.ts` checks it for every operator.
+
+Two importer improvements ride along: a Sigma `filter` that is a single-field
+selection (`selection and not filter`) is now imported as an exact negated
+condition (`not_equals`, `not_contains`, `not_regex`, `not_in`) instead of being
+dropped — and equality inside a negation stays exact, since a widened filter
+suppresses alerts; and a field name the data-field catalogue knows (`action`,
+`event.outcome`, `source`) is kept as itself rather than folded into `message`.
+

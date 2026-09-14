@@ -10,6 +10,7 @@ ExSIEM provides comprehensive log ingestion capabilities with AI-powered search 
 - [Agent-Based Log Collection](#agent-based-log-collection)
 - [Modern Log Ingestion APIs](#modern-log-ingestion-apis)
 - [Legacy Endpoints](#legacy-endpoints)
+- [Reported Phishing Mailbox](#reported-phishing-mailbox)
 - [AI-Powered Log Search](#ai-powered-log-search)
 - [Log Processing Pipeline](#log-processing-pipeline)
 - [File Upload & Batch Processing](#file-upload--batch-processing)
@@ -319,6 +320,120 @@ Content-Type: application/json
 ```
 
 **Note**: This endpoint is deprecated. Use the modern `/api/agents/logs` endpoint with API key authentication.
+
+## Reported Phishing Mailbox
+
+The one log source every SOC already has and no SIEM reads: the mailbox users
+forward suspicious mail to (`phishing@corp.example`). ExSIEM polls it over the
+vendor's HTTPS API — **Microsoft Graph** for Microsoft 365, the **Gmail REST
+API** for Google Workspace; no IMAP, no new dependency — and turns every
+message into **one `email_reported` security event** that the correlation
+engine, the IOC matcher and search all see.
+
+It is a pull integration in the same framework as the EDR/SaaS collectors:
+**Log Sources → API pull integrations → Microsoft 365 Reported-Phishing Mailbox**
+or **Google Workspace Reported-Phishing Mailbox**. Credentials are AES-256-GCM
+encrypted at rest and masked in every API response; the poller runs on the
+collector schedule; **Test** authenticates, fetches the newest message and shows
+the parsed event without storing, marking or moving anything.
+
+### What one event carries
+
+| On the event | From |
+|---|---|
+| `source` = `mailbox:<address>`, `category` = `email`, `action` = `email_reported` | always |
+| Sender (From, Reply-To, Return-Path), recipient, subject, Message-ID, received time | message headers |
+| **Reporter** (the user who forwarded it) and the **original sender** | `Fwd:`/`FW:` subject or a forwarded-message marker in the body, plus the quoted `From:` line — best effort; or the attached `.eml`'s own `From:` |
+| `spf` / `dkim` / `dmarc` verdicts, sender IP | `Authentication-Results` (the attached `.eml`'s header wins over the forward wrapper's — the wrapper is authenticated by the reporter's own domain) |
+| Every URL in the text and HTML bodies, HTML entities decoded, **Safe Links** (`safelinks.protection.outlook.com/?url=`) and **Proofpoint URL Defense** v1/v2/v3 wrappers unwrapped, and their domains | bodies (bounded: 100 URLs, 512 KB examined) |
+| Attachments: name, size, content type, **SHA-256** | attachment bytes, hashed and discarded — never stored (bounded: 20 attachments, 8 MB each) |
+| The reported message's own From / Subject / Message-ID / Authentication-Results | an attached `.eml` (or an Outlook item attachment, which Graph serves as MIME) — top-level RFC 822 headers only, 64 KB cap. `.msg` (OLE) is recorded as an attachment and not opened. |
+| `threatScore` baseline | authentication failures + link count + risky attachment types + Reply-To mismatch + **IOC hit** |
+| `threat.indicator.file.hash.sha256` | when an attachment hash is an active Hash indicator in `ioc_entries` — looked up at poll time |
+
+The body itself is not stored; a 256-character preview is. The IOC matcher
+reads the URL domains from the message text and the hashes from `iocs`
+(`sha256:<hex>`), so imported Domain and Hash indicators fire on a reported
+phish with no extra configuration. Two rules ship for it (**Reported Phishing
+with Failed Authentication and a Link**, **Reported Phishing Attachment Hash
+Matches IOC**) and the ECS tree (`email.*`, `url.*`, `file.*`,
+`threat.indicator.*`) is there for your own.
+
+### Microsoft 365 (Graph)
+
+1. **Entra admin center → App registrations → New registration.** Single
+   tenant. Note the **Application (client) ID** and **Directory (tenant) ID**.
+2. **API permissions → Add a permission → Microsoft Graph → Application
+   permissions → `Mail.Read` → Grant admin consent.** Application, not
+   delegated: the poller runs with no signed-in user.
+3. **Certificates & secrets → New client secret.** Copy the *value* now; it is
+   shown once.
+4. **Restrict the app to the one mailbox.** `Mail.Read` as granted reads every
+   mailbox in the tenant. An Exchange Online **Application Access Policy** cuts
+   that down to the phishing mailbox (a mail-enabled security group containing
+   it also works):
+
+   ```powershell
+   Connect-ExchangeOnline
+   New-ApplicationAccessPolicy -AppId <application-client-id> `
+     -PolicyScopeGroupId phishing@corp.example -AccessRight RestrictAccess `
+     -Description "ExSIEM reported-phishing mailbox"
+   Test-ApplicationAccessPolicy -Identity phishing@corp.example -AppId <application-client-id>   # AccessCheckResult: Granted
+   Test-ApplicationAccessPolicy -Identity someone.else@corp.example -AppId <application-client-id> # AccessCheckResult: Denied
+   ```
+
+   The policy takes up to 30 minutes to apply. (Tenants on Exchange's newer
+   *RBAC for Applications* can scope the same way with a management scope.)
+5. In ExSIEM: **Log Sources → API pull integrations → Microsoft 365
+   Reported-Phishing Mailbox** — client ID, client secret, tenant ID, mailbox
+   address; folder defaults to `inbox`. **Test**, then save.
+
+The cursor is the newest `receivedDateTime` ingested; the first poll looks back
+24 hours. `mark_as_read` and `move_to_folder` are off by default and not needed
+for correctness; if you enable them, they run only after the batch writer has
+accepted every event of the poll.
+
+### Google Workspace (Gmail)
+
+1. **Google Cloud console → select a project → APIs & Services → Enable the
+   Gmail API.**
+2. **IAM & Admin → Service accounts → Create service account** (no project
+   roles are needed) → **Keys → Add key → JSON** and download it. Note the
+   service account's numeric **client ID** (shown as *Unique ID*).
+3. **Google Admin console → Security → Access and data control → API controls →
+   Manage Domain Wide Delegation → Add new.** Client ID from step 2, OAuth
+   scope `https://www.googleapis.com/auth/gmail.readonly`. Add
+   `https://www.googleapis.com/auth/gmail.modify` only if you will turn on
+   mark-as-read or move-to-label — the poller asks for the narrower scope
+   otherwise.
+4. In ExSIEM: **Log Sources → API pull integrations → Google Workspace
+   Reported-Phishing Mailbox** — paste the JSON key into *Service-account JSON
+   key* (only `client_email` and `private_key` are read from it; it is stored
+   encrypted), enter the mailbox address to impersonate; label defaults to
+   `INBOX`. **Test**, then save.
+
+The poller signs its own RFC 7523 JWT assertion (RS256, `sub` = the mailbox)
+with `node:crypto` and exchanges it at `oauth2.googleapis.com`. The cursor is
+the Gmail `historyId`; the first poll lists the last 24 hours and records the
+profile's `historyId` *before* listing, so a message that lands mid-poll is
+picked up next time rather than skipped. An expired `historyId` (Google keeps
+about a week) falls back to a list and starts a fresh cursor.
+
+### Bounds and where they are set
+
+`MAILBOX_POLL_MAX_MESSAGES` (200), `MAILBOX_POLL_MAX_BODY_BYTES` (512 KB) and
+`MAILBOX_POLL_MAX_ATTACHMENT_BYTES` (8 MB) are documented in
+[CONFIGURATION.md](CONFIGURATION.md#reported-phishing-mailbox-poller); 20
+attachments, 100 URLs and 64 KB of `.eml` headers per message are fixed. A
+message cap is drained across polls (the cursor advances only over what was
+fetched), an attachment over the size cap is recorded as metadata with
+`hashSkipped: "too_large"`, and a truncated body or URL list is flagged on the
+event — nothing above a cap is silently lost.
+
+Every outbound request goes through the SSRF-guarded fetch with an explicit
+allowlist of the four vendor hosts (`login.microsoftonline.com`,
+`graph.microsoft.com`, `oauth2.googleapis.com`, `gmail.googleapis.com`); a
+mailbox source has no operator-supplied URL at all.
 
 ## AI-Powered Log Search
 

@@ -25,6 +25,7 @@ import {
   RefreshCw,
   Info,
   Cpu,
+  Layers,
 } from "lucide-react";
 import { useLocation } from "wouter";
 import { apiDownload } from "@/lib/queryClient";
@@ -923,6 +924,21 @@ export default function MitreCoverage() {
     }
   };
 
+  // Same transport for the same reason: the Navigator layer is built from the
+  // same tenant-scoped verdict as the CSV, and a plain navigation would drop
+  // X-Selected-Tenant and hand a Tenant B operator Tenant A's picture.
+  const handleNavigatorExport = async () => {
+    try {
+      await apiDownload("/api/mitre-coverage/navigator-layer", "exsiem-attack-coverage.json");
+    } catch (err: any) {
+      toast({
+        title: "Export failed",
+        description: err?.message || "Could not download the ATT&CK Navigator layer.",
+        variant: "destructive",
+      });
+    }
+  };
+
   const summary = coverage?.summary;
 
   // Derived stats
@@ -980,6 +996,15 @@ export default function MitreCoverage() {
               >
                 <Download className="h-4 w-4 mr-2" />
                 Export CSV
+              </Button>
+              <Button
+                onClick={handleNavigatorExport}
+                variant="outline"
+                className="border-border hover:border-cyan-500 hover:text-cyan-600 dark:hover:text-cyan-400"
+                title="Download this coverage as a MITRE ATT&CK Navigator layer (JSON)"
+              >
+                <Layers className="h-4 w-4 mr-2" />
+                Navigator layer
               </Button>
             </div>
           )}

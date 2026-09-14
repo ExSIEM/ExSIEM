@@ -80,14 +80,46 @@ async function main() {
   ok(ipEither.ok === false,
     "the ip:X pair (SAME value on both sides = source OR destination) REFUSES the fan-out — ANDing it would count only self-to-self traffic and present that undercount as exact");
 
+  // action / port / protocol / user / category ARE pushable now: each is a real
+  // ClickHouse column with an exact-equality predicate emitted by
+  // applyEntityPushdowns, which buildCountWhere (countTotal + countBy) and
+  // queryLogs both call. Before that they were residual-only — CH handed back an
+  // unfiltered newest-N page that Node filtered — so `stats count by source
+  // action:denied last 60d` refused the fan-out and returned a floor.
+  //
+  // The rule this replaces is not "these fields are unsafe" but "a field is
+  // pushable only if the count path actually applies it". So the pin below is on
+  // THAT, not on a list of names: anything extractPushableCountFilters declares
+  // pushable must produce a predicate in applyEntityPushdowns. A field added to
+  // one and not the other silently over-counts, and this is what catches it.
+  console.log("\n=== extractPushableCountFilters: the pushable set is exactly what the count path applies ===");
+  const chSrc = readFileSync(new URL("../server/clickhouseClient.ts", import.meta.url), "utf8");
+  const pushdownBody = chSrc.slice(chSrc.indexOf("function applyEntityPushdowns"));
+  for (const [field, value, column] of [
+    ["action", "denied", "action"], ["protocol", "tcp", "protocol"],
+    ["user", "root", "user"], ["category", "firewall", "category"],
+  ] as Array<[string, string, string]>) {
+    const got = extractPushableCountFilters(pq([{ field, operator: "=", value }]));
+    ok(got.ok === true && (got as any)[field] === value, `${field}= is pushable and carries its value`);
+    ok(new RegExp(`conditions\\.push\\("${column} = \\{${field}:`).test(pushdownBody),
+      `…and applyEntityPushdowns emits an exact \`${column} = …\` predicate for it, so the count path really filters on it`);
+  }
+  const p22 = extractPushableCountFilters(pq([{ field: "port", operator: "=", value: "22" }]));
+  ok(p22.ok === true && p22.port === 22, "port=22 is pushable as a UInt16");
+  ok(/conditions\.push\("port = \{port:UInt16\}"\)/.test(pushdownBody),
+    "…and is pushed as UInt16, matching the column's declared type");
+  ok(extractPushableCountFilters(pq([{ field: "port", operator: "=", value: "70000" }])).ok === false,
+    "a port outside UInt16 is NOT pushable — ClickHouse could not apply the predicate, so the count would be an over-count");
+  ok(extractPushableCountFilters(pq([{ field: "action", operator: "!=", value: "denied" }])).ok === false,
+    "a non-equality operator on a pushable FIELD is still refused — only exact `=` is pushed");
+
   console.log("\n=== extractPushableCountFilters: a non-pushable filter REFUSES fan-out ===");
-  ok(extractPushableCountFilters(pq([{ field: "action", operator: "=", value: "denied" }])).ok === false, "action= is NOT pushable → refuse (would over-count)");
-  ok(extractPushableCountFilters(pq([{ field: "port", operator: "=", value: "22" }])).ok === false, "port= is NOT pushable → refuse");
+  ok(extractPushableCountFilters(pq([{ field: "rawLog", operator: "=", value: "x" }])).ok === false, "a field with no ClickHouse column → refuse (would over-count)");
   ok(extractPushableCountFilters(pq([{ field: "level", operator: "!=", value: "info" }])).ok === false, "a non-equality operator → refuse");
   ok(extractPushableCountFilters(pq([{ field: "level", operator: "in", value: "a,b" }])).ok === false, "an `in` filter → refuse (conservative)");
   ok(extractPushableCountFilters(pq([], [{ type: "where_or", args: {} }])).ok === false, "an OR (where_or) pipe → refuse");
   ok(extractPushableCountFilters(pq(
-    [{ field: "level", operator: "=", value: "error" }, { field: "user", operator: "=", value: "root" }],
+    [{ field: "level", operator: "=", value: "error" }, { field: "rawLog", operator: "=", value: "x" }],
   )).ok === false, "ANY non-pushable filter in the set → refuse the whole fan-out");
 
   console.log("\n=== the group cap must be reported, not silently applied ===");
@@ -103,7 +135,11 @@ async function main() {
   const engCode = eng.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   ok(/groupsTruncated = chRows\.length >= CH_GROUP_CAP/.test(engCode),
     "a full page back from countBy is detected as truncation — there were at least as many distinct groups as we asked for, so the ones below the cut are unaccounted for");
-  ok(/if \(groupsTruncated\)[\s\S]{0,900}?return \{ \.\.\.result[\s\S]{0,200}?warnings \}/.test(engCode),
+  // Pin the INVARIANT, not the expression's shape: whatever the truncated branch
+  // is spelled as, it must not reach stripIfComplete (which removes the coverage
+  // warning) and it must carry the warnings through.
+  const truncBranch = (engCode.match(/if \(groupsTruncated\)\s*\{[\s\S]{0,1200}?\n    \}/) ?? [""])[0];
+  ok(truncBranch.length > 0 && /warnings/.test(truncBranch) && !/stripIfComplete/.test(truncBranch),
     "…and a truncated merge returns WITHOUT stripIfComplete, so the coverage warning survives instead of the result reading as complete");
   ok(/its number is a floor, not a total/.test(eng),
     "…and the added warning says the specific thing: not merely 'partial', but that a group SHOWN may be counted from the recent window only");

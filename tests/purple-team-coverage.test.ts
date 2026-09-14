@@ -15,9 +15,11 @@
  *   PART 1 (no DB): a static SATISFIABILITY pin — every scenario must have at least
  *     one expectedRulePattern that matches text derivable from an enabled rule its
  *     OWN injected logs can fire. This is what stops a future scenario from shipping
- *     inert. It encodes the real firing constraint: injected logs populate only
- *     source/level/category/message, so a threshold>1 rule grouped by an unpopulated
- *     entity (sourceIp/user/host) can never reach count and does NOT fire.
+ *     inert. It encodes the real firing constraint: injected logs populate
+ *     source/level/category/message plus whatever the real parser extracts from
+ *     the template (sourceIp/user, and since round sixteen the hostname the
+ *     engine's `host` group resolver reads), so a threshold>1 rule grouped by an
+ *     entity the parser did NOT populate can never reach count and does NOT fire.
  *   PART 2 (needs DATABASE_URL): drives the REAL correlation evaluator
  *     (fireIfThresholdMet → createAlertFromRule) against live Postgres for the
  *     scenarios whose coverage was closed by the #171 rules, asserting a matching
@@ -118,12 +120,18 @@ function firedAlertTexts(sc: any): string[] {
       source: "purple-team-simulator", level: "info", category: sc.category,
       message: line,
       sourceIp: p?.sourceIp ?? null, user: p?.user ?? null, action: p?.action ?? null,
+      // buildInjectedEntry carries the parser's hostname (rawPayload.hostname /
+      // normalizedPayload host.name), which is what the engine's resolveGroupKey
+      // reads for a `host`-grouped rule. Round sixteen: it did not, so every
+      // host-grouped volume rule failed closed on drill rows.
+      hostname: p?.hostname ?? null,
     };
   });
   // A group key counts only if the parser actually populated it on these rows.
   const populated = new Set(ALWAYS_POPULATED);
   if (entries.some((e: any) => e.sourceIp)) populated.add("sourceIp");
   if (entries.some((e: any) => e.user)) { populated.add("user"); populated.add("userId"); }
+  if (entries.some((e: any) => e.hostname)) { populated.add("host"); populated.add("hostname"); }
 
   const texts: string[] = [];
   for (const rule of OUT_OF_BOX_RULES as any[]) {

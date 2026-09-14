@@ -39,7 +39,7 @@ import {
   SlidersHorizontal, ShieldHalf, Telescope, BarChart3, Waypoints, ShieldAlert,
   Route as RouteIcon, Terminal, UserSearch, FileBox, Calculator, Handshake,
   FileSearch, Bookmark, FileStack, Table2, Laptop, BellRing, BookOpen,
-  LifeBuoy, DownloadCloud, Smartphone, ShieldCheck, Rocket,
+  LifeBuoy, DownloadCloud, Smartphone, ShieldCheck, Rocket, ListChecks,
 } from "lucide-react";
 import type { Role } from "@/hooks/useRole";
 
@@ -344,6 +344,13 @@ export const NAV_SECTIONS: NavSection[] = [
         icon: Zap, label: "Correlation Rules", href: "/correlation-rules", requires: "content_developer",
         description: "Multi-event correlation logic that creates offenses",
         keywords: ["correlation", "rule", "logic", "threshold", "sequence", "create rule", "detection logic"],
+      },
+      {
+        // Beside the rules that consume them: a reference set is how a rule is
+        // tuned without being edited (in_referenceset / not_in_referenceset).
+        icon: ListChecks, label: "Reference Sets", href: "/reference-sets", requires: "analyst",
+        description: "Named value lists that rules and ExQL test membership against",
+        keywords: ["reference set", "referenceset", "in_referenceset", "allowlist", "denylist", "watchlist", "whitelist", "blacklist", "known good", "vip", "tuning", "list"],
       },
       {
         icon: ShieldAlert, label: "Detection Rules", href: "/detection-rules", requires: "content_developer",

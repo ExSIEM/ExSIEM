@@ -1,0 +1,115 @@
+# A realistic production install: two pods behind an nginx Ingress with TLS,
+# a managed PostgreSQL, ClickHouse for the cold tier, syslog and Beats exposed
+# on an internal load balancer, and every secret pre-created out of band.
+#
+#   kubectl create namespace siem
+#   kubectl -n siem create secret generic exsiem-secrets \
+#     --from-literal=DATABASE_URL='postgresql://exsiem_user:PASSWORD@pg-primary.db.svc:5432/exsiem_db?sslmode=require' \
+#     --from-literal=SESSION_SECRET="$(openssl rand -base64 64)" \
+#     --from-literal=FIELD_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+#     --from-literal=CLICKHOUSE_PASSWORD='…'
+#   helm upgrade --install exsiem deploy/helm/exsiem -n siem -f deploy/helm/exsiem/values-example.yaml
+#
+# Every key here exists in values.yaml — tests/helm-chart.test.ts checks that,
+# because an example that sets a key the chart never reads is a silent no-op.
+
+replicaCount: 2
+
+image:
+  repository: registry.example.com/exsiem
+  # Built from deploy/Dockerfile and tagged with the repo VERSION.
+  tag: ""
+
+secrets:
+  existingSecret: exsiem-secrets
+
+config:
+  publicBaseUrl: https://siem.example.com
+  trustedProxyHops: 1
+  clusterWorkers: "4"
+  # Durable queue drained by every pod — the HA posture from docs/HA_AND_RECOVERY.md §4.
+  ingestQueueMode: pg
+  ingestSpoolEnabled: true
+  extra:
+    # Collectors on public addresses that may send syslog without a Log Source row.
+    SYSLOG_TRUSTED_NETWORKS: "203.0.113.0/24"
+    # Size the connection budget against the real PostgreSQL max_connections.
+    DB_MAX_CONNECTIONS: "300"
+
+clickhouse:
+  enabled: true
+  url: http://clickhouse.db.svc:8123
+  user: exsiem
+  database: exsiem
+
+ingest:
+  syslog:
+    enabled: true
+    udpPort: 5514
+    tcpPort: 5514
+  netflow:
+    enabled: false
+  ipfix:
+    enabled: false
+  beats:
+    enabled: true
+    port: 5044
+  otlpGrpc:
+    enabled: true
+    port: 4317
+
+persistence:
+  enabled: true
+  # Two pods need a volume both can mount.
+  storageClass: nfs-rwx
+  accessModes:
+    - ReadWriteMany
+  size: 100Gi
+
+service:
+  type: ClusterIP
+  port: 5000
+
+ingestService:
+  enabled: true
+  type: LoadBalancer
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: nlb
+    service.beta.kubernetes.io/aws-load-balancer-internal: "true"
+  loadBalancerSourceRanges:
+    - 10.0.0.0/8
+    - 203.0.113.0/24
+  externalTrafficPolicy: Local
+  mixedProtocol: true
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: 64m
+  hosts:
+    - host: siem.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: exsiem-tls
+      hosts:
+        - siem.example.com
+
+resources:
+  requests:
+    cpu: "2"
+    memory: 4Gi
+  limits:
+    memory: 8Gi
+
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: exsiem

@@ -21,6 +21,14 @@ Nothing below has been implemented.
 
 ## ADM-01 — Readiness state model and gate
 
+**Status: implemented** (`server/readiness.ts`, `GET /api/setup/readiness`, `ReadinessCard` on the
+dashboard and the wizard's launch step, `ReadinessStrip` in the sidebar; gate
+`tests/readiness-model.test.ts`). Required conditions: a real (non-demo) event delivered, a
+notification channel passed a send test, a backup completed, every admin has MFA; optional:
+an AI model answered, more than one user. Built on the maintenance monitor's honesty rule —
+measured or "unverified", never green for "configured". What is NOT claimed: restore
+verification (a completed backup proves the write path only, and the card says so).
+
 **Reviewer's point.** The wizard's completion is the only "you are set up" signal the
 product gives, and it means nothing operationally: it records an organisation profile.
 There is no state that answers *is this platform actually monitoring anything?*
@@ -43,6 +51,12 @@ parallel notion of health.
 ---
 
 ## ADM-02 — Source activation guidance
+
+**Status: implemented** (`GET /api/log-sources/listeners` derived from the running config;
+`SourceActivationGuide` dialog from Log Sources → "How to send logs" with rsyslog / syslog-ng /
+appliance / OTLP / HEC / Beats / NetFlow snippets; a configured source reads "Waiting for first
+event…" until its first event). Not done: per-source-TYPE instructions inside the add-source
+form itself — the guide is one dialog for the page.
 
 **Reviewer's point.** After finishing the wizard there is no obvious next action. The Log
 Sources page lists supported source types but does not tell a new administrator how to make
@@ -78,6 +92,11 @@ not for synthetic telemetry presented as demo.
 
 ## ADM-07 — MSSP wording and the single-tenant path
 
+**Status: partly implemented.** The wizard already adapted its wording by industry; the answer
+is now recorded as a platform setting (`PUT /api/deployment-shape`, `single_org` | `mssp`) and a
+single-organisation install with one tenant no longer shows the tenant switcher. Not done: a
+sweep of every page for "client(s)" vocabulary.
+
 **Reviewer's point.** Onboarding and navigation assume a multi-client MSSP deployment —
 "clients", tenant switchers, per-client dashboards. An internal security team installing
 this for one organisation has to read past all of it, and there is no "just me" option.
@@ -92,6 +111,12 @@ change — the tenant model already supports a single tenant fine.
 ---
 
 ## ADM-08 — Apply the wizard's answers to real configuration
+
+**Status: implemented** for the four steps named: the alert step creates a real channel and
+sends the test (outcome remembered on the channel), the AI step saves a model and runs its
+test (outcome recorded in `ai_model_status`), the assets step creates asset records, the team
+step creates accounts. A step that cannot complete without an external credential says so and
+leaves the readiness condition unverified rather than accepting an answer and dropping it.
 
 **Reviewer's point.** The wizard collects notification preferences, AI model choices,
 network assets and security policies, and stores them as onboarding progress. Several of
@@ -112,6 +137,13 @@ current behaviour, not a fix for it. This is the item that removes the need for 
 
 ## ADM-09 — Team invitation and MFA on first run
 
+**Status: implemented.** `POST /api/onboarding/invite` creates the account with a one-time
+temporary password — emailed when outbound email is configured, otherwise returned once to the
+administrator with `emailed: false` (the product never pretends a mail went out). The launch
+step prompts the administrator to enable MFA, and the `admin_mfa` readiness condition stays red
+until every administrator has it. Not done: a forced password change on first sign-in (the
+schema has no such flag); the invite tells the user to change it.
+
 **Reviewer's point.** The wizard's Team Setup step does not invite anyone, and nothing in
 the first-run path prompts the administrator to enable MFA on the account that just got
 full control of a security platform.
@@ -126,6 +158,10 @@ subsystems exist — see `docs/USER_MANAGEMENT_GUIDE.md` and
 ---
 
 ## ADM-10 — Navigation friction
+
+**Status: partly implemented.** The sidebar carries a setup strip ("Setup · 2/4 verified ·
+Next: …") linking to the next unmet readiness condition until all are verified. Not done:
+regrouping the sidebar itself.
 
 **Reviewer's point.** The sidebar is long and flat, and a new administrator cannot tell
 which of the pages matter on day one. Finding Log Sources after the wizard took the

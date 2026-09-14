@@ -134,7 +134,7 @@ async function main() {
     const sc = strip(read("server/sourceConfigCache.ts"));
     ok(/export const SOURCE_CIDR_MIN_PREFIX/.test(sc) && /if \(bits < SOURCE_CIDR_MIN_PREFIX && cfg\.tenantId !== DEFAULT_TENANT_ID\)/.test(sc) && /cidrs\.sort\(\(a, b\) => b\.mask - a\.mask/.test(sc), "wide Log Source CIDRs cannot claim other tenants' senders; longest prefix wins");
     const rt = strip(read("server/routes.ts")); const ix = strip(read("server/index.ts"));
-    ok((rt.match(/otlpAuthGate,\s*express\.raw\(\{ type: OTLP_PROTOBUF_TYPES/g) ?? []).length === 3 && /app\.use\(OTLP_HTTP_PREFIXES, otlpAuthBeforeBody\);/.test(ix) && /\[OTLP_HTTP_PREFIXES, "16mb"\]/.test(ix), "OTLP logs/metrics/traces authenticate from headers before any body is buffered, at 16mb on every alias");
+    ok((rt.match(/otlpAuthGate,\s*express\.raw\(\{ type: OTLP_PROTOBUF_TYPES/g) ?? []).length === 3 && /app\.use\(OTLP_HTTP_PREFIXES, (?:asyncMiddleware\()?otlpAuthBeforeBody\)?\);/.test(ix) && /\[OTLP_HTTP_PREFIXES, "16mb"\]/.test(ix), "OTLP logs/metrics/traces authenticate from headers before any body is buffered, at 16mb on every alias");
     const og = strip(read("server/otlpGrpc.ts"));
     ok(/stream\.pause\(\);/.test(og) && /deps\.resolveTenant\(pseudoReq\)\.catch\(\(\) => null\)/.test(og) && /const tenantId = authedTenant && authedTenant !== "n\/a" \? authedTenant : null;/.test(og), "gRPC authenticates from metadata before retaining body bytes");
     const op = strip(read("server/otlpProtobuf.ts"));

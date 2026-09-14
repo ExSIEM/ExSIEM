@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { PasskeyManager } from "@/components/PasskeyManager";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -334,6 +335,15 @@ export default function MFASetup() {
       </header>
 
       <PageContainer className="max-w-2xl">
+        {/* Passkeys. Placed ABOVE the TOTP card deliberately: a passkey is the
+            stronger factor of the two — phishing-resistant where a typed code is
+            not — so the page should offer it first rather than as an also-ran. */}
+        <Card className="mb-8">
+          <CardContent className="pt-6">
+            <PasskeyManager />
+          </CardContent>
+        </Card>
+
         {/* MFA Status Overview */}
         <Card className="mb-8">
           <CardHeader>

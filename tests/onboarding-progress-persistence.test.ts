@@ -179,8 +179,14 @@ console.log("\n=== the launch step does not certify what it has not checked ==="
     .split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
   ok(!/ready for production use/.test(body),
     "the unconditional \"ready for production use\" claim is gone — the wizard ingests no log, delivers no alert and reaches no model, so it cannot certify any of them");
-  ok(/log-sources/.test(body) && /notifications/.test(body) && /ai-models/.test(body),
-    "…and the step points at the pages that can actually verify telemetry, alert delivery and AI reachability");
+  // The pages are reached either as static links in the step (the 2.1093.0
+  // shape) or through the readiness card, whose conditions carry the hrefs
+  // from server/readiness.ts — the step must render the card for that to count.
+  const readinessSrc = readFileSync(join(ROOT, "server", "readiness.ts"), "utf8");
+  const viaCard = /<ReadinessCard\s*\/>/.test(body)
+    && /href: "\/log-sources"/.test(readinessSrc) && /href: "\/notifications"/.test(readinessSrc) && /href: "\/ai-models"/.test(readinessSrc);
+  ok((/log-sources/.test(body) && /notifications/.test(body) && /ai-models/.test(body)) || viaCard,
+    "…and the step points at the pages that can actually verify telemetry, alert delivery and AI reachability (statically, or through the readiness card's conditions)");
 }
 
 console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} passed, ${failed} failed`);

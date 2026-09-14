@@ -156,12 +156,24 @@ ok(/flushSkippedTicks/.test(writer),
 // raw line for every event that was in flight during a crash.
 ok(/toClickHouseRow/.test(writer) && /export function toClickHouseRow/.test(writer),
   "the entry -> ClickHouse row mapping is extracted, so every writer shares one shape");
-ok(/async replayFromSpoolDualWrite\(/.test(writer) && /clickhouse\.insertLogs\(chLogs\.map\(\(l\) => toClickHouseRow\(l\)\)\)/.test(writer),
+// Scope the three claims below to the body of replayFromSpoolDualWrite itself,
+// rather than to the whole file: matching file-wide is how this repository once
+// shipped an assertion that still passed after the behaviour it pinned had been
+// deleted. Within that body the pins are on BEHAVIOUR — a ClickHouse insert
+// happens, Postgres is written first, and the rows excluded from the CH leg are
+// excluded — not on the exact spelling of the expression, which has since grown
+// dedup tokens and per-group loss accounting.
+const dualWriteBody = (writer.match(/async replayFromSpoolDualWrite\([\s\S]*?\n  \}/) ?? [""])[0];
+ok(dualWriteBody.length > 0, "replayFromSpoolDualWrite exists and its body was located for the checks below");
+ok(/clickhouse\.insertLogs\([^;]*toClickHouseRow\(/.test(dualWriteBody),
   "the canonical replay writer DUAL-writes: replaying only into Postgres left every spooled event permanently absent from the raw store of record — i.e. exactly the events in flight during a crash");
-ok(writer.indexOf("createSecurityLogBatch(logs, { idempotent: true })") < writer.indexOf("clickhouse.insertLogs(chLogs.map"),
+ok(dualWriteBody.indexOf("createSecurityLogBatch(logs, { idempotent: true })") >= 0 &&
+   dualWriteBody.indexOf("createSecurityLogBatch(logs, { idempotent: true })") < dualWriteBody.indexOf("clickhouse.insertLogs("),
   "…with the durable Postgres write FIRST, so a ClickHouse outage cannot stall the spool drain or replay a batch forever");
-ok(/logs\.filter\(\(l: any\) => l\._pgOnly !== true\)/.test(writer),
+ok(/logs\.filter\(\(l: any\) => l\._pgOnly !== true/.test(dualWriteBody),
   "…and _pgOnly retries are excluded from the ClickHouse leg — their rows are already in CH, and MergeTree has no id dedup, so re-inserting them duplicates rows permanently");
+ok(/_chStored !== true/.test(dualWriteBody),
+  "…as are rows already stored in ClickHouse before they were spilled: a replay can run hours later, past the engine's dedup window, so the token cannot be trusted for them");
 ok(/replayFromSpoolDualWrite\(\)/.test(indexTs),
   "boot replay (index.ts) uses the canonical dual-write replay");
 const capacityMonitorSrc = readFileSync(join(here, "..", "server", "capacityMonitor.ts"), "utf8");
@@ -320,8 +332,19 @@ ok(/destIp\?: string;/.test(src) && (src.match(/destIp\?: string;/g) || []).leng
   "both CHQueryOptions and CHCountOptions accept a destIp — a column you cannot put in a WHERE clause is storage, not a queryable field");
 ok(/conditions\.push\("dest_ip = \{destIp:String\}"\)/.test(src),
   "…and both the row query and the count builder emit a bound-parameter dest_ip equality");
-ok((src.match(/dest_ip = \{destIp:String\}/g) || []).length === 2,
-  "…in BOTH places: queryLogs and buildCountWhere (countTotal + countBy share the latter), so the row path and the count path agree on what was filtered");
+// The two paths used to emit this predicate separately, and the pin counted the
+// two copies. They now share applyEntityPushdowns, so counting copies would
+// FORBID the very refactor that makes them agree by construction. What has to
+// stay true is that both callers go through it — that is what makes the row
+// path and the count path filter identically, and it cannot drift the way two
+// hand-maintained copies could.
+ok((src.match(/dest_ip = \{destIp:String\}/g) || []).length === 1,
+  "…emitted in ONE shared place (applyEntityPushdowns), not copied per call site");
+const pushdownCallers = (src.match(/applyEntityPushdowns\(conditions, params, opts\)/g) || []).length;
+ok(pushdownCallers === 2,
+  `…which BOTH queryLogs and buildCountWhere (countTotal + countBy share the latter) call, so the row path and the count path agree on what was filtered (callers: ${pushdownCallers})`);
+ok(/private buildCountWhere\(opts: CHCountOptions\)[\s\S]{0,1500}?applyEntityPushdowns\(conditions, params, opts\)/.test(src),
+  "…and the count builder is demonstrably one of them — a count that skipped a filter the row query applied would report more rows than the page it accompanies");
 ok(/INDEX idx_dest_ip dest_ip TYPE bloom_filter/.test(src),
   "dest_ip gets the same bloom_filter skip index source_ip has — the sort key is (tenant_id, timestamp, source), so an equality on dest_ip prunes nothing without one");
 ok(/ADD INDEX IF NOT EXISTS idx_dest_ip/.test(src),

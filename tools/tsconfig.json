@@ -1,0 +1,6 @@
+{
+  "//": "Lint-only project. The root tsconfig.json does not include tools/, so ESLint's type-aware rules — which ask the TypeScript project service for the nearest tsconfig that includes the file — need this one to see tools/*.ts and tools/lib/*.ts. It changes nothing for tsx, which reads the tsconfig in the working directory, not this one.",
+  "extends": "../tsconfig.json",
+  "include": ["./**/*.ts"],
+  "exclude": ["node_modules"]
+}

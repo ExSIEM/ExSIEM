@@ -247,12 +247,84 @@ export const users = pgTable("users", {
   lockedUntil: timestamp("locked_until"),
   eulaAcceptedAt: timestamp("eula_accepted_at"),
   eulaVersion: varchar("eula_version", { length: 20 }),
+  // SCIM 2.0 provisioning (server/scimRoutes.ts). `scimManaged` marks a row an
+  // IdP created, or took over, through /scim/v2 — the account's lifecycle is
+  // then the IdP's, and it was created with NO password (SSO or a reset only).
+  // `scimExternalId` is the IdP's own identifier for the user; Okta and Entra
+  // send it as `externalId` and later look the user up by it. Both columns are
+  // also added at boot by ensureScimSchema() so an upgraded install has them.
+  scimManaged: boolean("scim_managed").notNull().default(false),
+  scimExternalId: text("scim_external_id"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
   index("idx_users_tenant").on(table.tenantId),
   index("idx_users_email").on(table.email),
 ]);
+
+// SSO identity links — the durable binding between an IdP identity and an
+// ExSIEM account. (config_id, subject) is the IdP-side identity: config_id is
+// the sso_configs row (or "env:saml" / "env:oidc" for the process-wide env
+// configuration) and subject is the SAML NameID / OIDC `sub`. Once a link
+// exists, a login through that config binds to the linked user BY SUBJECT and
+// never by email again — an email edited at the IdP can no longer be pointed at
+// a different account (review D-06). Created by the login path; also created at
+// boot in server/index.ts for installs that predate it.
+export const ssoIdentityLinks = pgTable("sso_identity_links", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  configId: text("config_id").notNull(),
+  tenantId: varchar("tenant_id").notNull(),
+  protocol: text("protocol").notNull(),
+  subject: text("subject").notNull(),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at").defaultNow(),
+  lastLoginAt: timestamp("last_login_at"),
+}, (table) => [
+  uniqueIndex("sso_identity_links_config_subject_uniq").on(table.configId, table.subject),
+  index("sso_identity_links_user_idx").on(table.userId),
+]);
+
+// WebAuthn / passkey credentials (server/passkeys.ts).
+//
+// One row per authenticator a user has registered. A passkey is a key pair the
+// authenticator holds; ExSIEM stores only the PUBLIC half, so this table is not
+// a credential store in the sense a password hash table is — nothing here can be
+// replayed, and a full dump of it authenticates nobody.
+//
+// `credentialId` is the authenticator's own handle, unique across the whole
+// install: a discoverable ("resident") credential is presented WITHOUT a
+// username, so the credential id is what resolves the account, and two users
+// could not be allowed to claim the same one.
+//
+// `counter` is the authenticator's signature counter. An authenticator that
+// implements it increments on every assertion; a counter that goes BACKWARDS
+// means two things are signing with the same key, i.e. the credential has been
+// cloned. Stored so that can be detected (server/passkeys.ts refuses it). Many
+// platform authenticators — Touch ID, Windows Hello, iCloud Keychain — always
+// send 0, which is not a regression and is not treated as one.
+//
+// `backedUp` records whether the credential is synced to the vendor's cloud
+// (an iCloud/Google-synced passkey), because an administrator deciding whether a
+// passkey may stand alone as a factor needs to know that it exists on more than
+// the one device that registered it.
+export const webauthnCredentials = pgTable("webauthn_credentials", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  tenantId: varchar("tenant_id"),
+  credentialId: text("credential_id").notNull(),
+  publicKey: text("public_key").notNull(),          // base64url COSE key
+  counter: integer("counter").notNull().default(0),
+  transports: jsonb("transports").$type<string[]>().default(sql`'[]'::jsonb`),
+  deviceType: text("device_type"),                   // 'singleDevice' | 'multiDevice'
+  backedUp: boolean("backed_up").notNull().default(false),
+  name: text("name"),                                // operator-supplied label
+  createdAt: timestamp("created_at").defaultNow(),
+  lastUsedAt: timestamp("last_used_at"),
+}, (table) => [
+  uniqueIndex("webauthn_credentials_credential_id_uniq").on(table.credentialId),
+  index("webauthn_credentials_user_idx").on(table.userId),
+]);
+export type WebauthnCredential = typeof webauthnCredentials.$inferSelect;
 
 // Installation registration — tracks phone-home attempts for support/lead capture
 export const installationRegistrations = pgTable("installation_registrations", {
@@ -1190,6 +1262,12 @@ export const notificationChannels = pgTable("notification_channels", {
   createdBy: varchar("created_by").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
+  // Outcome of the last "send a test" from the channel's page or the setup
+  // wizard. The readiness model reads these: a channel that has never passed a
+  // send test is not verified alert delivery, however it is configured.
+  lastTestAt: timestamp("last_test_at"),
+  lastTestOk: boolean("last_test_ok"),
+  lastTestError: text("last_test_error"),
 });
 
 // Alert rules and escalation policies
@@ -3671,6 +3749,29 @@ export const correlationRules = pgTable("correlation_rules", {
   index("idx_correlation_rules_type").on(table.ruleType),
 ]);
 
+// Correlation-rule version history: one immutable row per change to a rule's
+// detection shape, with a full snapshot and a field diff. No FK to
+// correlation_rules on purpose — a deleted rule's history is what restores it.
+// Written by server/ruleVersioning.ts; also created at boot for upgraded installs
+// and by migrations/0025_correlation_rule_versions.sql.
+export const correlationRuleVersions = pgTable("correlation_rule_versions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  ruleId: varchar("rule_id").notNull(),
+  version: integer("version").notNull(),
+  action: text("action").notNull(), // created | updated | enabled | disabled | deleted | restored | imported | auto_disabled
+  snapshot: jsonb("snapshot").notNull(),
+  diff: jsonb("diff"),
+  actorType: text("actor_type").default("system").notNull(), // user | api_key | system | engine
+  actorId: varchar("actor_id"),
+  actorLabel: text("actor_label"),
+  note: text("note"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("uq_correlation_rule_versions_rule_version").on(table.ruleId, table.version),
+  index("idx_correlation_rule_versions_tenant_rule").on(table.tenantId, table.ruleId, sql`${table.version} DESC`),
+]);
+
 // MITRE ATT&CK Framework Reference
 export const mitreAttackTechniques = pgTable("mitre_attack_techniques", {
   id: varchar("id").primaryKey(), // e.g., "T1566.001"
@@ -4829,6 +4930,36 @@ export const apiKeys = pgTable("api_keys", {
 export const insertApiKeySchema = createInsertSchema(apiKeys).omit({ id: true, createdAt: true });
 export type InsertApiKey = z.infer<typeof insertApiKeySchema>;
 export type ApiKey = typeof apiKeys.$inferSelect;
+
+// SCIM 2.0 provisioning bearer tokens (server/scimRoutes.ts).
+//
+// One row per credential an identity provider (Okta, Entra ID) presents to
+// /scim/v2. Deliberately NOT an api_keys row: an API key authenticates AS its
+// owner, inherits that person's role and can reach the whole /api surface,
+// whereas a SCIM token authenticates as nobody — it is bound to one tenant,
+// reaches only the SCIM user endpoints, and carries a PROVISIONABLE CEILING
+// (`maxRole`) above which it can neither create nor promote a user. The
+// ceiling is never above `admin`; `superadmin` is cross-tenant and can never
+// be provisioned through an IdP. Only the SHA-256 of the token is stored (a
+// 256-bit random secret, so a fast hash is the right one); the raw value is
+// shown once at creation and never again. Revocation is a timestamp so the
+// audit trail keeps the row.
+export const scimTokens = pgTable("scim_tokens", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  tokenHash: text("token_hash").notNull(),
+  tokenPrefix: text("token_prefix").notNull(),
+  maxRole: text("max_role").notNull().default("analyst"),
+  createdBy: varchar("created_by"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  lastUsedAt: timestamp("last_used_at"),
+  revokedAt: timestamp("revoked_at"),
+}, (table) => [
+  index("idx_scim_tokens_tenant").on(table.tenantId),
+  uniqueIndex("scim_tokens_hash_uniq").on(table.tokenHash),
+]);
+export type ScimToken = typeof scimTokens.$inferSelect;
 
 export const ipAccessRules = pgTable("ip_access_rules", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

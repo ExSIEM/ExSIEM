@@ -51,7 +51,7 @@ export const AGENT_TELEMETRY_CATEGORIES = new Set(
 );
 import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, requireSuperAdmin, effectiveRoleFor } from "./rbac";
 import { redactPlatformTelemetry } from "./platformTelemetryScope";
-import { setupAuth, isAuthenticated, recordLoginEvent, invalidateAuthUserCache } from "./auth";
+import { setupAuth, isAuthenticated, recordLoginEvent, recordSessionCreation, invalidateAuthUserCache } from "./auth";
 
 const routeLog = createChildLogger("routes");
 
@@ -80,11 +80,13 @@ import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
+import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable , planRolloutWaves } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
 import { db, readQuery } from "./db";
+import { invalidateReadiness } from "./readiness";
 import { sql, and, eq, inArray, desc, ilike, or } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
 import { broadcastToTenant } from "./webPushService";
@@ -122,6 +124,7 @@ import integrationRoutes from './integrationRoutes';
 import enterpriseRoutes from './enterpriseRoutes';
 import securityRoutes from './securityRoutes';
 import { registerApiKeyRoutes } from "./apiKeyRoutes";
+import { registerScimRoutes } from "./scimRoutes";
 import { registerBackupRoutes } from "./backupRoutes";
 import { registerHecRoutes } from "./hecReceiver";
 import { registerCloudTrailRoutes } from "./cloudTrailPoller";
@@ -207,7 +210,9 @@ import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlp
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from './otlpProtobuf';
 import { startOtlpGrpcServer } from './otlpGrpc';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig, ensureTenantSamlStrategy } from './samlAuth';
-import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus } from './ssoConfig';
+import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus, ssoCallbackPath } from './ssoConfig';
+import { registerSsoLoginRoutes } from './ssoLogin';
+import { registerPasskeyRoutes } from './passkeys';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
@@ -3383,6 +3388,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.use('/api/enterprise', apiLimiter, enterpriseRoutes);
   app.use('/api/security', apiLimiter, securityRoutes);
   registerApiKeyRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerScimRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter); // /api/scim/tokens (admin) + /scim/v2 (bearer)
   registerBackupRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   // Splunk HEC-compatible receiver — token-authenticated inside the handler (no
   // session), so it is NOT gated by isAuthenticated, mirroring /api/logs/ingest.
@@ -8326,6 +8332,38 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const allowedGroup = new Set(["source", "level", "category", "hour"]);
       const groupBy = allowedGroup.has(String(req.query.groupBy)) ? String(req.query.groupBy) : "source";
 
+      // ClickHouse-primary posture (EXQL_CH_PRIMARY=on): the raw store is
+      // ClickHouse and PostgreSQL is a hot buffer, so its hourly rollup only
+      // covers what PostgreSQL still holds. Serve the tile from the ClickHouse
+      // rollups instead (docs/CLICKHOUSE.md roadmap items 2 and 9) — sub-hour
+      // windows and `category` fall to the base table inside the client, and a
+      // failed read falls back to the PostgreSQL rollup below rather than 500ing.
+      // Superadmins (tenantId null) keep the cross-tenant PostgreSQL path: the
+      // ClickHouse reader is tenant-scoped by construction.
+      if (tenantId) {
+        try {
+          const { clickhouse, chPrimaryEnabled } = await import("./clickhouseClient");
+          if (chPrimaryEnabled() && clickhouse.isEnabled) {
+            const startedAt = Date.now();
+            const agg = await clickhouse.getDashboardAggregate({
+              tenantId,
+              groupBy: groupBy as "source" | "level" | "category" | "hour",
+              since: new Date(Date.now() - windowHours * 3600_000),
+              limit,
+            });
+            return res.json({
+              groupBy, windowHours, limit,
+              ms: Date.now() - startedAt,
+              rows: agg.rows,
+              servedFrom: agg.servedFrom,
+              queryCache: agg.queryCache,
+            });
+          }
+        } catch (chErr: any) {
+          routeLog.warn(`GET /api/dashboards/top: ClickHouse aggregate failed, serving the PostgreSQL rollup: ${chErr?.message ?? String(chErr)}`);
+        }
+      }
+
       const { readQuery } = await import("./db");
       const { sql } = await import("drizzle-orm");
       const startedAt = Date.now();
@@ -10660,6 +10698,27 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Test the model
       const testResult = await testAiModel(model);
 
+      // A passed test is a measured fact worth remembering: the readiness model
+      // counts a model as "answered" from ai_model_status, and a status row that
+      // only the background health check writes leaves a freshly-tested model
+      // reading "never answered" until the next cycle.
+      try {
+        const ok = !!(testResult as any)?.success;
+        const prev = (await storage.getAiModelStatuses()).find((st: any) => st.modelId === id) as any;
+        await storage.updateAiModelStatus(id, {
+          modelId: id,
+          status: ok ? "active" : "error",
+          lastHealthCheck: new Date(),
+          successCount: Number(prev?.successCount ?? 0) + (ok ? 1 : 0),
+          errorCount: Number(prev?.errorCount ?? 0) + (ok ? 0 : 1),
+          lastError: ok ? null : String((testResult as any)?.message ?? (testResult as any)?.error ?? "test failed").slice(0, 500),
+          responseTime: Number((testResult as any)?.responseTime ?? (testResult as any)?.latencyMs ?? 0) || null,
+        } as any);
+        invalidateReadiness(tenantId);
+      } catch (e: any) {
+        routeLog.warn(`could not record AI model test outcome: ${e?.message ?? String(e)}`);
+      }
+
       res.json(testResult);
     } catch (error: any) {
       routeLog.error(`POST /api/ai-models/:id/test failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -12040,6 +12099,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
         default:
           result = { success: false, message: `Channel type '${channelType}' not supported for testing` };
+      }
+
+      // The outcome is remembered on the channel. The readiness model reads it:
+      // a channel that has never PASSED a test is configured, not verified.
+      try {
+        await db.execute(sql`
+          UPDATE notification_channels
+          SET last_test_at = NOW(), last_test_ok = ${!!result.success}, last_test_error = ${result.success ? null : String(result.message ?? "").slice(0, 500)}
+          WHERE id = ${id}`);
+        invalidateReadiness(tenantId);
+      } catch (e: any) {
+        routeLog.warn(`could not record channel test outcome: ${e?.message ?? String(e)}`);
       }
 
       if (result.success) {
@@ -16913,12 +16984,25 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  // Reference set management API endpoints
+  // Reference set management API endpoints.
+  //
+  // The list carries what the Reference Sets page needs to be a tuning surface
+  // rather than a metadata card: how many values each set holds and how many
+  // correlation rules name it (`usedByRules`) — the second is what tells an
+  // analyst that emptying or deleting a set changes a detection. Both come from
+  // one query each over the tenant, not one per set.
   app.get("/api/reference-sets", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const referenceSets = await storage.getReferenceSets(tenantId);
-      res.json(referenceSets);
+      const [counts, usage] = tenantId
+        ? await Promise.all([storage.getReferenceSetEntryCounts(tenantId), storage.getReferenceSetRuleUsage(tenantId)])
+        : [new Map<string, number>(), new Map<string, Array<{ id: string; name: string; isEnabled: boolean }>>()];
+      res.json(referenceSets.map((s: any) => ({
+        ...s,
+        entryCount: counts.get(String(s.id)) ?? 0,
+        usedByRules: usage.get(String(s.name ?? "").toLowerCase().trim())?.length ?? 0,
+      })));
     } catch (error: any) {
       routeLog.error(`Error fetching reference sets: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch reference sets" });
@@ -16947,6 +17031,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!result.success) {
         return res.status(400).json({ message: "Invalid reference set data", errors: result.error });
       }
+      // Rules and ExQL name a set, case-insensitively; two sets with one name
+      // would be tested as one list by the engine and shown as two here.
+      if (!String(result.data.name ?? "").trim()) return res.status(400).json({ message: "name required" });
+      const clash = (req as any).tenantId ? await storage.findReferenceSetByName((req as any).tenantId, result.data.name) : undefined;
+      if (clash) return res.status(409).json({ message: `A reference set named "${clash.name}" already exists`, referenceSetId: clash.id });
 
       const refSet = await storage.createReferenceSet(result.data);
       auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: refSet.id, name: refSet.name }, req);
@@ -16970,6 +17059,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       // today, so allowing it to be toggled is a latent footgun.
       const { name, description, category, tags } = req.body;
       const updateData: Record<string, any> = {};
+      if (name !== undefined) {
+        if (!String(name).trim()) return res.status(400).json({ message: "name cannot be empty" });
+        const clash = (req as any).tenantId ? await storage.findReferenceSetByName((req as any).tenantId, String(name)) : undefined;
+        if (clash && clash.id !== id) return res.status(409).json({ message: `A reference set named "${clash.name}" already exists`, referenceSetId: clash.id });
+      }
       if (name        !== undefined) updateData.name        = name;
       if (description !== undefined) updateData.description = description;
       if (category    !== undefined) updateData.category    = category;
@@ -16984,6 +17078,29 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Delete a set (its entries and IOC mappings cascade). A rule that names the
+  // set keeps compiling — `in_referenceset` against a missing set simply never
+  // matches, and `not_in_referenceset` matches everything — so the response
+  // reports which rules were pointing at it rather than pretending the delete
+  // was free. The page asks for confirmation with that same count beforehand.
+  app.delete("/api/reference-sets/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const existing = await storage.getReferenceSet(id);
+      if (!existing) return res.status(404).json({ message: "Reference set not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "reference set")) return;
+      const tenantId = (req as any).tenantId;
+      const usage = tenantId ? await storage.getReferenceSetRuleUsage(tenantId) : new Map();
+      const rules = usage.get(String((existing as any).name ?? "").toLowerCase().trim()) ?? [];
+      await storage.deleteReferenceSet(id, tenantId);
+      auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: id, name: (existing as any).name, deleted: true, rulesReferencing: rules.length }, req);
+      res.json({ deleted: true, rulesReferencing: rules });
+    } catch (error: any) {
+      routeLog.error(`Error deleting reference set: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(400).json({ message: "Failed to delete reference set" });
+    }
+  });
+
   // ── Reference-set entries (the membership VALUES). A rule's in_referenceset
   // operator tests a log field against these; empty until populated here. All
   // tenant-scoped via the parent set, mirroring the reference-set PATCH gate.
@@ -16994,10 +17111,40 @@ Be specific, actionable, and concise. Use security terminology.`;
     return true;
   };
 
+  // Which correlation rules test this set — the "used by N rules" detail.
+  app.get("/api/reference-sets/:id/usage", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const existing = await storage.getReferenceSet(req.params.id);
+      if (!existing) return res.status(404).json({ message: "Reference set not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "reference set")) return;
+      const tenantId = (req as any).tenantId;
+      const usage = tenantId ? await storage.getReferenceSetRuleUsage(tenantId) : new Map();
+      const rules = usage.get(String((existing as any).name ?? "").toLowerCase().trim()) ?? [];
+      res.json({ referenceSetId: req.params.id, name: (existing as any).name, rules });
+    } catch (error: any) {
+      routeLog.error(`Error reading reference-set usage: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to read reference-set usage" });
+    }
+  });
+
+  // Entries, paged and searchable (`?q=` substring, case-insensitive; `?limit=`
+  // ≤ 10,000; `?offset=`). The body stays the plain array earlier callers read;
+  // the page reads the matching total from X-Total-Count (the cases list's
+  // convention) so it can show "12 of 4,310" without a second request.
   app.get("/api/reference-sets/:id/entries", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       if (!(await refSetGuard(req, res))) return;
-      const entries = await storage.listReferenceSetEntries(req.params.id, (req as any).tenantId);
+      const tenantId = (req as any).tenantId;
+      const q = typeof req.query?.q === "string" ? req.query.q.slice(0, REFERENCE_SET_LIMITS.valueLength) : undefined;
+      const limitRaw = Number(req.query?.limit);
+      const offsetRaw = Number(req.query?.offset);
+      const limit = Number.isFinite(limitRaw) ? limitRaw : undefined;
+      const offset = Number.isFinite(offsetRaw) ? offsetRaw : undefined;
+      const [entries, total] = await Promise.all([
+        storage.listReferenceSetEntries(req.params.id, tenantId, { q, limit, offset }),
+        storage.countReferenceSetEntries(req.params.id, tenantId, q),
+      ]);
+      res.set("X-Total-Count", String(total));
       res.json(entries);
     } catch (error: any) {
       routeLog.error(`Error listing reference-set entries: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -17012,10 +17159,33 @@ Be specific, actionable, and concise. Use security terminology.`;
       const raw = req.body?.values ?? (req.body?.value !== undefined ? [req.body.value] : []);
       const values = Array.isArray(raw) ? raw.map((v: any) => String(v)) : [];
       if (values.length === 0) return res.status(400).json({ message: "value or values[] required" });
+      // Two bounds, both from shared/referenceSets.ts so the page chunks to the
+      // same numbers: one call carries at most `entriesPerRequest` values (the
+      // storage layer would otherwise accept 100,000 in one INSERT), and a set
+      // may not grow past `entriesPerSet` — every member is held in memory on
+      // every engine node. The cap check is count-then-insert, so two concurrent
+      // callers can overshoot by at most one request; it is a ceiling, not a
+      // ledger.
+      if (values.length > REFERENCE_SET_LIMITS.entriesPerRequest) {
+        return res.status(413).json({
+          message: `At most ${REFERENCE_SET_LIMITS.entriesPerRequest} values per request (got ${values.length}) — send them in batches`,
+          limit: REFERENCE_SET_LIMITS.entriesPerRequest,
+        });
+      }
+      const tenantId = (req as any).tenantId;
+      const existingCount = await storage.countReferenceSetEntries(req.params.id, tenantId);
+      const distinct = new Set(values.map((v: string) => v.trim()).filter(Boolean)).size;
+      if (existingCount + distinct > REFERENCE_SET_LIMITS.entriesPerSet) {
+        return res.status(413).json({
+          message: `A reference set holds at most ${REFERENCE_SET_LIMITS.entriesPerSet} values; this one has ${existingCount} and the request adds up to ${distinct}`,
+          entryCount: existingCount,
+          cap: REFERENCE_SET_LIMITS.entriesPerSet,
+        });
+      }
       const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
-      const added = await storage.addReferenceSetEntries(req.params.id, (req as any).tenantId, values, userId);
+      const added = await storage.addReferenceSetEntries(req.params.id, tenantId, values, userId);
       auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: req.params.id, entriesAdded: added }, req);
-      res.status(201).json({ added });
+      res.status(201).json({ added, entryCount: existingCount + added, cacheRefreshMs: REFERENCE_SET_LIMITS.cacheRefreshMs });
     } catch (error: any) {
       routeLog.error(`Error adding reference-set entries: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to add reference-set entries" });
@@ -17030,7 +17200,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const removed = await storage.removeReferenceSetEntry(req.params.id, (req as any).tenantId, String(value));
       if (!removed) return res.status(404).json({ message: "Value not found in set" });
       auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: req.params.id, entryRemoved: String(value) }, req);
-      res.json({ removed: true });
+      res.json({ removed: true, cacheRefreshMs: REFERENCE_SET_LIMITS.cacheRefreshMs });
     } catch (error: any) {
       routeLog.error(`Error removing reference-set entry: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to remove reference-set entry" });
@@ -17611,10 +17781,17 @@ Be specific, actionable, and concise. Use security terminology.`;
    *     is the only safe answer; a transient DB blip must not silently re-point
    *     an SSO login.
    *  3. **A tenant DB config wins over env** for that tenant, and is registered
-   *     lazily under `saml:<tenantId>` with a fingerprint so an edited IdP or a
-   *     rotated certificate takes effect without a restart.
+   *     lazily under `saml:cfg:<configId>` with a fingerprint so an edited IdP or
+   *     a rotated certificate takes effect without a restart.
+   *  4. **The legacy callback is the env strategy's alone.** A stored config's
+   *     ACS is its per-config path (/api/auth/sso/<id>/callback, ssoLogin.ts),
+   *     where the id in the path — not a request-supplied hint — selects the
+   *     strategy that verifies the assertion. Letting ?tenant= or the Host
+   *     header pick a stored config HERE would let an assertion be judged by
+   *     whichever tenant's rules the sender named, so a stored config resolved
+   *     for the legacy callback is refused with the URL to register instead.
    */
-  async function resolveSamlStrategy(req: any): Promise<{ name: string; tenantId: string } | { error: { status: number; message: string } }> {
+  async function resolveSamlStrategy(req: any, opts: { legacyCallback?: boolean } = {}): Promise<{ name: string; tenantId: string } | { error: { status: number; message: string } }> {
     // Hint precedence: an explicit ?tenant= (an operator-shared login link or the
     // IdP's RelayState) beats the Host header, which beats nothing.
     const hint = (typeof req.query?.tenant === "string" && req.query.tenant) || req.hostname || "";
@@ -17639,6 +17816,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Rule 1: the historical strategy, unchanged.
       if (!isSamlEnabled()) return { error: { status: 503, message: "SAML SSO is not configured" } };
       return { name: "saml", tenantId: resolution.tenantId };
+    }
+    if (opts.legacyCallback) {
+      // Rule 4 above.
+      routeLog.warn(`SAML assertion for stored config ${cfg.id} presented at the legacy callback — refused; its ACS is ${ssoCallbackPath(cfg)}`);
+      return { error: { status: 400, message: `This organization's SAML callback is ${ssoCallbackPath(cfg)} — register that Assertion Consumer Service URL at the identity provider` } };
     }
     try {
       const name = ensureTenantSamlStrategy(
@@ -17683,6 +17865,13 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Per-tenant SSO login plane: e-mail-first discovery, per-config start and
+  // the per-config callbacks / metadata (server/ssoLogin.ts).
+  registerSsoLoginRoutes(app, { authLimiter });
+  // Passkeys (WebAuthn). The login half is unauthenticated by definition and
+  // rides authLimiter, the same bucket the password login uses.
+  registerPasskeyRoutes(app, { authLimiter });
+
   // GET /api/auth/saml — redirect to IdP
   app.get("/api/auth/saml", authLimiter, async (req, res, next) => {
     const r = await resolveSamlStrategy(req);
@@ -17690,9 +17879,10 @@ Be specific, actionable, and concise. Use security terminology.`;
     passport.authenticate(r.name)(req, res, next);
   });
 
-  // POST /api/auth/saml/callback — handle IdP assertion
+  // POST /api/auth/saml/callback — handle IdP assertion (env-configured strategy only;
+  // a stored config's assertions arrive at its own /api/auth/sso/<id>/callback)
   app.post("/api/auth/saml/callback", authLimiter, async (req: any, res, next) => {
-    const resolved = await resolveSamlStrategy(req);
+    const resolved = await resolveSamlStrategy(req, { legacyCallback: true });
     if ("error" in resolved) return res.status(resolved.error.status).json({ message: resolved.error.message });
     passport.authenticate(resolved.name, (err: any, user: any) => {
       if (err || !user) {
@@ -17721,6 +17911,11 @@ Be specific, actionable, and concise. Use security terminology.`;
           // detection) with the DB-resolved identity — parity with native/OIDC.
           recordLoginEvent({ sub: user.id, email: user.email, tenant_id: (user as any).tenantId }, true, req)
             .catch((e: any) => routeLog.warn(`SAML success login-event record failed: ${e?.message ?? String(e)}`));
+          // Session-audit row (max-concurrent-sessions cap, admin session list,
+          // bulk revoke) — the OIDC callback and native login record it; the
+          // env SAML callback did not, so SAML sessions were invisible to all three.
+          recordSessionCreation(req.sessionID, user.id, (user as any).tenantId || "", req)
+            .catch((e: any) => routeLog.warn(`SAML session-audit record failed: ${e?.message ?? String(e)}`));
           res.redirect("/");
         });
       });

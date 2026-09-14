@@ -158,6 +158,15 @@ export interface SsoConfig {
   discoveryUrl: string | null;
   allowedEmailDomains: string[];
   jitProvisioning: boolean;
+  /**
+   * May a FIRST login through this IdP bind, by e-mail, onto an existing
+   * ExSIEM account that has no SSO link yet? Even when true the binding is
+   * refused for a password account, a superadmin, an account outside this
+   * tenant, or a role above provisionableCeiling(). Once linked, logins bind by
+   * (config, subject) and this flag no longer matters. Default true so an
+   * install that pre-dates the link table keeps signing its SSO users in.
+   */
+  allowEmailAutoLink: boolean;
   defaultRole: string | null;
   groupToRoleMap: Record<string, string>;
 
@@ -190,6 +199,7 @@ export interface SsoConfigInput {
   discoveryUrl?: string | null;
   allowedEmailDomains?: string[];
   jitProvisioning?: boolean;
+  allowEmailAutoLink?: boolean;
   defaultRole?: string | null;
   groupToRoleMap?: Record<string, string>;
 }
@@ -329,6 +339,10 @@ const ALTER_SQL = [
   `ALTER TABLE sso_configs ADD COLUMN IF NOT EXISTS group_to_role_map JSONB NOT NULL DEFAULT '{}'::jsonb`,
   `ALTER TABLE sso_configs ADD COLUMN IF NOT EXISTS created_by TEXT`,
   `ALTER TABLE sso_configs ADD COLUMN IF NOT EXISTS updated_by TEXT`,
+  // Review D-06: per-config switch for first-login e-mail auto-link. NOT NULL
+  // DEFAULT true so rows written before the column existed keep their users
+  // signing in; the link table then takes over from the first login on.
+  `ALTER TABLE sso_configs ADD COLUMN IF NOT EXISTS allow_email_auto_link BOOLEAN NOT NULL DEFAULT true`,
 ];
 
 // One IdP per protocol per tenant. This UNIQUE index is the thing that makes
@@ -512,6 +526,9 @@ function rowToSsoConfig(row: Record<string, unknown>): SsoConfig {
     discoveryUrl: (row.discovery_url as string | null) ?? null,
     allowedEmailDomains: asStringArray(row.allowed_email_domains).map((d) => d.toLowerCase()),
     jitProvisioning: Boolean(row.jit_provisioning),
+    // Only an explicit false disables e-mail auto-link (a NULL from a row that
+    // pre-dates the column means "unchanged behaviour", i.e. allowed).
+    allowEmailAutoLink: row.allow_email_auto_link === false || row.allow_email_auto_link === "f" ? false : true,
     defaultRole: (row.default_role as string | null) ?? "viewer",
     groupToRoleMap: asObject(row.group_to_role_map) as Record<string, string>,
     createdAt: row.created_at ? new Date(row.created_at as string) : null,
@@ -538,6 +555,15 @@ export function maskSsoConfig(cfg: SsoConfig): SsoConfig {
     spPrivateKey: cfg.spPrivateKey ? SSO_MASK : null,
     clientSecret: cfg.clientSecret ? SSO_MASK : null,
   };
+}
+
+/**
+ * The admin-facing shape: masked, plus the computed login endpoints an IdP
+ * administrator has to register (per-config ACS / redirect URI, SP metadata,
+ * start URL). Computed on read so a PUBLIC_BASE_URL change is reflected at once.
+ */
+export function describeSsoConfig(cfg: SsoConfig): SsoConfig & { endpoints: ReturnType<typeof ssoEndpoints> } {
+  return { ...maskSsoConfig(cfg), endpoints: ssoEndpoints(cfg) };
 }
 
 // ── Env fallback (see "THE FALLBACK CONTRACT" at the top) ─────────────────────
@@ -590,6 +616,7 @@ export function envSamlConfig(tenantId: string): SsoConfig | null {
     discoveryUrl: null,
     allowedEmailDomains: [],
     jitProvisioning: true, // samlAuth.ts JIT-provisions unknown emails as analyst
+    allowEmailAutoLink: true,
     defaultRole: "analyst",
     groupToRoleMap: {},
     createdAt: null,
@@ -639,6 +666,7 @@ export function envOidcConfig(tenantId: string): SsoConfig | null {
     discoveryUrl: null,
     allowedEmailDomains: envList("OIDC_ALLOWED_EMAIL_DOMAINS").map((d) => d.toLowerCase()),
     jitProvisioning: true, // auth.ts upsertUser JIT-provisions on first login
+    allowEmailAutoLink: true,
     defaultRole,
     groupToRoleMap: {},
     createdAt: null,
@@ -666,6 +694,8 @@ export function envSsoConfig(tenantId: string, protocol: SsoProtocol): SsoConfig
 
 interface CacheEntry { cfg: SsoConfig | null; at: number }
 const _cache = new Map<string, CacheEntry>();
+/** Login-path cache keyed by config id (see getSsoConfigForLogin). */
+const _byIdCache = new Map<string, CacheEntry>();
 const CACHE_TTL_MS = (() => {
   const n = parseInt(process.env.SSO_CONFIG_CACHE_TTL_MS ?? "30000", 10);
   return Number.isFinite(n) && n >= 0 ? n : 30_000;
@@ -677,6 +707,10 @@ function cacheKey(tenantId: string, protocol: SsoProtocol): string {
 
 /** Drop cached configs. No args = everything; tenant only = both protocols. */
 export function invalidateSsoConfigCache(tenantId?: string, protocol?: SsoProtocol): void {
+  // The by-id cache is small (one entry per stored config) and every mutation
+  // goes through here, so it is simply dropped wholesale rather than tracked
+  // per tenant — a stale login-path config is the one thing this must not keep.
+  _byIdCache.clear();
   if (!tenantId) { _cache.clear(); return; }
   if (protocol) { _cache.delete(cacheKey(tenantId, protocol)); return; }
   _cache.delete(cacheKey(tenantId, "saml"));
@@ -759,6 +793,171 @@ export async function getSsoConfig(tenantId: string, protocol: SsoProtocol): Pro
 export async function getActiveSsoConfig(tenantId: string, protocol: SsoProtocol): Promise<SsoConfig | null> {
   const cfg = await getSsoConfig(tenantId, protocol);
   return cfg && cfg.enabled ? cfg : null;
+}
+
+/**
+ * A stored, ENABLED config looked up by its id, for the per-config login
+ * routes (/api/auth/sso/:configId/...). Deliberately unscoped by tenant — the
+ * caller is an unauthenticated browser mid-login and the id is the whole
+ * binding: the strategy built from THIS row is the only one that will verify
+ * the assertion or id_token that arrives at this row's callback URL.
+ *
+ * Returns null for a malformed id, an unknown id, a DISABLED row (a disabled
+ * IdP must not authenticate anyone, and must not fall back to the env config —
+ * see THE FALLBACK CONTRACT), or any DB error (fail closed, uncached). Secrets
+ * are in plaintext: never hand the result to a response.
+ */
+export async function getSsoConfigForLogin(id: string): Promise<SsoConfig | null> {
+  if (!isUuid(id)) return null;
+  const key = id.toLowerCase();
+  const hit = _byIdCache.get(key);
+  if (hit && CACHE_TTL_MS > 0 && Date.now() - hit.at < CACHE_TTL_MS) return hit.cfg;
+  await ensureSsoConfigSchema();
+  try {
+    const rows = rowsOf(await db.execute(sql`
+      SELECT * FROM sso_configs WHERE id = ${id}::uuid AND enabled = true LIMIT 1
+    `));
+    const cfg = rows.length ? rowToSsoConfig(rows[0]) : null;
+    if (CACHE_TTL_MS > 0) _byIdCache.set(key, { cfg, at: Date.now() });
+    return cfg;
+  } catch (err: any) {
+    if (isMissingTableError(err)) return null;
+    log.error(`sso_configs lookup by id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    return null;
+  }
+}
+
+const EMAIL_DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+
+/**
+ * "Email-first" discovery: which ENABLED stored configs list this e-mail
+ * domain in allowed_email_domains?
+ *
+ * The answer is a function of CONFIGURATION only — never of whether an account
+ * with that address exists — so a login page can ask it before any session
+ * exists without turning the endpoint into a user-enumeration oracle. A domain
+ * claimed by MORE THAN ONE tenant resolves to nothing (with a warning): routing
+ * a user to whichever IdP the planner returned first could land them in the
+ * wrong customer's tenant, and "no SSO for this domain" is the safe answer.
+ * Env-configured providers are not discoverable here — they are already
+ * offered to every login page through getPublicSsoStatus.
+ */
+export async function findSsoConfigsForEmailDomain(domainRaw: string): Promise<SsoConfig[]> {
+  const domain = String(domainRaw ?? "").trim().toLowerCase();
+  if (!domain || !EMAIL_DOMAIN_RE.test(domain)) return [];
+  await ensureSsoConfigSchema();
+  let rows: Record<string, unknown>[];
+  try {
+    rows = rowsOf(await db.execute(sql`
+      SELECT * FROM sso_configs
+      WHERE enabled = true
+        AND allowed_email_domains @> ${JSON.stringify([domain])}::jsonb
+      ORDER BY protocol ASC
+      LIMIT 10
+    `));
+  } catch (err: any) {
+    if (!isMissingTableError(err)) {
+      log.error(`SSO e-mail-domain discovery failed for '${domain}': ${err?.message ?? String(err)}`, { stack: err?.stack });
+    }
+    return [];
+  }
+  const tenants = new Set(rows.map((r) => String(r.tenant_id ?? "")));
+  if (tenants.size > 1) {
+    log.warn(`SSO e-mail domain '${domain}' is listed by ${tenants.size} tenants — refusing to guess; discovery offers no provider`);
+    return [];
+  }
+  return rows.map(rowToSsoConfig);
+}
+
+// ── Role ceilings (review D-06) ───────────────────────────────────────────────
+
+/** Privilege order used for ceiling comparisons. superadmin is above every ceiling. */
+const ROLE_RANK: Record<string, number> = { viewer: 0, analyst: 1, content_developer: 2, admin: 3 };
+
+/** Rank of a role; unknown roles rank as viewer, superadmin as +Infinity. */
+export function roleRank(role: string | null | undefined): number {
+  const r = String(role ?? "").trim();
+  if (r === "superadmin") return Number.POSITIVE_INFINITY;
+  return ROLE_RANK[r] ?? 0;
+}
+
+/**
+ * The HIGHEST role this config can hand out on its own: the clamped default
+ * role, or the most privileged role its admin-configured group map can reach.
+ * An e-mail auto-link onto an existing account is refused above this line —
+ * a tenant's IdP may only take over accounts it could have created itself, so
+ * an admin/superadmin that was granted in-app can never be captured by
+ * whoever controls (or can edit their own e-mail at) that tenant's directory.
+ * Never "superadmin": mapGroupsToRole cannot produce it and the default is
+ * clamped to the JIT set.
+ */
+export function provisionableCeiling(cfg: SsoConfig): string {
+  let best = clampProvisioningRole(cfg.defaultRole);
+  for (const role of Object.values(cfg.groupToRoleMap ?? {})) {
+    const r = String(role ?? "").trim();
+    if (PROVISIONABLE_ROLES.has(r) && roleRank(r) > roleRank(best)) best = r;
+  }
+  return best;
+}
+
+/** True when `role` is at or below `ceiling` (superadmin never is). */
+export function roleWithinCeiling(role: string | null | undefined, ceiling: string): boolean {
+  return roleRank(role) <= roleRank(ceiling);
+}
+
+// ── Per-config login endpoints ────────────────────────────────────────────────
+//
+// A stored config's callback is a PER-CONFIG path. The config id in the path is
+// what binds an inbound assertion / authorization code to exactly one stored
+// configuration: the strategy for that id is the only one that will verify it,
+// so an assertion minted for tenant A's IdP cannot be presented at tenant B's
+// callback and be judged by B's rules. (The env-configured platform default
+// keeps its historical /api/auth/saml/callback and /api/callback.)
+
+/** Root-relative callback (ACS / redirect URI) path for a stored config. */
+export function ssoCallbackPath(cfg: Pick<SsoConfig, "id">): string {
+  return `/api/auth/sso/${cfg.id}/callback`;
+}
+
+/**
+ * The public origin (scheme + host[:port]) the IdP will send the browser back
+ * to. An absolute `callbackUrl` on the row supplies it (only its ORIGIN is
+ * honoured — the path is always the per-config one above), otherwise
+ * PUBLIC_BASE_URL. Empty when neither is set: the endpoints are then
+ * root-relative, which is enough for an IdP-initiated POST but not for the
+ * AssertionConsumerServiceURL / redirect_uri an SP-initiated request must
+ * carry — which is why the docs list PUBLIC_BASE_URL as required for
+ * per-tenant SSO.
+ */
+export function ssoPublicOrigin(cfg: Pick<SsoConfig, "callbackUrl">): string {
+  for (const candidate of [cfg.callbackUrl, process.env.PUBLIC_BASE_URL]) {
+    const v = String(candidate ?? "").trim();
+    if (!v || !/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) continue;
+    try { return new URL(v).origin; } catch { /* try the next */ }
+  }
+  return "";
+}
+
+/** Absolute (when an origin is known) callback URL to register at the IdP. */
+export function ssoCallbackUrl(cfg: Pick<SsoConfig, "id" | "callbackUrl">): string {
+  return ssoPublicOrigin(cfg) + ssoCallbackPath(cfg);
+}
+
+/** Root-relative SP-initiated start URL the login page links to. */
+export function ssoStartUrl(cfg: Pick<SsoConfig, "id">): string {
+  return `/api/auth/sso/start?config=${encodeURIComponent(cfg.id)}`;
+}
+
+/** Every login-time URL an IdP administrator needs, computed — never stored. */
+export function ssoEndpoints(cfg: Pick<SsoConfig, "id" | "callbackUrl" | "protocol">): {
+  startUrl: string; callbackUrl: string; metadataUrl: string | null;
+} {
+  const origin = ssoPublicOrigin(cfg);
+  return {
+    startUrl: origin + ssoStartUrl(cfg),
+    callbackUrl: ssoCallbackUrl(cfg),
+    metadataUrl: cfg.protocol === "saml" ? `${origin}/api/auth/sso/${cfg.id}/metadata` : null,
+  };
 }
 
 /**
@@ -905,6 +1104,28 @@ export interface PublicSsoProvider {
   displayName: string;
   loginUrl: string;
   source: SsoConfigSource;
+  /** Stored-config id (the per-config login routes key on it); absent for the env fallback. */
+  configId?: string;
+}
+
+/** Project one config to what an unauthenticated login page may see. */
+export function toPublicSsoProvider(cfg: SsoConfig): PublicSsoProvider {
+  const generic = cfg.protocol === "saml" ? "SAML SSO" : "OIDC SSO";
+  if (cfg.source === "env") {
+    return {
+      protocol: cfg.protocol,
+      displayName: cfg.displayName || generic,
+      loginUrl: cfg.protocol === "saml" ? "/api/auth/saml" : "/api/login",
+      source: "env",
+    };
+  }
+  return {
+    protocol: cfg.protocol,
+    displayName: cfg.displayName || generic,
+    loginUrl: ssoStartUrl(cfg),
+    source: "database",
+    configId: cfg.id,
+  };
 }
 
 export interface PublicSsoStatus {
@@ -930,22 +1151,12 @@ export interface PublicSsoStatus {
 export async function getPublicSsoStatus(hostOrTenantHint?: string | null): Promise<PublicSsoStatus> {
   const r = await resolveSsoForRequest(hostOrTenantHint);
   const providers: PublicSsoProvider[] = [];
-  if (r.saml) {
-    providers.push({
-      protocol: "saml",
-      displayName: r.saml.displayName || "SAML SSO",
-      loginUrl: "/api/auth/saml",
-      source: r.saml.source,
-    });
-  }
-  if (r.oidc) {
-    providers.push({
-      protocol: "oidc",
-      displayName: r.oidc.displayName || "OIDC SSO",
-      loginUrl: "/api/login",
-      source: r.oidc.source,
-    });
-  }
+  // A stored config's loginUrl is its per-config start route; only the env
+  // fallback still points at the historical /api/auth/saml and /api/login. A
+  // stored OIDC row used to advertise /api/login — the env-only route, which
+  // ignored the row entirely — so the button was live and the login was dead.
+  if (r.saml) providers.push(toPublicSsoProvider(r.saml));
+  if (r.oidc) providers.push(toPublicSsoProvider(r.oidc));
   return { tenantId: r.tenantId, matchedBy: r.matchedBy, providers, degraded: r.degraded };
 }
 
@@ -1470,10 +1681,21 @@ export async function testSsoConfig(cfg: SsoConfigInput | SsoConfig): Promise<Ss
  * changes WHICH IdP is used and nothing about how assertions are validated.
  */
 export function toSamlStrategyOptions(cfg: SsoConfig): Record<string, unknown> {
+  const issuer = cfg.issuer || "exsiem-sp";
   return {
     entryPoint: cfg.entryPoint ?? "",
-    issuer: cfg.issuer || "exsiem-sp",
-    callbackUrl: cfg.callbackUrl || process.env.SAML_CALLBACK_URL || "/api/auth/saml/callback",
+    issuer,
+    // node-saml defaults the expected Audience to the issuer; stated explicitly
+    // because it is one of the three things (with the IdP certificate and the
+    // per-config Destination check in samlAuth.ts) that scope an assertion to
+    // THIS configuration.
+    audience: issuer,
+    // A stored config's ACS is its per-config path (see ssoCallbackUrl): the
+    // config id in the path binds the inbound assertion to this row. The env
+    // fallback keeps SAML_CALLBACK_URL exactly as before.
+    callbackUrl: cfg.source === "env"
+      ? (cfg.callbackUrl || process.env.SAML_CALLBACK_URL || "/api/auth/saml/callback")
+      : ssoCallbackUrl(cfg),
     idpCert: normalizeCertPem(cfg.idpCert),
     ...(cfg.spPrivateKey ? { privateKey: cfg.spPrivateKey } : {}),
     // Default TRUE even if a legacy row somehow stored null: an unsigned
@@ -1729,7 +1951,7 @@ export async function createSsoConfig(input: SsoConfigInput, actor?: string): Pr
         entry_point, issuer, idp_cert, want_assertions_signed, signature_algorithm,
         sp_private_key, name_id_format, attribute_mapping,
         issuer_url, client_id, client_secret, scopes, discovery_url,
-        allowed_email_domains, jit_provisioning, default_role, group_to_role_map,
+        allowed_email_domains, jit_provisioning, allow_email_auto_link, default_role, group_to_role_map,
         created_by, updated_by
       ) VALUES (
         ${cfg.tenantId}, ${cfg.protocol}, ${cfg.enabled === true}, ${cfg.displayName ?? null},
@@ -1741,6 +1963,7 @@ export async function createSsoConfig(input: SsoConfigInput, actor?: string): Pr
         ${cfg.issuerUrl ?? null}, ${cfg.clientId ?? null}, ${encryptSecret(cfg.clientSecret)},
         ${JSON.stringify(cfg.scopes ?? [])}::jsonb, ${cfg.discoveryUrl ?? null},
         ${JSON.stringify(cfg.allowedEmailDomains ?? [])}::jsonb, ${cfg.jitProvisioning === true},
+        ${cfg.allowEmailAutoLink !== false},
         ${cfg.defaultRole ?? "viewer"}, ${JSON.stringify(cfg.groupToRoleMap ?? {})}::jsonb,
         ${actor ?? null}, ${actor ?? null}
       ) RETURNING *
@@ -1808,6 +2031,7 @@ export async function updateSsoConfig(
   if (patch.discoveryUrl !== undefined)         push("discovery_url = $?", patch.discoveryUrl ?? null);
   if (patch.allowedEmailDomains !== undefined)  push("allowed_email_domains = $?::jsonb", JSON.stringify(cfg.allowedEmailDomains ?? []));
   if (patch.jitProvisioning !== undefined)      push("jit_provisioning = $?", patch.jitProvisioning === true);
+  if (patch.allowEmailAutoLink !== undefined)   push("allow_email_auto_link = $?", patch.allowEmailAutoLink !== false);
   if (patch.defaultRole !== undefined)          push("default_role = $?", patch.defaultRole ?? "viewer");
   if (patch.groupToRoleMap !== undefined)       push("group_to_role_map = $?::jsonb", JSON.stringify(patch.groupToRoleMap ?? {}));
   // `protocol` is deliberately NOT updatable: flipping it would leave the row
@@ -1941,6 +2165,7 @@ function bodyToPatch(body: any): Partial<SsoConfigInput> {
   if (b.discoveryUrl !== undefined)         patch.discoveryUrl = str(b.discoveryUrl) ?? null;
   if (b.allowedEmailDomains !== undefined)  patch.allowedEmailDomains = asStringArray(b.allowedEmailDomains);
   if (b.jitProvisioning !== undefined)      patch.jitProvisioning = b.jitProvisioning === true || b.jitProvisioning === "true";
+  if (b.allowEmailAutoLink !== undefined)   patch.allowEmailAutoLink = b.allowEmailAutoLink === true || b.allowEmailAutoLink === "true";
   if (b.defaultRole !== undefined)          patch.defaultRole = str(b.defaultRole) ?? null;
   if (b.groupToRoleMap !== undefined)       patch.groupToRoleMap = asObject(b.groupToRoleMap) as Record<string, string>;
   return patch;
@@ -2008,7 +2233,7 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
       const tenantId = requestTenant(req, res);
       if (!tenantId) return;
       const rows = await listSsoConfigs(tenantId);
-      const masked = rows.map(maskSsoConfig);
+      const masked = rows.map(describeSsoConfig);
 
       // Surface the env fallback explicitly so an operator can SEE that a tenant
       // with no row is still served by the legacy process-wide config — the most
@@ -2138,7 +2363,7 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
         description: `SSO ${created.protocol.toUpperCase()} configuration created for tenant ${tenantId}`,
       }, req);
 
-      res.status(201).json({ config: maskSsoConfig(created), warnings: responseWarnings });
+      res.status(201).json({ config: describeSsoConfig(created), warnings: responseWarnings });
     } catch (err: any) {
       if (err instanceof SsoConfigConflictError) return fail(res, 409, err.message);
       log.error(`POST sso config failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -2154,7 +2379,7 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
       // 404 (not 403) for another tenant's id: the response must not confirm that
       // the id exists somewhere else in the deployment.
       if (!cfg) return fail(res, 404, "SSO configuration not found");
-      res.json({ config: maskSsoConfig(cfg) });
+      res.json({ config: describeSsoConfig(cfg) });
     } catch (err: any) {
       log.error(`GET sso config failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       fail(res, 500, "Failed to load SSO configuration");
@@ -2219,7 +2444,7 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
         description: `SSO ${updated.protocol.toUpperCase()} configuration updated for tenant ${tenantId}`,
       }, req);
 
-      res.json({ config: maskSsoConfig(updated), warnings: responseWarnings });
+      res.json({ config: describeSsoConfig(updated), warnings: responseWarnings });
     } catch (err: any) {
       if (err instanceof SsoConfigConflictError) return fail(res, 409, err.message);
       log.error(`PUT sso config failed: ${err?.message ?? String(err)}`, { stack: err?.stack });

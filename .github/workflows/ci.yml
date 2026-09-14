@@ -370,6 +370,8 @@ jobs:
         run: npx tsx tests/distinct-rollup-memory-bounds.test.ts
       - name: A shared indicator's digest must not be reversible
         run: npx tsx tests/community-indicator-digest.test.ts
+      - name: A detection source's credential stays on the origin it was registered at (a directory listing cannot redirect it)
+        run: npx tsx tests/detection-hub-token-same-origin.test.ts
       # EX-SEC-001: a secure backup is confidential as a WHOLE (format 4 envelope).
       # This is the database-free half (seal/open helpers, marker leakage, tamper,
       # wrong passphrase, truncated tag, AAD); the db-simulation job runs it again
@@ -423,7 +425,9 @@ jobs:
   # ── TypeScript: compile + all DB-free test suites ──────────────────────────
   typecheck-and-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 20 before the lint ratchet was added; the type-aware full run is ~3 min
+    # on a 4-core box plus the red-proof's own eslint start (~20 s).
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -433,12 +437,21 @@ jobs:
       - run: npm ci
       - name: Typecheck
         run: npx tsc --noEmit
+      # Type-aware ESLint (no-floating-promises above all) held to
+      # tests/fixtures/lint-baseline.json: no rule and no file may gain a
+      # finding. The gate also proves the rule is live (a copy of a server file
+      # with one unawaited call must be reported) before the ~3-minute full run.
+      # Fix what you touch; `npm run lint:baseline` only ever tightens.
+      - name: Lint ratchet (no rule and no file above its baseline; red-proof that no-floating-promises is live)
+        run: npx tsx tests/lint-ratchet.test.ts
       - name: Smoke tests
         run: npx tsx tests/smoke.test.ts
       - name: Chunk-reload self-heal (stale-chunk import recovery, no reload loop)
         run: npx tsx tests/chunk-reload.test.ts
       - name: WebSocket provider re-render guard (no per-message app-wide re-render)
         run: npx tsx tests/websocket-rerender.test.ts
+      - name: Reference Sets page and wiring (routed, beside Correlation Rules, writes gated, bounded entry writes, rule-builder picker, honest cache note, docs)
+        run: npx tsx tests/reference-sets-page.test.ts
       - name: Hung-worker liveness watchdog (event-loop-blocked worker is SIGKILL'd + respawned)
         run: npx tsx tests/worker-liveness-watchdog.test.ts
       - name: HTTP resilience timeouts (keep-alive > LB idle; headers > keep-alive; request cap)
@@ -469,6 +482,14 @@ jobs:
         run: npx tsx tests/agent-bundle.test.ts
       - name: Release hygiene (no interpreter caches or build-host artifacts in the tree or tracked)
         run: npx tsx tests/release-hygiene.test.ts
+      # deploy/helm/exsiem: every .Values path a template reads is declared and
+      # every declared value is read, Chart.yaml appVersion equals VERSION (Helm
+      # cannot read the file, and the release tool does not write the chart),
+      # first-run settings reach the Secret/ConfigMap, nothing secret-bearing
+      # reaches the ConfigMap. The runner ships helm, so it also lints and
+      # renders the chart with the defaults and with values-example.yaml.
+      - name: Helm chart (values wired both ways, appVersion tracks VERSION, secrets never in the ConfigMap; helm lint + template)
+        run: npx tsx tests/helm-chart.test.ts
       - name: Token-rotation clipboard honesty (copyText contract under denied/insecure/no-DOM; no page claims "copied" while discarding the result)
         run: npx tsx tests/token-rotation-clipboard.test.ts
       - name: Crash-time ingest durability (fatal uncaughtException drains lanes to the spool)
@@ -601,6 +622,8 @@ jobs:
         run: npx tsx tests/microsoft-parsers.test.ts
       - name: EDR collectors (mock)
         run: npx tsx tests/edr-collectors-mock.test.ts
+      - name: Reported-phishing mailbox ingestion (canned Graph + Gmail; Safe Links / URL Defense unwrapping, entity decoding, Authentication-Results, .eml headers, bounded counts, attachment hashes, secrets encrypted at rest and absent from errors, cursor advance, SSRF-guarded fetch path, both shipped rules fire)
+        run: npx tsx tests/mailbox-ingestion.test.ts
       - name: Agent durable disk queue (spool append/evict/replay/ack)
         run: npx tsx tests/agent-queue.test.ts
       - name: Agent memory-pressure spill counts drops (pushToQueue honors spoolFailedBatch, no silent uncounted loss)
@@ -753,6 +776,10 @@ jobs:
         run: npx tsx tests/agent-detection-rules-api.test.ts
       - name: Agent ATT&CK coverage (capability→technique map validity, capability-gated + rule-folded coverage, rollup math, tenant isolation, RBAC)
         run: npx tsx tests/agent-attack-coverage-api.test.ts
+      - name: ATT&CK Navigator layer export (format 4.5 shape; one colour + score per COVERED/BLIND/GAP/UNMONITORED, legend complete, BLIND never scores as COVERED; route beside the CSV export with the same middleware and read scopes; client uses apiDownload)
+        run: npx tsx tests/attack-navigator-layer.test.ts
+      - name: 'Sigma export round-trips (a rule exports as portable Sigma with its lossless native form under x-exsiem; export → import is exact while the body is untouched and the edited body wins otherwise; the importer now negates a single-field filter exactly instead of dropping it, and keeps catalogued field names)'
+        run: npx tsx tests/sigma-export-roundtrip.test.ts
       - name: Agent edge log pipeline (drop/sample/redact/enrich engine, deterministic sampling, fail-open, agent-own bypass)
         run: npx tsx tests/agent-logpipe.test.ts
       - name: Agent cloud metadata / IMDS enrichment (AWS IMDSv2 token flow + IMDSv1 fallback/misconfig, GCP/Azure parse, detection precedence, credential-safety, enrich, fast-fail)
@@ -1251,6 +1278,8 @@ jobs:
         run: npx tsx tests/event-time-survives-the-collectors-timezone.test.ts
       - name: A line that states when it happened is not stamped with ingest time (Cisco NX-OS year-first and C ctime reached no branch)
         run: npx tsx tests/stated-event-times-are-not-ingest-stamped.test.ts
+      - name: ePO quoted values keep their spaces, and a report-only verdict is not an enforcement (product name decided the source)
+        run: npx tsx tests/epo-quoted-values-and-report-only-verdicts.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)
@@ -1416,12 +1445,28 @@ jobs:
         run: npx tsx tests/ai-agent-revocation.test.ts
       - name: Auth replay guard is fleet-wide (TOTP/SAML single-use survives a cold worker cache; one winner under concurrency)
         run: npx tsx tests/auth-replay-guard-shared.test.ts
+      # SCIM 2.0 provisioning against the REAL server and a REAL database: two
+      # tenants and two tokens, the role ceiling, a cross-tenant id that is a
+      # 404, deactivation that ends live sessions, a revoked token, the body
+      # cap, the per-token limiter, and no secret field in any response.
+      - name: 'SCIM 2.0 provisioning — bearer-only, tenant-bound tokens with a role ceiling; deactivate-not-delete revokes sessions; cross-tenant ids are 404; no secret in any response'
+        run: npx tsx tests/scim-provisioning.test.ts
+        timeout-minutes: 12
       - name: Artifact retention honours legal hold + auto-delete opt-in (forensic evidence is never purged for a held or opted-out tenant; purge drains; artifact_count refresh is scoped)
         run: npx tsx tests/artifact-retention-legalhold-gate.test.ts
       - name: alerts.offense_id is indexed (unindexed FK — the migrations defining it never run, since db:push/db:migrate are a schema diff)
         run: npx tsx tests/alerts-offense-index.test.ts
       - name: Session advisory locks are held on a pinned connection (a pooled unlock lands on another backend, returns false, and leaks the lock forever)
         run: npx tsx tests/advisory-lock-pinned-connection.test.ts
+      # The runner's --isolate mode: every test file in its own CREATE DATABASE
+      # … TEMPLATE clone, so --jobs N cannot cross-talk. Lives here because the
+      # live half clones THIS job's database (exsiem_ci — its role has CREATEDB
+      # from the setup step above) and needs the template idle: it runs two
+      # files that both TRUNCATE the same table concurrently and checks each saw
+      # only its own rows. The serial lanes are NOT switched to --isolate by this
+      # change; that is a separate decision (CONTRIBUTING.md, "Running the suite").
+      - name: run-tests --isolate gives every file a private database clone (two TRUNCATE-ing files run concurrently, each sees only its own rows; --jobs alone still warns)
+        run: npx tsx tests/run-tests-isolation.test.ts
       - name: Threat-intel feeds are actually fetched (no fabricated "active"/ingested counts; API key encrypted at rest and sent on the wire; SSRF guard re-applied at poll time)
         run: npx tsx tests/threat-intel-feed-fetch.test.ts
       - name: Support access can be withdrawn (revoke really deletes the stored grant, is scoped to license_key, and reports honestly when there was nothing to remove)
@@ -1448,6 +1493,8 @@ jobs:
       # bridge failure, it just stops one failure from hiding an unrelated one.
       - name: 'ExQL refusal contract (v76 SEARCH-001 — an unsupported IOC field is a typed refusal, never a silent zero)'
         run: npx tsx tests/v76-exql-refusal-contract.test.ts
+      - name: 'ExQL reference-set membership (in_referenceset / not_in_referenceset — tenant-scoped subquery, never another tenant''s set, unknown set is a refusal)'
+        run: npx tsx tests/exql-reference-set.test.ts
       - name: Agent decoy bridge (an endpoint decoy/canary hit auto-registers ONE honeypot, fires a critical alert, and reuses the row on repeat hits)
         run: npx tsx tests/deception-agent-decoy-bridge.test.ts
       - name: Endpoint hardening posture (agent SCA results reach the compliance matrix; an unevaluated check is excluded from pass rates and never counted as passed)
@@ -1486,6 +1533,14 @@ jobs:
         run: npx tsx tests/case-tables-created-before-first-offense.test.ts
       - name: Auto-create-case concurrency (12 parallel escalations → one case; no longer pre-creates the table itself)
         run: npx tsx tests/case-auto-create-race.test.ts
+      # Real server + a fake Jira/ServiceNow on loopback (the documented
+      # EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS on-prem switch, not a weakened
+      # guard): ticket created and linked, webhook moves the case through the
+      # validated transition, redelivery is a no-op, wrong token 401, tenant B's
+      # identical key untouched, unknown ticket 202, poll sweep applies a
+      # change, resolving the case posts the comment / closes the incident.
+      - name: Ticket status flows both ways (Jira/ServiceNow webhook → case, poll fallback, case resolve → ticket; token-gated, tenant-scoped, idempotent)
+        run: npx tsx tests/ticket-two-way-sync.test.ts
       - name: Fleet enrollment against a real database (expiry correct under every server timezone, cap holds under a concurrent herd)
         run: npx tsx tests/agent-enrollment-live.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)
@@ -1600,6 +1655,10 @@ jobs:
         run: npx tsx tests/federated-key-lookup.test.ts
       - name: maxConcurrentExecutions must bound the approval path too
         run: npx tsx tests/soar-resume-concurrency-cap.test.ts
+      - name: Correlation-rule stats follow the selected workspace (a superadmin viewing a customer tenant saw platform-wide counts)
+        run: npx tsx tests/correlation-rule-stats-workspace.test.ts
+      - name: SOC gamification points are awarded only for actions the product's own record shows the caller performed, once each (the body used to be believed)
+        run: npx tsx tests/soc-metrics-verified-scoring.test.ts
 
   # ── Detection quality gates (DB-backed) ─────────────────────────────────────
   # The efficacy floor, reachability audit, false-positive bench and
@@ -1619,6 +1678,24 @@ jobs:
         run: npx tsx tests/startup-ddl-lock-wait.test.ts
       - name: Runtime-created tables exist after boot (drops them, boots the real server, polls up to 4 min)
         run: npx tsx tests/runtime-tables-exist-after-boot.test.ts
+      # Per-tenant SSO: boots the real server against a throwaway IdP (SAML with
+      # an openssl-generated certificate, OIDC with a local JWKS issuer) and
+      # drives whole logins. The cross-tenant claim is the one that needs a live
+      # server: an assertion minted for tenant A's configuration is presented at
+      # tenant B's callback and must be refused, and the SAME assertion is then
+      # accepted at A's own callback so the refusal is attributable to the
+      # configuration rather than to the assertion.
+      - name: Per-tenant SSO login (SAML + OIDC against a throwaway IdP)
+        run: npx tsx tests/per-tenant-sso-login.test.ts
+      # Passkeys: boots the real server and drives complete WebAuthn ceremonies
+      # with a software authenticator (P-256 key, COSE public key, real ECDSA
+      # signatures over authData ‖ SHA-256(clientDataJSON)). Every property worth
+      # having here is a property of the VERIFICATION, which no source-read can
+      # check: the rpId comes from configuration and not the request, the
+      # challenge is consumed by the attempt, user verification is required, and
+      # a counter that goes backwards is a cloned authenticator.
+      - name: Passkey login (WebAuthn ceremonies against a software authenticator)
+        run: npx tsx tests/passkey-login.test.ts
 
   # ── Every test file that no step above names, run anyway ───────────────────
   # The workflow wires gates one step per file, which is the right shape: a red
@@ -1778,8 +1855,22 @@ jobs:
           npx drizzle-kit push --force
       - name: Detection engine end-to-end (grouped-spray → N alerts, single-event numeric, NULL-inclusive negation, reserved-word column)
         run: npx tsx tests/detection-e2e.test.ts
+      # DROP PARTITION retention is the one purge path that is irreversible AND
+      # tenant-blind: a partition is a day of EVERY tenant's logs and DROP TABLE
+      # has no per-row predicate to save anyone. So every rule the batched row
+      # delete applies per row — legal hold, the auto-delete opt-in, the warm
+      # clamp, open-offense evidence — is re-checked per partition, and this
+      # gate spends its assertions on the refusals.
+      - name: Retention DROP PARTITION refuses every day it is not certain about
+        run: npx tsx tests/retention-partition-drop.test.ts
       - name: Purple-team coverage (#171 — no scenario ships inert; new coverage rules fire on real telemetry via the live evaluator)
         run: npx tsx tests/purple-team-coverage.test.ts
+      # The other half of the same claim: every scenario is RUN through the live
+      # correlation evaluator and must actually raise an alert. The gate above
+      # asks whether a detector exists; this one asks whether the drill fires it,
+      # which is what a "0 of 5 ransomware rules" coverage report is read as.
+      - name: Purple-team coverage FIRES (every scenario raises an alert through the live evaluator)
+        run: npx tsx tests/purple-team-coverage-fires.test.ts
       - name: 'Tenant-switch authorization order (V88-001) — requireAdmin ran BEFORE the effective-role clamp on ~250 routes, admitting an MSSP home admin into a view-only customer tenant; the verdict is now order-independent'
         run: npx tsx tests/tenant-switch-authorization-order.test.ts
       - name: 'API-key schema upgrade path — 2.1234.0 added issued_role to the model and the migration file but NOT to the boot-time ADD COLUMN block, which is the path an EXISTING install takes; Drizzle then selected a column the upgraded table lacked and GET /api/api-keys answered 500. Every column the model names must survive a drop-and-boot'
@@ -1815,6 +1906,21 @@ jobs:
       - name: 'Audit seal slow writer (V87-003) — xmin records a transaction first WRITE, not its start, so an ordinary read-then-write request looked identical to a forgery and 409ed a clean trail; the seal-time open-transaction bound tells them apart, and says so when it cannot'
         run: npx tsx tests/audit-seal-slow-writer.test.ts
         timeout-minutes: 10
+      - name: 'Audit seal concurrent sealers (V90-003) — the periodic timer and the admin seal route (on another worker/node) share no in-process state, so two callers interleaving across the multi-statement protocol both derived the same seq and one seal failed, leaving the tail unsealed and the trail reporting a false divergence; the whole protocol now runs under one pg_advisory_xact_lock'
+        run: npx tsx tests/audit-seal-concurrent-sealers.test.ts
+        timeout-minutes: 10
+      - name: 'Correlation-rule grouping persistence (V90-001, behavioural) — a rule authored through the documented API ({ threshold, groupBy }) stored threshold 1 because the handler destructured and dropped it; groupBy/uniqueField persist in ruleLogic, PATCH merges rather than erases, null clears, a conflicting top-level/nested pair is a 400, and every read mirrors them for the editor'
+        run: npx tsx tests/correlation-rule-grouping-persistence.test.ts
+        timeout-minutes: 10
+      - name: 'Session revoke effective role (V90-002, behavioural) — a view-only MSSP grant cannot terminate the customer tenant''s sessions, and home administration still can; the v91 source gate pins the code shape, this one drives the route'
+        run: npx tsx tests/session-revoke-effective-role.test.ts
+        timeout-minutes: 10
+      - name: 'Correlation-rule version history — every create/patch/delete/import and engine auto-disable writes an immutable snapshot with a field diff and an actor; a seeded rule gets its baseline captured on first edit; restore puts a rule (even a deleted one) back to exactly a chosen version through the same safety gates; history is tenant-scoped'
+        run: npx tsx tests/correlation-rule-versions.test.ts
+        timeout-minutes: 10
+      - name: 'Readiness model (ADM-01/02/07/08/09) — a tenant is "monitoring" only when a REAL source delivered (demo rows do not count), a channel PASSED a send test, a backup completed and every admin has MFA; the wizard writes through (invite creates a real account, channel test outcome is remembered), deployment shape is recorded, listener addresses come from the running config; tenant B sees only its own state'
+        run: npx tsx tests/readiness-model.test.ts
+        timeout-minutes: 12
       - name: 'EX25-001 acceptance — a REAL multi-worker ingest node (scaled to the runner): one enrollment token for the host, survives kill -9, keeps forwarding (regressing to per-worker identity delivers only ~1/8 of telemetry)'
         run: npx tsx tests/ingest-node-live-acceptance.test.ts
         timeout-minutes: 12
@@ -2464,6 +2570,8 @@ jobs:
         run: npx tsx tests/installer-provides-msi-toolchain.test.ts
       - name: The MSI fetch authenticates for a PRIVATE repository (a private release asset 404s on the public URL)
         run: npx tsx tests/fetch-agent-msi-private-repo.test.ts
+      - name: 'Uninstaller tears down PM2-managed installs BEFORE the process kill, and reports a surviving PM2 boot unit (older installs ran under pm2 startup + pm2 save, so a plain kill was resurrected on the next line and on every reboot)'
+        run: npx tsx tests/uninstall-pm2-teardown.test.ts
 
   # ── ClickHouse: shipped docker configs + schema must actually work ─────────
   # Guards the exact failure class found in the 2.2.0 hardening pass: the

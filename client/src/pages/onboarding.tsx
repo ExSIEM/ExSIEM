@@ -12,6 +12,7 @@ import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiJson } from "@/lib/queryClient";
+import { ReadinessCard } from "@/components/ReadinessCard";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { 
   CheckCircle, 
@@ -204,8 +205,8 @@ export default function OnboardingWizard() {
     const data = getCurrentStepData();
     switch (currentStep) {
       case 2: return data.companyName && data.industry;
-      case 3: return data.teamSize;
-      case 5: return data.aiProvider;
+      case 3: return true; // invitations are optional; the team step creates real accounts when used
+      case 5: return true; // an AI model is optional; running without one is a supported, labelled mode
       default: return true;
     }
   };
@@ -613,7 +614,13 @@ function CompanyInfoStep({ data, onDataChange }: { data: any; onDataChange: (fie
 
         <div className="space-y-2">
           <Label htmlFor="industry">Industry *</Label>
-          <Select value={data.industry || ""} onValueChange={(value) => onDataChange("industry", value)}>
+          <Select value={data.industry || ""} onValueChange={(value) => {
+            onDataChange("industry", value);
+            // The answer configures the product, not just the wizard: a single
+            // organisation gets no tenant switcher and no "clients" vocabulary
+            // outside this page (ADM-07). Recorded server-side, best effort.
+            apiJson("/api/deployment-shape", "PUT", { shape: isServiceProvider(value) ? "mssp" : "single_org" }).catch(() => { /* surfaced on the settings page */ });
+          }}>
             <SelectTrigger data-testid="select-industry">
               <SelectValue placeholder="Select industry" />
             </SelectTrigger>
@@ -695,32 +702,92 @@ function CompanyInfoStep({ data, onDataChange }: { data: any; onDataChange: (fie
 }
 
 function TeamSetupStep({ data, onDataChange }: { data: any; onDataChange: (field: string, value: any) => void }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState("analyst");
+  const [firstName, setFirstName] = useState("");
+  const [issued, setIssued] = useState<Array<{ email: string; role: string; emailed: boolean; temporaryPassword?: string }>>(data.invited || []);
+  const { data: users } = useQuery<any[]>({ queryKey: ["/api/users"] });
+  const invite = useMutation({
+    mutationFn: () => apiJson("/api/onboarding/invite", "POST", { email, role, firstName: firstName || undefined }),
+    onSuccess: (r: any) => {
+      const next = [...issued, { email: r.email, role: r.role, emailed: !!r.emailed, temporaryPassword: r.temporaryPassword }];
+      setIssued(next);
+      // Only who was invited is recorded with the wizard — never the password.
+      onDataChange("invited", next.map((x) => ({ email: x.email, role: x.role, emailed: x.emailed })));
+      setEmail(""); setFirstName("");
+      queryClient.invalidateQueries({ queryKey: ["/api/users"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/setup/readiness"] });
+      toast({ title: r.emailed ? "Invitation emailed" : "Account created", description: r.note });
+    },
+    onError: (e: any) => toast({ title: "Invite failed", description: e?.message || "Could not create the account.", variant: "destructive" }),
+  });
+  const pending = (Array.isArray(users) ? users : []).filter((u: any) => !u.lastLoginAt);
   return (
     <div className="space-y-6">
       <div>
-        <h3 className="text-lg font-semibold mb-4">Team Setup</h3>
-        <p className="text-gray-600 dark:text-gray-300 mb-6">
-          Configure your security analyst team and access controls.
+        <h3 className="text-lg font-semibold mb-2">Team Setup</h3>
+        <p className="text-gray-600 dark:text-gray-300">
+          Invite the people who will work in this platform. Each invitation creates a real account
+          with a one-time temporary password — emailed when outbound email is configured, otherwise
+          shown to you once to hand over. Nothing here is a preference; it is the user list.
         </p>
       </div>
 
-      <div className="grid md:grid-cols-2 gap-6">
-        <div className="space-y-2">
-          <Label htmlFor="teamSize">Team Size *</Label>
-          <Select value={data.teamSize || ""} onValueChange={(value) => onDataChange("teamSize", value)}>
-            <SelectTrigger data-testid="select-team-size">
-              <SelectValue placeholder="Select team size" />
-            </SelectTrigger>
+      <div className="grid md:grid-cols-4 gap-3 items-end">
+        <div className="space-y-1 md:col-span-2">
+          <Label htmlFor="inviteEmail">Email</Label>
+          <Input id="inviteEmail" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="analyst@example.com" data-testid="input-invite-email" />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="inviteName">First name</Label>
+          <Input id="inviteName" value={firstName} onChange={(e) => setFirstName(e.target.value)} data-testid="input-invite-name" />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="inviteRole">Role</Label>
+          <Select value={role} onValueChange={setRole}>
+            <SelectTrigger data-testid="select-invite-role"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="1-5">1-5 analysts</SelectItem>
-              <SelectItem value="6-15">6-15 analysts</SelectItem>
-              <SelectItem value="16-30">16-30 analysts</SelectItem>
-              <SelectItem value="31-50">31-50 analysts</SelectItem>
-              <SelectItem value="50+">50+ analysts</SelectItem>
+              <SelectItem value="viewer">Viewer — read only</SelectItem>
+              <SelectItem value="analyst">Analyst — triage and investigate</SelectItem>
+              <SelectItem value="content_developer">Content developer — rules and playbooks</SelectItem>
+              <SelectItem value="admin">Administrator — platform management</SelectItem>
             </SelectContent>
           </Select>
         </div>
+      </div>
+      <Button onClick={() => invite.mutate()} disabled={invite.isPending || !email.includes("@")} data-testid="btn-send-invite">
+        {invite.isPending ? "Creating…" : "Invite"}
+      </Button>
 
+      {issued.length > 0 && (
+        <div className="space-y-2" data-testid="invited-list">
+          <h4 className="font-medium">Invited in this session</h4>
+          {issued.map((u) => (
+            <div key={u.email} className="rounded-md border border-border p-3 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span><strong>{u.email}</strong> · {u.role}</span>
+                <Badge variant={u.emailed ? "secondary" : "outline"}>{u.emailed ? "emailed" : "hand over password"}</Badge>
+              </div>
+              {u.temporaryPassword && (
+                <p className="mt-2 text-xs text-amber-800 dark:text-amber-200">
+                  Temporary password (shown once): <code className="font-mono select-all">{u.temporaryPassword}</code>
+                  {" "}— give it to them securely; they should change it after signing in and enable MFA.
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {pending.length > 0 && (
+        <p className="text-xs text-muted-foreground" data-testid="pending-invites">
+          {pending.length} account{pending.length === 1 ? " has" : "s have"} never signed in yet: {pending.slice(0, 5).map((u: any) => u.email).join(", ")}{pending.length > 5 ? ", …" : ""}.
+        </p>
+      )}
+
+      <div className="grid md:grid-cols-2 gap-6">
         <div className="space-y-2">
           <Label htmlFor="workingHours">Operating Hours</Label>
           <Select value={data.workingHours || ""} onValueChange={(value) => onDataChange("workingHours", value)}>
@@ -736,127 +803,173 @@ function TeamSetupStep({ data, onDataChange }: { data: any; onDataChange: (field
           </Select>
         </div>
       </div>
-
-      <div className="bg-blue-50 dark:bg-blue-900/20 p-4 rounded-lg">
-        <h4 className="font-medium text-blue-900 dark:text-blue-100 mb-2">Team Access Levels</h4>
-        <div className="space-y-3 text-sm">
-          <div className="flex justify-between">
-            <span className="text-blue-800 dark:text-blue-200">Security Analysts</span>
-            <span className="text-blue-600">Monitor threats, investigate incidents</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-blue-800 dark:text-blue-200">Senior Analysts</span>
-            <span className="text-blue-600">Full threat response, configuration</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-blue-800 dark:text-blue-200">Administrators</span>
-            <span className="text-blue-600">Platform management, user control</span>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }
+
+const CHANNEL_KINDS: Array<{ value: string; label: string; field: "webhookUrl" | "to"; placeholder: string }> = [
+  { value: "email", label: "Email", field: "to", placeholder: "soc@example.com" },
+  { value: "slack", label: "Slack incoming webhook", field: "webhookUrl", placeholder: "https://hooks.slack.com/services/…" },
+  { value: "teams", label: "Microsoft Teams webhook", field: "webhookUrl", placeholder: "https://….webhook.office.com/…" },
+  { value: "discord", label: "Discord webhook", field: "webhookUrl", placeholder: "https://discord.com/api/webhooks/…" },
+  { value: "webhook", label: "Generic webhook (HTTPS)", field: "webhookUrl", placeholder: "https://alerts.example.com/exsiem" },
+];
 
 function NotificationStep({ data, onDataChange }: { data: any; onDataChange: (field: string, value: any) => void }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [kind, setKind] = useState("slack");
+  const [target, setTarget] = useState("");
+  const [name, setName] = useState("SOC alerts");
+  const [result, setResult] = useState<{ ok: boolean; message: string; channelId?: string } | null>(data.channelTest || null);
+  const meta = CHANNEL_KINDS.find((k) => k.value === kind) ?? CHANNEL_KINDS[1];
+  const createAndTest = useMutation({
+    mutationFn: async () => {
+      const config: Record<string, string> = { [meta.field]: target.trim() };
+      const created: any = await apiJson("/api/notification-channels", "POST", { name: name.trim() || meta.label, type: kind, config, isEnabled: true });
+      try {
+        const test: any = await apiJson(`/api/notification-channels/${created.id}/test`, "POST", {});
+        return { ok: true, message: test?.details?.message || "Test delivered", channelId: created.id };
+      } catch (e: any) {
+        return { ok: false, message: e?.message || "Test failed", channelId: created.id };
+      }
+    },
+    onSuccess: (r) => {
+      setResult(r);
+      onDataChange("channelTest", r);
+      queryClient.invalidateQueries({ queryKey: ["/api/notification-channels"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/setup/readiness"] });
+      toast({ title: r.ok ? "Alert delivery verified" : "Channel created, test failed", description: r.message, variant: r.ok ? undefined : "destructive" });
+    },
+    onError: (e: any) => toast({ title: "Could not create the channel", description: e?.message || "Check the address and try again.", variant: "destructive" }),
+  });
   return (
     <div className="space-y-6">
       <div>
-        <h3 className="text-lg font-semibold mb-4">Notification Preferences</h3>
-        {/*
-          This said "Configure how your team receives security alerts" over four
-          checkboxes that collect no recipient, no provider and no test — and are
-          not applied to notification configuration at all. An administrator
-          could finish the step believing alerting worked. Ticking a box here is
-          a stated preference; delivery is set up on its own page, and until it
-          is, nothing is sent anywhere.
-        */}
-        <p className="text-gray-600 dark:text-gray-300 mb-2">
-          Which channels you'd like security alerts delivered through. This records a
-          preference for later setup — it does not configure delivery.
-        </p>
-        <p className="text-sm text-amber-700 dark:text-amber-300 mb-6">
-          No alert is delivered anywhere until a channel is configured and tested on{" "}
-          <a href="/notifications" className="underline">Notification Channels</a>,
-          where you add the recipient or provider and send a test.
+        <h3 className="text-lg font-semibold mb-2">Alert Delivery</h3>
+        <p className="text-gray-600 dark:text-gray-300">
+          Create the channel your team is paged on and send a test through it. The platform counts
+          delivery as verified only when the test actually arrives — a configured channel that has
+          never delivered is not alerting.
         </p>
       </div>
-
-      <div className="space-y-6">
-        <div className="space-y-4">
-          <h4 className="font-medium">Preferred alert channels</h4>
-          {["email", "slack", "teams", "webhook"].map((channel) => (
-            <div key={channel} className="flex items-center space-x-3">
-              <input
-                type="checkbox"
-                id={channel}
-                checked={data[`${channel}Enabled`] || false}
-                onChange={(e) => onDataChange(`${channel}Enabled`, e.target.checked)}
-                className="rounded border-gray-300"
-                data-testid={`checkbox-${channel}`}
-              />
-              <Label htmlFor={channel} className="capitalize">{channel}</Label>
-            </div>
-          ))}
-        </div>
-
-        <div className="space-y-2">
-          <Label htmlFor="escalationTime">Escalation Time (minutes)</Label>
-          <Select value={data.escalationTime || ""} onValueChange={(value) => onDataChange("escalationTime", value)}>
-            <SelectTrigger data-testid="select-escalation-time">
-              <SelectValue placeholder="Select escalation time" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="5">5 minutes</SelectItem>
-              <SelectItem value="15">15 minutes</SelectItem>
-              <SelectItem value="30">30 minutes</SelectItem>
-              <SelectItem value="60">1 hour</SelectItem>
-            </SelectContent>
+      <div className="grid md:grid-cols-3 gap-3">
+        <div className="space-y-1">
+          <Label>Channel type</Label>
+          <Select value={kind} onValueChange={(v) => { setKind(v); setTarget(""); }}>
+            <SelectTrigger data-testid="select-channel-kind"><SelectValue /></SelectTrigger>
+            <SelectContent>{CHANNEL_KINDS.map((k) => <SelectItem key={k.value} value={k.value}>{k.label}</SelectItem>)}</SelectContent>
           </Select>
         </div>
+        <div className="space-y-1">
+          <Label>Name</Label>
+          <Input value={name} onChange={(e) => setName(e.target.value)} data-testid="input-channel-name" />
+        </div>
+        <div className="space-y-1">
+          <Label>{meta.field === "to" ? "Recipient" : "Webhook URL"}</Label>
+          <Input value={target} onChange={(e) => setTarget(e.target.value)} placeholder={meta.placeholder} data-testid="input-channel-target" />
+        </div>
       </div>
+      <Button onClick={() => createAndTest.mutate()} disabled={createAndTest.isPending || !target.trim()} data-testid="btn-create-test-channel">
+        {createAndTest.isPending ? "Sending test…" : "Create channel and send a test"}
+      </Button>
+      {result && (
+        <div className={result.ok ? "rounded-md border border-green-300 dark:border-green-800 bg-green-50 dark:bg-green-900/20 p-3 text-sm" : "rounded-md border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-3 text-sm"} data-testid="channel-test-result">
+          {result.ok ? "Test delivered — alert delivery is verified." : `Channel saved but the test did not arrive: ${result.message}. Fix it under Notification Channels and send the test again.`}
+        </div>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Email requires outbound email to be configured on the server (SENDGRID_API_KEY). Skipping this
+        step is honest: the dashboard keeps showing alert delivery as unverified until a test passes.
+      </p>
     </div>
   );
 }
 
+const AI_PROVIDERS: Array<{ value: string; label: string; modelType: string; endpoint?: string; needsKey: boolean; defaultModel: string }> = [
+  { value: "anthropic", label: "Anthropic (Claude)", modelType: "anthropic", needsKey: true, defaultModel: "claude-sonnet-5" },
+  { value: "openai", label: "OpenAI", modelType: "openai", needsKey: true, defaultModel: "gpt-4o" },
+  { value: "ollama", label: "Ollama (local)", modelType: "ollama", endpoint: "http://127.0.0.1:11434", needsKey: false, defaultModel: "llama3.1" },
+  { value: "custom", label: "OpenAI-compatible endpoint", modelType: "custom", needsKey: true, defaultModel: "" },
+];
+
 function AIModelStep({ data, onDataChange }: { data: any; onDataChange: (field: string, value: any) => void }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [provider, setProvider] = useState("anthropic");
+  const [modelName, setModelName] = useState(AI_PROVIDERS[0].defaultModel);
+  const [endpoint, setEndpoint] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(data.modelTest || null);
+  const meta = AI_PROVIDERS.find((p) => p.value === provider) ?? AI_PROVIDERS[0];
+  const saveAndTest = useMutation({
+    mutationFn: async () => {
+      const body: Record<string, unknown> = {
+        name: modelName.trim(), displayName: `${meta.label} — ${modelName.trim()}`, modelType: meta.modelType,
+        isEnabled: true, priority: 1,
+      };
+      if (meta.needsKey) body.apiKey = apiKey;
+      if (endpoint.trim() || meta.endpoint) body.endpoint = endpoint.trim() || meta.endpoint;
+      const created: any = await apiJson("/api/ai-models", "POST", body);
+      try {
+        const test: any = await apiJson(`/api/ai-models/${created.id}/test`, "POST", {});
+        const ok = !!test?.success;
+        return { ok, message: test?.message || (ok ? "The model answered" : "The model did not answer") };
+      } catch (e: any) {
+        return { ok: false, message: e?.message || "Test failed" };
+      }
+    },
+    onSuccess: (r) => {
+      setResult(r);
+      onDataChange("modelTest", r);
+      onDataChange("aiProvider", provider);
+      queryClient.invalidateQueries({ queryKey: ["/api/ai-models"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/setup/readiness"] });
+      toast({ title: r.ok ? "AI model verified" : "Model saved, test failed", description: r.message, variant: r.ok ? undefined : "destructive" });
+    },
+    onError: (e: any) => toast({ title: "Could not save the model", description: e?.message || "Check the endpoint and key.", variant: "destructive" }),
+  });
   return (
     <div className="space-y-6">
       <div>
-        <h3 className="text-lg font-semibold mb-4">AI Model Configuration</h3>
-        <p className="text-gray-600 dark:text-gray-300 mb-6">
-          Choose your AI threat detection models. You can configure multiple models for better accuracy.
+        <h3 className="text-lg font-semibold mb-2">AI Model (optional)</h3>
+        <p className="text-gray-600 dark:text-gray-300">
+          Add the model that writes triage narratives and answers natural-language search, and run
+          its test. Without one, every AI-dependent feature falls back to a deterministic path and
+          says so — that is a supported way to run.
         </p>
       </div>
-
-      <div className="space-y-2">
-        <Label htmlFor="aiProvider">Primary AI Provider *</Label>
-        <Select value={data.aiProvider || ""} onValueChange={(value) => onDataChange("aiProvider", value)}>
-          <SelectTrigger data-testid="select-ai-provider">
-            <SelectValue placeholder="Select AI provider" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="openai">OpenAI (GPT-4)</SelectItem>
-            <SelectItem value="anthropic">Anthropic (Claude)</SelectItem>
-            <SelectItem value="google">Google (Gemini)</SelectItem>
-            <SelectItem value="custom">Custom API Endpoint</SelectItem>
-            <SelectItem value="local">Local Models</SelectItem>
-          </SelectContent>
-        </Select>
+      <div className="grid md:grid-cols-2 gap-3">
+        <div className="space-y-1">
+          <Label>Provider</Label>
+          <Select value={provider} onValueChange={(v) => { setProvider(v); const m = AI_PROVIDERS.find((p) => p.value === v) ?? AI_PROVIDERS[0]; setModelName(m.defaultModel); setEndpoint(""); }}>
+            <SelectTrigger data-testid="select-ai-provider"><SelectValue /></SelectTrigger>
+            <SelectContent>{AI_PROVIDERS.map((p) => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}</SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1">
+          <Label>Model name</Label>
+          <Input value={modelName} onChange={(e) => setModelName(e.target.value)} data-testid="input-ai-model-name" />
+        </div>
+        {(provider === "custom" || provider === "ollama") && (
+          <div className="space-y-1">
+            <Label>Endpoint</Label>
+            <Input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder={meta.endpoint || "https://llm.example.com/v1"} data-testid="input-ai-endpoint" />
+          </div>
+        )}
+        {meta.needsKey && (
+          <div className="space-y-1">
+            <Label>API key</Label>
+            <Input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} data-testid="input-ai-key" autoComplete="off" />
+          </div>
+        )}
       </div>
-
-      {data.aiProvider && (
-        <div className="bg-green-50 dark:bg-green-900/20 p-4 rounded-lg">
-          <h4 className="font-medium text-green-900 dark:text-green-100 mb-2">
-            {data.aiProvider === "openai" && "OpenAI Configuration"}
-            {data.aiProvider === "anthropic" && "Anthropic Configuration"}
-            {data.aiProvider === "google" && "Google AI Configuration"}
-            {data.aiProvider === "custom" && "Custom API Configuration"}
-            {data.aiProvider === "local" && "Local Model Configuration"}
-          </h4>
-          <p className="text-sm text-green-800 dark:text-green-200">
-            API keys and detailed configuration will be set up in the next step after onboarding.
-          </p>
+      <Button onClick={() => saveAndTest.mutate()} disabled={saveAndTest.isPending || !modelName.trim() || (meta.needsKey && !apiKey)} data-testid="btn-save-test-model">
+        {saveAndTest.isPending ? "Testing…" : "Save model and run its test"}
+      </Button>
+      {result && (
+        <div className={result.ok ? "rounded-md border border-green-300 dark:border-green-800 bg-green-50 dark:bg-green-900/20 p-3 text-sm" : "rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 p-3 text-sm"} data-testid="model-test-result">
+          {result.ok ? "The model answered — AI features are live." : `Saved, but the test did not pass: ${result.message}. Fix it under AI Models.`}
         </div>
       )}
     </div>
@@ -864,48 +977,70 @@ function AIModelStep({ data, onDataChange }: { data: any; onDataChange: (field: 
 }
 
 function NetworkAssetsStep({ data, onDataChange }: { data: any; onDataChange: (field: string, value: any) => void }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [rows, setRows] = useState<Array<{ name: string; ipAddress: string; assetType: string; criticality: string }>>([{ name: "", ipAddress: "", assetType: "server", criticality: "high" }]);
+  const [created, setCreated] = useState<string[]>(data.assetsCreated || []);
+  const save = useMutation({
+    mutationFn: async () => {
+      const done: string[] = [];
+      for (const r of rows.filter((x) => x.name.trim() && x.ipAddress.trim())) {
+        await apiJson("/api/network-assets", "POST", { name: r.name.trim(), ipAddress: r.ipAddress.trim(), assetType: r.assetType, criticality: r.criticality, status: "active" });
+        done.push(r.name.trim());
+      }
+      return done;
+    },
+    onSuccess: (done) => {
+      const next = [...created, ...done];
+      setCreated(next);
+      onDataChange("assetsCreated", next);
+      setRows([{ name: "", ipAddress: "", assetType: "server", criticality: "high" }]);
+      queryClient.invalidateQueries({ queryKey: ["/api/network-assets"] });
+      toast({ title: `${done.length} asset${done.length === 1 ? "" : "s"} created`, description: "They are on the Assets page and available to rules and risk scoring." });
+    },
+    onError: (e: any) => toast({ title: "Asset creation failed", description: e?.message || "Check the fields.", variant: "destructive" }),
+  });
+  const update = (i: number, k: string, v: string) => setRows((prev) => prev.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
   return (
     <div className="space-y-6">
       <div>
-        <h3 className="text-lg font-semibold mb-4">Network Assets</h3>
-        <p className="text-gray-600 dark:text-gray-300 mb-6">
-          Set up the networks and assets this deployment will monitor (optional).
+        <h3 className="text-lg font-semibold mb-2">Crown-jewel assets (optional)</h3>
+        <p className="text-gray-600 dark:text-gray-300">
+          Name the hosts that matter most. Each row becomes a real asset record used by risk
+          scoring and rules — not an estimate stored with the wizard.
         </p>
       </div>
-
-      <div className="space-y-4">
-        <div className="space-y-2">
-          <Label htmlFor="assetCount">Estimated Asset Count</Label>
-          <Select value={data.assetCount || ""} onValueChange={(value) => onDataChange("assetCount", value)}>
-            <SelectTrigger data-testid="select-asset-count">
-              <SelectValue placeholder="Select asset range" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="1-100">1-100 assets</SelectItem>
-              <SelectItem value="101-500">101-500 assets</SelectItem>
-              <SelectItem value="501-1000">501-1,000 assets</SelectItem>
-              <SelectItem value="1000+">1,000+ assets</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div className="space-y-4">
-          <h4 className="font-medium">Asset Types</h4>
-          {["servers", "workstations", "network_devices", "iot_devices"].map((type) => (
-            <div key={type} className="flex items-center space-x-3">
-              <input
-                type="checkbox"
-                id={type}
-                checked={data[`${type}Enabled`] || false}
-                onChange={(e) => onDataChange(`${type}Enabled`, e.target.checked)}
-                className="rounded border-gray-300"
-                data-testid={`checkbox-${type}`}
-              />
-              <Label htmlFor={type} className="capitalize">{type.replace('_', ' ')}</Label>
-            </div>
-          ))}
-        </div>
+      <div className="space-y-2">
+        {rows.map((r, i) => (
+          <div key={i} className="grid md:grid-cols-4 gap-2">
+            <Input value={r.name} onChange={(e) => update(i, "name", e.target.value)} placeholder="Name (e.g. DC01)" data-testid={`input-asset-name-${i}`} />
+            <Input value={r.ipAddress} onChange={(e) => update(i, "ipAddress", e.target.value)} placeholder="IP address" data-testid={`input-asset-ip-${i}`} />
+            <Select value={r.assetType} onValueChange={(v) => update(i, "assetType", v)}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="server">Server</SelectItem>
+                <SelectItem value="workstation">Workstation</SelectItem>
+                <SelectItem value="network_device">Network device</SelectItem>
+                <SelectItem value="iot_device">IoT device</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={r.criticality} onValueChange={(v) => update(i, "criticality", v)}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="critical">Critical</SelectItem>
+                <SelectItem value="high">High</SelectItem>
+                <SelectItem value="medium">Medium</SelectItem>
+                <SelectItem value="low">Low</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        ))}
       </div>
+      <div className="flex gap-2">
+        <Button variant="outline" onClick={() => setRows((p) => [...p, { name: "", ipAddress: "", assetType: "server", criticality: "high" }])} data-testid="btn-add-asset-row">Add row</Button>
+        <Button onClick={() => save.mutate()} disabled={save.isPending || !rows.some((x) => x.name.trim() && x.ipAddress.trim())} data-testid="btn-save-assets">{save.isPending ? "Saving…" : "Create assets"}</Button>
+      </div>
+      {created.length > 0 && <p className="text-xs text-muted-foreground" data-testid="assets-created">Created: {created.join(", ")}</p>}
     </div>
   );
 }
@@ -964,68 +1099,44 @@ function LaunchStep({ progress, onFinish, isLoading }: {
   const completedSteps = progress?.completedSteps?.length || 0;
   const totalSteps = ONBOARDING_STEPS.length;
   const completionPercentage = (completedSteps / totalSteps) * 100;
+  const { user } = useAuth();
+  const mfaOff = !!user && (user as any).mfaEnabled !== true;
 
   return (
     <div className="text-center space-y-6">
       <div className="mx-auto w-24 h-24 bg-green-100 dark:bg-green-900/20 rounded-full flex items-center justify-center">
         <Rocket className="h-12 w-12 text-green-600" />
       </div>
-      
+
       <div>
         <h3 className="text-xl font-semibold mb-2">Setup recorded</h3>
         {/*
           This used to read "Your ExSIEM platform is ready for production use" —
-          unconditionally, in the same box that then listed "Start uploading
-          security logs" and "Configure AI model API keys" as things still to do.
-          The wizard collects an organisation profile. It does not ingest a log,
-          deliver an alert, reach a model or take a backup, so it is not in a
-          position to certify any of them. Say what was actually done.
+          unconditionally. The wizard collects an organisation profile; whether the
+          platform is MONITORING is measured by the readiness model below (a real
+          source delivered, a test alert arrived, a backup completed, admin MFA),
+          and that is what decides the headline, not the step count.
         */}
         <p className="text-gray-600 dark:text-gray-300 max-w-2xl mx-auto">
           You've completed {completedSteps} of {totalSteps} setup steps
           ({Math.round(completionPercentage)}% complete). Your organisation profile is saved and
-          the platform is installed. Monitoring is not live yet — the checks below are what turn
-          an installed platform into one that is actually observing and able to respond.
+          the platform is installed. Whether it is actually monitoring is measured below — each
+          check is verified by evidence, and links to the page that can make it true.
         </p>
       </div>
 
-      <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/50 p-6 rounded-lg text-left">
-        <h4 className="font-semibold text-amber-900 dark:text-amber-100 mb-1">
-          Before this is production monitoring
-        </h4>
-        <p className="text-sm text-amber-800/80 dark:text-amber-200/80 mb-4">
-          None of these has been verified by the setup wizard. Each links to the page that can
-          prove it.
-        </p>
-        <div className="grid md:grid-cols-2 gap-4">
-          <ul className="text-sm text-amber-800 dark:text-amber-200 space-y-2">
-            <li>
-              • <a href="/log-sources" className="underline">Send telemetry from a real source</a>
-              {" "}— a SIEM with no verified source is not observing anything
-            </li>
-            <li>
-              • <a href="/notifications" className="underline">Configure and test alert delivery</a>
-              {" "}— the preference you chose does not create a channel
-            </li>
-            <li>
-              • <a href="/ai-models" className="underline">Add an AI model and run its test</a>
-              {" "}— until one passes, AI-dependent features fall back or fail
-            </li>
-          </ul>
-          <ul className="text-sm text-amber-800 dark:text-amber-200 space-y-2">
-            <li>
-              • <a href="/users" className="underline">Invite your team and enable MFA</a>
-            </li>
-            <li>
-              • <a href="/backup-dashboard" className="underline">Take a backup and confirm it completed</a>
-            </li>
-            <li>
-              • <a href="/system-health" className="underline">Run the system health checks</a>
-              {" "}— they report what is verified, not what is configured
-            </li>
-          </ul>
-        </div>
+      <div className="text-left" data-testid="launch-readiness">
+        <ReadinessCard />
       </div>
+
+      {mfaOff && (
+        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 p-4 rounded-lg text-left text-sm" data-testid="launch-mfa-prompt">
+          <strong className="text-red-900 dark:text-red-100">Your account has no second factor.</strong>{" "}
+          <span className="text-red-800/90 dark:text-red-200/90">
+            This account has full control of a security platform. <a href="/mfa-setup" className="underline">Enable MFA now</a> — it takes a minute, and readiness stays red until every administrator has it.
+          </span>
+        </div>
+      )}
 
       <div className="flex justify-center space-x-4">
         <Button variant="outline" onClick={() => window.open("/docs", "_blank")}>

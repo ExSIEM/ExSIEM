@@ -425,7 +425,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // hostile listing cannot redirect the fetch at internal space either.
   ok(/async function fetchOne\(url: string[\s\S]{0,200}if \(!isAllowedFetchUrl\(url\)\)/.test(dch),
     "detectionContentHub.ts: every fetched URL must be SSRF-checked at POLL time, not only when the source was added (DNS can be repointed afterwards)");
-  ok(/return fetchOne\(source\.url, source\.apiKey\)/.test(dch) && /docs\.push\(await fetchOne\(fileUrl, source\.apiKey, sourceOrigin\(source\.url\)\)\)/.test(dch) && /if \(trusted\.has\(origin\)\) headers\.Authorization/.test(dch),
+  // Both the single-object source and every file a directory listing names go
+  // through fetchOne (the SSRF-checked, credential-scoped path), and the
+  // credential is measured against the ONE registered origin on every call —
+  // tests/detection-hub-token-same-origin.test.ts drives the behaviour itself.
+  ok(/return fetchOne\(source\.url, source\.apiKey, credentialOrigin, fetchImpl\)/.test(dch) && /docs\.push\(await fetchOne\(fileUrl, source\.apiKey, credentialOrigin, fetchImpl\)\)/.test(dch) && /if \(trusted\.has\(origin\)\) headers\.Authorization/.test(dch),
     "detectionContentHub.ts: …including each file a directory listing names");
   ok(/if \(!isAllowedFetchUrl\(src\.url\)\)/.test(dch),
     "detectionContentHub.ts: …and rejected at write time too, so a bad URL fails where the operator can see it");
@@ -4217,9 +4221,17 @@ function goCaseWords(src: string, probe: string): string[] {
   const si = read("server/sigmaImporter.ts");
   // |cidr, |base64, |gt, … fell through to a literal `contains` on the raw value → an
   // enabled rule that never matches. Must throw so importSigmaRules records it in errors[].
-  ok(/const KNOWN_MODIFIERS = new Set\(\['all', 'any', 'contains', 'startswith', 'endswith', 're'\]\)/.test(si) &&
+  // |gt/|gte/|lt/|lte joined the known set once they mapped onto the engine's
+  // own comparison operators (they are Sigma v2 modifiers the engine could
+  // always evaluate); the property this invariant holds is unchanged — a
+  // modifier outside the set throws, and a comparison never degrades to
+  // `contains`.
+  ok(/const KNOWN_MODIFIERS = new Set\(\['all', 'any', 'contains', 'startswith', 'endswith', 're', 'gt', 'gte', 'lt', 'lte'\]\)/.test(si) &&
      /if \(unsupported\.length > 0\) \{[\s\S]{0,120}throw new Error/.test(si),
-    "sigmaImporter.ts parseFieldModifier: must throw on any modifier outside {all,any,contains,startswith,endswith,re} rather than silently emitting a dead `contains`");
+    "sigmaImporter.ts parseFieldModifier: must throw on any modifier outside {all,any,contains,startswith,endswith,re,gt,gte,lt,lte} rather than silently emitting a dead `contains`");
+  ok(/const comparison = modifiers\.find\(\(m\) => m === 'gt' \|\| m === 'gte' \|\| m === 'lt' \|\| m === 'lte'\)/.test(si) &&
+     /conditions\.push\(\{ field: exsiemField, operator: comparison, value: String\(n\) \}\)/.test(si),
+    "sigmaImporter.ts parseFieldModifier: a |gt/|gte/|lt/|lte modifier must become the matching engine operator (never a substring match on the number)");
 }
 
 // ── 279. tenant-health + bulk-alert lifecycle must use the full active status vocab ─
@@ -4432,8 +4444,16 @@ function goCaseWords(src: string, probe: string): string[] {
   // chFiltered.length counts matches within the PAGE, not within the range. It
   // must be labelled: "1,247 results" for a query with half a million matches is
   // a number an analyst closes an investigation on.
-  ok(/_totalIsFloor = _residualTotal && chRows\.length >= _chFetchCap/.test(eqCode)
-    && /totalCountIsLowerBound: true, incomplete: true/.test(eqCode),
+  // Two ways a total can be a floor, and they differ in whether the ROWS are
+  // also short: the residual page filled (rows incomplete too), or the count was
+  // BOUNDED by the read budget (the page is whole, only the number is a floor).
+  // Pinned as the two conditions plus the flagging, rather than as one
+  // expression, because collapsing them back into a single `_totalIsFloor =
+  // _residualTotal && …` would silently stop flagging the bounded case.
+  ok(/_pageFloor = _residualTotal && chRows\.length >= _chFetchCap/.test(eqCode)
+    && /_boundedFloor = !_residualTotal && chTotalIsLowerBound/.test(eqCode)
+    && /_totalIsFloor = _pageFloor \|\| _boundedFloor/.test(eqCode)
+    && /totalCountIsLowerBound: true, \.\.\.\(_pageFloor \? \{ incomplete: true \}/.test(eqCode),
     "exqlEngine.ts CH long-range: a page-capped total is flagged totalCountIsLowerBound + incomplete, not reported as an exact count");
 }
 
@@ -6076,7 +6096,14 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/if \(ctx\.aggPipe\.type === "top" \|\| ctx\.aggPipe\.type === "rare"\) return result;/.test(eq),
     "exqlEngine fanoutCountAggregation: must bail for top/rare so the DESC/no-limit merge cannot invert order or drop the N cap");
   // The bail must sit inside fanoutCountAggregation (before the grouped countBy merge).
-  ok(/fanoutCountAggregation[\s\S]{0,900}ctx\.aggPipe\.type === "top" \|\| ctx\.aggPipe\.type === "rare"/.test(eq),
+  // Scope to the body of fanoutCountAggregation rather than to a character
+  // budget after its name: the bail's DISTANCE from the function header is not
+  // the invariant, its being inside the function AND ahead of the countBy merge
+  // is. A fixed window silently fails the moment anything is added above it.
+  const fanoutBody = (eq.match(/async function fanoutCountAggregation\([\s\S]*?\n\}/) ?? [""])[0];
+  const bailAt = fanoutBody.indexOf('ctx.aggPipe.type === "top" || ctx.aggPipe.type === "rare"');
+  const mergeAt = fanoutBody.indexOf("mergeGroupCounts(");
+  ok(fanoutBody.length > 0 && bailAt > 0 && mergeAt > bailAt,
     "exqlEngine: the top/rare fan-out bail must live in fanoutCountAggregation, ahead of the CH countBy merge");
 }
 

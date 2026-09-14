@@ -419,6 +419,48 @@ kill_exsiem_processes() {
     unset -f _exsiem_procs_running
 }
 
+# Tear down any PM2-managed ExSIEM processes.
+# Older ExSIEM versions ran the app under PM2 (ecosystem.config.js) with
+# `pm2 startup` + `pm2 save`, so the process auto-resurrects after a plain
+# kill AND on every reboot. If we only SIGTERM/SIGKILL the node processes,
+# PM2's daemon immediately restarts them and the uninstall appears to do
+# nothing. We must delete the app from PM2, clear the saved dump, and remove
+# PM2's own boot unit so nothing comes back.
+stop_pm2() {
+    command -v pm2 &>/dev/null || return 0
+    print_info "Tearing down PM2-managed ExSIEM processes..."
+
+    # PM2 state is per-user — the app may have been started as root or as the
+    # service user — so tear down both PM2 daemons.
+    local -a pm2_users=(root)
+    id "$SERVICE_USER" &>/dev/null && pm2_users+=("$SERVICE_USER")
+
+    local u
+    for u in "${pm2_users[@]}"; do
+        # -H sets HOME so PM2 finds the right per-user state dir.
+        sudo -u "$u" -H pm2 delete exsiem     2>/dev/null || true
+        sudo -u "$u" -H pm2 delete all        2>/dev/null || true
+        sudo -u "$u" -H pm2 save --force      2>/dev/null || true   # overwrite dump so nothing is restored
+        sudo -u "$u" -H pm2 unstartup systemd 2>/dev/null || true
+        sudo -u "$u" -H pm2 kill              2>/dev/null || true   # stop the per-user PM2 daemon
+    done
+
+    # Remove PM2's boot unit (created by `pm2 startup`) so the saved process
+    # list isn't resurrected on reboot, plus the saved dumps themselves.
+    local unit
+    for unit in pm2-root "pm2-${SERVICE_USER}"; do
+        if [[ -f "/etc/systemd/system/${unit}.service" ]]; then
+            systemctl disable "${unit}" 2>/dev/null || true
+            rm -f "/etc/systemd/system/${unit}.service"
+            print_info "Removed PM2 startup unit: ${unit}.service"
+        fi
+    done
+    rm -f /root/.pm2/dump.pm2 \
+          "${INSTALL_DIR%/}/.pm2/dump.pm2" \
+          "/home/${SERVICE_USER}/.pm2/dump.pm2" 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
+}
+
 # Stop all ExSIEM services
 stop_services() {
     print_step "Stopping ExSIEM services..."
@@ -447,6 +489,11 @@ stop_services() {
         systemctl disable exsiem 2>/dev/null
         print_success "ExSIEM systemd service disabled"
     fi
+
+    # ── PM2 teardown (must run BEFORE the kill below) ─────────────────────────
+    # If the app is PM2-managed, killing node processes alone just makes PM2
+    # restart them — delete it from PM2 first so the kill actually sticks.
+    stop_pm2
 
     # ── Kill any remaining Node.js / tsx processes from the install dir ───────────
     print_info "Terminating any remaining ExSIEM processes..."
@@ -1250,6 +1297,11 @@ verify_removal() {
     check_removed "Cron files /etc/cron.d/exsiem*" \
         "ls /etc/cron.d/exsiem /etc/cron.d/exsiem-* 2>/dev/null | grep -q ."
     check_removed "Hourly logrotate cron" "test -f /etc/cron.hourly/exsiem-logrotate"
+
+    # ── PM2 resurrection ─────────────────────────────────────────────────────
+    # Older installs ran under PM2; its boot unit resurrects the app on reboot.
+    check_removed "PM2 startup unit" \
+        "test -f /etc/systemd/system/pm2-root.service -o -f /etc/systemd/system/pm2-${SERVICE_USER}.service"
 
     # ── Installer-managed config / data dirs ────────────────────────────────────────
     check_removed "Config dir (/etc/exsiem)" "test -d /etc/exsiem"

@@ -22,6 +22,10 @@ import { createChildLogger } from "./logger";
 import { sql } from "drizzle-orm";
 import { encryptField, decryptField, isEncrypted } from "./security";
 import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
+// Reported-phishing mailboxes (Microsoft Graph / Gmail) are two more platforms
+// in this framework; their fetch path, cursor semantics and event shaping live
+// in server/mailboxPoller.ts. Type-only in the other direction, so no cycle.
+import { pollMailbox, previewMailbox } from "./mailboxPoller";
 
 const log = createChildLogger("edr-collectors");
 
@@ -145,7 +149,10 @@ export type EdrPlatform =
   | "elastic"
   | "cisco_umbrella"
   | "m365_audit"
-  | "ms_sentinel";
+  | "ms_sentinel"
+  // Reported-phishing mailboxes — server/mailboxPoller.ts
+  | "m365_mailbox"
+  | "gmail_mailbox";
 
 export interface EdrCollector {
   id: string;
@@ -1474,9 +1481,16 @@ export async function runCollectorPoll(
     throw new Error(`Collector ${c.id} baseUrl rejected by SSRF guard (resolves to a private/reserved address)`);
   }
 
-  let result: { events: BatchLogEntry[]; cursor: string };
+  // `postIngest` is a poller's deferred side effect on the SOURCE (a mailbox
+  // poller marking messages read or moving them). It runs only after the batch
+  // writer accepted every event — a moved message is gone from the cursor
+  // window, so moving it before it is safely queued would turn a backpressure
+  // shed into permanent loss.
+  let result: { events: BatchLogEntry[]; cursor: string; postIngest?: () => Promise<void> };
 
   switch (c.platform) {
+    case "m365_mailbox":
+    case "gmail_mailbox":  result = await pollMailbox(c);        break;
     case "crowdstrike":    result = await pollCrowdstrike(c);    break;
     case "sentinelone":    result = await pollSentinelOne(c);    break;
     case "ms_defender":    result = await pollMsDefender(c);     break;
@@ -1515,6 +1529,16 @@ export async function runCollectorPoll(
   }
   const nextCursor = nextPollCursor(dropped, result.cursor, c.lastEventCursor);
 
+  if (dropped === 0 && result.postIngest) {
+    try {
+      await result.postIngest();
+    } catch (err: any) {
+      // The events are queued and the cursor advances regardless; the source-side
+      // tidy-up is best effort and is retried on the messages the next poll sees.
+      log.warn(`EDR collector "${c.platform}" (${c.id}): post-ingest action failed: ${err?.message ?? String(err)}`);
+    }
+  }
+
   await updateCursorAndStats(c.id, {
     lastPolledAt:     new Date(),
     lastEventCursor:  nextCursor,
@@ -1525,14 +1549,30 @@ export async function runCollectorPoll(
   return { eventsIngested: accepted, cursor: nextCursor };
 }
 
-/** Test authentication connectivity for a collector — returns latency in ms */
+/**
+ * Test authentication connectivity for a collector — returns latency in ms.
+ * For the mailbox platforms the test goes one step further than "the token
+ * endpoint answered": it fetches ONE message, parses it, and returns the event
+ * that would be stored as `sample` — without storing, marking or moving it.
+ */
 export async function testCollectorConnectivity(
   c: EdrCollector
-): Promise<{ success: boolean; platform: EdrPlatform; message: string; latencyMs: number }> {
+): Promise<{ success: boolean; platform: EdrPlatform; message: string; latencyMs: number; sample?: unknown }> {
   const t0 = Date.now();
   try {
     // Run a minimal check per platform — enough to validate credentials
     switch (c.platform) {
+      case "m365_mailbox":
+      case "gmail_mailbox": {
+        const preview = await previewMailbox(c);
+        return {
+          success:   true,
+          platform:  c.platform,
+          message:   preview.message,
+          latencyMs: Date.now() - t0,
+          sample:    preview.event ? { event: preview.event, summary: preview.summary } : null,
+        };
+      }
       case "crowdstrike": {
         const form = new URLSearchParams({
           client_id:     c.clientId ?? "",

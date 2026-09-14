@@ -82,7 +82,9 @@ import { createHash } from "crypto";
 import {
   securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries,
   networkAssets, correlationRules, users, soarPlaybooks, agents, tenants,
+  referencesets, referenceSetEntries,
 } from "@shared/schema";
+import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { escapeLike } from "./storage";
@@ -100,6 +102,38 @@ const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
 // Off by default: single-node deployments without CLICKHOUSE_URL are unaffected,
 // and even with CH enabled the extra per-query CH round-trip is opt-in.
 const _CH_PRIMARY_ON = /^(1|on|true)$/i.test(process.env.EXQL_CH_PRIMARY ?? "");
+
+// Bounded counts on the ClickHouse tier (docs/CLICKHOUSE.md roadmap item 1).
+//
+// EXQL_CH_COUNT_MAX_ROWS — rows a count's scan may read before it stops and
+// reports a lower bound (SETTINGS max_rows_to_read + read_overflow_mode =
+// 'break'). 0 = exact counts everywhere (the pre-roadmap behaviour: an
+// unbounded scan of the whole filtered range on every search).
+// EXQL_CH_TOTAL_CAP — matches after which a search's total reads "N+"
+// ("at least 100,000 results"). A pager needs "more pages exist", not a ledger.
+//
+// Both apply to INTERACTIVE queries. A caller that is load-bearing on
+// exactness — an export, a report — passes { exactCounts: true } to
+// executeExQL and gets the unbounded scan it needs.
+const EXQL_CH_COUNT_MAX_ROWS = Math.max(0, parseInt(process.env.EXQL_CH_COUNT_MAX_ROWS ?? "10000000", 10) || 0);
+const EXQL_CH_TOTAL_CAP = Math.max(1, parseInt(process.env.EXQL_CH_TOTAL_CAP ?? "100000", 10) || 100000);
+
+/** Execution options a caller may pass to executeExQL. */
+export interface ExQLExecuteOptions {
+  /**
+   * Compute exact counts on the ClickHouse tier (unbounded scans). Default
+   * false: interactive searches get bounded counts labelled as lower bounds.
+   * Exports and reports set this — a "10,000+" in a compliance report is not
+   * a number anyone can sign.
+   */
+  exactCounts?: boolean;
+}
+
+/** The count budget for this execution, or null when exact counts are wanted. */
+export function exqlCountBudget(opts?: ExQLExecuteOptions): { maxRowsToRead: number; matchCap: number } | null {
+  if (opts?.exactCounts || EXQL_CH_COUNT_MAX_ROWS <= 0) return null;
+  return { maxRowsToRead: EXQL_CH_COUNT_MAX_ROWS, matchCap: EXQL_CH_TOTAL_CAP };
+}
 
 const log = createChildLogger("exql");
 
@@ -197,6 +231,13 @@ export interface ExQLResult {
   projectionApplied?: boolean;
   fanout?: { enabled: boolean; pgRows: number; chRows: number };
   /**
+   * True when an aggregate's numbers (a `stats count`, a `count by`) include a
+   * ClickHouse count that stopped at its read budget — every such number is a
+   * LOWER BOUND, and `warnings` says so in words. Never set alongside a
+   * stripped coverage warning: a bounded answer is not a complete one.
+   */
+  countIsLowerBound?: boolean;
+  /**
    * Cross-tier query plan — surfaces which tiers were inspected, why,
    * and how many rows came back from each. Powers a "this query hit
    * hot+warm+cold (file-pruned 12/15)" badge in the search UI and lets
@@ -259,9 +300,18 @@ interface Filter {
   rawField?: string; // Pre-normalization field name — used to detect user-defined rex/extract field names
   operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "not_in_numeric" | "regex"
           | "not_regex" | "between" | "not_between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
-          | "startswith" | "endswith" | "not_startswith" | "not_endswith" | "or_contains" | "not_or_contains" | "ilike" | "not_ilike" | "like" | "not_like";
+          | "startswith" | "endswith" | "not_startswith" | "not_endswith" | "or_contains" | "not_or_contains" | "ilike" | "not_ilike" | "like" | "not_like"
+          | "in_referenceset" | "not_in_referenceset";
   value: string;
   value2?: string; // used by "between"
+  /**
+   * Reference-set membership (`in_referenceset` / `not_in_referenceset`): the
+   * tenant the set was resolved in and its lower-cased members, attached by
+   * withReferenceSetsResolved() at execution time onto a per-execution CLONE of
+   * the parsed filter — never onto the cached parse, which is shared across
+   * tenants. Absent (unresolved) → both operators fail closed (match nothing).
+   */
+  _refSet?: ExqlRefSetResolution;
   // Lazily compiled at first use, cached on the Filter so subsequent rows
   // in a multi-million-row scan don't rebuild the regex on every row.
   _ilikeRegex?: RegExp;
@@ -310,6 +360,7 @@ export const EXQL_NEGATED_OP: Readonly<Partial<Record<FilterOp, FilterOp>>> = Ob
   contains: "not_contains", not_contains: "contains",
   in: "not_in", not_in: "in",
   in_numeric: "not_in_numeric", not_in_numeric: "in_numeric",
+  in_referenceset: "not_in_referenceset", not_in_referenceset: "in_referenceset",
   or_contains: "not_or_contains", not_or_contains: "or_contains",
   between: "not_between", not_between: "between",
   ilike: "not_ilike", not_ilike: "ilike",
@@ -499,6 +550,192 @@ export class ExQLUnsupportedNegationError extends Error {
     super(`The "${shortcut}:" shortcut has no negated form — it selects a data source rather than comparing a value. Remove NOT, or exclude with an explicit "| where <field> != …" clause.`);
     this.name = "ExQLUnsupportedNegationError";
   }
+}
+
+// ── Reference-set membership (`in_referenceset` / `not_in_referenceset`) ─────
+//
+// The correlation engine has tested rule conditions against a tenant's named
+// reference sets for a long time (realtimePipeline's referenceSetHas); ExQL had
+// no way to ask the same question, so an analyst tuning a rule against a set
+// could not first SEE which events the set would catch. The operator form
+// mirrors `in` / `not_in` — `<field> in_referenceset "Set name"` in the base
+// segment or a `| where` clause — and compiles, per tier:
+//
+//   hot/warm (Postgres)      a tenant-scoped, parameterised subquery over
+//                            reference_set_entries — the set name and tenant are
+//                            bind parameters, never interpolated;
+//   ClickHouse / cold Parquet a RESIDUAL filter: those tiers get no push-down
+//                            for it, so the page they return is re-filtered in
+//                            Node by filterTierRows → applyInMemoryFilter against
+//                            the members loaded below (the same residual path
+//                            `action:`/`port:` already take — see the plan's
+//                            "re-applied in memory" reason);
+//   computed / eval fields   the same in-memory test.
+//
+// Membership is exact and case-insensitive, matching the engine's cache: a
+// CIDR entry is a literal string, not a prefix (the engine's lookupCidr serves
+// the IOC cache, not reference sets). The set is read LIVE from the database on
+// every query, so — unlike the engine's 120 s cache — ExQL sees an edit at once.
+//
+// An unknown set name is a typed REFUSAL, not an empty result: "0 rows" would
+// read as "nothing in that list is here", which is the v76 silent-zero defect
+// exactly. The refusal names the tenant's sets so the analyst can fix the query.
+export interface ExqlRefSetResolution {
+  tenantId: string;
+  nameLower: string;
+  /** Lower-cased members for the in-memory paths; bounded by REFERENCE_SET_LIMITS.entriesPerSet. */
+  members: Set<string>;
+}
+
+export class ExQLReferenceSetError extends Error {
+  readonly code = "EXQL_REFERENCE_SET";
+  constructor(message: string, readonly exqlSource: string, readonly availableSets: string[]) {
+    super(message);
+    this.name = "ExQLReferenceSetError";
+  }
+}
+
+const REFERENCE_SET_OPS: ReadonlySet<string> = new Set(["in_referenceset", "not_in_referenceset"]);
+export function isReferenceSetFilter(f: { operator?: string } | null | undefined): boolean {
+  return !!f && REFERENCE_SET_OPS.has(String(f.operator));
+}
+
+/** Every Filter a parsed query carries — base filters, `where` pipes and the legs of `where_or` groups. */
+function collectQueryFilters(parsed: ParsedQuery): Filter[] {
+  const out: Filter[] = [...parsed.filters];
+  for (const p of parsed.pipes) {
+    if (p.type === "where") out.push(p.args as unknown as Filter);
+    else if (p.type === "where_or") for (const g of ((p.args as any).orGroups as Filter[][]) ?? []) out.push(...g);
+  }
+  return out;
+}
+
+/** The set name as the analyst wrote it, lower-cased and unquoted — the key the engine's cache uses too. */
+function referenceSetNameKey(value: unknown): string {
+  return String(value ?? "").trim().replace(/^["']|["']$/g, "").trim().toLowerCase();
+}
+
+async function listReferenceSetNames(tenantId: string): Promise<string[]> {
+  const rows: Array<{ name: string }> = await db.select({ name: referencesets.name }).from(referencesets)
+    .where(eq(referencesets.tenantId, tenantId)).orderBy(asc(referencesets.name)).limit(200);
+  return [...new Set(rows.map((r: { name: string }) => String(r.name)))];
+}
+
+/**
+ * Members of every set in `tenantId` named `nameLower` (case-insensitive — the
+ * name is not unique per tenant in the schema, and the engine's cache folds
+ * same-named sets together, so this does the same). `undefined` when no such
+ * set exists, which the caller turns into a refusal.
+ */
+async function loadReferenceSetMembers(tenantId: string, nameLower: string): Promise<Set<string> | undefined> {
+  const [exists] = await db.select({ n: sql<number>`count(*)::int` }).from(referencesets)
+    .where(and(eq(referencesets.tenantId, tenantId), sql`lower(${referencesets.name}) = ${nameLower}`));
+  if (!Number(exists?.n ?? 0)) return undefined;
+  const rows: Array<{ v: string }> = await db.select({ v: sql<string>`lower(${referenceSetEntries.value})` })
+    .from(referenceSetEntries)
+    .innerJoin(referencesets, eq(referencesets.id, referenceSetEntries.referenceSetId))
+    .where(and(
+      eq(referenceSetEntries.tenantId, tenantId),
+      eq(referencesets.tenantId, tenantId),
+      sql`lower(${referencesets.name}) = ${nameLower}`,
+    ))
+    .limit(REFERENCE_SET_LIMITS.entriesPerSet);
+  return new Set(rows.map((r: { v: string }) => String(r.v)));
+}
+
+/**
+ * Resolve every reference-set filter in a parsed query for `tenantId`, on a
+ * per-execution clone. The clone is not optional: parseExQL() caches
+ * ParsedQuery objects by query text across tenants, so a resolution written
+ * onto a cached Filter would be served, members and all, to the next tenant
+ * that types the same query. Returns the input untouched when the query has no
+ * reference-set filter (the common case pays one array scan).
+ */
+export async function withReferenceSetsResolved(parsed: ParsedQuery, tenantId: string | null): Promise<ParsedQuery> {
+  if (!collectQueryFilters(parsed).some(isReferenceSetFilter)) return parsed;
+  const cloneF = (f: Filter): Filter => ({ ...f });
+  const clone: ParsedQuery = {
+    ...parsed,
+    filters: parsed.filters.map(cloneF),
+    pipes: parsed.pipes.map((p) =>
+      p.type === "where" ? { ...p, args: cloneF(p.args as unknown as Filter) as unknown as Record<string, any> }
+      : p.type === "where_or" ? { ...p, args: { ...p.args, orGroups: (((p.args as any).orGroups as Filter[][]) ?? []).map((g) => g.map(cloneF)) } }
+      : p),
+  };
+  if (clone.source !== "logs") {
+    throw new ExQLReferenceSetError(
+      `in_referenceset / not_in_referenceset apply to the logs source only (this query reads "${clone.source}")`,
+      clone.source, []);
+  }
+  if (!tenantId) {
+    throw new ExQLReferenceSetError(
+      "in_referenceset / not_in_referenceset need a tenant context — a reference set is resolved by name inside one tenant, so a cross-tenant query cannot use them",
+      clone.source, []);
+  }
+  const loaded = new Map<string, Set<string> | undefined>();
+  for (const f of collectQueryFilters(clone)) {
+    if (!isReferenceSetFilter(f)) continue;
+    const nameLower = referenceSetNameKey(f.value);
+    if (!nameLower) {
+      throw new ExQLReferenceSetError(
+        `${f.operator} needs a reference-set name, e.g. ${f.field} ${f.operator} "Known scanners"`,
+        clone.source, await listReferenceSetNames(tenantId));
+    }
+    if (!loaded.has(nameLower)) loaded.set(nameLower, await loadReferenceSetMembers(tenantId, nameLower));
+    const members = loaded.get(nameLower);
+    if (!members) {
+      const available = await listReferenceSetNames(tenantId);
+      throw new ExQLReferenceSetError(
+        `No reference set named "${String(f.value).trim()}" in this tenant${available.length ? ` — sets available: ${available.map((n) => `"${n}"`).join(", ")}` : " — none exist yet; create one on the Reference Sets page"}`,
+        clone.source, available);
+    }
+    f._refSet = { tenantId, nameLower, members };
+  }
+  return clone;
+}
+
+/**
+ * `(SELECT lower(value) …)` for a resolved filter: tenant-scoped on BOTH tables
+ * and matched by the lower-cased set name, with every value a bind parameter.
+ */
+function referenceSetMembersSubquery(r: ExqlRefSetResolution): any {
+  return sql`(SELECT lower(e.value) FROM reference_set_entries e INNER JOIN referencesets s ON s.id = e.reference_set_id WHERE s.tenant_id = ${r.tenantId} AND e.tenant_id = ${r.tenantId} AND lower(s.name) = ${r.nameLower})`;
+}
+
+/**
+ * SQL for `<column> in_referenceset / not_in_referenceset` on a plain column.
+ * Exported so the gate can render it and assert the set name never appears in
+ * the SQL text (only in the parameter list). Unresolved → `1=0` in BOTH
+ * directions: a negation that cannot see its set must not pass every row.
+ * The negation is NULL-inclusive, like every other not_* operator here.
+ */
+export function referenceSetMembershipSql(colExpr: any, filter: Filter): any {
+  const r = filter._refSet;
+  if (!r || !r.tenantId || !r.nameLower) return sql`1=0`;
+  const members = referenceSetMembersSubquery(r);
+  const lowered = sql`lower((${colExpr})::text)`;
+  if (filter.operator === "not_in_referenceset") return sql`(${colExpr} IS NULL OR NOT (${lowered} IN ${members}))`;
+  return sql`${lowered} IN ${members}`;
+}
+
+/** The same test for a normalized_payload node that may be an array (member-wise) or a scalar. */
+function referenceSetMembershipJsonSql(jsonNode: any, jsonExpr: any, filter: Filter): any {
+  const r = filter._refSet;
+  if (!r || !r.tenantId || !r.nameLower) return sql`1=0`;
+  const members = referenceSetMembersSubquery(r);
+  const any = sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
+    THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE lower(_m.v) IN ${members})
+    ELSE lower(${jsonExpr}) IN ${members} END)`;
+  if (filter.operator === "not_in_referenceset") return sql`(${jsonExpr} IS NULL OR NOT ${any})`;
+  return any;
+}
+
+/** In-memory membership for residual (historical-tier) and computed-field rows. */
+function referenceSetMembershipInMemory(rowStr: string, f: Filter): boolean {
+  const m = f._refSet?.members;
+  if (!m) return false; // unresolved → fail closed, both directions
+  const present = rowStr !== "" && m.has(rowStr.toLowerCase());
+  return f.operator === "not_in_referenceset" ? !present : present;
 }
 
 type PipeType =
@@ -1698,7 +1935,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // silently does not filter is worse than one that errors: an analyst narrowing
   // to a suspicious pattern gets back the whole haystack with no signal that
   // their expression was ignored.
-  const kvTextMatches = baseSegment.matchAll(/(\w+)\s+(contains|not_contains|starts_with|startswith|ends_with|endswith|not_regex|regex|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
+  // `in_referenceset` / `not_in_referenceset` sit ahead of `in` / `not_in` so
+  // the alternation cannot stop at the shorter spelling.
+  const kvTextMatches = baseSegment.matchAll(/(\w+)\s+(in_referenceset|not_in_referenceset|contains|not_contains|starts_with|startswith|ends_with|endswith|not_regex|regex|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
   for (const m of kvTextMatches) {
     const field = m[1].toLowerCase();
     if (KV_ALLOWED_FIELDS.has(field)) {
@@ -1813,7 +2052,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const _kwStructural = stripDeclaredShortcuts(baseSegment)
     // strip field=value / field op value patterns first — before word-level strips eat the value token
     .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s|]+)/g, "")
-    .replace(/\w+\s+(?:contains|not_contains|in|regex|starts_with|ends_with)\s+(?:"[^"]*"|'[^']*'|[^"\s|]+)/gi, "")
+    .replace(/\w+\s+(?:in_referenceset|not_in_referenceset|contains|not_contains|in|regex|starts_with|ends_with)\s+(?:"[^"]*"|'[^']*'|[^"\s|]+)/gi, "")
     // strip ALL colon-shortcut patterns first (BEFORE word-level strips eat the prefix word)
     .replace(/\buser:\S+/g, "")
     .replace(/\bip:\S+/g, "")
@@ -2073,6 +2312,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
               "contains": "not_contains", "not_contains": "contains",
               "ilike": "not_ilike", "not_ilike": "ilike",
               "in": "not_in", "not_in": "in",
+              "in_referenceset": "not_in_referenceset", "not_in_referenceset": "in_referenceset",
               "regex": "not_regex", "not_regex": "regex",
               "is_null": "is_not_null", "is_not_null": "is_null",
               // Pattern operators had no negated entry, so `NOT x startswith "y"`
@@ -2097,7 +2337,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           if (bMatch) { const nf = normalizeField(bMatch[1]); return { field: nf, rawField: bMatch[1] !== nf ? bMatch[1] : undefined, operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() }; }
           const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
           if (nMatch) { const nf = normalizeField(nMatch[1]); return { field: nf, rawField: nMatch[1] !== nf ? nMatch[1] : undefined, operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" }; }
-          const wMatch = clause.match(/^([\w.]+)\s*(=~|!~|==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
+          const wMatch = clause.match(/^([\w.]+)\s*(=~|!~|==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in_referenceset|in_referenceset|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
           if (wMatch) {
             const nf = normalizeField(wMatch[1]);
             const rawOp = wMatch[2].toLowerCase().replace(/\s+/g, "_");
@@ -3200,8 +3440,8 @@ function clientSafeExqlError(err: unknown): string {
   return reason ? `Query failed: ${reason.split("\n")[0].slice(0, 300)}` : "Query failed";
 }
 
-export async function executeExQL(query: string, tenantId: string | null, offset = 0): Promise<ExQLResult> {
-  const res = await _executeExQLCore(query, tenantId, offset);
+export async function executeExQL(query: string, tenantId: string | null, offset = 0, execOpts?: ExQLExecuteOptions): Promise<ExQLResult> {
+  const res = await _executeExQLCore(query, tenantId, offset, execOpts);
   // Surface non-fatal validation warnings (unknown command / where-field that
   // the engine ignored) on every successful result, regardless of which source
   // path built it.
@@ -3212,7 +3452,7 @@ export async function executeExQL(query: string, tenantId: string | null, offset
   return res;
 }
 
-async function _executeExQLCore(query: string, tenantId: string | null, offset = 0): Promise<ExQLResult> {
+async function _executeExQLCore(query: string, tenantId: string | null, offset = 0, execOpts?: ExQLExecuteOptions): Promise<ExQLResult> {
   // V75-EXQL-003: capture the pre-projection analysis basis AT the call, not off
   // the returned array — downstream tier merges and paging re-slice `rows` into
   // new arrays, which would drop a property riding along with them.
@@ -3246,7 +3486,9 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
   } catch { /* fall through to the guarded parse+execute below */ }
 
   try {
-    const parsed = parseExQL(query);
+    // Reference-set filters are resolved here, for THIS tenant, on a clone of
+    // the (cross-tenant, cached) parse — see withReferenceSetsResolved.
+    const parsed = await withReferenceSetsResolved(parseExQL(query), tenantId);
     let rows: any[] = [];
     let totalCount = 0;
     let fanoutMeta: { enabled: boolean; pgRows: number; chRows: number } | undefined;
@@ -4101,7 +4343,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // Long-range `count` is mergeable — fan out to ClickHouse and complete
             // the number when possible; otherwise the honest partial label stands.
             if (aggCoverageWarning && tenantId && aggSince != null && clickhouse.isEnabled) {
-              return await fanoutCountAggregation(aggResult, { parsed, tenantId, aggPipe: normAggPipe, sinceMs: aggSince.getTime(), warmRetentionDays: aggWarmDays, coverageWarning: aggCoverageWarning });
+              return await fanoutCountAggregation(aggResult, { parsed, tenantId, aggPipe: normAggPipe, sinceMs: aggSince.getTime(), warmRetentionDays: aggWarmDays, coverageWarning: aggCoverageWarning, execOpts });
             }
             return aggResult;
           }
@@ -4613,6 +4855,29 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             const destIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
             const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
               ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
+            // action / port / protocol / user / category (roadmap item 3): exact
+            // `=` from a base filter or an AND-semantics `| where` pipe, pushed
+            // to ClickHouse so the page it returns is already filtered. Before
+            // this they were residual-only: CH handed back an UNFILTERED newest-N
+            // page and filterTierRows dropped the non-matches in memory, so any
+            // match older than that page did not exist and the total was a
+            // floor on every such query. The residual pass below still runs —
+            // it is what applies the operators that are NOT pushed (!=, >, in,
+            // contains …) and it is harmless on the ones that are.
+            const _eqPush = (field: string): string | undefined => {
+              const base = parsed.filters.find(x => x.field === field && x.operator === "=");
+              const pipe = parsed.pipes.find(p => p.type === "where" && (p.args as any)?.field === field && (p.args as any)?.operator === "=");
+              const v = base?.value ?? (pipe ? (pipe.args as any)?.value : undefined);
+              return v != null && String(v) !== "" ? String(v) : undefined;
+            };
+            const actionFilter = _eqPush("action");
+            const protocolFilter = _eqPush("protocol");
+            const userFilter = _eqPush("user");
+            const categoryFilter = _eqPush("category");
+            const _portRaw = _eqPush("port");
+            const portFilter = _portRaw != null && /^\d{1,5}$/.test(_portRaw.trim()) && Number(_portRaw) <= 65535 ? Number(_portRaw) : undefined;
+            // Bounded vs exact count for this execution (roadmap item 1).
+            const _countBudget = exqlCountBudget(execOpts);
             // Custom-field equality predicates (np.labels.<name> = value) push
             // down to the custom_fields Map column. Without this, a long-range
             // `where np.labels.sessionId = "x"` fetched an UNFILTERED newest-N
@@ -4647,6 +4912,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 source: sourceFilter,
                 sourceIp: sourceIpFilter,
                 destIp: destIpFilter as string | undefined,
+                action: actionFilter,
+                protocol: protocolFilter,
+                user: userFilter,
+                category: categoryFilter,
+                port: portFilter,
                 search: searchFilter,
                 customFields: Object.keys(customFieldPush).length > 0 ? customFieldPush : undefined,
                 // Full page window under global offset paging (F-004); the CH
@@ -4670,12 +4940,20 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // fetch, so issuing it was a full scan whose answer was thrown away
                 // on exactly the common SOC shapes (`action:denied last 60d`).
                 withTotal: tierResidualFilters.length === 0,
+                // …and when we do use it, bound it unless the caller is
+                // load-bearing on exactness (exports/reports). A bounded
+                // total comes back flagged and is surfaced as "at least N".
+                countMode: _countBudget ? "bounded" : "exact",
+                countBudget: _countBudget ?? undefined,
               }),
             ]);
 
             const chSettled = chResult[0];
             const chRows = chSettled.status === "fulfilled" ? chSettled.value.rows : [];
             const chTotal = chSettled.status === "fulfilled" ? chSettled.value.total : 0;
+            // A bounded count says so (queryLogs countMode:"bounded"); an exact
+            // one never sets it. Carried into the plan below, never dropped.
+            const chTotalIsLowerBound = chSettled.status === "fulfilled" && chSettled.value.totalIsLowerBound === true;
 
             // A rejected fan-out means the tier that holds most of the range did
             // not answer. Recorded, not just logged — see `degraded` on the plan
@@ -4763,7 +5041,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // is not: "1,247 results" for a query with half a million matches is
             // the kind of number an analyst closes an investigation on.
             const _chFetchCap = Math.min(tierMergeNeed, 5000);
-            const _totalIsFloor = _residualTotal && chRows.length >= _chFetchCap;
+            // Two ways the total is a floor: the residual page filled (the rows
+            // are then incomplete too), or the no-residual count was BOUNDED
+            // (the rows are the full page; only the number is a floor).
+            const _pageFloor = _residualTotal && chRows.length >= _chFetchCap;
+            const _boundedFloor = !_residualTotal && chTotalIsLowerBound;
+            const _totalIsFloor = _pageFloor || _boundedFloor;
             fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chFiltered.length };
             queryPlan = {
               // A tier that ERRORED is not a tier that answered. Listing it kept
@@ -4781,10 +5064,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     { tier: "clickhouse", rows: chFiltered.length },
                   ],
               ...(chError ? { degraded: [{ tier: "clickhouse", error: chError }], incomplete: true } : {}),
-              ...(_totalIsFloor ? { totalCountIsLowerBound: true, incomplete: true } : {}),
+              // `incomplete` means the ROWS are not exhaustive — true of the
+              // page floor, not of a bounded count (its page is whole).
+              ...(_totalIsFloor ? { totalCountIsLowerBound: true, ...(_pageFloor ? { incomplete: true } : {}) } : {}),
             };
-            if (_totalIsFloor) {
+            if (_pageFloor) {
               queryPlan.reason += `; the ClickHouse read filled its ${_chFetchCap}-row page, and ${tierResidualFilters.length > 0 ? "filters ClickHouse cannot evaluate were re-applied in memory" : "no exact count was requested"} — totalCount is a LOWER BOUND, not the number of matches`;
+            } else if (_boundedFloor) {
+              queryPlan.reason += `; the ClickHouse count was bounded (EXQL_CH_COUNT_MAX_ROWS read budget / EXQL_CH_TOTAL_CAP match cap) — totalCount is a LOWER BOUND, not the number of matches; an export computes it exactly`;
             }
 
             // Cold-tier gap-fill: CH's raw store is TTL'd at CH_RAW_TTL_DAYS, but the
@@ -5662,6 +5949,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // the positive query is the defect (V89-001), and a bare 500 would hide it.
       ...(err instanceof ExQLUnsupportedNegationError
         ? { errorCode: err.code, errorSource: err.exqlSource }
+        : {}),
+      // A reference set the tenant does not have (or no tenant to look in) is a
+      // refusal that carries the sets that DO exist, on the same wire field the
+      // unsupported-field refusal uses for its alternatives.
+      ...(err instanceof ExQLReferenceSetError
+        ? { errorCode: err.code, errorSource: err.exqlSource, supportedFields: err.availableSets }
         : {}),
     };
   }
@@ -7849,6 +8142,11 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       const nocLc = rowStr.toLowerCase();
       return !f.value.split(",").map(t => t.trim().toLowerCase()).filter(Boolean).some(t => nocLc.includes(t));
     }
+    // Reference-set membership on a historical-tier or computed-field row: the
+    // members were loaded for this tenant at execution time; without them both
+    // directions fail closed rather than passing every row.
+    case "in_referenceset":
+    case "not_in_referenceset": return referenceSetMembershipInMemory(rowStr, f);
     default:             return true; // unknown operator — pass through
   }
 }
@@ -8152,6 +8450,8 @@ function buildCondition(table: any, filter: Filter): any {
           THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE _m.v ~* ${filter.value})
           ELSE ${jsonExpr} ~* ${filter.value} END)`;
       }
+      case "in_referenceset":
+      case "not_in_referenceset": return referenceSetMembershipJsonSql(jsonNode, jsonExpr, filter);
       default: return anyMember(escapeLike(filter.value));
     }
   }
@@ -8187,6 +8487,8 @@ function buildCondition(table: any, filter: Filter): any {
         if (!safeRegex(filter.value)) return sql`1=0`;
         return sql`${jsonExpr} ~* ${filter.value}`;
       }
+      case "in_referenceset":
+      case "not_in_referenceset": return referenceSetMembershipSql(jsonExpr, filter);
       default: return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
     }
   }
@@ -8395,6 +8697,8 @@ function buildCondition(table: any, filter: Filter): any {
       // `NOT port:22,23` must still return non-network events whose port is NULL.
       return sql`(${col} IS NULL OR ${not(inArray(col as any, ni_nums))})`;
     }
+    case "in_referenceset":
+    case "not_in_referenceset": return referenceSetMembershipSql(col, filter);
     default: return eq(col, filter.value);
   }
 }
@@ -8600,7 +8904,7 @@ export function buildColdWarnings(cold: {
 }
 
 /** Extract CH-pushable equality filters; ok:false if ANY filter can't be represented. Exported for tests. */
-export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean; level?: string; source?: string; sourceIp?: string; destIp?: string; category?: string; search?: string; customFields?: Record<string, string> } {
+export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean; level?: string; source?: string; sourceIp?: string; destIp?: string; category?: string; action?: string; protocol?: string; user?: string; port?: number; search?: string; customFields?: Record<string, string> } {
   const out: any = { ok: true };
   if (parsed.pipes.some(p => p.type === "where_or")) return { ok: false }; // OR can't be flattened
   const flat: Array<{ field: string; operator: string; value: any }> = [
@@ -8644,6 +8948,21 @@ export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean;
       case "destination_ip":
       case "dest_ip":   out.destIp = String(f.value); break;
       case "category":  out.category = String(f.value); break;
+      // action / protocol / user / port (roadmap item 3): real, indexed
+      // ClickHouse columns with exact-equality predicates in buildCountWhere.
+      // Before this a `stats count by source action:denied last 60d` refused
+      // the fan-out and returned the hot/warm partial with a coverage warning.
+      case "action":    out.action = String(f.value); break;
+      case "protocol":  out.protocol = String(f.value); break;
+      case "user":      out.user = String(f.value); break;
+      case "port": {
+        // Only a UInt16 literal is pushable; anything else would be a
+        // predicate ClickHouse cannot apply, which means an over-count.
+        const p = String(f.value).trim();
+        if (!/^\d{1,5}$/.test(p) || Number(p) > 65535) return { ok: false };
+        out.port = Number(p);
+        break;
+      }
       default: return { ok: false }; // a filter CH can't apply → would over-count
     }
   }
@@ -8705,10 +9024,23 @@ function stripWarning(result: ExQLResult, warning: string): ExQLResult {
 
 async function fanoutCountAggregation(
   result: ExQLResult,
-  ctx: { parsed: ParsedQuery; tenantId: string; aggPipe: Pipe; sinceMs: number; warmRetentionDays: number; coverageWarning: string },
+  ctx: { parsed: ParsedQuery; tenantId: string; aggPipe: Pipe; sinceMs: number; warmRetentionDays: number; coverageWarning: string; execOpts?: ExQLExecuteOptions },
 ): Promise<ExQLResult> {
   try {
     if ((ctx.aggPipe.args.fn || "count").toLowerCase() !== "count") return result;
+    // Bounded vs exact (roadmap item 1). A `stats count` is the analyst's
+    // number, so the bound here is the READ budget only — no "N+" match cap —
+    // and a bounded answer keeps its coverage warning and gains an explicit
+    // one: the sum is a floor, and it is presented as one.
+    const countBudget = exqlCountBudget(ctx.execOpts);
+    const lowerBoundWarning =
+      `The historical tier's count stopped at its read budget (EXQL_CH_COUNT_MAX_ROWS=${countBudget?.maxRowsToRead ?? 0} rows), ` +
+      `so every count that includes ClickHouse is a LOWER BOUND, not a total. Narrow the time range, or run the query as an export/report for an exact figure.`;
+    const markLowerBound = (res: ExQLResult): ExQLResult => {
+      const warnings = [...(res.warnings ?? [])];
+      if (!warnings.includes(lowerBoundWarning)) warnings.push(lowerBoundWarning);
+      return { ...res, countIsLowerBound: true, warnings };
+    };
     // top/rare carry an explicit N and a direction (rare = ascending by count). They
     // have no args.fn, so the count guard above lets them through — but ClickHouse
     // countBy only returns the most-frequent groups (DESC, top 5000), which cannot
@@ -8787,14 +9119,28 @@ async function fanoutCountAggregation(
     // Whole range is within PG's physical retention → PG count already complete.
     if (chUntil.getTime() <= since.getTime()) return stripIfComplete(result);
 
-    const chOpts = { tenantId: ctx.tenantId, since, until: chUntil, level: push.level, source: push.source, sourceIp: push.sourceIp, destIp: push.destIp, category: push.category, search: push.search, customFields: push.customFields };
+    const chOpts = {
+      tenantId: ctx.tenantId, since, until: chUntil,
+      level: push.level, source: push.source, sourceIp: push.sourceIp, destIp: push.destIp, category: push.category,
+      action: push.action, protocol: push.protocol, user: push.user, port: push.port,
+      search: push.search, customFields: push.customFields,
+    };
 
     if (totalOnly) {
-      const chTotal = await clickhouse.countTotal(chOpts);
+      let chTotal: number;
+      let chIsLowerBound = false;
+      if (countBudget) {
+        const v = await clickhouse.countTotalBounded(chOpts, { maxRowsToRead: countBudget.maxRowsToRead });
+        chTotal = v.total;
+        chIsLowerBound = v.isLowerBound;
+      } else {
+        chTotal = await clickhouse.countTotal(chOpts);
+      }
       const alias = ctx.aggPipe.args.fnAlias || "count";
       const cur = Number(result.rows?.[0]?.[alias] ?? 0);
       const rows = [{ ...(result.rows?.[0] ?? {}), [alias]: cur + chTotal }];
-      return stripIfComplete({ ...result, rows });
+      // A floor keeps its coverage warning — a bounded answer is not a complete one.
+      return chIsLowerBound ? markLowerBound({ ...result, rows }) : stripIfComplete({ ...result, rows });
     }
 
     const rawField = byFields[0];
@@ -8819,7 +9165,17 @@ async function fanoutCountAggregation(
     // most tenants clear (env-tunable) and, more importantly, its being HIT is
     // now detected and reported instead of silently truncating.
     const CH_GROUP_CAP = Math.min(Math.max(parseInt(process.env.EXQL_CH_GROUP_CAP ?? "5000", 10) || 5000, 1), 100_000);
-    const chRows = await clickhouse.countBy({ ...chOpts, groupColumn: chCol, limit: CH_GROUP_CAP });
+    let chRows: Array<{ grp: string; cnt: number }>;
+    let chIsLowerBound = false;
+    if (countBudget) {
+      // Bounded: when the read budget breaks the scan, every group's count is
+      // a floor AND groups below the cut may be missing — one flag covers both.
+      const v = await clickhouse.countByBounded({ ...chOpts, groupColumn: chCol, limit: CH_GROUP_CAP }, { maxRowsToRead: countBudget.maxRowsToRead });
+      chRows = v.rows;
+      chIsLowerBound = v.isLowerBound;
+    } else {
+      chRows = await clickhouse.countBy({ ...chOpts, groupColumn: chCol, limit: CH_GROUP_CAP });
+    }
     // ClickHouse returned a full page, so there were at least as many distinct
     // groups as we asked for and the ones below the cut are unaccounted for.
     const groupsTruncated = chRows.length >= CH_GROUP_CAP;
@@ -8841,9 +9197,12 @@ async function fanoutCountAggregation(
         `Narrow the query, or raise EXQL_CH_GROUP_CAP.`;
       const warnings = [...(result.warnings ?? [])];
       if (!warnings.includes(truncWarning)) warnings.push(truncWarning);
-      return { ...result, rows: finalRows, totalCount: finalRows.length, warnings };
+      const truncated = { ...result, rows: finalRows, totalCount: finalRows.length, warnings };
+      return chIsLowerBound ? markLowerBound(truncated) : truncated;
     }
-    return stripIfComplete({ ...result, rows: finalRows, totalCount: finalRows.length });
+    // Named apart from the merged ROW pool above — this is the merged RESULT.
+    const mergedResult = { ...result, rows: finalRows, totalCount: finalRows.length };
+    return chIsLowerBound ? markLowerBound(mergedResult) : stripIfComplete(mergedResult);
   } catch (err: any) {
     log.warn(`count fan-out to ClickHouse failed (keeping partial result): ${err?.message ?? String(err)}`);
     return result;
@@ -9453,7 +9812,7 @@ export function structuredExQLPreflight(query: string): { status: number; body: 
 // ── Syntax Help ──────────────────────────────────────────────────────────────
 
 export const EXQL_SYNTAX_HELP = {
-  version: "3.1",
+  version: "3.2",
   examples: [
     // ── Threat Hunting ──────────────────────────────────────────────────────
     { category: "Threat Hunting", query: "firewall action=block last 1h | count by sourceIp | head 20", description: "Top 20 IPs blocked by firewall in last hour" },
@@ -9922,6 +10281,8 @@ export const EXQL_SYNTAX_HELP = {
     { op: "regex",          description: "PostgreSQL case-insensitive regex (~*)" },
     { op: "not_regex",      description: "Does NOT match regex pattern" },
     { op: "in",             description: "Match any value from comma-separated list" },
+    { op: "in_referenceset \"Set name\"",     description: "Field value is a member of the named reference set (this tenant's sets; exact, case-insensitive; read live). Logs source only — e.g. sourceIp in_referenceset \"Known scanners\"" },
+    { op: "not_in_referenceset \"Set name\"", description: "Field value is NOT in the named reference set (a missing/empty field counts as not in it)" },
   ],
   statsFunctions: [
     { fn: "count",    description: "Count of rows in group" },

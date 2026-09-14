@@ -1,5 +1,7 @@
 import { Router, Request, Response } from "express";
 import { db, pool } from "../db";
+import { recordRuleVersion, listRuleVersions, getRuleVersion, actorFromRequest, VERSIONED_RULE_FIELDS } from "../ruleVersioning";
+import { correlationRuleToSigma, correlationRulesToSigma, sigmaExportFilename } from "../sigmaExporter";
 import { workerId, getClusterStats } from "../cluster";
 
 /**
@@ -24,6 +26,7 @@ import { requireContentDev, requireAdmin, requireAnalyst, effectiveRoleFor } fro
 import { canViewPlatformTelemetry, telemetryScopeFor } from "../platformTelemetryScope";
 import { createChildLogger } from "../logger";
 import { encryptWebhookEndpoint, decryptWebhookEndpoint, requestTenantId } from "../security";
+import { encryptConfigSecrets } from "../integrationRoutes";
 import { isSafeRegex } from "../customParserEngine";
 import { backtestCorrelationRule, backtestDays } from "../ruleBacktest";
 import { recordAlertFeedback, correlationRuleStats } from "../alertFeedback";
@@ -74,7 +77,7 @@ import {
 } from "@shared/schema";
 import { BUILT_IN_DATA_FIELDS } from "../dataFieldCatalog";
 import { discoverFieldsForTenant } from "../fieldDiscovery";
-import { eq, and, or, desc, sql, ilike, inArray, gte, lte, count, isNull } from "drizzle-orm";
+import { eq, and, or, desc, asc, sql, ilike, inArray, gte, lte, count, isNull } from "drizzle-orm";
 import { invalidateCaseSlaPolicyCache } from "../caseRoutes";
 
 /**
@@ -278,15 +281,18 @@ const correlationRuleSchema = z.object({
   // Declared in BOTH positions because both are in use: the handlers validate
   // the top-level form, the engine reads the ruleLogic form, and an explicit
   // top-level value wins when a payload carries both.
-  groupBy: z.string().max(100).optional(),
-  uniqueField: z.string().max(100).optional(),
+  // `null` is an explicit CLEAR on PATCH ("stop grouping"); absent means
+  // "leave it alone". Without nullable() the only way to remove a grouping was
+  // to resend the whole ruleLogic, and a PATCH { uniqueField: null } was a 400.
+  groupBy: z.string().max(100).nullable().optional(),
+  uniqueField: z.string().max(100).nullable().optional(),
   // Support for custom expression logic
   ruleLogic: z.object({
     conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRegexConditions),
     timeWindow: z.number().optional().default(300),
     threshold: z.number().optional().default(1),
-    groupBy: z.string().max(100).optional(),
-    uniqueField: z.string().max(100).optional(),
+    groupBy: z.string().max(100).nullable().optional(),
+    uniqueField: z.string().max(100).nullable().optional(),
     customExpression: z.string().max(10000).optional().default("")
   }).optional()
 });
@@ -2467,13 +2473,7 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
       .offset(offset);
 
     // Map DB column names to what the frontend expects
-    const enriched = rules.map((rule: any) => ({
-      ...rule,
-      severity: rule.outputSeverity || 'medium',
-      category: rule.outputCategory || 'threat_detection',
-      matchCount: rule.triggerCount || 0,
-      mitreAttackIds: rule.mitreTechniqueIds || [],
-    }));
+    const enriched = rules.map((rule: any) => presentCorrelationRule(rule));
 
     const payload = { rules: enriched, total, limit, offset };
     cache.set('query', cacheKey, payload);
@@ -2490,14 +2490,18 @@ router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, 
   try {
     const tenantId = (req as any).tenantId;
     const isSuperAdmin = (req as any).isSuperAdmin;
-    const conditions = isSuperAdmin ? [] : [eq(correlationRules.tenantId, tenantId)];
+    if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
+    // The caller's WORKSPACE, not their role. This used to be
+    // `isSuperAdmin ? [] : [eq(tenantId)]`, so a superadmin who had selected a
+    // customer workspace (X-Selected-Tenant) still got platform-wide counts on
+    // the rules page while the list beside them showed only that tenant's rules.
+    // workspacePredicate() is undefined only for the explicit "All tenants" view.
+    const scope = workspacePredicate(correlationRules.tenantId, req);
 
     const [totalRes] = await db.select({ count: count() }).from(correlationRules)
-      .where(conditions.length > 0 ? and(...conditions) : undefined);
+      .where(scope);
     const [activeRes] = await db.select({ count: count() }).from(correlationRules)
-      .where(conditions.length > 0
-        ? and(...conditions, eq(correlationRules.isEnabled, true))
-        : eq(correlationRules.isEnabled, true));
+      .where(and(scope, eq(correlationRules.isEnabled, true)));
 
     // Distinct MITRE techniques mapped BY THE RULES themselves. The UI counter
     // previously read /api/siem/mitre-techniques (the global ATT&CK reference
@@ -2509,7 +2513,7 @@ router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, 
       FROM (
         SELECT UNNEST(mitre_technique_ids) AS t
         FROM correlation_rules
-        ${isSuperAdmin ? sql`` : sql`WHERE tenant_id = ${tenantId}`}
+        ${scope ? sql`WHERE ${scope}` : sql``}
       ) s
     `);
     const mitreTechniques = Number((mitreRes.rows ?? mitreRes)[0]?.n ?? 0);
@@ -2584,10 +2588,47 @@ function mergeGroupingIntoRuleLogic(
   uniqueField: unknown,
 ): any {
   if (groupBy === undefined && uniqueField === undefined) return ruleLogic;
+  const out: any = { ...(ruleLogic && typeof ruleLogic === "object" ? ruleLogic : {}) };
+  // A string sets, `null` clears, `undefined` leaves the stored value alone.
+  if (groupBy !== undefined) { if (groupBy === null) delete out.groupBy; else out.groupBy = groupBy; }
+  if (uniqueField !== undefined) { if (uniqueField === null) delete out.uniqueField; else out.uniqueField = uniqueField; }
+  return out;
+}
+
+/**
+ * A payload that says two different things about the same grouping — a
+ * top-level `groupBy` AND a `ruleLogic.groupBy` that disagree — is refused, not
+ * silently resolved. Whichever one the server picked, the author meant the
+ * other half the time, and a rule that groups by the wrong entity is exactly
+ * the V90-001 harm (fires on five users' single failures, or never fires) with
+ * a 201 to say it worked. Returns the name of the conflicting property, or null.
+ */
+function conflictingGrouping(d: any): string | null {
+  for (const k of ["groupBy", "uniqueField"] as const) {
+    const top = d?.[k];
+    const nested = d?.ruleLogic?.[k];
+    if (top !== undefined && nested !== undefined && top !== nested) return k;
+  }
+  return null;
+}
+
+/**
+ * The engine reads grouping and threshold from ruleLogic; the editor and the
+ * API's own create contract speak of them at the top level. Every read surface
+ * (create, patch, list, get) mirrors them up so a client never has to know
+ * which JSON column the engine happens to compile from.
+ */
+function presentCorrelationRule(rule: any): any {
+  const rl = (rule?.ruleLogic && typeof rule.ruleLogic === "object") ? rule.ruleLogic : {};
   return {
-    ...(ruleLogic && typeof ruleLogic === "object" ? ruleLogic : {}),
-    ...(groupBy !== undefined ? { groupBy } : {}),
-    ...(uniqueField !== undefined ? { uniqueField } : {}),
+    ...rule,
+    severity: rule.outputSeverity || 'medium',
+    category: rule.outputCategory || 'threat_detection',
+    matchCount: rule.triggerCount || 0,
+    mitreAttackIds: rule.mitreTechniqueIds || [],
+    groupBy: rl.groupBy ?? null,
+    uniqueField: rl.uniqueField ?? null,
+    threshold: Number.isFinite(Number(rl.threshold)) && Number(rl.threshold) >= 1 ? Number(rl.threshold) : 1,
   };
 }
 
@@ -2631,9 +2672,39 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
     }
 
     const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, groupBy, uniqueField, ...rest } = validation.data as any;
+    {
+      const conflict = conflictingGrouping(validation.data);
+      if (conflict) {
+        return res.status(400).json({
+          error: "Conflicting grouping",
+          message: `${conflict} is given at the top level and inside ruleLogic with different values — send one, or the same value in both.`,
+          conflict,
+        });
+      }
+    }
     // groupBy/uniqueField are destructured OUT of `rest` deliberately: there is no
     // column for them, so leaving them in the spread is what silently dropped them.
-    const persistedRuleLogic = mergeGroupingIntoRuleLogic(ruleLogic, groupBy, uniqueField);
+    //
+    // The same was true of `threshold`: destructured, validated, and then never
+    // written anywhere. The engine reads `ruleLogic.threshold || 1`, so a rule
+    // authored through the documented API contract ({ threshold: 5, groupBy })
+    // with no nested ruleLogic block stored as threshold 1 and fired on the FIRST
+    // event. When the author gave no ruleLogic, one is synthesized from the
+    // top-level fields; an explicitly sent top-level threshold also wins over a
+    // nested one (zod's default(1) is not "explicit", so the raw body decides).
+    // Precedence when both are sent explicitly: the nested value wins — ruleLogic
+    // is the engine's own location, and a client that spreads a GET (which
+    // mirrors threshold to the top level) into a PATCH after editing the nested
+    // one must not have its edit overridden by the stale mirror.
+    const nestedThresholdSent = req.body?.ruleLogic?.threshold !== undefined;
+    const explicitThreshold = (req.body?.threshold !== undefined && !nestedThresholdSent) ? threshold : undefined;
+    const baseLogic: any = ruleLogic
+      ? { ...ruleLogic }
+      : { conditions: conditions ?? [], timeWindow: timeWindow ?? 5, customExpression: "" };
+    if (explicitThreshold !== undefined || baseLogic.threshold === undefined) {
+      baseLogic.threshold = explicitThreshold ?? threshold ?? 1;
+    }
+    const persistedRuleLogic = mergeGroupingIntoRuleLogic(baseLogic, groupBy, uniqueField);
 
     const [rule] = await db.insert(correlationRules).values({
       ...rest,
@@ -2652,15 +2723,10 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       ruleId: rule.id,
       tenantId
     });
+    await recordRuleVersion({ tenantId, ruleId: rule.id, rule, action: "created", actor: actorFromRequest(req) });
 
     CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
-    res.status(201).json({
-      ...rule,
-      severity: rule.outputSeverity,
-      category: rule.outputCategory,
-      matchCount: rule.triggerCount || 0,
-      mitreAttackIds: rule.mitreTechniqueIds || [],
-    });
+    res.status(201).json(presentCorrelationRule(rule));
   } catch (error: any) {
     siemLog.error(`Error creating correlation rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create rule" });
@@ -2708,6 +2774,16 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
 
 
     const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, groupBy, uniqueField, ...rest } = validation.data as any;
+    {
+      const conflict = conflictingGrouping(validation.data);
+      if (conflict) {
+        return res.status(400).json({
+          error: "Conflicting grouping",
+          message: `${conflict} is given at the top level and inside ruleLogic with different values — send one, or the same value in both.`,
+          conflict,
+        });
+      }
+    }
     const updateFields: any = { ...rest, updatedAt: new Date() };
     if (severity !== undefined) updateFields.outputSeverity = severity;
     if (category !== undefined) updateFields.outputCategory = category;
@@ -2724,14 +2800,26 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     // ruleLogic is the base — merging onto `undefined` would drop whatever else
     // it holds (conditions, timeWindow) and turn a grouping edit into a partial
     // wipe. Read it only in that case, so the common path keeps one round-trip.
-    if (ruleLogic !== undefined || groupBy !== undefined || uniqueField !== undefined) {
+    // The row as it is BEFORE this change: the version history diffs against
+    // it, and a rule that predates the history (seeded, or older than this
+    // feature) gets its baseline captured from it on first edit.
+    const [previousRow] = await db.select().from(correlationRules)
+      .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
+      .limit(1);
+    if (!previousRow) {
+      return res.status(404).json({ error: "Rule not found" });
+    }
+    if (ruleLogic !== undefined || groupBy !== undefined || uniqueField !== undefined || threshold !== undefined) {
       let base = ruleLogic;
       if (ruleLogic === undefined) {
-        const [current] = await db.select({ ruleLogic: correlationRules.ruleLogic })
-          .from(correlationRules)
-          .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
-          .limit(1);
-        base = current?.ruleLogic;
+        // A partial PATCH merges INTO the stored ruleLogic: patching uniqueField
+        // must not erase groupBy or the threshold sitting beside it.
+        base = previousRow.ruleLogic;
+      }
+      // Under .partial() a top-level threshold is only defined when it was sent;
+      // an explicitly sent nested one wins over it (see the create handler).
+      if (threshold !== undefined && req.body?.ruleLogic?.threshold === undefined) {
+        base = { ...(base && typeof base === "object" ? base : {}), threshold };
       }
       updateFields.ruleLogic = mergeGroupingIntoRuleLogic(base, groupBy, uniqueField);
     }
@@ -2750,15 +2838,10 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
       ruleId: rule.id,
       tenantId
     });
+    await recordRuleVersion({ tenantId, ruleId: rule.id, rule, previousRule: previousRow, action: "updated", actor: actorFromRequest(req) });
 
     CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
-    res.json({
-      ...rule,
-      severity: rule.outputSeverity,
-      category: rule.outputCategory,
-      matchCount: rule.triggerCount || 0,
-      mitreAttackIds: rule.mitreTechniqueIds || [],
-    });
+    res.json(presentCorrelationRule(rule));
   } catch (error: any) {
     siemLog.error(`Error updating correlation rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to update rule" });
@@ -2793,6 +2876,8 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
       ruleId: req.params.id,
       tenantId
     });
+    // The final snapshot is what a restore recreates the rule from.
+    await recordRuleVersion({ tenantId, ruleId: deleted.id, rule: deleted, previousRule: deleted, action: "deleted", actor: actorFromRequest(req) });
     CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
     res.status(204).send();
   } catch (error: any) {
@@ -2802,6 +2887,181 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
 });
 
 // POST /api/siem/correlation-rules/:id/backtest — run rule against historical logs
+// ── Sigma export ────────────────────────────────────────────────────────────
+// The inverse of the importer: a rule as portable Sigma YAML, with ExSIEM's
+// lossless native form under x-exsiem so export → import is exact. Reads are
+// analyst+ like the rule list. `sigma-export` is registered BEFORE `/:id`
+// routes so Express does not read it as an id.
+
+router.post("/correlation-rules/sigma-export", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = requestTenantId(req);
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const body = (req.body ?? {}) as { ids?: unknown; enabledOnly?: unknown; imported?: unknown };
+    const ids = Array.isArray(body.ids) ? body.ids.filter((x): x is string => typeof x === "string").slice(0, 5000) : null;
+    const enabledOnly = body.enabledOnly === true;
+    const imported = body.imported === "only" || body.imported === "exclude" ? body.imported : "include";
+    const where = [eq(correlationRules.tenantId, tenantId)];
+    if (ids && ids.length) where.push(inArray(correlationRules.id, ids));
+    if (enabledOnly) where.push(eq(correlationRules.isEnabled, true));
+    if (imported === "only") where.push(sql`${correlationRules.ruleLogic}->>'sigmaId' IS NOT NULL`);
+    if (imported === "exclude") where.push(sql`${correlationRules.ruleLogic}->>'sigmaId' IS NULL`);
+    const rules = await db.select().from(correlationRules).where(and(...where)).orderBy(asc(correlationRules.name)).limit(5000);
+    const out = correlationRulesToSigma(rules as any[]);
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.set("Content-Type", "application/x-yaml; charset=utf-8");
+    res.set("Content-Disposition", `attachment; filename="exsiem-rules-${stamp}.yml"`);
+    res.set("X-ExSIEM-Rule-Count", String(out.count));
+    res.set("Cache-Control", "no-store");
+    res.send(out.yaml);
+  } catch (error: any) {
+    siemLog.error(`POST /correlation-rules/sigma-export failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to export rules as Sigma" });
+  }
+});
+
+router.get("/correlation-rules/:id/sigma", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = requestTenantId(req);
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const [rule] = await db.select().from(correlationRules)
+      .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId))).limit(1);
+    if (!rule) return res.status(404).json({ error: "Rule not found" });
+    const out = correlationRuleToSigma(rule as any);
+    if (req.query.format === "json") {
+      res.set("Cache-Control", "no-store");
+      return res.json({ yaml: out.yaml, notes: out.notes, correlation: !!out.correlation });
+    }
+    res.set("Content-Type", "application/x-yaml; charset=utf-8");
+    if (req.query.download === "1") res.set("Content-Disposition", `attachment; filename="${sigmaExportFilename(rule.name)}"`);
+    if (out.notes.length) res.set("X-ExSIEM-Export-Notes", String(out.notes.length));
+    res.set("Cache-Control", "no-store");
+    res.send(out.yaml);
+  } catch (error: any) {
+    siemLog.error(`GET /correlation-rules/:id/sigma failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to export rule as Sigma" });
+  }
+});
+
+// ── Version history ─────────────────────────────────────────────────────────
+// Every change to a rule's detection shape is an immutable version with a
+// snapshot and a diff (server/ruleVersioning.ts). Reads are analyst+ like the
+// rule itself; restore is content_developer+ like an edit, and goes through the
+// same safety gates an edit does — a snapshot that was valid when it was taken
+// may carry a regex the gate has since learned to refuse.
+
+router.get("/correlation-rules/:id/versions", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = requestTenantId(req);
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? "50"), 10) || 50, 1), 200);
+    const offset = Math.max(parseInt(String(req.query.offset ?? "0"), 10) || 0, 0);
+    // A rule that exists must belong to this tenant; a rule that no longer
+    // exists is readable only through versions that do — the query below is
+    // tenant-scoped, so a foreign rule id simply has no history here.
+    const { versions, total } = await listRuleVersions(tenantId, req.params.id, { limit, offset });
+    if (total === 0) {
+      const [rule] = await db.select({ id: correlationRules.id }).from(correlationRules)
+        .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId))).limit(1);
+      if (!rule) return res.status(404).json({ error: "Rule not found" });
+    }
+    res.set("Cache-Control", "no-store");
+    res.json({ ruleId: req.params.id, versions, total, limit, offset });
+  } catch (error: any) {
+    siemLog.error(`GET /correlation-rules/:id/versions failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to list rule versions" });
+  }
+});
+
+router.get("/correlation-rules/:id/versions/:version", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = requestTenantId(req);
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const version = parseInt(String(req.params.version), 10);
+    if (!Number.isInteger(version) || version < 1) return res.status(400).json({ error: "version must be a positive integer" });
+    const row = await getRuleVersion(tenantId, req.params.id, version);
+    if (!row) return res.status(404).json({ error: "Version not found" });
+    res.set("Cache-Control", "no-store");
+    res.json(row);
+  } catch (error: any) {
+    siemLog.error(`GET /correlation-rules/:id/versions/:version failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to read rule version" });
+  }
+});
+
+router.post("/correlation-rules/:id/versions/:version/restore", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = requestTenantId(req);
+    const userId = (req.user as any)?.id;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const version = parseInt(String(req.params.version), 10);
+    if (!Number.isInteger(version) || version < 1) return res.status(400).json({ error: "version must be a positive integer" });
+    const target = await getRuleVersion(tenantId, req.params.id, version);
+    if (!target?.snapshot) return res.status(404).json({ error: "Version not found" });
+    const snap: any = target.snapshot;
+
+    // The same gates an edit passes. A snapshot was valid when taken; the regex
+    // safety gate and the field catalogue may have tightened since, and a
+    // restore must not be the way an unusable rule gets back in.
+    const conditions = Array.isArray(snap.conditions) && snap.conditions.length ? snap.conditions : (snap.ruleLogic?.conditions ?? []);
+    const badRe = rejectedRegexConditions(conditions);
+    if (badRe.length) {
+      return res.status(400).json({
+        error: "Rejected by the regex safety gate",
+        message: `version ${version} cannot be restored: ${badRe.map((r: { index: number; field: string; operator: string }) => `condition ${r.index} (${r.field} ${r.operator})`).join(", ")} — a rule with an unusable regex would never match.`,
+        rejectedRegex: badRe,
+      });
+    }
+    const bad = unsupportedRuleFieldUses(conditions, snap.ruleLogic?.groupBy, snap.ruleLogic?.uniqueField);
+    if (bad.length) {
+      return res.status(400).json({
+        error: "Unsupported field/operator combination",
+        message: `version ${version} cannot be restored: ${bad.map((f) => `${f.field} ${f.use}`).join(", ")} — a rule using one would never match.`,
+        unsupported: bad,
+      });
+    }
+
+    const fields: any = {};
+    for (const f of VERSIONED_RULE_FIELDS) if (snap[f] !== undefined) fields[f] = snap[f];
+    if (!fields.name || !fields.ruleType) return res.status(400).json({ error: "Version snapshot is incomplete and cannot be restored" });
+    fields.conditions = fields.conditions ?? [];
+
+    const [existing] = await db.select().from(correlationRules)
+      .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId))).limit(1);
+    let rule: any;
+    if (existing) {
+      [rule] = await db.update(correlationRules)
+        .set({ ...fields, updatedAt: new Date() })
+        .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
+        .returning();
+    } else {
+      // Deleted rules come back under their original id, so alerts, offenses
+      // and the rest of the history still point at the same rule.
+      [rule] = await db.insert(correlationRules).values({
+        ...fields,
+        id: req.params.id,
+        tenantId,
+        createdBy: userId ?? null,
+      }).returning();
+    }
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
+      action: existing ? 'correlation_rule_restored' : 'correlation_rule_restored_from_deleted',
+      ruleId: rule.id,
+      tenantId,
+      restoredVersion: version,
+    });
+    const recorded = await recordRuleVersion({
+      tenantId, ruleId: rule.id, rule, previousRule: existing ?? null, action: "restored",
+      actor: actorFromRequest(req), note: `restored from v${version}${existing ? "" : " (rule had been deleted)"}`,
+    });
+    CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
+    res.json({ ...presentCorrelationRule(rule), restoredFromVersion: version, version: recorded?.version ?? null, recreated: !existing });
+  } catch (error: any) {
+    siemLog.error(`POST /correlation-rules/:id/versions/:version/restore failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to restore rule version" });
+  }
+});
+
 router.post("/correlation-rules/:id/backtest", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = requestTenantId(req);
@@ -3625,7 +3885,9 @@ router.get("/integration-providers", isAuthenticated, async (req: Request, res: 
         category: 'ticketing',
         description: 'Create and manage tickets in Jira from SIEM alerts',
         requiredFields: ['baseUrl', 'email', 'apiToken', 'projectKey'],
-        optionalFields: ['issueType', 'assignee', 'priority'],
+        // webhookToken / pollTickets / statusMap: two-way status sync
+        // (docs/CONFIGURATION.md → Two-way ticketing).
+        optionalFields: ['issueType', 'assignee', 'priority', 'webhookToken', 'pollTickets', 'statusMap'],
         capabilities: ['create_ticket', 'update_ticket', 'sync_status', 'add_comments'],
         webhookSupport: true
       },
@@ -3635,7 +3897,9 @@ router.get("/integration-providers", isAuthenticated, async (req: Request, res: 
         category: 'ticketing',
         description: 'Integrate with ServiceNow ITSM for incident management',
         requiredFields: ['instanceUrl', 'username', 'password'],
-        optionalFields: ['assignmentGroup', 'category', 'severity'],
+        // webhookToken / pollTickets / statusMap / closeCode: two-way status
+        // sync (docs/CONFIGURATION.md → Two-way ticketing).
+        optionalFields: ['assignmentGroup', 'category', 'severity', 'webhookToken', 'pollTickets', 'statusMap', 'closeCode'],
         capabilities: ['create_incident', 'update_incident', 'sync_status', 'query_incidents'],
         webhookSupport: true
       },
@@ -3845,7 +4109,10 @@ router.post("/integrations/from-provider", isAuthenticated, requireAdmin, enforc
       name: validation.data.name,
       provider: finalProvider,
       connectorType: connectorType as any,
-      config: validation.data.config,
+      // Credential sub-keys (apiToken, password, webhookToken, …) encrypted at
+      // rest, as the sibling /api/integrations create already does; the
+      // dispatch boundary decrypts (dual-read, so older plaintext rows still work).
+      config: encryptConfigSecrets(validation.data.config as Record<string, any>) as any,
       isEnabled: validation.data.isEnabled,
       status: 'configuring',
       tenantId,
@@ -3880,7 +4147,7 @@ function maskConnectorSecrets<T extends { config?: any; provider?: string; apiEn
   // `authToken` is Twilio's full-account secret; it was missing here (though masked by
   // the sibling integrationRoutes.sanitizeConfig), so GET /api/siem/integrations echoed
   // it in cleartext to ANY authenticated tenant user (incl. read-only viewers).
-  const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "routingKey", "secret", "apiSecret", "credentials", "webhookUrl", "token", "authToken"];
+  const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "routingKey", "secret", "apiSecret", "credentials", "webhookUrl", "token", "webhookToken", "authToken"];
   let out: any = connector;
   if (connector.config && typeof connector.config === "object") {
     const masked = { ...connector.config };
@@ -3979,7 +4246,8 @@ router.post("/integrations", isAuthenticated, requireAdmin, enforceTenantIsolati
     const [connector] = await db.insert(integrationConnectors).values({
       ...validation.data,
       apiEndpoint: encryptWebhookEndpoint((validation.data as any).provider, (validation.data as any).apiEndpoint),
-      config: encConfig,
+      // Then the credential sub-keys (idempotent on the already-encrypted webhookUrl).
+      config: encryptConfigSecrets(encConfig as Record<string, any>) as any,
       tenantId,
       createdBy: userId
     }).returning();
@@ -4161,6 +4429,9 @@ router.patch("/integrations/:id", isAuthenticated, requireAdmin, enforceTenantIs
       if (typeof (patchData.config as any).webhookUrl === 'string') {
         (patchData.config as any).webhookUrl = encryptWebhookEndpoint(provForEnc, (patchData.config as any).webhookUrl);
       }
+      // Credential sub-keys: a resubmitted mask ("••••••••") restores the stored
+      // value, a changed one is encrypted, an already-encrypted one passes through.
+      patchData.config = encryptConfigSecrets(patchData.config as Record<string, any>, exCfg);
     }
     if (patchData.apiEndpoint !== undefined) {
       patchData.apiEndpoint = encryptWebhookEndpoint(provForEnc, patchData.apiEndpoint);
@@ -5846,7 +6117,7 @@ router.post("/sigma/import", isAuthenticated, requireContentDev, enforceTenantIs
     if (!yamlText || typeof yamlText !== 'string') {
       return res.status(400).json({ error: "Request body must contain a 'yaml' string field" });
     }
-    const result = await importSigmaRules(yamlText, tenantId);
+    const result = await importSigmaRules(yamlText, tenantId, { actor: actorFromRequest(req) });
     res.json(result);
   } catch (error: any) {
     siemLog.error(`Error importing Sigma rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -5923,6 +6194,7 @@ router.delete("/sigma/rules/:id", isAuthenticated, requireContentDev, enforceTen
       ruleId: req.params.id,
       tenantId,
     });
+    await recordRuleVersion({ tenantId, ruleId: deleted.id, rule: deleted, previousRule: deleted, action: "deleted", actor: actorFromRequest(req) });
     res.status(204).send();
   } catch (error: any) {
     siemLog.error(`Error deleting Sigma rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -6759,7 +7031,7 @@ router.get("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, as
     );
     const [rule] = await db.select().from(correlationRules).where(where);
     if (!rule) return res.status(404).json({ error: "Rule not found" });
-    res.json(rule);
+    res.json(presentCorrelationRule(rule));
   } catch (error: any) {
     siemLog.error(`GET /correlation-rules/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch rule" });

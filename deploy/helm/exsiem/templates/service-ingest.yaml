@@ -1,0 +1,28 @@
+{{- /*
+Ingest listeners (syslog UDP/TCP, NetFlow, IPFIX, Beats, OTLP/gRPC) on their own
+Service so collectors reach the pod without an HTTP ingress in the way.
+*/}}
+{{- if .Values.ingestService.enabled }}
+{{- $ports := include "exsiem.ingestPorts" . | fromJsonArray }}
+{{- if .Values.ingestService.exposeHttp }}
+{{- $ports = append $ports (dict "name" "http" "port" (int .Values.service.port) "protocol" "TCP") }}
+{{- end }}
+{{- if $ports }}
+{{- if .Values.ingestService.mixedProtocol }}
+{{ include "exsiem.ingestService" (dict "root" $ "suffix" "-ingest" "ports" $ports) }}
+{{- else }}
+{{- $udp := list }}
+{{- $tcp := list }}
+{{- range $ports }}
+{{- if eq .protocol "UDP" }}{{ $udp = append $udp . }}{{ else }}{{ $tcp = append $tcp . }}{{ end }}
+{{- end }}
+{{- if $udp }}
+{{ include "exsiem.ingestService" (dict "root" $ "suffix" "-ingest-udp" "ports" $udp) }}
+{{- end }}
+{{- if $tcp }}
+---
+{{ include "exsiem.ingestService" (dict "root" $ "suffix" "-ingest-tcp" "ports" $tcp) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

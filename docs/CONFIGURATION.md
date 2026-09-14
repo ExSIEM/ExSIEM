@@ -416,6 +416,62 @@ only genuinely new titles ask the breaker.
 | `BLADE_BASELINE_WARMUP_DAYS` | `7` | BLADE (UEBA) warm-up: while the tenant's log estate is younger than this many days, only **critical** behavioral anomalies mint offenses — high-severity ones stay alerts. Baselines built on days of data flag nearly everything (a fresh estate produced 1,484 open BLADE offenses in nine hours); a week in, deviation starts meaning something. `0` disables. Anomalies always persist as alerts regardless. |
 | `BLADE_OFFENSE_MAX_PER_CYCLE` | `10` | At most this many **new** BLADE offenses per tenant per 5-minute sweep (highest-arriving first); further anomalies that sweep raise alerts only. 10/cycle is still 120/hour — beyond any triage pace. `0` disables. Suppressions surface as `exsiem_blade_offenses_suppressed_total`. Absorbing a recurrence into an existing BLADE offense is never capped. |
 
+### Two-way ticketing (Jira / ServiceNow)
+
+A Jira issue or ServiceNow incident raised for a case — from the case page's
+**Ticket** panel, `POST /api/cases/:id/ticket`, or a SOAR `create_ticket` step
+whose `ticketSystem` is `jira` or `servicenow` — is remembered on the case
+(`case_ticket_links`: key, id, URL, last provider status). From then on status
+flows both ways:
+
+- **Ticket → case.** The ticket system POSTs its new status to
+  `/api/integrations/tickets/webhook/jira` or `.../servicenow`, authenticated
+  by the integration's own **`webhookToken`** (set it on the integration; at
+  least 16 characters; encrypted at rest) sent as `?token=` or
+  `X-Webhook-Token`. The tenant is the one that owns that integration and the
+  ticket is looked up inside it — nothing in the payload chooses the tenant.
+  The mapped case status is applied through the same validated transition the
+  case PATCH uses (timeline entry *"Ticket SEC-12 moved to Done by …"*, audit
+  event, live update). A status equal to the last one seen is ignored, so
+  redeliveries are no-ops. Unknown tickets answer `202` with nothing done;
+  wrong or missing tokens `401`; bodies over 256 KB `413`; more than 120
+  deliveries a minute per integration `429`.
+- **Poll fallback.** When the ticket system cannot reach ExSIEM, set
+  **`pollTickets`** to `true` on the integration and the cluster leader
+  re-reads every open case's ticket on the interval below (at most 200 links
+  per pass, oldest first) and applies the same mapping.
+- **Case → ticket.** Resolving or closing a case posts the resolution to Jira
+  as a comment (workflow transition ids differ per instance, so none is
+  attempted) and resolves (`state` 6) or closes (`state` 7) the ServiceNow
+  incident with `close_notes` and a `close_code` (**`closeCode`** on the
+  integration; default `Solution provided`). A failure is recorded on the link
+  and never blocks the case update.
+
+| Variable | Default | Description |
+|---|---|---|
+| `TICKET_SYNC_INTERVAL_MINUTES` | `15` | Minutes between poll sweeps of linked tickets for open cases (integrations with `pollTickets=true` only). `0` disables the sweep; the inbound webhook keeps working. Leader-only, like every other shared-table writer. |
+
+**Default status map** (override per integration with a `statusMap` JSON
+object of provider status → case status, keyed by Jira status *name* or
+category, or ServiceNow `state` number or label — e.g.
+`{"In Review": "pending", "Won't Do": "closed"}`):
+
+| Provider | Ticket status | Case status |
+|---|---|---|
+| Jira | category `new` | `open` |
+| Jira | category `indeterminate` | `in_progress` |
+| Jira | category `done` | `resolved` |
+| ServiceNow | `1` New | `open` |
+| ServiceNow | `2` In Progress | `in_progress` |
+| ServiceNow | `3` On Hold | `pending` |
+| ServiceNow | `6` Resolved | `resolved` |
+| ServiceNow | `7` Closed / `8` Canceled | `closed` |
+
+Provider-side setup (the Jira webhook, the ServiceNow Business Rule) is in the
+[enablement guide](COMPLETE_ENABLEMENT_GUIDE.md#two-way-ticketing-jira--servicenow);
+the payloads are in [API.md](API.md#ticket-status-webhooks-jira--servicenow--case).
+Outbound calls obey the SSRF policy below like every other integration target.
+
 ---
 
 ## Public Address
@@ -662,6 +718,19 @@ at the top of each window) rather than rolling per key.
 
 ---
 
+## SCIM Provisioning
+
+| Variable | Default | Description |
+|---|---|---|
+| `SCIM_ENABLED` | `false` | Mount the SCIM 2.0 provisioning surface at `/scim/v2` so an identity provider (Okta, Entra ID) can create, update and deactivate users. **Off by default, deliberately**: the surface is reachable from the network with nothing but a bearer token, so it exists only on installs that opted in. While off, every `/scim/v2` path is a plain 404 and `POST /api/scim/tokens` answers `503 scim_disabled`; listing and revoking existing tokens still works. |
+| `WEBAUTHN_RP_ID` | *(PUBLIC_BASE_URL's hostname, else the request Host)* | The WebAuthn relying-party id passkeys are bound to. A registrable domain — `exsiem.example.com`, not a URL and not a port. Resolution order is `WEBAUTHN_RP_ID`, then `PUBLIC_BASE_URL`, then the request's `Host`; a configured value always wins over the request, which is what stops a caller who can set `Host` from binding a credential to an origin they control. **Pin this before anyone registers a passkey**: a credential is created for one rpId and does not travel to another, so a passkey registered while the server answers on an IP stops working once you move to a hostname. `GET /api/auth/passkeys/support` reports which source is in effect. |
+| `WEBAUTHN_RP_NAME` | `ExSIEM` | The name the browser shows in its passkey prompt ("Sign in to …"). Cosmetic; it does not affect which credentials match. |
+| `SCIM_RATE_LIMIT_PER_MIN` | `300` | Requests per minute one SCIM token may make (fleet-wide, through the same cluster limiter store as every other HTTP limit; floor 10). A second bucket of 5× this applies per source address, so a flood of invented tokens is bounded too. Over either limit → `429` with a SCIM error body. |
+
+Tokens are minted per tenant by a tenant admin (`POST /api/scim/tokens`, see [API.md](API.md#scim-provisioning-tokens)) and carry a **provisionable ceiling** (`maxRole`, default `analyst`, never above `admin`): a role the IdP asks for above the ceiling is clamped down to it and audited, `superadmin` is refused, and a token cannot modify an existing user above its ceiling. `DELETE` through SCIM deactivates — it never removes the row — and ends the user's live sessions. Setup for Okta and Entra ID, and the attribute contract, are in [USER_MANAGEMENT_GUIDE.md](USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id).
+
+---
+
 ## Outbound Integration Targets (SSRF policy)
 
 Server-side fetches — webhooks, EDR/cloud collectors, threat-intel feeds — are
@@ -705,6 +774,39 @@ Three things are worth knowing:
 - **The SSRF policy above is unchanged behind a proxy.** A guarded fetch resolves and checks the target *before* the tunnel is opened (every address it resolves to), so a private or cloud-metadata target is refused whether or not a proxy is configured. What a proxy cannot give back is the connect-time rebind pin — the proxy resolves the name again itself — so the pre-flight check is the honest best a tunnelled request allows.
 - **Every outbound path is covered, not just the guarded ones.** Global `fetch()` is wrapped once at boot when a proxy is configured, so the integrations that call it directly go through the same proxy. With nothing configured, `fetch` is untouched.
 - **The boot line says where egress is going**: `Egress: via http://proxy.corp.example:3128; direct for NO_PROXY=localhost,127.0.0.1` or `Egress: direct (no proxy configured …)`. Credentials are never printed. `tests/egress-proxy.test.ts` proves all of it against a real proxy and a real TLS target.
+
+## Reported-Phishing Mailbox Poller
+
+A "report phishing" mailbox (Microsoft 365 via Graph, or Google Workspace via
+the Gmail API — no IMAP, no extra dependency) is a pull integration like the
+EDR collectors: it is created per tenant under **Log Sources → API pull
+integrations**, its credentials are AES-256-GCM encrypted at rest and masked in
+every response, and it polls on the collector schedule. Setup steps (Entra app
+registration with `Mail.Read` scoped by an Application Access Policy; Google
+service account with domain-wide delegation) are in
+[docs/LOG_INGESTION_GUIDE.md → Reported Phishing Mailbox](LOG_INGESTION_GUIDE.md#reported-phishing-mailbox).
+
+Everything about a mailbox is attacker-influenced input, so the poller is
+bounded on every axis. These three are the environment-level caps; the rest
+(20 attachments per message, 100 URLs per message, 64 KB of `.eml` headers)
+are fixed.
+
+| Variable | Default | Description |
+|---|---|---|
+| `MAILBOX_POLL_MAX_MESSAGES` | `200` | Messages fetched per poll per mailbox (1–1000). A source can ask for fewer via its `max_messages` setting, never more. The cursor (Graph `receivedDateTime`, Gmail `historyId`) advances only over what was fetched, so a burst larger than the cap is drained across polls, not skipped. |
+| `MAILBOX_POLL_MAX_BODY_BYTES` | `524288` | Bytes of each message body examined for URL extraction (4 KB–8 MB). Bodies are never stored — only the URLs, domains and a 256-character preview extracted from them. Truncation is recorded on the event (`bodyTruncated`). |
+| `MAILBOX_POLL_MAX_ATTACHMENT_BYTES` | `8388608` | Largest attachment whose bytes are fetched and SHA-256 hashed (0 disables hashing; up to 64 MB). Only the name, size, content type and hash are kept; the bytes are discarded. Larger attachments are recorded as metadata with `hashSkipped: "too_large"`. |
+
+Per-source settings live in the source's configuration (the UI form, or
+`extraConfig` on `POST /api/edr-collectors`): `mailbox` (the address), `mail_folder`
+(Graph well-known name/folder id, default `inbox`; Gmail label id, default
+`INBOX`), `mark_as_read` and `move_to_folder` (both off by default — the poller
+cursors, it does not need to touch the mailbox; enabling either needs
+`gmail.modify` on the Google side), `max_messages`, and for Graph
+`azure_tenant_id`. The Gmail service-account JSON is stored under
+`service_account_credential`, a key the shared secret-classifier encrypts and
+masks. `POST /api/edr-collectors/test` (or `/:id/test`) authenticates, fetches
+the newest message and returns the parsed event as `sample` without storing it.
 
 ## Legacy Forwarder Ingest
 

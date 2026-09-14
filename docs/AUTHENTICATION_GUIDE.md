@@ -187,6 +187,139 @@ class SecurityAgent {
 }
 ```
 
+### 3. Passkeys (WebAuthn)
+
+A passkey is a key pair the user's device holds and never releases. ExSIEM
+stores only the public half, so `webauthn_credentials` is not a credential store
+the way a password-hash table is: nothing in it can be replayed, and a full dump
+of it authenticates nobody.
+
+The property worth having in a SOC console is that **a passkey cannot be
+phished**. The browser signs only for the origin it is actually on, so a
+pixel-perfect copy of the login page on another domain gets no signature at all
+— unlike a password or a TOTP code, both of which a user will happily type into
+the wrong site.
+
+#### Setting it up
+
+1. **Pin the relying-party id first.** Set `WEBAUTHN_RP_ID` (or
+   `PUBLIC_BASE_URL`) before anyone registers a passkey. A credential is created
+   for one rpId and does not travel to another: a passkey registered while the
+   server answers on an IP stops working the day you move to a hostname.
+   `GET /api/auth/passkeys/support` reports which source is in effect, and the
+   management panel warns when the rpId is being inferred from the request.
+2. **Each user adds their own**, from the MFA page. The ceremony is
+   authenticated and the new credential is bound to the caller's own id, never
+   to a user named in the request.
+3. **Sign in** with "Sign in with a passkey" on the login page. No e-mail is
+   typed and none is sent.
+
+#### How a passkey login is decided
+
+- **The relying-party id comes from configuration, never from the request.** A
+  caller who can set the `Host` header would otherwise register or verify a
+  credential scoped to a domain they control, which is exactly the property the
+  browser's origin check exists to provide.
+- **The challenge is server-side and single-use.** It lives in the session,
+  carries a five-minute expiry, and is consumed by the ATTEMPT rather than by
+  its success — so a failed ceremony cannot be ground against until something
+  verifies.
+- **User verification is required.** A passwordless login has no second factor
+  behind it, so the authenticator must prove a human presented a PIN or a
+  biometric, not merely that a key was present.
+- **A signature counter that goes backwards is a cloned authenticator** and the
+  login is refused, with a `signature_counter_regression` event written to the
+  security audit trail — an incident an analyst can search for, not a generic
+  failed login. Many platform authenticators (Touch ID, Windows Hello, iCloud
+  Keychain) always report `0`; that is not a regression and is not treated as
+  one.
+- **Login is DISCOVERABLE**, so the options endpoint takes no username and
+  returns no `allowCredentials` list. One that answered per e-mail would be an
+  oracle for which addresses have an account and how many keys each has.
+- **Every refusal looks the same.** Unknown credential, bad signature, wrong
+  origin, unverified user and deactivated account all return the identical
+  status and body.
+- **A user-verified passkey satisfies the tenant MFA requirement.** It is
+  already multi-factor — the authenticator plus the PIN or biometric that
+  unlocked it — and phishing-resistant, so demanding a TOTP code on top would
+  add a weaker, phishable factor to a stronger one.
+- The session it mints is the ordinary native session, with the same absolute
+  expiry and the same session-audit row, so concurrency caps and revocation
+  apply exactly as they do to a password login.
+
+#### Losing a device
+
+Passkeys marked *synced* (iCloud Keychain, Google Password Manager) exist on the
+user's other devices already. One marked *this device only* does not: if it was
+the only credential, the user signs in with their password and registers a new
+one. An administrator can remove a departed user's credentials by deactivating
+the account, which refuses the passkey login like any other.
+
+### 4. Per-tenant SSO (SAML 2.0 and OIDC)
+
+One ExSIEM install can serve several organisations, each signing in against
+**their own** identity provider. The tenant is taken from the stored
+configuration, never from the request — a login cannot name the tenant it wants
+to land in.
+
+The process-wide `SAML_*` / `OIDC_*` environment configuration still works and
+is unchanged. It is the right choice for a single-organisation install; a
+stored configuration is what an MSSP needs, and the two coexist.
+
+#### Setting one up
+
+1. **Store the configuration.** Settings → SSO, or `POST /api/sso-configs`. It
+   belongs to one tenant and carries the IdP's entry point and certificate
+   (SAML) or issuer URL, client id and client secret (OIDC). Secrets are
+   encrypted at rest with `FIELD_ENCRYPTION_KEY`.
+2. **Hand the IdP your SP metadata.** `GET /api/auth/sso/<configId>/metadata`
+   returns entity id, ACS URL and SP certificate for that configuration. Each
+   configuration has its **own** ACS URL — `/api/auth/sso/<configId>/callback` —
+   and that is what makes the tenant binding enforceable.
+3. **Set the policy.** Per configuration: an e-mail domain allowlist, whether
+   JIT provisioning may create accounts, the default role for a new account, a
+   group→role map, and whether an existing local account may be auto-linked.
+4. **Enable it.** A disabled configuration is invisible to the login page and
+   refuses its callback.
+
+#### How a login is bound to its tenant
+
+- The assertion must name **this** configuration's ACS in its `Destination`. An
+  assertion minted for another tenant's configuration is refused at the callback
+  even though it is validly signed by a certificate ExSIEM trusts — the
+  configuration check runs *before* the single-use claim, so a refused
+  cross-tenant presentation does not burn the assertion id for its rightful
+  callback.
+- Once a `(configuration, NameID)` link exists, the login binds **by subject**.
+  The asserted e-mail is not consulted again, so an IdP that later changes
+  someone's address does not strand or duplicate their account.
+- A role asserted by the IdP is mapped through the configuration's group→role
+  map and clamped to what the configuration permits. `superadmin` is
+  cross-tenant and is never reachable through SSO.
+- An e-mail auto-link is a policy decision, not a default: it is refused for an
+  account whose existing role is above the configuration's ceiling, and always
+  refused for `superadmin`.
+- A SAML assertion is **single-use fleet-wide**. An IdP-initiated (unsolicited)
+  assertion carries no `InResponseTo` and so bypasses the SP's request cache; the
+  assertion id is claimed atomically in the shared store, so replaying one —
+  against the same worker or a different one — is refused.
+- Every SSO login writes a `session_audit` and a `login_events` row, the same as
+  a local login.
+
+#### The login page
+
+`POST /api/auth/sso/discover` answers which providers an e-mail's **domain**
+offers, before anyone is signed in. It answers from the domain alone and is
+deliberately not an oracle for whether an account exists: an unknown domain, a
+domain with no SSO, and a domain whose SSO is disabled all receive the identical
+empty answer.
+
+### 5. SCIM Bearer Tokens (identity-provider provisioning)
+
+`/scim/v2` — the SCIM 2.0 provisioning surface Okta or Entra ID call to create, update and deactivate users — accepts exactly one credential: a SCIM token (`Authorization: Bearer exsiem_scim_…`) minted by a tenant admin at `POST /api/scim/tokens`. Sessions, cookies and API keys are never accepted there, and the surface is mounted only when `SCIM_ENABLED=true`.
+
+A SCIM token is deliberately not an API key: it authenticates as nobody, is bound to one tenant, reaches only the SCIM user endpoints, and carries a **provisionable ceiling** (`maxRole`, never above `admin`) above which it can neither create nor promote a user — the same idea as the SSO JIT-provisioning ceiling, applied to a machine credential. Only the SHA-256 of the token is stored; lookup is by hash with a constant-time comparison, and a revoked or unknown token is a `401` with a SCIM error body. Deactivating a user through SCIM revokes that user's sessions exactly as the admin `PATCH /api/users/:id` does. Setup and the attribute contract: [USER_MANAGEMENT_GUIDE.md → SCIM Provisioning](USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id).
+
 ## Security Architecture
 
 ### Multi-Layer Security Framework

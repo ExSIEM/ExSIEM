@@ -321,6 +321,20 @@ export interface CHQueryOptions {
   // (tenant_id, timestamp) primary key. It is by far the most expensive half of
   // this call, so paying for it and throwing the answer away is pure waste.
   withTotal?: boolean;
+  // How the total is computed when it IS computed. "exact" (default, back-
+  // compat) is the unbounded scan above. "bounded" applies `countBudget` and
+  // returns `totalIsLowerBound` honestly — see the CHCountBudget notes. The
+  // fan-out passes "bounded" for interactive searches; exports keep "exact".
+  countMode?: "exact" | "bounded";
+  countBudget?: CHCountBudget;
+  // Entity push-downs (roadmap item 3). Exact equality on real, indexed
+  // columns — see applyEntityPushdowns. Anything the caller does not push here
+  // stays a residual filter it re-applies in memory.
+  category?: string;
+  action?: string;
+  protocol?: string;
+  user?: string;
+  port?: number;
 }
 
 export interface CHCountOptions {
@@ -332,6 +346,10 @@ export interface CHCountOptions {
   sourceIp?: string;
   destIp?: string;
   category?: string;
+  action?: string;
+  protocol?: string;
+  user?: string;
+  port?: number;
   search?: string;
   // Equality predicates over the custom_fields Map column (parser-defined
   // custom fields), ANDed: custom_fields['key'] = 'value'. Bounded and
@@ -378,6 +396,45 @@ export interface CHSourceBreakdown {
   source: string;
   count: number;
   errorCount: number;
+}
+
+export interface CHDashboardAggregate {
+  rows: Array<{ bucket: string; n: number }>;
+  servedFrom: "rollup:source_hourly" | "rollup:eps_counters" | "base_table";
+  /** True when the read carried `use_query_cache` (rollup reads only). */
+  queryCache: boolean;
+  /** The minute-floored window actually queried. */
+  window: { since: string; until: string };
+}
+
+/**
+ * Which store answers a dashboard aggregate, and how. Pure so the gate can
+ * pin every branch without an engine; getDashboardAggregate applies it.
+ */
+export function planDashboardAggregate(
+  groupBy: "source" | "level" | "hour" | "category",
+  since: Date,
+  until: Date,
+  rollupsMaintained: boolean,
+): { store: "source_hourly" | "eps_counters" | "base_table"; bucketExpr: string; timeCol: string; reason: string } {
+  const base = (reason: string) => ({ store: "base_table" as const, bucketExpr: groupBy, timeCol: "timestamp", reason });
+  if (!rollupsMaintained) return base("CH_ROLLUP_MVS=off — the rollup tables are not maintained");
+  if (until.getTime() - since.getTime() < 3600_000) return base("window is shorter than an hour — hour buckets cannot resolve it");
+  switch (groupBy) {
+    case "source": return { store: "source_hourly", bucketExpr: "source", timeCol: "hour", reason: "source_hourly holds per-(hour, source) counts" };
+    case "level":  return { store: "eps_counters", bucketExpr: "level", timeCol: "minute", reason: "eps_counters holds per-(minute, level) counts" };
+    case "hour":   return { store: "eps_counters", bucketExpr: "toUnixTimestamp(toStartOfHour(minute))", timeCol: "minute", reason: "eps_counters minute buckets roll up to hours" };
+    default:       return base("no rollup carries category");
+  }
+}
+
+/** Hour buckets come back as epoch seconds (timezone-free) and are rendered ISO-8601 UTC; string buckets pass through. */
+function formatDashboardBucket(groupBy: string, raw: unknown): string {
+  if (groupBy === "hour") {
+    const n = Number(raw);
+    return Number.isFinite(n) ? new Date(n * 1000).toISOString() : String(raw ?? "");
+  }
+  return String(raw ?? "");
 }
 
 /**
@@ -428,6 +485,140 @@ const CH_READ_SETTINGS: Record<string, string | number> = {
   max_memory_usage: CH_MAX_QUERY_MEMORY,
   max_bytes_before_external_group_by: String(Math.floor(Number(CH_MAX_QUERY_MEMORY) / 2)),
 };
+
+// ── Bounded counts ───────────────────────────────────────────────────────────
+//
+// An exact `count()` over a filtered range is an unbounded scan of that range
+// — with a `search` term it reads every message byte in the window — and its
+// cost grows with retention, not with the page the analyst is looking at. Most
+// consumers of the number do not need it exact: a results header can say
+// "100,000+" (every major search product does), and a dashboard tile is a
+// trend, not a ledger. Exports and reports DO need it exact, and keep it.
+//
+// Two bounds, both visible in the SQL the builder emits:
+//   • a READ budget — `SETTINGS max_rows_to_read = N, read_overflow_mode =
+//     'break'` stops the scan after ~N rows and returns what was counted so
+//     far, which is by construction ≤ the true count;
+//   • a MATCH cap — `SELECT count() FROM (… LIMIT cap+1)` stops as soon as
+//     cap+1 matches exist, so the answer is either exact (≤ cap) or "cap+".
+//
+// The answer is reported with `isLowerBound`, and that flag is decided
+// conservatively: it is TRUE whenever the match cap was exceeded, whenever the
+// read budget was reached, and whenever the engine did not say how many rows
+// it read (no X-ClickHouse-Summary). A bounded count is therefore never
+// presented as exact unless the engine's own accounting says the scan ran to
+// completion under budget. Never a fake exact number.
+export interface CHCountBudget {
+  /** Rows the scan may read before it breaks (SETTINGS max_rows_to_read). */
+  maxRowsToRead: number;
+  /** Matches after which the answer is reported as "cap+" (LIMIT cap+1). */
+  matchCap?: number;
+}
+export interface CHBoundedCount {
+  total: number;
+  /** True when `total` is a floor, not the count. */
+  isLowerBound: boolean;
+  /** Rows the engine reported reading, or null when it did not report. */
+  rowsRead: number | null;
+}
+
+/** The SETTINGS clause that bounds a count's scan. Exported so the gate can pin its exact shape. */
+export function boundedCountSettingsClause(maxRowsToRead: number): string {
+  const n = Math.max(1, Math.floor(Number(maxRowsToRead) || 1));
+  return `SETTINGS max_rows_to_read = ${n}, read_overflow_mode = 'break'`;
+}
+
+/**
+ * `read_rows` from an X-ClickHouse-Summary response header, or null when the
+ * header is absent or unparseable. With `wait_end_of_query = 1` the summary is
+ * final (the server buffers the — one-row — result before sending headers).
+ */
+export function readRowsFromSummary(headers: unknown): number | null {
+  if (!headers || typeof headers !== "object") return null;
+  const raw = (headers as Record<string, unknown>)["x-clickhouse-summary"] ?? (headers as Record<string, unknown>)["X-ClickHouse-Summary"];
+  const text = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof text !== "string" || !text) return null;
+  try {
+    const parsed = JSON.parse(text);
+    const n = Number(parsed?.read_rows);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Decide the bounded-count verdict from what the engine returned. Pure; exported for the gate. */
+export function resolveBoundedCount(matched: number, budget: CHCountBudget, rowsRead: number | null): CHBoundedCount {
+  const cap = budget.matchCap != null && budget.matchCap > 0 ? Math.floor(budget.matchCap) : null;
+  const capExceeded = cap != null && matched > cap;
+  const readBudgetHit = rowsRead === null || rowsRead >= Math.max(1, Math.floor(budget.maxRowsToRead));
+  return {
+    total: capExceeded ? cap! : matched,
+    isLowerBound: capExceeded || readBudgetHit,
+    rowsRead,
+  };
+}
+
+// ── Dashboard query cache ────────────────────────────────────────────────────
+//
+// Dashboards issue the same tenant-scoped aggregate on a refresh interval, from
+// every open tab. ClickHouse's query cache answers a repeat without re-reading
+// the rollup. Bounded TTL (clamped to 10 minutes; 0 disables), and applied ONLY
+// to the dashboard aggregate readers below — never to queryLogs/countTotal/
+// countBy, the ad-hoc analyst search path, where a stale answer is a wrong one.
+//
+// Tenant keying: the cache key is the query AST after parameter substitution,
+// so two tenants' otherwise-identical queries are distinct entries (verified on
+// a live engine in tools/verify-clickhouse.ts). The time bounds are floored to
+// the minute by the caller so repeats within a minute share an entry.
+//
+// The cached queries must be deterministic: `query_cache_nondeterministic_
+// function_handling` defaults to `throw`, so a `now()` inside a cached query is
+// an ERROR, not a stale answer. getEPS keeps now() and therefore does not cache.
+//
+// Requires a server with the query cache (ClickHouse ≥ 23.1). A server whose
+// cache is sized to 0 (chdb's embedded engine reports query_cache.max_size_in_
+// bytes = 0) accepts the setting and simply never stores — harmless. A server
+// that rejects the setting outright fails the rollup read, which falls back to
+// the plain base-table query.
+export const CH_QUERY_CACHE_TTL_SECS = Math.min(600, Math.max(0, parseInt(process.env.CH_QUERY_CACHE_TTL_SECS ?? "30", 10) || 0));
+export function dashboardQueryCacheClause(ttlSecs: number = CH_QUERY_CACHE_TTL_SECS): string {
+  const t = Math.min(600, Math.max(0, Math.floor(Number(ttlSecs) || 0)));
+  return t > 0 ? `SETTINGS use_query_cache = 1, query_cache_ttl = ${t}` : "";
+}
+
+/** EXQL_CH_PRIMARY: ClickHouse is the primary event tier (PG is a hot buffer). Same switch exqlEngine reads. */
+export function chPrimaryEnabled(): boolean {
+  return /^(1|on|true)$/i.test(process.env.EXQL_CH_PRIMARY ?? "");
+}
+
+// Equality push-downs shared by the row path (queryLogs) and the count path
+// (buildCountWhere). Every one of these is a real, indexed column, so a filter
+// applied HERE prunes parts and granules; applied in Node after the transfer it
+// only shrinks what the analyst sees, after the network and the merge layer
+// have already paid for every non-matching row. Exact equality on purpose: the
+// hot tier compiles `field = value` to an exact `=` too (exqlEngine
+// buildCondition), and the existing level/source/source_ip push-downs are exact
+// — the tiers must agree. `port` is validated to a UInt16 or not pushed.
+export interface CHEntityPushdowns {
+  destIp?: string;
+  category?: string;
+  action?: string;
+  protocol?: string;
+  user?: string;
+  port?: number;
+}
+export function isPushablePort(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 65535;
+}
+function applyEntityPushdowns(conditions: string[], params: Record<string, any>, o: CHEntityPushdowns): void {
+  if (o.destIp)   { conditions.push("dest_ip = {destIp:String}");     params.destIp = o.destIp; }
+  if (o.category) { conditions.push("category = {category:String}"); params.category = o.category; }
+  if (o.action)   { conditions.push("action = {action:String}");     params.action = o.action; }
+  if (o.protocol) { conditions.push("protocol = {protocol:String}"); params.protocol = o.protocol; }
+  if (o.user)     { conditions.push("user = {user:String}");         params.user = o.user; }
+  if (isPushablePort(o.port)) { conditions.push("port = {port:UInt16}"); params.port = o.port; }
+}
 
 class ClickHouseService {
   private client: ClickHouseClient | null = null;
@@ -509,11 +700,25 @@ class ClickHouseService {
     return this.enabled && this.client !== null;
   }
 
-  async insertLogs(logs: CHSecurityLog[]): Promise<void> {
+  /**
+   * `opts.dedupToken` (roadmap item 8): an explicit `insert_deduplication_token`
+   * for the block. Without it, a retried insert is deduplicated only when its
+   * block is BYTE-IDENTICAL to the first attempt — and the batch writer's retry
+   * path re-queues rows at the head of a lane that has kept filling, so the
+   * retry is a different block and the engine stores both. With the token, the
+   * engine deduplicates on the token alone: a retry of the same batch is a
+   * no-op regardless of row order or of what else shares the block, on plain
+   * MergeTree (non_replicated_deduplication_window, set in the DDL) and on
+   * ReplicatedMergeTree alike. Verified live on the synchronous insert path
+   * (tools/verify-clickhouse.ts); the async-insert path carries the token per
+   * entry (async_insert_deduplicate is already on), which is by reading.
+   */
+  async insertLogs(logs: CHSecurityLog[], opts?: { dedupToken?: string }): Promise<void> {
     if (!this.client || !logs.length) return;
     try {
       await this.client.insert({
         table: "security_logs",
+        ...(opts?.dedupToken ? { clickhouse_settings: { insert_deduplication_token: opts.dedupToken } as any } : {}),
         values: logs.map(l => ({
           // Honor a caller-supplied row id so post-hoc AI enrichment
           // (updateAIEnrichment) can target the SAME row. Without this the
@@ -553,7 +758,7 @@ class ClickHouseService {
     }
   }
 
-  async queryLogs(opts: CHQueryOptions): Promise<{ rows: any[]; total: number }> {
+  async queryLogs(opts: CHQueryOptions): Promise<{ rows: any[]; total: number; totalIsLowerBound: boolean }> {
     if (!this.client) throw new Error("ClickHouse not enabled");
 
     const conditions: string[] = ["tenant_id = {tenantId:String}"];
@@ -587,10 +792,13 @@ class ClickHouseService {
       conditions.push("source_ip = {sourceIp:String}");
       params.sourceIp = opts.sourceIp;
     }
-    if (opts.destIp) {
-      conditions.push("dest_ip = {destIp:String}");
-      params.destIp = opts.destIp;
-    }
+    // dest_ip, category, action, protocol, user, port — the row path used to
+    // push only level/source/sourceIp/search and re-apply everything else in
+    // Node after the transfer, so `action:denied last 60d` fetched an UNFILTERED
+    // newest-N page and dropped the non-matches in memory: any denied event
+    // older than that page silently did not exist, and the merge layer had to
+    // over-fetch to compensate. Every one of these is a real, indexed column.
+    applyEntityPushdowns(conditions, params, opts);
     const cfPredicates = applyCustomFieldConditions(conditions, params, opts.customFields);
     if (opts.search) {
       // Substring search: position(message, search) > 0. Do NOT also AND in
@@ -625,6 +833,14 @@ class ClickHouseService {
     // work with no consumer. `total: -1` marks "not computed" so a future caller
     // can't mistake a skipped count for a genuine zero.
     const wantTotal = opts.withTotal !== false;
+    // Bounded mode: a match cap ("cap+") inside the subquery and a read budget
+    // on the scan. The verdict (exact vs lower bound) is resolved from what the
+    // engine reports having read — see resolveBoundedCount.
+    const bounded = wantTotal && opts.countMode === "bounded";
+    const budget: CHCountBudget = {
+      maxRowsToRead: Math.max(1, Math.floor(opts.countBudget?.maxRowsToRead ?? 10_000_000)),
+      matchCap: opts.countBudget?.matchCap != null ? Math.max(1, Math.floor(opts.countBudget.matchCap)) : 100_000,
+    };
     const [rowsResult, countResult] = await Promise.all([
       this.read({
         // timestamp is returned as epoch milliseconds (toUnixTimestamp64Milli),
@@ -653,11 +869,21 @@ class ClickHouseService {
       // issued, and the ones still issued must not be able to outlive the
       // client that asked for them.
       wantTotal
-        ? this.read({
-            query: `SELECT count() AS total FROM security_logs WHERE ${where}`,
-            query_params: params,
-            format: "JSONEachRow",
-          })
+        ? (bounded
+            ? this.read({
+                // Match cap inside the subquery (stops at cap+1 matches), read
+                // budget on the whole statement (stops the scan at ~N rows).
+                query: `SELECT count() AS total FROM (SELECT 1 FROM security_logs WHERE ${where} LIMIT ${budget.matchCap! + 1}) ${boundedCountSettingsClause(budget.maxRowsToRead)}`,
+                query_params: params,
+                format: "JSONEachRow",
+                // Buffer the (one-row) result so X-ClickHouse-Summary is final.
+                clickhouse_settings: { wait_end_of_query: 1 } as any,
+              })
+            : this.read({
+                query: `SELECT count() AS total FROM security_logs WHERE ${where}`,
+                query_params: params,
+                format: "JSONEachRow",
+              }))
         : Promise.resolve(null),    ]);
 
     const rawRows = (await rowsResult.json<any>()) as any[];
@@ -668,12 +894,20 @@ class ClickHouseService {
       return { ...rest, timestamp: new Date(Number(timestamp_ms)).toISOString() };
     });
     let total = -1;
+    let totalIsLowerBound = false;
     if (countResult) {
       const countRows = await countResult.json<{ total: string }>();
-      total = parseInt((countRows as any)[0]?.total || "0");
+      const matched = parseInt((countRows as any)[0]?.total || "0");
+      if (bounded) {
+        const verdict = resolveBoundedCount(matched, budget, readRowsFromSummary((countResult as any).response_headers));
+        total = verdict.total;
+        totalIsLowerBound = verdict.isLowerBound;
+      } else {
+        total = matched;
+      }
     }
 
-    return { rows, total };
+    return { rows, total, totalIsLowerBound };
   }
 
   async getTimeSeries(tenantId: string, since: Date, until: Date): Promise<CHTimeSeriesPoint[]> {
@@ -729,8 +963,49 @@ class ClickHouseService {
     return rows.map(r => ({ source: r.source, count: Number(r.count), errorCount: Number(r.errorCount) }));
   }
 
+  /**
+   * Events per second for the trailing window, served from the eps_counters
+   * rollup (roadmap item 2) — the SummingMergeTree already holds exactly this
+   * number, pre-aggregated per minute, and reading it touches a handful of rows
+   * where the base-table count touched every row of the trailing minute.
+   *
+   * The rollup is per-MINUTE, so the trailing window is widened to the start of
+   * the minute containing now-60s (between 60 and 119 s of data) and the count
+   * is divided by the seconds actually covered — an honest average over the
+   * window read, never a count divided by a window it did not cover.
+   *
+   * Falls back to the base table when the rollup is not maintained
+   * (CH_ROLLUP_MVS=off drops the view, so the table is stale) or the read
+   * fails (table missing on an install that predates it). `now()` keeps this
+   * query out of the query cache on purpose — see dashboardQueryCacheClause.
+   */
   async getEPS(tenantId: string): Promise<number> {
+    return (await this.getEPSDetailed(tenantId)).eps;
+  }
+
+  async getEPSDetailed(tenantId: string): Promise<{ eps: number; servedFrom: "rollup:eps_counters" | "base_table" }> {
     if (!this.client) throw new Error("ClickHouse not enabled");
+    if (_CH_ROLLUP_MVS) {
+      try {
+        const result = await this.read({
+          query: `
+            SELECT sum(count) AS n,
+                   toUnixTimestamp(now()) - toUnixTimestamp(toStartOfMinute(now() - INTERVAL 60 SECOND)) AS secs
+            FROM eps_counters
+            WHERE tenant_id = {tenantId:String}
+              AND minute >= toStartOfMinute(now() - INTERVAL 60 SECOND)
+          `,
+          query_params: { tenantId },
+          format: "JSONEachRow",
+        });
+        const rows = (await result.json<any>()) as any[];
+        const n = Number(rows[0]?.n ?? 0);
+        const secs = Math.max(1, Number(rows[0]?.secs ?? 60));
+        return { eps: n / secs, servedFrom: "rollup:eps_counters" };
+      } catch (err: any) {
+        chLog.warn(`getEPS: eps_counters read failed, falling back to the base table: ${err?.message ?? String(err)}`);
+      }
+    }
     const result = await this.read({
       query: `
         SELECT count() / 60 AS eps
@@ -742,7 +1017,103 @@ class ClickHouseService {
       format: "JSONEachRow",
     });
     const rows = (await result.json<{ eps: string }>()) as any[];
-    return parseFloat(rows[0]?.eps || "0");
+    return { eps: parseFloat(rows[0]?.eps || "0"), servedFrom: "base_table" };
+  }
+
+  /**
+   * Dashboard aggregate — "top sources", "volume by level", "events over time"
+   * — served from the rollups when they can answer it (roadmap item 2), with
+   * the query cache on the rollup read (item 9).
+   *
+   * Which store answers is decided by planDashboardAggregate (pure, tested):
+   *   • the rollups are not maintained (CH_ROLLUP_MVS=off)  → base table
+   *   • the window is shorter than an hour                    → base table
+   *     (hour buckets cannot resolve it; a sub-hour tile is a live view, not a
+   *     rollup question)
+   *   • groupBy category                                      → base table
+   *     (no rollup carries category)
+   *   • source → source_hourly; level / hour → eps_counters
+   *
+   * threat_hourly is deliberately NOT read: its view is dropped because AI
+   * enrichment lands by mutation after insert and mutations do not fire
+   * materialized views, so the table can only ever hold unenriched rows. Threat
+   * summaries stay on the base table (getThreatSummary).
+   *
+   * Window bounds are floored to the minute so the dashboard's every-60-s
+   * refresh — from every open tab and every metric card — shares one cache
+   * entry, keyed per tenant by the substituted parameter. A rollup read that
+   * fails (missing table on an old install, a server that rejects the cache
+   * setting) falls back to the plain base-table query rather than erroring.
+   */
+  async getDashboardAggregate(opts: {
+    tenantId: string;
+    groupBy: "source" | "level" | "hour" | "category";
+    since: Date;
+    until?: Date;
+    limit?: number;
+  }): Promise<CHDashboardAggregate> {
+    if (!this.client) throw new Error("ClickHouse not enabled");
+    const until = opts.until ?? new Date();
+    // Floor to the minute for cache sharing (see above).
+    const sinceIso = new Date(Math.floor(opts.since.getTime() / 60_000) * 60_000).toISOString();
+    const untilIso = new Date(Math.floor(until.getTime() / 60_000) * 60_000).toISOString();
+    const lim = Math.min(Math.max(opts.limit ?? 50, 1), 500);
+    const plan = planDashboardAggregate(opts.groupBy, opts.since, until, _CH_ROLLUP_MVS);
+    const params = { tenantId: opts.tenantId, since: sinceIso, until: untilIso };
+    const orderBy = opts.groupBy === "hour" ? "bucket ASC" : "n DESC";
+
+    if (plan.store !== "base_table") {
+      const cache = dashboardQueryCacheClause();
+      try {
+        const r = await this.read({
+          query: `
+            SELECT ${plan.bucketExpr} AS bucket, sum(count) AS n
+            FROM ${plan.store}
+            WHERE tenant_id = {tenantId:String}
+              AND ${plan.timeCol} >= parseDateTimeBestEffort({since:String})
+              AND ${plan.timeCol} < parseDateTimeBestEffort({until:String})
+            GROUP BY bucket
+            ORDER BY ${orderBy}
+            LIMIT ${lim}
+            ${cache}
+          `,
+          query_params: params,
+          format: "JSONEachRow",
+        });
+        const rows = (await r.json<any>()) as any[];
+        return {
+          rows: rows.map((x) => ({ bucket: formatDashboardBucket(opts.groupBy, x.bucket), n: Number(x.n ?? 0) })),
+          servedFrom: `rollup:${plan.store}` as CHDashboardAggregate["servedFrom"],
+          queryCache: cache.length > 0,
+          window: { since: sinceIso, until: untilIso },
+        };
+      } catch (err: any) {
+        chLog.warn(`dashboard aggregate: ${plan.store} read failed, falling back to the base table: ${err?.message ?? String(err)}`);
+      }
+    }
+
+    const baseBucket = opts.groupBy === "hour" ? "toUnixTimestamp(toStartOfHour(timestamp))" : opts.groupBy;
+    const r = await this.read({
+      query: `
+        SELECT ${baseBucket} AS bucket, count() AS n
+        FROM security_logs
+        WHERE tenant_id = {tenantId:String}
+          AND timestamp >= parseDateTime64BestEffort({since:String}, 3)
+          AND timestamp < parseDateTime64BestEffort({until:String}, 3)
+        GROUP BY bucket
+        ORDER BY ${orderBy}
+        LIMIT ${lim}
+      `,
+      query_params: params,
+      format: "JSONEachRow",
+    });
+    const rows = (await r.json<any>()) as any[];
+    return {
+      rows: rows.map((x) => ({ bucket: formatDashboardBucket(opts.groupBy, x.bucket), n: Number(x.n ?? 0) })),
+      servedFrom: "base_table",
+      queryCache: false,
+      window: { since: sinceIso, until: untilIso },
+    };
   }
 
   // ── Count aggregation over the long-range tier (for ExQL `stats count` fan-out) ──
@@ -759,11 +1130,65 @@ class ClickHouseService {
     if (opts.level)    { conditions.push("level = {level:String}"); params.level = opts.level; }
     if (opts.source)   { conditions.push("source = {source:String}"); params.source = opts.source; }
     if (opts.sourceIp) { conditions.push("source_ip = {sourceIp:String}"); params.sourceIp = opts.sourceIp; }
-    if (opts.destIp)   { conditions.push("dest_ip = {destIp:String}"); params.destIp = opts.destIp; }
-    if (opts.category) { conditions.push("category = {category:String}"); params.category = opts.category; }
+    // dest_ip / category / action / protocol / user / port — the same set the
+    // row path pushes, so a count and the rows it accompanies filter identically.
+    applyEntityPushdowns(conditions, params, opts);
     if (opts.search)   { const mc = messageContainsPredicate(opts.search); conditions.push(mc.sql); params.search = mc.param; }
     applyCustomFieldConditions(conditions, params, opts.customFields);
     return { where: conditions.join(" AND "), params };
+  }
+
+  /**
+   * Run a count-shaped read with the summary header finalized, returning the
+   * parsed rows and how many rows the engine reports having read (null when it
+   * did not say — the verdict then stays a lower bound, see resolveBoundedCount).
+   */
+  private async boundedRead(query: string, params: Record<string, any>): Promise<{ rows: any[]; rowsRead: number | null }> {
+    const r = await this.read({
+      query, query_params: params, format: "JSONEachRow",
+      clickhouse_settings: { wait_end_of_query: 1 } as any,
+    });
+    const rows = (await r.json<any>()) as any[];
+    return { rows, rowsRead: readRowsFromSummary((r as any).response_headers) };
+  }
+
+  /**
+   * Bounded total over the tier (roadmap item 1). `countTotal` above stays the
+   * exact, unbounded scan for the callers that are load-bearing on exactness
+   * — exports, reports, the ingest soak's integrity accounting. Everything
+   * interactive goes through here and gets "N+" with the flag to say so.
+   */
+  async countTotalBounded(opts: CHCountOptions, budget: CHCountBudget): Promise<CHBoundedCount> {
+    if (!this.client) throw new Error("ClickHouse not enabled");
+    const { where, params } = this.buildCountWhere(opts);
+    const cap = budget.matchCap != null && budget.matchCap > 0 ? Math.floor(budget.matchCap) : null;
+    const inner = cap != null ? `(SELECT 1 FROM security_logs WHERE ${where} LIMIT ${cap + 1})` : `security_logs WHERE ${where}`;
+    const { rows, rowsRead } = await this.boundedRead(
+      `SELECT count() AS cnt FROM ${inner} ${boundedCountSettingsClause(budget.maxRowsToRead)}`, params,
+    );
+    return resolveBoundedCount(Number(rows[0]?.cnt ?? 0), budget, rowsRead);
+  }
+
+  /**
+   * Bounded per-group counts. When the read budget breaks the scan, EVERY
+   * group's count is a floor and groups below the cut may be missing entirely
+   * — `isLowerBound` covers both, and the caller must say so rather than strip
+   * its coverage warning. Same allowlisted group columns as countBy.
+   */
+  async countByBounded(
+    opts: CHCountOptions & { groupColumn: string; limit?: number },
+    budget: CHCountBudget,
+  ): Promise<{ rows: Array<{ grp: string; cnt: number }>; isLowerBound: boolean; rowsRead: number | null }> {
+    if (!this.client) throw new Error("ClickHouse not enabled");
+    if (!CH_GROUP_COLS.has(opts.groupColumn)) throw new Error(`bad group column: ${opts.groupColumn}`);
+    const { where, params } = this.buildCountWhere(opts);
+    const lim = Math.min(Math.max(opts.limit ?? 1000, 1), 100_000);
+    const { rows, rowsRead } = await this.boundedRead(
+      `SELECT ${opts.groupColumn} AS grp, count() AS cnt FROM security_logs WHERE ${where} GROUP BY grp ORDER BY cnt DESC LIMIT ${lim} ${boundedCountSettingsClause(budget.maxRowsToRead)}`,
+      params,
+    );
+    const verdict = resolveBoundedCount(0, { maxRowsToRead: budget.maxRowsToRead }, rowsRead);
+    return { rows: rows.map((x) => ({ grp: String(x.grp ?? ""), cnt: Number(x.cnt) })), isLowerBound: verdict.isLowerBound, rowsRead };
   }
 
   /** Total row count over the tier for a filtered range. */
@@ -1354,7 +1779,14 @@ class ClickHouseService {
             -- routine a hunt as "what did this host do?" — and the sort key is
             -- (tenant_id, timestamp, source), so an equality on dest_ip prunes
             -- nothing without one.
-            INDEX idx_dest_ip dest_ip TYPE bloom_filter(0.01) GRANULARITY 1
+            INDEX idx_dest_ip dest_ip TYPE bloom_filter(0.01) GRANULARITY 1,
+            -- user is as common a pivot as source_ip ("everything this account
+            -- did over 90 days"), and now that the row and count paths push
+            -- 'user = X' down (see applyEntityPushdowns) the predicate reaches
+            -- the engine — without a skip index it is still a granule-by-granule
+            -- read of the whole time range. bloom_filter works on the
+            -- LowCardinality(String) column as declared.
+            INDEX idx_user user TYPE bloom_filter(0.01) GRANULARITY 1
           ) ENGINE = ${_CH_ENGINE}
           PARTITION BY toYYYYMM(timestamp)
           ORDER BY (tenant_id, timestamp, source)
@@ -1462,6 +1894,20 @@ class ClickHouseService {
         });
       } catch (destIdxErr) {
         chLog.warn(`security_logs dest_ip index reconcile skipped: ${(destIdxErr as any)?.message ?? String(destIdxErr)}`);
+      }
+
+      // And the user skip index (roadmap item 4), same upgrade-path reasoning:
+      // the DDL only reaches fresh installs, so without this every existing
+      // deployment would keep scanning for `user = X` after the push-down that
+      // makes the predicate reach the engine. New parts get it immediately;
+      // existing parts on their next merge (MATERIALIZE INDEX stays an explicit
+      // operator action — it rewrites every part). Best-effort: never blocks init.
+      try {
+        await this.client.command({
+          query: `ALTER TABLE security_logs ADD INDEX IF NOT EXISTS idx_user user TYPE bloom_filter(0.01) GRANULARITY 1`,
+        });
+      } catch (userIdxErr) {
+        chLog.warn(`security_logs user index reconcile skipped: ${(userIdxErr as any)?.message ?? String(userIdxErr)}`);
       }
 
       // Reconcile an ALREADY-existing table's TTL to CH_RAW_TTL_DAYS. CREATE TABLE

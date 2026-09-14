@@ -20,7 +20,9 @@
 
 import { randomUUID } from "crypto";
 import { batchLogWriter } from "./batchLogWriter";
+import type { BatchLogEntry } from "./batchLogWriter";
 import { parseLogLine } from "./logParsers";
+import { normalizeParsedLine } from "./logNormalizer";
 import { db } from "./db";
 import { alerts, correlationRules, purpleTeamRuns } from "@shared/schema";
 import { createChildLogger } from "./logger";
@@ -39,7 +41,12 @@ export interface PurpleTeamScenario {
   tacticName: string;
   category: string;       // "authentication"|"malware"|"network"|etc.
   difficulty: "low" | "medium" | "high" | "critical";
-  logTemplates: string[]; // 5-10 representative log lines per scenario
+  // Representative VENDOR log lines, injected through the real parser. Most
+  // scenarios carry 5-10. A scenario whose detection is a VOLUME rule carries at
+  // least that rule's threshold of events on ONE entity — see impact-001, whose
+  // "thousands of files renamed" used to be two renames, which no volume rule
+  // could count and which made the simulator's missing host key unobservable.
+  logTemplates: string[];
   expectedRulePatterns: string[]; // substrings that SHOULD appear in rule/alert title or description
   iocValues: string[];    // IPs / domains / hashes to seed as IOCs
 }
@@ -661,6 +668,40 @@ const SCENARIOS: PurpleTeamScenario[] = [
       `{"EventID":4663,"TimeCreated":"2026-05-13T23:00:02Z","Computer":"FILE-SRV01","SubjectUserName":"SYSTEM","ObjectName":"C:\\\\Shares\\\\HR\\\\employee_data.xlsx","AccessMask":"0x2","ProcessName":"C:\\\\Windows\\\\System32\\\\svchost.exe"}`,
       `{"EventID":11,"TimeCreated":"2026-05-13T23:00:03Z","Computer":"FILE-SRV01","TargetFilename":"C:\\\\Shares\\\\HR\\\\employee_data.xlsx.locked"}`,
       `{"time":"2026-05-13T23:00:00Z","host":"FILE-SRV01","message":"Mass file rename detected: 1500 files renamed in 3 seconds, pattern *.locked"}`,
+      // The per-file rename feed the description promises. A file server's
+      // audit stream (FSRM here, the same shape the efficacy corpus uses) emits
+      // one line per rename, and the library's volume lane — "Ransomware File
+      // Extension Mass Rename", threshold 20 grouped by host, "twenty renames
+      // spread over twenty machines is a backup job and twenty on ONE machine
+      // is an incident" — exists to count exactly these. Two renames could not
+      // reach it, so the scenario never asked the question. Twenty-four files
+      // across five shares, all on FILE-SRV01, inside three seconds. None of
+      // these lines trips a threshold-1 rule on its own (probed: only the
+      // volume rule matches them), so what this adds is the volume signal.
+      `<134>May 13 23:00:01 FILE-SRV01 fsrm: C:\\Shares\\Finance\\budget_2026.xlsx renamed to C:\\Shares\\Finance\\budget_2026.xlsx.locked`,
+      `<134>May 13 23:00:01 FILE-SRV01 fsrm: C:\\Shares\\Finance\\payroll_may.xlsx renamed to C:\\Shares\\Finance\\payroll_may.xlsx.locked`,
+      `<134>May 13 23:00:01 FILE-SRV01 fsrm: C:\\Shares\\Finance\\invoices_apr.pdf renamed to C:\\Shares\\Finance\\invoices_apr.pdf.locked`,
+      `<134>May 13 23:00:01 FILE-SRV01 fsrm: C:\\Shares\\Finance\\board_deck.pptx renamed to C:\\Shares\\Finance\\board_deck.pptx.locked`,
+      `<134>May 13 23:00:01 FILE-SRV01 fsrm: C:\\Shares\\Finance\\forecast_v3.xlsx renamed to C:\\Shares\\Finance\\forecast_v3.xlsx.locked`,
+      `<134>May 13 23:00:01 FILE-SRV01 fsrm: C:\\Shares\\Finance\\audit_workpapers.docx renamed to C:\\Shares\\Finance\\audit_workpapers.docx.locked`,
+      `<134>May 13 23:00:02 FILE-SRV01 fsrm: C:\\Shares\\HR\\benefits_enrollment.pdf renamed to C:\\Shares\\HR\\benefits_enrollment.pdf.locked`,
+      `<134>May 13 23:00:02 FILE-SRV01 fsrm: C:\\Shares\\HR\\org_chart.pptx renamed to C:\\Shares\\HR\\org_chart.pptx.locked`,
+      `<134>May 13 23:00:02 FILE-SRV01 fsrm: C:\\Shares\\HR\\offer_letters.docx renamed to C:\\Shares\\HR\\offer_letters.docx.locked`,
+      `<134>May 13 23:00:02 FILE-SRV01 fsrm: C:\\Shares\\HR\\performance_reviews.docx renamed to C:\\Shares\\HR\\performance_reviews.docx.locked`,
+      `<134>May 13 23:00:02 FILE-SRV01 fsrm: C:\\Shares\\HR\\headcount_plan.xlsx renamed to C:\\Shares\\HR\\headcount_plan.xlsx.locked`,
+      `<134>May 13 23:00:02 FILE-SRV01 fsrm: C:\\Shares\\Legal\\nda_acme.docx renamed to C:\\Shares\\Legal\\nda_acme.docx.locked`,
+      `<134>May 13 23:00:02 FILE-SRV01 fsrm: C:\\Shares\\Legal\\msa_globex.pdf renamed to C:\\Shares\\Legal\\msa_globex.pdf.locked`,
+      `<134>May 13 23:00:02 FILE-SRV01 fsrm: C:\\Shares\\Legal\\litigation_hold.docx renamed to C:\\Shares\\Legal\\litigation_hold.docx.locked`,
+      `<134>May 13 23:00:02 FILE-SRV01 fsrm: C:\\Shares\\Legal\\patent_filing.pdf renamed to C:\\Shares\\Legal\\patent_filing.pdf.locked`,
+      `<134>May 13 23:00:03 FILE-SRV01 fsrm: C:\\Shares\\Engineering\\roadmap_2026.pptx renamed to C:\\Shares\\Engineering\\roadmap_2026.pptx.locked`,
+      `<134>May 13 23:00:03 FILE-SRV01 fsrm: C:\\Shares\\Engineering\\arch_diagram.png renamed to C:\\Shares\\Engineering\\arch_diagram.png.locked`,
+      `<134>May 13 23:00:03 FILE-SRV01 fsrm: C:\\Shares\\Engineering\\release_notes.txt renamed to C:\\Shares\\Engineering\\release_notes.txt.locked`,
+      `<134>May 13 23:00:03 FILE-SRV01 fsrm: C:\\Shares\\Engineering\\oncall_schedule.xlsx renamed to C:\\Shares\\Engineering\\oncall_schedule.xlsx.locked`,
+      `<134>May 13 23:00:03 FILE-SRV01 fsrm: C:\\Shares\\Sales\\pipeline_q2.xlsx renamed to C:\\Shares\\Sales\\pipeline_q2.xlsx.locked`,
+      `<134>May 13 23:00:03 FILE-SRV01 fsrm: C:\\Shares\\Sales\\pricing_sheet.pdf renamed to C:\\Shares\\Sales\\pricing_sheet.pdf.locked`,
+      `<134>May 13 23:00:03 FILE-SRV01 fsrm: C:\\Shares\\Sales\\customer_list.csv renamed to C:\\Shares\\Sales\\customer_list.csv.locked`,
+      `<134>May 13 23:00:03 FILE-SRV01 fsrm: C:\\Shares\\Sales\\renewals.xlsx renamed to C:\\Shares\\Sales\\renewals.xlsx.locked`,
+      `<134>May 13 23:00:03 FILE-SRV01 fsrm: C:\\Shares\\Sales\\territory_plan.docx renamed to C:\\Shares\\Sales\\territory_plan.docx.locked`,
     ],
     expectedRulePatterns: ["ransomware", "file encryption", "mass rename", "ransom note"],
     iocValues: [],
@@ -1105,6 +1146,94 @@ export async function runSimulation(
   return run;
 }
 
+/**
+ * The security_logs row a scenario template becomes — shaped as REAL INGESTION
+ * would shape the same line, so the correlation engine evaluates a drill on the
+ * data it would have in production.
+ *
+ * These templates are genuine vendor log lines, and every one of them carries
+ * the fields detection keys on. The first version injected them as bare
+ * `message` text: every row had NULL source_ip and NULL user, and every
+ * brute-force / spray / scan rule — THRESHOLD rules grouped per source or per
+ * account — could never reach a threshold, so the simulator reported "not
+ * detected" for detections that work (fixed by running the parser, c0f99006).
+ *
+ * The second version adopted only sourceIp/destinationIp/user/action from the
+ * parse and stopped there. That left the same defect for every other key the
+ * engine's resolver reads: `host` resolves from rawPayload.hostname or
+ * normalizedPayload host.name, `process_name` from process.name, `object_name`
+ * from file.path — and none of those existed on a drill row, so
+ * resolveGroupKey() was "" and fireIfThresholdMet FAILED CLOSED (correctly)
+ * for the 12 host-grouped and 3 process-grouped rules in the library. The
+ * ransomware scenario's own volume rule, "Ransomware File Extension Mass
+ * Rename" (threshold 20, groupBy host), was among them. Real ingestion of the
+ * same line keeps the raw text, carries hostname/application in rawPayload
+ * (routes.ts processIngestedLogs), stores port/protocol/iocs, and builds the
+ * ECS tree with normalizeParsedLine (logGate) — so this does the same.
+ *
+ * Attribution is preserved deliberately: `source` stays
+ * "purple-team-simulator", `category` stays the scenario's declared one, and
+ * rawPayload keeps the run/scenario markers, so a run remains attributable,
+ * scenario-scoped, and identifiable as a drill downstream (no paging, no SOAR).
+ * `message` stays the template rather than the parser's summary so a rule that
+ * reads the line's own tokens sees them; the raw line is ALSO kept, as ingest
+ * does, because that is the surface positive message rules search.
+ */
+export function buildInjectedEntry(args: {
+  id: string;
+  tenantId: string;
+  timestamp: Date;
+  runId: string;
+  scenario: PurpleTeamScenario;
+  template: string;
+}): BatchLogEntry {
+  const { id, tenantId, timestamp, runId, scenario, template } = args;
+  let parsed: any = null;
+  try { parsed = parseLogLine(template); } catch { parsed = null; }
+  let normalizedPayload: Record<string, unknown> | undefined;
+  try {
+    normalizedPayload = parsed
+      ? (normalizeParsedLine(parsed, undefined, template) as Record<string, unknown> | undefined)
+      : undefined;
+  } catch { normalizedPayload = undefined; }
+  return {
+    id,
+    tenantId,
+    timestamp,
+    source: "purple-team-simulator",
+    level: severityToLevel(scenario.difficulty) as "error" | "warn" | "info" | "debug",
+    category: scenario.category,
+    message: template,
+    sourceIp: parsed?.sourceIp ?? null,
+    destinationIp: parsed?.destinationIp ?? null,
+    user: parsed?.user ?? null,
+    action: parsed?.action ?? null,
+    port: parsed?.port ?? null,
+    protocol: parsed?.protocol ?? null,
+    iocs: parsed?.iocs ?? null,
+    rawPayload: {
+      purpleTeamRunId: runId,
+      scenarioId: scenario.id,
+      mitreId: scenario.mitreId,
+      tacticId: scenario.tacticId,
+      simulatedAttack: true,
+      parserUsed: "purple-team",
+      // Which real parser claimed the line, so a scenario that stops being
+      // parsed (a renamed vendor format, a tightened gate) is diagnosable
+      // rather than silently becoming undetectable again.
+      templateParser: parsed?.parserUsed ?? null,
+      rawTemplate: template,
+      // What ingestion keeps: the original line, and the two parser fields that
+      // have no first-class column (routes.ts carries them the same way).
+      raw: template,
+      hostname: parsed?.hostname ?? null,
+      application: parsed?.application ?? null,
+    },
+    normalizedPayload,
+    sourceAgentType: "direct_api" as const,
+  };
+}
+
 async function runSingleScenario(
   tenantId: string,
   scenario: PurpleTeamScenario,
@@ -1124,61 +1253,12 @@ async function runSingleScenario(
   const injectedLogIds = new Set<string>();
 
   if (!dryRun) {
-    // Inject each log template as a real log entry into the pipeline
+    // Inject each log template as a real log entry into the pipeline. The row
+    // is shaped by buildInjectedEntry — the same shape ingestion gives the line.
     const entries = scenario.logTemplates.map((template) => {
       const id = randomUUID();
       injectedLogIds.add(id);
-      // PARSE THE TEMPLATE, as real ingestion would.
-      //
-      // These templates are genuine vendor log lines, and every one of them
-      // carries the fields detection actually keys on — an sshd failure names
-      // its source address and the account tried. Injecting them as bare
-      // `message` text threw all of that away: every injected row had NULL
-      // source_ip and NULL user.
-      //
-      // The consequence was not cosmetic. Brute-force, spray and scan rules are
-      // THRESHOLD rules grouped per source or per account — that is what makes
-      // them brute-force rules rather than "one failed login" rules — and a
-      // group key that is NULL on every row can never reach a threshold. So the
-      // simulator reported "not detected" for SSH brute force and DNS tunnelling
-      // on a deployment whose detection for both works perfectly against real
-      // logs. A purple-team run exists to tell an operator which detections
-      // work; under-reporting sends them off to build coverage they already
-      // have, which is the same class of harm as over-reporting.
-      //
-      // Attribution is preserved deliberately: `source` stays
-      // "purple-team-simulator" and `category` stays the scenario's declared
-      // one, so a run remains attributable and scenario-scoped. Only the fields
-      // the parser genuinely extracts from the line are adopted.
-      let parsed: any = null;
-      try { parsed = parseLogLine(template); } catch { parsed = null; }
-      return {
-        id,
-        tenantId,
-        timestamp: injectedAt,
-        source: "purple-team-simulator",
-        level: severityToLevel(scenario.difficulty) as "error" | "warn" | "info" | "debug",
-        category: scenario.category,
-        message: template,
-        sourceIp: parsed?.sourceIp ?? null,
-        destinationIp: parsed?.destinationIp ?? null,
-        user: parsed?.user ?? null,
-        action: parsed?.action ?? null,
-        rawPayload: {
-          purpleTeamRunId: runId,
-          scenarioId: scenario.id,
-          mitreId: scenario.mitreId,
-          tacticId: scenario.tacticId,
-          simulatedAttack: true,
-          parserUsed: "purple-team",
-          // Which real parser claimed the line, so a scenario that stops being
-          // parsed (a renamed vendor format, a tightened gate) is diagnosable
-          // rather than silently becoming undetectable again.
-          templateParser: parsed?.parserUsed ?? null,
-          rawTemplate: template,
-        },
-        sourceAgentType: "direct_api" as const,
-      };
+      return buildInjectedEntry({ id, tenantId, timestamp: injectedAt, runId, scenario, template });
     });
 
     const { accepted, dropped } = batchLogWriter.enqueueMany(entries);

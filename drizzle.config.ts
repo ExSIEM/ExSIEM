@@ -42,6 +42,8 @@ const BOOT_CREATED_TABLES = [
   "case_deletions",
   "case_attachments",
   "case_evidence",
+  // Case ↔ external ticket links (Jira/ServiceNow), boot-created by caseRoutes.
+  "case_ticket_links",
   "cases",
   "cloudtrail_collectors",
   // Time-bounded containment leases, created by server/containmentDispatch.ts.
@@ -81,6 +83,13 @@ const BOOT_CREATED_TABLES = [
   "schema_migrations",
   "soc_achievements",
   "soc_analyst_metrics",
+  // The verified-scoring ledger (server/socGamificationRoutes.ts): one row per
+  // (tenant, user, action, entity) that has ALREADY been scored, which is what
+  // stops the same verified action being claimed twice. Created at boot beside
+  // the two tables above and, like them, declared in server/ rather than
+  // shared/schema.ts — so db:push would propose DROPping it, taking the
+  // double-claim protection with it.
+  "soc_scored_actions",
   "sso_configs",
   "storage_disk_tiers",
   "supply_chain_allowlist",

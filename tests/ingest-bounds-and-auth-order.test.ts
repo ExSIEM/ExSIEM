@@ -56,7 +56,10 @@ async function main() {
 
   console.log("\n=== 3. HEC / OTLP: token from headers before the body is buffered ===");
   const idx = read("server/index.ts");
-  ok(/app\.use\(HEC_PATH_PREFIXES, apiLimiter, hecAuthBeforeBody, hecRawBody\);/.test(idx), "index.ts mounts limiter → hecAuthBeforeBody → hecRawBody on the HEC prefixes, in that order");
+  // The auth middleware is async; index.ts registers it through asyncMiddleware()
+  // so a rejection reaches next() instead of hanging the request. The pin is
+  // about ORDER, so the wrapper is allowed and the order is not.
+  ok(/app\.use\(HEC_PATH_PREFIXES, apiLimiter, (?:asyncMiddleware\()?hecAuthBeforeBody\)?, hecRawBody\);/.test(idx), "index.ts mounts limiter → hecAuthBeforeBody → hecRawBody on the HEC prefixes, in that order");
   const hec = await import("../server/hecReceiver");
   {
     let status = 0, bodyRead = false, nexted = false;

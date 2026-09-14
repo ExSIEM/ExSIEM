@@ -30,6 +30,11 @@
  *  3. A SOURCE CANNOT BE USED TO PROBE THE INTERNAL NETWORK. The URL is
  *     operator-supplied and fetched by the server, so it goes through
  *     `isAllowedFetchUrl` on every poll — not merely at the time it was added.
+ *  4. THE SOURCE'S CREDENTIAL STAYS ON THE SOURCE'S ORIGIN. A directory source
+ *     hands back a listing whose `download_url`s are REMOTE-supplied. The token
+ *     the operator registered for `https://git.example` is sent only to
+ *     `https://git.example` (scheme + host + port); an entry naming any other
+ *     origin is fetched WITHOUT it. See `credentialAllowedFor`.
  *
  * #StumpIndustriesLLC;)
  */
@@ -231,18 +236,54 @@ export function parseGithubDirListing(body: string): string[] {
 }
 
 function sourceOrigin(u: string): string | undefined { try { return new URL(u).origin; } catch { return undefined; } }
-async function fetchOne(url: string, apiKey?: string | null, credentialOrigin?: string): Promise<string> {
+
+/**
+ * Where a source's credential may travel: ONLY the origin (scheme + host + port)
+ * the operator registered the source at.
+ *
+ * The one pairing on top of that is GitHub's own: a directory source registered
+ * at `https://api.github.com` lists files whose `download_url` is on
+ * `https://raw.githubusercontent.com`, and a PRIVATE repository's files cannot be
+ * fetched there without the token — so that pairing, and only that direction, is
+ * allowed. A token registered for any other origin never goes to GitHub, and a
+ * token registered for GitHub never goes anywhere but GitHub.
+ *
+ * Why this exists: a listing is remote-supplied. Before this, the set of
+ * "trusted" origins was `{source origin, api.github.com, raw.githubusercontent.com}`
+ * for EVERY source, so a self-hosted forge's listing that named a
+ * raw.githubusercontent.com URL received the forge's token. And before THAT the
+ * token went to any host the listing named at all.
+ *
+ * Cross-origin entries are fetched WITHOUT the credential rather than refused:
+ * the SSRF guard already runs on every URL, and the listing host already decides
+ * what content arrives (it could inline anything), so refusing would protect
+ * nothing further while silently turning a public cross-host pack `partial`.
+ * The secret is the only asset the origin check exists for, and withholding it
+ * protects it completely.
+ */
+export function credentialAllowedFor(targetUrl: string, credentialOrigin: string): boolean {
+  let target: string;
+  try { target = new URL(targetUrl).origin; } catch { return false; }
+  if (target === credentialOrigin) return true;
+  return credentialOrigin === "https://api.github.com" && target === "https://raw.githubusercontent.com";
+}
+
+/** Injectable transport for the real fetch path, so header handling is testable without network. */
+export type HubFetch = (url: string, init: { headers: Record<string, string>; signal: AbortSignal }) => Promise<Response>;
+export interface FetchSourceDeps { fetchImpl?: HubFetch }
+
+async function fetchOne(url: string, apiKey: string | null | undefined, credentialOrigin: string | undefined, fetchImpl: HubFetch): Promise<string> {
   if (!isAllowedFetchUrl(url)) {
     throw new Error("Source URL is not allowed (must be a public HTTP/HTTPS URL)");
   }
   const headers: Record<string, string> = { Accept: "text/plain, application/x-yaml, text/yaml, application/json, */*" };
   // The token is attached only to the origin the source was registered with
-  // (or GitHub's own hosts for a directory listing): a listing that named an
-  // arbitrary download_url used to receive the source's PAT/feed token.
+  // (see credentialAllowedFor): a listing that named an arbitrary download_url
+  // used to receive the source's PAT/feed token.
   if (apiKey) {
     let origin = "";
     try { origin = new URL(url).origin; } catch { /* unreachable: isAllowedFetchUrl parsed it */ }
-    const trusted = new Set([credentialOrigin ?? origin, "https://api.github.com", "https://raw.githubusercontent.com"]);
+    const trusted = new Set(credentialOrigin && credentialAllowedFor(url, credentialOrigin) ? [origin] : []);
     if (trusted.has(origin)) headers.Authorization = `Bearer ${apiKey}`;
   }
 
@@ -253,7 +294,7 @@ async function fetchOne(url: string, apiKey?: string | null, credentialOrigin?: 
     // hostname, so a public name resolving to an internal/metadata IP — or a 302
     // bouncing to one — would still be fetched. This path is especially exposed
     // because parseGithubDirListing feeds a REMOTE-supplied download_url back in.
-    const res = await guardedFetch(url, { headers, signal: ac.signal });
+    const res = await fetchImpl(url, { headers, signal: ac.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
     // Stream against a byte budget so a hostile or accidentally-huge endpoint
@@ -291,10 +332,14 @@ async function fetchOne(url: string, apiKey?: string | null, credentialOrigin?: 
  * every file URL the listing names is checked too, so a hostile listing cannot
  * redirect the fetch inward.
  */
-export async function fetchSourceBody(source: DetectionContentSource): Promise<SourceFetchResult | string> {
-  if (source.format !== "sigma_github_dir") return fetchOne(source.url, source.apiKey);
+export async function fetchSourceBody(source: DetectionContentSource, deps: FetchSourceDeps = {}): Promise<SourceFetchResult | string> {
+  const fetchImpl: HubFetch = deps.fetchImpl ?? ((url, init) => guardedFetch(url, init));
+  // The origin the operator registered. Every request this poll makes — the
+  // listing AND each file it names — measures itself against this one value.
+  const credentialOrigin = sourceOrigin(source.url);
+  if (source.format !== "sigma_github_dir") return fetchOne(source.url, source.apiKey, credentialOrigin, fetchImpl);
 
-  const listing = await fetchOne(source.url, source.apiKey);
+  const listing = await fetchOne(source.url, source.apiKey, credentialOrigin, fetchImpl);
   const fileUrls = parseGithubDirListing(listing);
   if (fileUrls.length === 0) {
     throw new Error("Directory listing contained no .yml files (or was not the expected contents-API shape)");
@@ -303,7 +348,7 @@ export async function fetchSourceBody(source: DetectionContentSource): Promise<S
   const fetchErrors: string[] = [];
   for (const fileUrl of fileUrls) {
     try {
-      docs.push(await fetchOne(fileUrl, source.apiKey, sourceOrigin(source.url)));
+      docs.push(await fetchOne(fileUrl, source.apiKey, credentialOrigin, fetchImpl));
     } catch (e: any) {
       // One unreachable file must not lose the REST of the pack — but the
       // failure must not vanish either. A per-file fetch failure (GitHub 403

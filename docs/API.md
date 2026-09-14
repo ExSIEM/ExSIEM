@@ -37,7 +37,7 @@ All endpoints are prefixed with the base URL of your ExSIEM instance (e.g. `http
 [Endpoint Agents & Fleet](#endpoint-agents--fleet) (agent auth, machine & operator endpoints, installers, groups, EDR collectors) · [Agent Identity Service](#agent-identity-service-ais)
 
 **Reporting & governance**
-[Reports](#reports) · [Security & Access Control](#security--access-control) · [Webhooks & Notifications](#webhooks--notifications) · [Reference Sets & Network Inventory](#reference-sets--network-inventory)
+[Reports](#reports) · [Security & Access Control](#security--access-control) (IP rules, SSO configs, SCIM provisioning tokens, audit log) · [Webhooks & Notifications](#webhooks--notifications) · [Reference Sets & Network Inventory](#reference-sets--network-inventory)
 
 **Platform administration**
 [Data Export](#data-export) · [Storage, Retention & Backups](#storage-retention--backups) · [Cluster / HA](#cluster--ha) · [Multi-Tenant Management](#multi-tenant-management) · [Users, Roles & LDAP](#user-management-roles--ldap) · [GeoIP & Reputation](#geoip-enrichment--reputation) · [Executive Risk & ROI](#executive-risk--roi) · [License, Community & Support](#license-community--support) · [System & Observability](#system--observability) · [Mobile & Push](#mobile-api--push) · [WebSocket API](#websocket-api)
@@ -433,6 +433,8 @@ Execute an ExQL query. AI-search rate limit applies (10/5 min). Any authenticate
 
 **Request:** `{ "query": "firewall action=block last 1h | count by sourceIp", "timeRange"?: "7d", "limit"?: 1–10000, "offset"? }`. If the query carries no time expression or `head` pipe, the server injects them from `timeRange`/`limit`.
 
+**Reference-set membership:** `<field> in_referenceset "Set name"` / `<field> not_in_referenceset "Set name"` (base query or `| where`) test a field against one of the tenant's [reference sets](#reference-sets--network-inventory) — exact, case-insensitive, read live, `logs` source only. On the Postgres tier it compiles to a tenant-scoped parameterised subquery; over the ClickHouse / cold tiers it is applied as a residual filter in Node after the page is fetched (the plan's `reason` says so). A set name the tenant does not have is a typed refusal: `{ "success": false, "errorCode": "EXQL_REFERENCE_SET", "supportedFields": [<the sets that exist>] }` rather than an empty result.
+
 **Response:**
 ```json
 {
@@ -572,11 +574,39 @@ POST   /api/siem/correlation-rules/ai-generate     — draft a rule from natural
 POST   /api/siem/correlation-rules/:id/suppress    — attach a suppression window (content_developer+)
 ```
 
-**Create request:** `{ "name" (required), "description"?, "ruleType"?: "threshold|sequence|aggregation|pattern_match|baseline_deviation", "severity"?: "medium", "category"?, "conditions"?: [...], "timeWindow"?: 1–86400 (seconds, default 300), "threshold"?, "mitreTechniqueIds"?, "ruleLogic"? }`. Conditions using `regex`/`not_regex` operators are rejected unless the pattern passes the ReDoS safety check (rules run on the ingest hot path).
+**Create request:** `{ "name" (required), "description"?, "ruleType"?: "threshold|sequence|aggregation|pattern_match|baseline_deviation", "severity"?: "medium", "category"?, "conditions"?: [...], "timeWindow"?: 1–86400 (seconds, default 300), "threshold"?, "groupBy"?, "uniqueField"?, "mitreTechniqueIds"?, "ruleLogic"? }`. Conditions using `regex`/`not_regex` operators are rejected unless the pattern passes the ReDoS safety check (rules run on the ingest hot path).
+
+`threshold`, `groupBy` and `uniqueField` may be given at the top level or inside `ruleLogic` — the engine compiles from `ruleLogic`, and the server folds the top-level values into it (synthesising a `ruleLogic` when none is sent). A top-level and nested `groupBy`/`uniqueField` that disagree are a `400 Conflicting grouping`; for `threshold` an explicitly sent nested value wins. On `PATCH`, grouping fields merge into the stored `ruleLogic` (patching one does not erase the other), and `null` clears a grouping field. Every read (`GET` list, `GET /:id`, and the create/patch responses) mirrors `threshold`, `groupBy` and `uniqueField` to the top level.
+
+**Version history:** `GET /api/siem/correlation-rules/:id/versions` (newest first; `?limit=&offset=`; each entry carries `version`, `action` — `created | updated | enabled | disabled | deleted | restored | imported | auto_disabled` — `changedFields`, `diff` `{field: {from, to}}`, `actorType`/`actorLabel`, `note`, `createdAt`), `GET /api/siem/correlation-rules/:id/versions/:version` (adds the full `snapshot`), `POST /api/siem/correlation-rules/:id/versions/:version/restore` (content_developer+; writes the snapshot back through the same regex-safety and field gates an edit passes, records a `restored` version, and recreates a deleted rule under its original id — `recreated: true`). History is tenant-scoped and survives the rule's deletion. A rule that predates the history gets a baseline `created` version captured on its first change.
+
+**Sigma export:** `GET /api/siem/correlation-rules/:id/sigma` (YAML; `?download=1` for an attachment, `?format=json` for `{ yaml, notes, correlation }`), `POST /api/siem/correlation-rules/sigma-export` with `{ "ids"?: [...], "enabledOnly"?: bool, "imported"?: "include|only|exclude" }` (one multi-document YAML file, up to 5,000 rules, `X-ExSIEM-Rule-Count` header). The Sigma body is the portable approximation (selection with `|contains`/`|startswith`/`|endswith`/`|re`/`|all`, value lists for OR, `filter_N` + `and not` for negations, a Sigma v2 `correlation` document when threshold > 1); `x-exsiem` carries the lossless native form (threshold, window, grouping, custom expression, type, category, exact conditions, and a hash of the detection block). Re-importing an untouched export is exact; a hand-edited detection block wins over the native conditions. What Sigma cannot say (reference-set membership, a custom expression) is listed under `x-exsiem.unexported` and in the export notes, never silently dropped.
 
 **Sigma import:** `POST /api/siem/sigma/import` (bulk-convert Sigma YAML to correlation rules, content_developer+), `POST /api/siem/sigma/preview` (convert without persisting), `GET /api/siem/sigma/rules`, `DELETE /api/siem/sigma/rules/:id`.
 
 **Suppression rules:** `GET|POST /api/siem/suppression-rules`, `GET|DELETE /api/siem/suppression-rules/:id`, `POST /api/siem/suppression-rules/suggest` (propose suppressions from recent noise).
+
+### Readiness & First Run
+
+```
+GET  /api/setup/readiness          — is this tenant monitoring? named conditions, each verified by measurement
+POST /api/setup/readiness/recheck  — recompute now (admin)
+GET  /api/deployment-shape         — { shape: "single_org" | "mssp" | "unset", tenantCount }
+PUT  /api/deployment-shape         — { shape } (admin); a single-org install hides the tenant switcher
+POST /api/onboarding/invite        — { email, role?, firstName?, lastName? } → creates the account with a one-time
+                                     temporary password; emailed when SENDGRID_API_KEY is set, otherwise returned ONCE
+                                     with `emailed: false` (admin; role ≤ caller's; 409 if the email exists anywhere)
+GET  /api/log-sources/listeners    — where THIS install listens (syslog/OTLP/HEC/Beats/NetFlow/agent), from the running config
+```
+
+`GET /api/setup/readiness` returns `{ ready, requiredTotal, requiredVerified, conditions[], computedAt }`. Each condition is
+`{ key, label, required, status: "verified" | "unverified" | "attention", message, href, verifiedAt, detail }`. Required
+conditions: `source` (a real, non-demo event reached this tenant — rows written by the demo seeder are excluded via
+`demo_seed_ledger`), `alerting` (a notification channel PASSED a send test — `POST /api/notification-channels/:id/test`
+records `last_test_at` / `last_test_ok` / `last_test_error` on the channel), `backup` (a backup completed; a restore is
+proven only by restoring), `admin_mfa` (every active admin in the tenant has MFA). Optional: `ai_model` (a model answered
+its test — `POST /api/ai-models/:id/test` now records the outcome in `ai_model_status`), `team` (more than one active user).
+`ready` is true only when every required condition is verified. Cached 20 s per tenant.
 
 ### Reference Data, SLA, Integrations & More
 
@@ -873,6 +903,25 @@ POST /api/sso-configs/:id/test       — test the stored config
 
 The pre-auth login flow endpoints (`/api/auth/sso/providers`, `/api/auth/saml/*`) are documented under [Authentication](#sso-saml--oidc).
 
+### SCIM Provisioning Tokens
+
+Credentials an identity provider (Okta, Entra ID) presents to the SCIM 2.0 surface at `/scim/v2`, which is mounted only when `SCIM_ENABLED=true`. All **admin**, session only — an API key is refused with `403`.
+
+```
+GET    /api/scim/tokens       — list (masked: prefix, ceiling, last use, revoked — never the secret)
+POST   /api/scim/tokens       — mint: { "name", "maxRole"?: "viewer" | "analyst" | "content_developer" | "admin" }
+DELETE /api/scim/tokens/:id   — revoke (the IdP gets 401 from its next call on)
+```
+
+**POST response** (the `token` is returned **once**; only its SHA-256 is stored):
+```json
+{ "id": "…", "name": "Okta production", "tenantId": "…", "maxRole": "analyst",
+  "tokenPrefix": "exsiem_scim_ab12cd34…", "token": "exsiem_scim_…", "baseUrl": "https://<host>/scim/v2" }
+```
+`maxRole` (default `analyst`) is the provisionable ceiling: a role the IdP asks for above it is clamped down and audited, `superadmin` can never be provisioned, and the token cannot modify an existing user above its ceiling. `503 scim_disabled` while `SCIM_ENABLED` is not `true`.
+
+The SCIM surface itself — `GET /scim/v2/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas`, `GET|POST /scim/v2/Users`, `GET|PUT|PATCH|DELETE /scim/v2/Users/:id` — is bearer-only, tenant-bound to the token, rate-limited per token (`SCIM_RATE_LIMIT_PER_MIN`), capped at 64 KB bodies, and documented with the Okta / Entra setup in [USER_MANAGEMENT_GUIDE.md](USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id). `DELETE` deactivates and revokes the user's sessions; nothing is ever hard-deleted through SCIM.
+
 ### Security Audit Log
 
 ```
@@ -903,13 +952,44 @@ GET|PATCH|DELETE /api/notification-channels/:id
 
 **Create request:** `{ "name", "type", "url", "events": ["offense.created", "alert.critical", "threat.detected"], "isActive" }`. `type` values: `slack`, `discord`, `teams`, `telegram`, `pagerduty`, `opsgenie`, `servicenow`, `jira`, `ntfy`, `email`, `custom`. Webhook secrets are encrypted at rest and never returned on reads.
 
+### Ticket status webhooks (Jira / ServiceNow → case)
+
+```
+POST /api/integrations/tickets/webhook/jira
+POST /api/integrations/tickets/webhook/servicenow
+```
+
+Inbound, unauthenticated by session: the ticket system presents the integration's `webhookToken` (configured on the Jira/ServiceNow integration, ≥ 16 characters, encrypted at rest) as `X-Webhook-Token: <token>` or `?token=<token>`; it is compared in constant time. The tenant is the one that owns the matching integration; the ticket is looked up inside that tenant only.
+
+**Jira** — point a Jira webhook (Issue *updated*, optionally *created*) at the URL with `?token=`. The standard event body is accepted; what is read:
+
+```json
+{ "issue": { "id": "10042", "key": "SEC-12",
+             "fields": { "status": { "name": "Done", "statusCategory": { "key": "done" } } } },
+  "user": { "displayName": "Alice" } }
+```
+
+**ServiceNow** — a Business Rule (after update on `incident`) POSTs a flat record (also accepted under `incident` or `result`):
+
+```json
+{ "sys_id": "c1a2…", "number": "INC0010001", "state": "6", "state_label": "Resolved", "updated_by": "bob" }
+```
+
+**Responses:** `202 { "accepted": true }` for every authenticated delivery — a linked ticket that moved, a linked ticket whose status is unchanged (no-op), and an unknown ticket all answer identically, so the endpoint does not reveal which tickets are linked. `401` missing/wrong token · `404` unknown provider · `413` body over 256 KB · `429` more than 120 deliveries per minute for one integration.
+
+**Effect:** the provider status maps to a case status (default map and per-integration `statusMap` in `docs/CONFIGURATION.md` → *Two-way ticketing*) and is applied through the same validated transition as `PATCH /api/cases/:id`, with a timeline entry *"Ticket SEC-12 moved to Done by Alice"* and an audit event. Resolving or closing the case in ExSIEM posts a comment to the Jira issue / resolves or closes the ServiceNow incident.
+
 ---
 
 ## Reference Sets & Network Inventory
 
 ```
-GET|POST /api/reference-sets                 — known-good lists (IPs, domains, users) used in rules
+GET|POST /api/reference-sets                 — named value lists (IPs, domains, users, hashes) that rules and ExQL test membership against
 GET|PATCH|DELETE /api/reference-sets/:id
+GET    /api/reference-sets/:id/usage         — the correlation rules whose conditions name this set
+GET    /api/reference-sets/:id/entries       — the set's values; ?q= substring, ?limit= (≤10000), ?offset=; X-Total-Count header
+POST   /api/reference-sets/:id/entries       — add { "value" } or { "values": [...] } (≤ 10,000 per call; a set holds ≤ 100,000; 413 past either)
+DELETE /api/reference-sets/:id/entries       — remove one { "value" }
 
 GET|POST /api/network-assets                 — asset inventory (agent inventory upserts land here too)
 GET|PATCH|DELETE /api/network-assets/:id
@@ -918,7 +998,9 @@ GET|POST /api/network-segments               — network zones
 GET|PATCH|DELETE /api/network-segments/:id
 ```
 
-API keys use `read:assets` / `write:assets`.
+API keys use `read:assets` / `write:assets` (reference sets: `read:config` / `manage:config`).
+
+**Reference sets** are keyed by **name** (case-insensitive, unique per tenant): a correlation-rule condition `{ "field": "sourceIp", "operator": "in_referenceset", "value": "Known scanners" }` and the ExQL filter `sourceIp in_referenceset "Known scanners"` both resolve the set by that name. `GET /api/reference-sets` returns each set with `entryCount` and `usedByRules`. Creating or renaming a set to a name the tenant already uses answers **409**. Writes need `content_developer`+. Membership changes reach correlation rules within the engine's cache interval (120 s, per node; the entry write responses carry `cacheRefreshMs`); ExQL reads the set live.
 
 ---
 
@@ -931,7 +1013,7 @@ GET    /api/cases                       — list (filters below; X-Total-Count h
 POST   /api/cases                       — create (analyst+)
 GET    /api/cases/stats/summary         — counts by status/priority + live SLA-breach count
 GET    /api/cases/deleted               — recycle bin (admin; ?limit=200, max 500)
-GET    /api/cases/:id                   — case + timeline (activities) + evidence
+GET    /api/cases/:id                   — case + timeline (activities) + evidence + ticketLinks
 PATCH  /api/cases/:id                   — update fields/status/assignment/SLA (analyst+)
 DELETE /api/cases/:id                   — delete, snapshotted restorably (admin)
 POST   /api/cases/:id/restore           — restore a deleted case (admin)
@@ -951,9 +1033,12 @@ POST   /api/cases/:id/evidence                — attach (analyst+): { "title" (
 DELETE /api/cases/:id/evidence/:evidenceId    — remove (admin)
 POST   /api/cases/:id/assign                  — { "assignedTo": "<userId>" | null } (analyst+)
 POST   /api/cases/:id/link-offense            — { "offenseId": "..." } (analyst+)
+POST   /api/cases/:id/ticket                  — { "provider": "jira" | "servicenow" } (analyst+): raise the ticket in the tenant's active integration and link it
 ```
 
 `evidenceType` values: `log_snippet`, `screenshot`, `file`, `ip_address`, `domain`, `hash`, `note`, `artifact`.
+
+**Tickets:** `POST /api/cases/:id/ticket` answers `201 { "link": { provider, externalId, externalKey, url, lastStatus, lastCaseStatus, lastSyncedAt, lastSyncSource, lastError } }`, `409` when the case already has a ticket in that provider, `404` when no active integration of that provider exists, `502` when the provider refused. `GET /api/cases/:id` carries the same objects under `ticketLinks`. Status then flows both ways — see [Ticket status webhooks](#ticket-status-webhooks-jira--servicenow--case) and `docs/CONFIGURATION.md` → *Two-way ticketing*.
 
 ---
 
@@ -1060,11 +1145,28 @@ GET  /api/soc-metrics/me                   — caller's metrics + rank + achieve
 GET  /api/soc-metrics/analyst/:userId      — one analyst's metrics
 GET  /api/soc-metrics/achievements         — achievement catalog
 GET  /api/soc-metrics/achievements/earned  — earned achievements, tenant-wide
-POST /api/soc-metrics/record               — record an action & award points (analyst+)
+POST /api/soc-metrics/record               — score a VERIFIED action (analyst+)
 GET  /api/soc-metrics/team-summary         — tenant roll-up (MTTR, FP rate, top performer, coverage)
 ```
 
-**Record request:** `{ "action": "alert_triaged" | "alert_correctly_closed" | "false_positive_identified" | "offense_resolved" | "offense_created_from_hunt" | "mttr_under_30min" | "mttr_under_5min" | "streak_day" | "playbook_executed" | "true_positive_found" | "threat_hunt_completed", "metadata"?: { "mttrMinutes"? } }` → `{ "pointsEarned", "newScore", "newRank", "newAchievements", "rankInfo" }`.
+**Record request:** `{ "action", "entityId" }` → `{ "pointsEarned", "newScore", "newRank", "newAchievements", "rankInfo", "verified": { "action", "entityId", "evidence", "actedAt" }, "streakExtended" }`.
+
+Points are awarded only for an action the server can verify against the product's own record — the caller names the entity the action was performed on, and the server checks that **this** user performed **that** action on it within the last 7 days. The points are the catalogue's (`alert_triaged` 2, `alert_correctly_closed` 5, `false_positive_identified` 3, `true_positive_found` 8, `offense_resolved` 15, `offense_created_from_hunt` 20, `threat_hunt_completed` 12, `playbook_executed` 3); nothing in the body can change them.
+
+| `action` | `entityId` | What the server checks |
+|---|---|---|
+| `alert_triaged` | alert id | the alert's `assignedTo` is the caller and it was acknowledged in the window, or the caller's own acknowledge left a status-change note |
+| `alert_correctly_closed` | alert id | the alert is resolved/closed in the window and the caller resolved it (their note) or is its assignee |
+| `false_positive_identified` | alert id | the alert is `false_positive` and the caller's resolve/feedback note is on it |
+| `true_positive_found` | alert id | the caller's feedback marked it a true positive |
+| `offense_resolved` | offense id | the offense is resolved/closed in the window and the caller is its assignee or the durable `offense_updated` audit event shows the caller changed its status. **MTTR is derived** from the offense's own `resolvedAt − createdAt`; the fast-MTTR bonus (`mttr_under_5min` 25, `mttr_under_30min` 10) is added on top when it applies. |
+| `offense_created_from_hunt` | offense id | the caller created the offense and a threat hunt escalated to it |
+| `threat_hunt_completed` | hunt id | the hunt is concluded in the window and assigned to the caller |
+| `playbook_executed` | execution id | the execution completed in the window and the caller triggered or approved it |
+
+`mttr_under_30min`, `mttr_under_5min` and `streak_day` are **derived, never claimed** (400): the MTTR bonus comes from the offense's clock, and a streak extends by itself when a verified action lands on the day after the last one (the `streak_day` points are then added and `streakExtended` is true).
+
+Responses: `400` malformed body, unknown or derived action; `404` the entity is not in the caller's workspace; `403` the record shows no such action by the caller (`reason` says what was looked for; `pointsEarned` is 0); `409` this (user, action, entity) was already scored (`soc_scored_actions` keeps one row per credited action). Bulk-acknowledged/closed alerts leave no actor on the row and are not scoreable.
 
 ---
 
@@ -1328,12 +1430,15 @@ Run returns `202` with a poll pointer (or `200` with the finished run for fast d
 Telemetry-verified ATT&CK coverage (viewer-accessible, 5-min cache):
 
 ```
-GET /api/mitre-coverage          — full heatmap + summary (naive vs telemetry-verified coverage, blind techniques, critical gaps)
-GET /api/mitre-coverage/gaps     — uncovered techniques ranked by CISA KEV priority, with remediation hints
-GET /api/mitre-coverage/export   — CSV export for auditors
+GET /api/mitre-coverage                  — full heatmap + summary (naive vs telemetry-verified coverage, blind techniques, critical gaps)
+GET /api/mitre-coverage/gaps             — uncovered techniques ranked by CISA KEV priority, with remediation hints
+GET /api/mitre-coverage/export           — CSV export for auditors
+GET /api/mitre-coverage/navigator-layer  — MITRE ATT&CK Navigator layer (JSON attachment, layer format 4.5, domain enterprise-attack)
 ```
 
 A technique is `blind` when a rule exists but its data source isn't ingesting — the summary separates `coveragePercent` (verified) from `naiveCoveragePercent`.
+
+The Navigator layer carries the same verdict as the heatmap and the CSV: one `techniques[]` entry per technique with a distinct score and colour for COVERED / BLIND / GAP / UNMONITORED (score is the coverage rank 3…0, not a percentage), a `comment` with the rule and alert counts, and `legendItems` explaining each colour. When the telemetry inventory cannot be read the cells are grey and unscored (UNVERIFIED) rather than green. Downloads as `exsiem-attack-coverage-<date>.json`; open it with *Open Existing Layer → Upload from local* in the Navigator.
 
 ---
 
