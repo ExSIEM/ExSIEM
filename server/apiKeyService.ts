@@ -493,7 +493,7 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // /api/setup/readiness names channels, backup state and the administrators
   // without MFA; /api/deployment-shape is a platform setting. Both are
   // configuration reads.
-  { prefixes: ["/api/config", "/api/settings", "/api/integrations", "/api/siem/integrations", "/api/connectors", "/api/sso", "/api/sso-config", "/api/setup", "/api/deployment-shape"], scopes: ["read:config", "manage:config"] },
+  { prefixes: ["/api/config", "/api/settings", "/api/integrations", "/api/siem/integrations", "/api/connectors", "/api/sso", "/api/sso-config", "/api/setup/readiness", "/api/deployment-shape"], scopes: ["read:config", "manage:config"] },
   // ── Data surface (granular read scopes are now enforced, not cosmetic) ──────
   // `/api/security-logs` (+ its aliases /api/siem/security-logs, /api/audit/get-siem-logs
   // which the URL rewriter maps to /api/security-logs) and /api/dashboard-data/security-logs
