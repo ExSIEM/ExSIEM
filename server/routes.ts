@@ -122,6 +122,7 @@ import integrationRoutes from './integrationRoutes';
 import enterpriseRoutes from './enterpriseRoutes';
 import securityRoutes from './securityRoutes';
 import { registerApiKeyRoutes } from "./apiKeyRoutes";
+import { registerScimRoutes } from "./scimRoutes";
 import { registerBackupRoutes } from "./backupRoutes";
 import { registerHecRoutes } from "./hecReceiver";
 import { registerCloudTrailRoutes } from "./cloudTrailPoller";
@@ -3383,6 +3384,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.use('/api/enterprise', apiLimiter, enterpriseRoutes);
   app.use('/api/security', apiLimiter, securityRoutes);
   registerApiKeyRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerScimRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter); // /api/scim/tokens (admin) + /scim/v2 (bearer)
   registerBackupRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   // Splunk HEC-compatible receiver — token-authenticated inside the handler (no
   // session), so it is NOT gated by isAuthenticated, mirroring /api/logs/ingest.

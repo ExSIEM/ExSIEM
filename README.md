@@ -51,7 +51,10 @@ when no model is configured); every built-in dashboard is grouped under the sing
 one-click switching between them, and every sidebar section collapses to keep the
 menu short · multi-tenancy with per-tenant isolation · SAML/OIDC SSO (per-tenant IdP
 configuration is a working, encrypted config plane; the login path still reads the
-process-wide `SAML_*`/`OIDC_*` env config — see CHANGELOG 2.741.0) ·
+process-wide `SAML_*`/`OIDC_*` env config — see CHANGELOG 2.741.0) · SCIM 2.0 user
+provisioning, so Okta or Entra ID can create, update and deactivate accounts under a
+per-tenant role ceiling (`SCIM_ENABLED=true`; see
+[docs/USER_MANAGEMENT_GUIDE.md](docs/USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id)) ·
 Sigma import · AES-256-GCM encryption at rest · a 1,609-invariant
 security-regression gate run on every change.
 

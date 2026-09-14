@@ -662,6 +662,17 @@ at the top of each window) rather than rolling per key.
 
 ---
 
+## SCIM Provisioning
+
+| Variable | Default | Description |
+|---|---|---|
+| `SCIM_ENABLED` | `false` | Mount the SCIM 2.0 provisioning surface at `/scim/v2` so an identity provider (Okta, Entra ID) can create, update and deactivate users. **Off by default, deliberately**: the surface is reachable from the network with nothing but a bearer token, so it exists only on installs that opted in. While off, every `/scim/v2` path is a plain 404 and `POST /api/scim/tokens` answers `503 scim_disabled`; listing and revoking existing tokens still works. |
+| `SCIM_RATE_LIMIT_PER_MIN` | `300` | Requests per minute one SCIM token may make (fleet-wide, through the same cluster limiter store as every other HTTP limit; floor 10). A second bucket of 5× this applies per source address, so a flood of invented tokens is bounded too. Over either limit → `429` with a SCIM error body. |
+
+Tokens are minted per tenant by a tenant admin (`POST /api/scim/tokens`, see [API.md](API.md#scim-provisioning-tokens)) and carry a **provisionable ceiling** (`maxRole`, default `analyst`, never above `admin`): a role the IdP asks for above the ceiling is clamped down to it and audited, `superadmin` is refused, and a token cannot modify an existing user above its ceiling. `DELETE` through SCIM deactivates — it never removes the row — and ends the user's live sessions. Setup for Okta and Entra ID, and the attribute contract, are in [USER_MANAGEMENT_GUIDE.md](USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id).
+
+---
+
 ## Outbound Integration Targets (SSRF policy)
 
 Server-side fetches — webhooks, EDR/cloud collectors, threat-intel feeds — are

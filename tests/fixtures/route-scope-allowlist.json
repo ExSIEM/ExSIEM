@@ -928,5 +928,71 @@
     "file": "server/updateService.ts",
     "scope": "unauthenticated",
     "reason": "machine-authenticated inline on ingest nodes (cluster key + mTLS) or session superadmin on the manager; the handler runs isAuthenticated itself"
+  },
+  {
+    "route": "GET /scim/v2/ServiceProviderConfig",
+    "file": "server/scimRoutes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET /scim/v2/ResourceTypes",
+    "file": "server/scimRoutes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET /scim/v2/ResourceTypes/:id",
+    "file": "server/scimRoutes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET /scim/v2/Schemas",
+    "file": "server/scimRoutes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET /scim/v2/Schemas/:id",
+    "file": "server/scimRoutes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET /scim/v2/Users",
+    "file": "server/scimRoutes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET /scim/v2/Users/:id",
+    "file": "server/scimRoutes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /scim/v2/Users",
+    "file": "server/scimRoutes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "PUT /scim/v2/Users/:id",
+    "file": "server/scimRoutes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "PATCH /scim/v2/Users/:id",
+    "file": "server/scimRoutes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "DELETE /scim/v2/Users/:id",
+    "file": "server/scimRoutes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
   }
 ]
