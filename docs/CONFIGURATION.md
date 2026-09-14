@@ -706,6 +706,39 @@ Three things are worth knowing:
 - **Every outbound path is covered, not just the guarded ones.** Global `fetch()` is wrapped once at boot when a proxy is configured, so the integrations that call it directly go through the same proxy. With nothing configured, `fetch` is untouched.
 - **The boot line says where egress is going**: `Egress: via http://proxy.corp.example:3128; direct for NO_PROXY=localhost,127.0.0.1` or `Egress: direct (no proxy configured …)`. Credentials are never printed. `tests/egress-proxy.test.ts` proves all of it against a real proxy and a real TLS target.
 
+## Reported-Phishing Mailbox Poller
+
+A "report phishing" mailbox (Microsoft 365 via Graph, or Google Workspace via
+the Gmail API — no IMAP, no extra dependency) is a pull integration like the
+EDR collectors: it is created per tenant under **Log Sources → API pull
+integrations**, its credentials are AES-256-GCM encrypted at rest and masked in
+every response, and it polls on the collector schedule. Setup steps (Entra app
+registration with `Mail.Read` scoped by an Application Access Policy; Google
+service account with domain-wide delegation) are in
+[docs/LOG_INGESTION_GUIDE.md → Reported Phishing Mailbox](LOG_INGESTION_GUIDE.md#reported-phishing-mailbox).
+
+Everything about a mailbox is attacker-influenced input, so the poller is
+bounded on every axis. These three are the environment-level caps; the rest
+(20 attachments per message, 100 URLs per message, 64 KB of `.eml` headers)
+are fixed.
+
+| Variable | Default | Description |
+|---|---|---|
+| `MAILBOX_POLL_MAX_MESSAGES` | `200` | Messages fetched per poll per mailbox (1–1000). A source can ask for fewer via its `max_messages` setting, never more. The cursor (Graph `receivedDateTime`, Gmail `historyId`) advances only over what was fetched, so a burst larger than the cap is drained across polls, not skipped. |
+| `MAILBOX_POLL_MAX_BODY_BYTES` | `524288` | Bytes of each message body examined for URL extraction (4 KB–8 MB). Bodies are never stored — only the URLs, domains and a 256-character preview extracted from them. Truncation is recorded on the event (`bodyTruncated`). |
+| `MAILBOX_POLL_MAX_ATTACHMENT_BYTES` | `8388608` | Largest attachment whose bytes are fetched and SHA-256 hashed (0 disables hashing; up to 64 MB). Only the name, size, content type and hash are kept; the bytes are discarded. Larger attachments are recorded as metadata with `hashSkipped: "too_large"`. |
+
+Per-source settings live in the source's configuration (the UI form, or
+`extraConfig` on `POST /api/edr-collectors`): `mailbox` (the address), `mail_folder`
+(Graph well-known name/folder id, default `inbox`; Gmail label id, default
+`INBOX`), `mark_as_read` and `move_to_folder` (both off by default — the poller
+cursors, it does not need to touch the mailbox; enabling either needs
+`gmail.modify` on the Google side), `max_messages`, and for Graph
+`azure_tenant_id`. The Gmail service-account JSON is stored under
+`service_account_credential`, a key the shared secret-classifier encrypts and
+masks. `POST /api/edr-collectors/test` (or `/:id/test`) authenticates, fetches
+the newest message and returns the parsed event as `sample` without storing it.
+
 ## Legacy Forwarder Ingest
 
 The BindPlane and Fluent Bit endpoints (`POST /api/bindplane/logs/:agentId`,

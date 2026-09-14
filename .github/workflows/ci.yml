@@ -601,6 +601,8 @@ jobs:
         run: npx tsx tests/microsoft-parsers.test.ts
       - name: EDR collectors (mock)
         run: npx tsx tests/edr-collectors-mock.test.ts
+      - name: Reported-phishing mailbox ingestion (canned Graph + Gmail; Safe Links / URL Defense unwrapping, entity decoding, Authentication-Results, .eml headers, bounded counts, attachment hashes, secrets encrypted at rest and absent from errors, cursor advance, SSRF-guarded fetch path, both shipped rules fire)
+        run: npx tsx tests/mailbox-ingestion.test.ts
       - name: Agent durable disk queue (spool append/evict/replay/ack)
         run: npx tsx tests/agent-queue.test.ts
       - name: Agent memory-pressure spill counts drops (pushToQueue honors spoolFailedBatch, no silent uncounted loss)

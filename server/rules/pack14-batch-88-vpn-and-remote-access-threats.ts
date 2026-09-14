@@ -2433,4 +2433,45 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1489"],
   },
+  // ── Reported-phishing mailbox (server/mailboxPoller.ts) ────────────────────
+  // Both rules key on what the mailbox poller writes: `source` is
+  // `mailbox:<address>`, the message carries the parsed spf/dkim/dmarc verdicts
+  // in `name=value` form, and the ECS tree in normalized_payload carries
+  // url.full for the first extracted link and threat.indicator.file.hash.sha256
+  // when an attachment's SHA-256 was found in ioc_entries at poll time.
+  // Proven against a real parsed message through the real compiled matcher in
+  // tests/mailbox-ingestion.test.ts.
+  {
+    name: "Reported Phishing with Failed Authentication and a Link",
+    description: "A user reported a message to the phishing mailbox that fails sender authentication (SPF, DKIM or DMARC) and carries at least one link. Failed authentication on a message a human already found suspicious is the cheapest high-precision signal a phishing programme has: the sender is not who the From says, and there is a URL to click. The poller unwraps Safe Links and URL Defense wrappers first, so the link in the alert is the real destination; the reporter, the original sender and every extracted URL/domain are on the event for triage. The forward wrapper's own headers are ignored when the reported message arrived as an .eml — those verdicts belong to the reporter's domain and would read pass for every phish.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "source", operator: "starts_with", value: "mailbox:" },
+      { field: "message", operator: "regex", value: "(?i)\\b(?:spf|dkim|dmarc)=(?:fail|softfail|permerror)\\b" },
+      { field: "url.full", operator: "exists" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "Reported Phishing — Sender Authentication Failed and the Message Carries a Link",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1566.002"],
+  },
+  {
+    name: "Reported Phishing Attachment Hash Matches IOC",
+    description: "A user reported a message whose attachment hashes to a SHA-256 that is an active file indicator in threat intelligence. The mailbox poller hashes every attachment it can reach (up to the configured size cap, bytes never stored) and looks the hashes up in ioc_entries as part of the poll, so the event arrives already carrying threat.indicator.file.hash.sha256; the realtime IOC matcher raises its own generic IOC Match alert from the same hash, and this rule adds the phishing context — reporter, sender, subject, the attachment's name — at critical severity, because a known-bad binary that reached a user's inbox is a delivery, not a sighting.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "source", operator: "starts_with", value: "mailbox:" },
+      { field: "threat.indicator.file.hash.sha256", operator: "exists" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Initial Access",
+    alertTitle: "Reported Phishing — Attachment Hash Is a Known Threat Indicator",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1566.001"],
+  },
 ];
