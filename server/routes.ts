@@ -8326,6 +8326,38 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const allowedGroup = new Set(["source", "level", "category", "hour"]);
       const groupBy = allowedGroup.has(String(req.query.groupBy)) ? String(req.query.groupBy) : "source";
 
+      // ClickHouse-primary posture (EXQL_CH_PRIMARY=on): the raw store is
+      // ClickHouse and PostgreSQL is a hot buffer, so its hourly rollup only
+      // covers what PostgreSQL still holds. Serve the tile from the ClickHouse
+      // rollups instead (docs/CLICKHOUSE.md roadmap items 2 and 9) — sub-hour
+      // windows and `category` fall to the base table inside the client, and a
+      // failed read falls back to the PostgreSQL rollup below rather than 500ing.
+      // Superadmins (tenantId null) keep the cross-tenant PostgreSQL path: the
+      // ClickHouse reader is tenant-scoped by construction.
+      if (tenantId) {
+        try {
+          const { clickhouse, chPrimaryEnabled } = await import("./clickhouseClient");
+          if (chPrimaryEnabled() && clickhouse.isEnabled) {
+            const startedAt = Date.now();
+            const agg = await clickhouse.getDashboardAggregate({
+              tenantId,
+              groupBy: groupBy as "source" | "level" | "category" | "hour",
+              since: new Date(Date.now() - windowHours * 3600_000),
+              limit,
+            });
+            return res.json({
+              groupBy, windowHours, limit,
+              ms: Date.now() - startedAt,
+              rows: agg.rows,
+              servedFrom: agg.servedFrom,
+              queryCache: agg.queryCache,
+            });
+          }
+        } catch (chErr: any) {
+          routeLog.warn(`GET /api/dashboards/top: ClickHouse aggregate failed, serving the PostgreSQL rollup: ${chErr?.message ?? String(chErr)}`);
+        }
+      }
+
       const { readQuery } = await import("./db");
       const { sql } = await import("drizzle-orm");
       const startedAt = Date.now();

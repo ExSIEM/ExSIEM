@@ -70,7 +70,11 @@ CREATE TABLE IF NOT EXISTS security_logs (
     -- (tenant_id, timestamp, source), so a dest_ip equality prunes nothing
     -- without a skip index, and "who talked to this address?" is as routine a
     -- hunt as "what did this host do?".
-    INDEX idx_dest_ip       dest_ip               TYPE bloom_filter(0.01)       GRANULARITY 1
+    INDEX idx_dest_ip       dest_ip               TYPE bloom_filter(0.01)       GRANULARITY 1,
+    -- user: pushed down by the row and count paths (clickhouseClient
+    -- applyEntityPushdowns); the bloom filter is what makes that push-down a
+    -- granule skip instead of a full read of the time range.
+    INDEX idx_user          user                  TYPE bloom_filter(0.01)       GRANULARITY 1
 ) ENGINE = MergeTree()
 -- Month partitions, NOT (tenant_id, day): per-tenant daily partitions explode
 -- the part count (tenants x days x inserts) and hit max_parts_in_total.

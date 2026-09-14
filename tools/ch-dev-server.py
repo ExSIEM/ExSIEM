@@ -88,7 +88,15 @@ def substitute_params(sql: str, params: dict) -> str:
     return PLACEHOLDER_RE.sub(repl, sql)
 
 
-def run_query(sql: str) -> bytes:
+def run_query(sql: str):
+    """Run one statement. Returns (body_bytes, summary_dict).
+
+    The summary mirrors the real server's X-ClickHouse-Summary header: its
+    read_rows is chdb's storage_rows_read() — rows read from storage, which is
+    what a bounded count (SETTINGS max_rows_to_read … read_overflow_mode='break')
+    compares against its budget to decide whether the scan ran to completion.
+    Without it every bounded count would have to call itself a lower bound.
+    """
     # @clickhouse/client embeds a FORMAT clause; bare curl/SELECTs may not —
     # give those a default output format (chdb rejects an empty format name).
     fmt = ""
@@ -101,10 +109,19 @@ def run_query(sql: str) -> bytes:
         res = SESSION.query(sql, fmt)
         if callable(getattr(res, "has_error", None)) and res.has_error():
             raise RuntimeError(res.error_message())
+        summary = {}
+        for key, meth in (("read_rows", "storage_rows_read"), ("read_bytes", "storage_bytes_read"),
+                          ("written_rows", "rows_written"), ("written_bytes", "bytes_written"),
+                          ("result_rows", "rows_read"), ("result_bytes", "bytes_read")):
+            f = getattr(res, meth, None)
+            try:
+                summary[key] = str(int(f())) if callable(f) else "0"
+            except Exception:
+                summary[key] = "0"
         data = res.data()
         if data is None:  # DDL/commands produce no result data
-            return b""
-        return data.encode() if isinstance(data, str) else bytes(data)
+            return b"", summary
+        return (data.encode() if isinstance(data, str) else bytes(data)), summary
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -137,11 +154,15 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(length) if length else b""
 
-    def _send(self, code: int, body: bytes, ctype="text/plain; charset=UTF-8"):
+    def _send(self, code: int, body: bytes, ctype="text/plain; charset=UTF-8", summary=None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-ClickHouse-Server-Display-Name", "chdb-dev")
+        if summary is not None:
+            # Same shape as the real server's header. Sent after the query ran,
+            # so it is final — the equivalent of wait_end_of_query=1.
+            self.send_header("X-ClickHouse-Summary", json.dumps(summary, separators=(",", ":")))
         self.end_headers()
         self.wfile.write(body)
 
@@ -172,14 +193,25 @@ class Handler(BaseHTTPRequestHandler):
                 # so ISO-8601 'Z' timestamps parse) — inject it as a SETTINGS
                 # clause, which in ClickHouse SQL sits BEFORE the FORMAT keyword.
                 sql = url_query.rstrip()
+                settings = []
                 dtif = (qs.get("date_time_input_format") or [None])[0]
                 if dtif in ("best_effort", "best_effort_us", "basic"):
-                    sql = re.sub(r"(\s+FORMAT\s+)", f" SETTINGS date_time_input_format='{dtif}'\\1",
+                    settings.append(f"date_time_input_format='{dtif}'")
+                # insert_deduplication_token: the dual-write's exactly-once
+                # retry token. A real server applies it from the URL param; here
+                # it must reach the engine the same way or the dedup the client
+                # asked for is silently not happening — and a verify tool that
+                # inserts twice would "prove" duplicates the engine never makes.
+                tok = (qs.get("insert_deduplication_token") or [None])[0]
+                if tok:
+                    settings.append(f"insert_deduplication_token={quote_string(tok)}")
+                if settings:
+                    sql = re.sub(r"(\s+FORMAT\s+)", " SETTINGS " + ", ".join(settings) + "\\1",
                                  sql, count=1, flags=re.I)
                 data = body.decode("utf-8", "replace").strip()
                 full = sql + "\n" + data if data else sql
-                run_query(full)
-                self._send(200, b"")
+                _, summary = run_query(full)
+                self._send(200, b"", summary=summary)
                 return
 
             sql = (url_query or body.decode("utf-8", "replace")).strip()
@@ -188,8 +220,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if params:
                 sql = substitute_params(sql, params)
-            out = run_query(sql)
-            self._send(200, out, ctype="application/x-ndjson")
+            out, summary = run_query(sql)
+            self._send(200, out, ctype="application/x-ndjson", summary=summary)
         except Exception as e:  # mimic CH error text so the client surfaces it
             msg = f"Code: 1000. DB::Exception: {e} (CHDB_DEV_SHIM)\n".encode()
             try:

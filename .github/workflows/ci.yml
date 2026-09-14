@@ -1778,6 +1778,14 @@ jobs:
           npx drizzle-kit push --force
       - name: Detection engine end-to-end (grouped-spray → N alerts, single-event numeric, NULL-inclusive negation, reserved-word column)
         run: npx tsx tests/detection-e2e.test.ts
+      # DROP PARTITION retention is the one purge path that is irreversible AND
+      # tenant-blind: a partition is a day of EVERY tenant's logs and DROP TABLE
+      # has no per-row predicate to save anyone. So every rule the batched row
+      # delete applies per row — legal hold, the auto-delete opt-in, the warm
+      # clamp, open-offense evidence — is re-checked per partition, and this
+      # gate spends its assertions on the refusals.
+      - name: Retention DROP PARTITION refuses every day it is not certain about
+        run: npx tsx tests/retention-partition-drop.test.ts
       - name: Purple-team coverage (#171 — no scenario ships inert; new coverage rules fire on real telemetry via the live evaluator)
         run: npx tsx tests/purple-team-coverage.test.ts
       - name: 'Tenant-switch authorization order (V88-001) — requireAdmin ran BEFORE the effective-role clamp on ~250 routes, admitting an MSSP home admin into a view-only customer tenant; the verdict is now order-independent'

@@ -820,7 +820,7 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
   for (const stmt of stmts) {
     try {
       // CONCURRENTLY can't run inside a transaction, so use raw execute
-      await db.execute(sql.raw(stmt));
+      await execIndexStatement(stmt);
       applied++;
     } catch (err: any) {
       // "already exists" is fine — that's the IF NOT EXISTS working
@@ -898,6 +898,29 @@ export async function optimizeArtifactIndexes(): Promise<void> {
   }
 }
 
+/**
+ * Run one CREATE INDEX statement, retrying without CONCURRENTLY when the target
+ * is a partitioned parent. Postgres refuses `CREATE INDEX CONCURRENTLY` on a
+ * partitioned table outright ("cannot create index on partitioned table …
+ * concurrently"), so on a PG_PARTITION_SECURITY_LOGS install every boot-time
+ * index on security_logs was silently skipped — the catch below logs at debug.
+ * The plain form holds a SHARE lock on the parent for the build (blocks writes),
+ * which is acceptable at boot and is announced. Exported for the gate.
+ */
+export async function execIndexStatement(stmt: string): Promise<void> {
+  try {
+    await db.execute(sql.raw(stmt));
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    if (/cannot create index on partitioned table .* concurrently/i.test(msg) && /\bCONCURRENTLY\b/.test(stmt)) {
+      dlog.warn(`partitioned parent: re-running without CONCURRENTLY (SHARE lock for the build): ${stmt.slice(0, 90)}`);
+      await db.execute(sql.raw(stmt.replace(/\bCONCURRENTLY\s+/i, "")));
+      return;
+    }
+    throw err;
+  }
+}
+
 // ── BRIN index for time-range queries ─────────────────────────────────────────
 // BRIN is 100-1000x smaller than BTree for append-only timestamp columns and
 // gives fast range scans when data is physically ordered by insert time.
@@ -908,7 +931,7 @@ const BRIN_INDEXES = [
 
 export async function optimizeBrinIndexes(): Promise<void> {
   for (const stmt of BRIN_INDEXES) {
-    try { await db.execute(sql.raw(stmt)); } catch (err: any) {
+    try { await execIndexStatement(stmt); } catch (err: any) {
       dlog.debug(`optimizeBrinIndexes: ${err?.message ?? String(err)}`);
     }
   }
@@ -918,17 +941,74 @@ export async function optimizeBrinIndexes(): Promise<void> {
 // Creates child partitions for security_logs by day (if table is already partitioned).
 // Runs on startup and again every night at midnight.
 // Safely no-ops if table is not partitioned (default install).
+//
+// WHAT IT DOES NOT DO: convert the table. security_logs is created by
+// drizzle-kit push from shared/schema.ts as a plain table with PRIMARY KEY (id)
+// and an incoming FK from log_offense_mapping. A partitioned table needs the
+// partition key in its primary key — (id, timestamp) — and cannot be the target
+// of that FK at all; and drizzle-kit (0.31) does not introspect partitioned
+// parents: against a converted table `db:push` tried to CREATE TABLE
+// security_logs (42P07) and to re-add the FK, so every unattended upgrade would
+// fail. Reproduced in a throwaway database before this comment was written. The
+// conversion is therefore an operator maintenance-window procedure documented
+// in docs/POSTGRES_PERFORMANCE.md (roadmap item 5), never something this code
+// does to a database on its own — not even an empty one.
+//
+// PG_PARTITION_SECURITY_LOGS=on is the operator's statement that the procedure
+// has been done. It enables the partition-aware retention path
+// (retentionEngine.dropExpiredLogPartitions) and makes this scheduler verify
+// the claim at boot — loudly, because an install that believes it is
+// partitioned and is not gets neither the DROP PARTITION retention nor a
+// warning without this check.
 
-export async function ensureDailyPartitions(daysAhead = 7): Promise<void> {
+/** PG_PARTITION_SECURITY_LOGS: the operator has converted security_logs to a partitioned table. */
+export function partitionSecurityLogsEnabled(): boolean {
+  return /^(1|on|true)$/i.test(process.env.PG_PARTITION_SECURITY_LOGS ?? "");
+}
+
+const PARTITION_PARENT_RE = /^[a-z_][a-z0-9_]{0,62}$/;
+
+/** True when `table` (public schema) is a partitioned parent (relkind 'p'). */
+export async function isPartitionedTable(table = "security_logs"): Promise<boolean> {
+  if (!PARTITION_PARENT_RE.test(table)) return false;
+  // `db.execute` resolves to a pg Result (rows under `.rows`), not to an array —
+  // destructuring it directly threw "(intermediate value) is not iterable" on
+  // EVERY call, so the partition-drop path died before it read a single
+  // partition. `(r.rows ?? r)` is the shape every other caller in this codebase
+  // uses, and tolerates a driver that does return rows directly.
+  const r: any = await db.execute(sql`
+    SELECT EXISTS(
+      SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relname = ${table} AND c.relkind = 'p' AND n.nspname = 'public'
+    ) AS "isPartitioned"
+  `);
+  return (r.rows ?? r)[0]?.isPartitioned === true;
+}
+
+/**
+ * Create the daily partition of `table` covering the UTC day that starts at
+ * `dayStart` (any time inside the day is accepted). Name is
+ * `<table>_YYYY_MM_DD`, validated before it reaches DDL. Exported so the live
+ * gate can build a past-day fixture the way production builds future days.
+ */
+export async function createDailyPartition(table: string, dayStart: Date, tablespaceClause = ""): Promise<string | null> {
+  if (!PARTITION_PARENT_RE.test(table)) return null;
+  const start = dayStart.toISOString().slice(0, 10);
+  const end = new Date(Date.parse(start + "T00:00:00Z") + 86_400_000).toISOString().slice(0, 10);
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  // Validate date format before embedding in DDL — partition bounds cannot be parameterized
+  if (!DATE_RE.test(start) || !DATE_RE.test(end)) return null;
+  const safeName = `${table}_${start.replace(/-/g, "_")}`;
+  if (!new RegExp(`^${table}_\\d{4}_\\d{2}_\\d{2}$`).test(safeName)) return null;
+  await db.execute(sql.raw(
+    `CREATE TABLE IF NOT EXISTS ${safeName} PARTITION OF ${table} FOR VALUES FROM ('${start}') TO ('${end}')${tablespaceClause}`
+  ));
+  return safeName;
+}
+
+export async function ensureDailyPartitions(daysAhead = 7, table = "security_logs"): Promise<void> {
   try {
-    // Check if security_logs is a partitioned table
-    const [{ isPartitioned }] = await db.execute(sql.raw(`
-      SELECT EXISTS(
-        SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE c.relname = 'security_logs' AND c.relkind = 'p' AND n.nspname = 'public'
-      ) AS "isPartitioned"
-    `)) as any;
-    if (!isPartitioned) return; // not partitioned — nothing to do
+    if (!(await isPartitionedTable(table))) return; // not partitioned — nothing to do
 
     // When IOPS-based disk tiering is enabled and a hot tablespace is provisioned,
     // place NEW daily partitions on the hot (fastest-disk) tablespace. Resolved once
@@ -939,19 +1019,10 @@ export async function ensureDailyPartitions(daysAhead = 7): Promise<void> {
       hotClause = await hotPartitionTablespaceClause();
     } catch { hotClause = ""; }
 
-    const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
     for (let i = 0; i <= daysAhead; i++) {
       const d = new Date();
-      d.setDate(d.getDate() + i);
-      const start = d.toISOString().slice(0, 10);
-      const end   = new Date(d.getTime() + 86_400_000).toISOString().slice(0, 10);
-      // Validate date format before embedding in DDL — partition bounds cannot be parameterized
-      if (!DATE_RE.test(start) || !DATE_RE.test(end)) continue;
-      const safeName = `security_logs_${start.replace(/-/g, '_')}`;
-      if (!/^security_logs_\d{4}_\d{2}_\d{2}$/.test(safeName)) continue;
-      await db.execute(sql.raw(
-        `CREATE TABLE IF NOT EXISTS ${safeName} PARTITION OF security_logs FOR VALUES FROM ('${start}') TO ('${end}')${hotClause}`
-      )).catch(() => {}); // already exists = fine
+      d.setUTCDate(d.getUTCDate() + i);
+      await createDailyPartition(table, d, hotClause).catch(() => {}); // already exists = fine
     }
 
     // When disk tiering is on, age partitions that fell out of the hot window down
@@ -963,11 +1034,34 @@ export async function ensureDailyPartitions(daysAhead = 7): Promise<void> {
   } catch { /* non-partitioned or pg error — silently skip */ }
 }
 
+/**
+ * Boot-time check behind PG_PARTITION_SECURITY_LOGS=on: the flag is a claim,
+ * and a claim that is false must be said out loud. Returns what it found.
+ */
+export async function verifySecurityLogsPartitioning(): Promise<{ enabled: boolean; partitioned: boolean }> {
+  const enabled = partitionSecurityLogsEnabled();
+  if (!enabled) return { enabled, partitioned: false };
+  let partitioned = false;
+  try { partitioned = await isPartitionedTable("security_logs"); } catch { partitioned = false; }
+  if (!partitioned) {
+    dlog.error(
+      "PG_PARTITION_SECURITY_LOGS=on but security_logs is NOT a partitioned table. " +
+      "Nothing converts it automatically (drizzle-kit push cannot manage a partitioned parent); " +
+      "retention will keep deleting rows in batches and no daily partitions are created. " +
+      "Follow the maintenance-window procedure in docs/POSTGRES_PERFORMANCE.md (roadmap item 5), or unset the flag.",
+    );
+  } else {
+    dlog.info("security_logs is partitioned by day: daily partition pre-creation and DROP PARTITION retention are active");
+  }
+  return { enabled, partitioned };
+}
+
 let _partitionTimer: NodeJS.Timeout | null = null;
 
 /** Schedule nightly partition creation. Call once on server startup. */
 export function startPartitionScheduler(): void {
   if (_partitionTimer) return;
+  verifySecurityLogsPartitioning().catch(() => {});
   ensureDailyPartitions(7).catch(() => {});
   const msUntilMidnight = () => {
     const now = new Date();
