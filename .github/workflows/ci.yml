@@ -439,6 +439,8 @@ jobs:
         run: npx tsx tests/chunk-reload.test.ts
       - name: WebSocket provider re-render guard (no per-message app-wide re-render)
         run: npx tsx tests/websocket-rerender.test.ts
+      - name: Reference Sets page and wiring (routed, beside Correlation Rules, writes gated, bounded entry writes, rule-builder picker, honest cache note, docs)
+        run: npx tsx tests/reference-sets-page.test.ts
       - name: Hung-worker liveness watchdog (event-loop-blocked worker is SIGKILL'd + respawned)
         run: npx tsx tests/worker-liveness-watchdog.test.ts
       - name: HTTP resilience timeouts (keep-alive > LB idle; headers > keep-alive; request cap)
@@ -1462,6 +1464,8 @@ jobs:
       # bridge failure, it just stops one failure from hiding an unrelated one.
       - name: 'ExQL refusal contract (v76 SEARCH-001 — an unsupported IOC field is a typed refusal, never a silent zero)'
         run: npx tsx tests/v76-exql-refusal-contract.test.ts
+      - name: 'ExQL reference-set membership (in_referenceset / not_in_referenceset — tenant-scoped subquery, never another tenant''s set, unknown set is a refusal)'
+        run: npx tsx tests/exql-reference-set.test.ts
       - name: Agent decoy bridge (an endpoint decoy/canary hit auto-registers ONE honeypot, fires a critical alert, and reuses the row on repeat hits)
         run: npx tsx tests/deception-agent-decoy-bridge.test.ts
       - name: Endpoint hardening posture (agent SCA results reach the compliance matrix; an unevaluated check is excluded from pass rates and never counted as passed)

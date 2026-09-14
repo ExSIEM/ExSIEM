@@ -3250,12 +3250,105 @@ export class DatabaseStorage implements IStorage {
       : eq(referencesets.id, id));
   }
 
+  /**
+   * A tenant's set by name, case-insensitively — the key rules and ExQL use.
+   * The schema does not make names unique per tenant; the routes use this to
+   * refuse a second set with the same name, because two sets one rule cannot
+   * tell apart is an ambiguity, not a feature.
+   */
+  async findReferenceSetByName(tenantId: string, name: string): Promise<ReferenceSet | undefined> {
+    const key = String(name ?? "").trim().toLowerCase();
+    if (!key) return undefined;
+    const [row] = await db.select().from(referencesets)
+      .where(and(eq(referencesets.tenantId, tenantId), sql`lower(trim(${referencesets.name})) = ${key}`))
+      .limit(1);
+    return row;
+  }
+
   // ── Reference-set entries (membership values) ──────────────────────────────
-  async listReferenceSetEntries(referenceSetId: string, tenantId: string): Promise<ReferenceSetEntry[]> {
+  /**
+   * Page through a set's values, optionally filtered by a case-insensitive
+   * substring (`q`). The Reference Sets page drives this; the defaults keep the
+   * original "first 10,000, newest first" contract for callers that pass nothing.
+   */
+  async listReferenceSetEntries(
+    referenceSetId: string,
+    tenantId: string,
+    opts: { q?: string; limit?: number; offset?: number } = {},
+  ): Promise<ReferenceSetEntry[]> {
+    const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? 10000)), 10000);
+    const offset = Math.max(0, Math.floor(opts.offset ?? 0));
+    const q = (opts.q ?? "").trim();
+    const where = q
+      ? and(
+          eq(referenceSetEntries.referenceSetId, referenceSetId),
+          eq(referenceSetEntries.tenantId, tenantId),
+          ilike(referenceSetEntries.value, `%${escapeLike(q)}%`),
+        )
+      : and(eq(referenceSetEntries.referenceSetId, referenceSetId), eq(referenceSetEntries.tenantId, tenantId));
     return await db.select().from(referenceSetEntries)
-      .where(and(eq(referenceSetEntries.referenceSetId, referenceSetId), eq(referenceSetEntries.tenantId, tenantId)))
-      .orderBy(desc(referenceSetEntries.createdAt))
-      .limit(10000);
+      .where(where)
+      .orderBy(desc(referenceSetEntries.createdAt), asc(referenceSetEntries.value))
+      .limit(limit)
+      .offset(offset);
+  }
+
+  /** Number of values in a set (optionally those matching `q`), tenant-scoped. */
+  async countReferenceSetEntries(referenceSetId: string, tenantId: string, q?: string): Promise<number> {
+    const term = (q ?? "").trim();
+    const where = term
+      ? and(
+          eq(referenceSetEntries.referenceSetId, referenceSetId),
+          eq(referenceSetEntries.tenantId, tenantId),
+          ilike(referenceSetEntries.value, `%${escapeLike(term)}%`),
+        )
+      : and(eq(referenceSetEntries.referenceSetId, referenceSetId), eq(referenceSetEntries.tenantId, tenantId));
+    const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(referenceSetEntries).where(where);
+    return Number(row?.n ?? 0);
+  }
+
+  /** Entry count per set for one tenant, in one query — the list page's "entries" column. */
+  async getReferenceSetEntryCounts(tenantId: string): Promise<Map<string, number>> {
+    const rows = await db
+      .select({ setId: referenceSetEntries.referenceSetId, n: sql<number>`count(*)::int` })
+      .from(referenceSetEntries)
+      .where(eq(referenceSetEntries.tenantId, tenantId))
+      .groupBy(referenceSetEntries.referenceSetId);
+    const out = new Map<string, number>();
+    for (const r of rows) out.set(String(r.setId), Number(r.n));
+    return out;
+  }
+
+  /**
+   * Which correlation rules reference which set — keyed by the set NAME the
+   * rule names (lower-cased, trimmed, exactly as the engine resolves it), so the
+   * list page can say "used by N rules" and a delete can warn before it orphans
+   * a rule. Reads both places a rule's conditions can live (`conditions`, and
+   * `rule_logic->'conditions'` for rules authored before the column existed),
+   * and tolerates a non-array value in either — one malformed row must not take
+   * the whole page down (the engine's refresh had exactly that failure once).
+   */
+  async getReferenceSetRuleUsage(tenantId: string): Promise<Map<string, Array<{ id: string; name: string; isEnabled: boolean }>>> {
+    const result: any = await db.execute(sql`
+      SELECT DISTINCT r.id, r.name, r.is_enabled AS "isEnabled", lower(trim(c->>'value')) AS "setName"
+      FROM correlation_rules r
+      CROSS JOIN LATERAL jsonb_array_elements(
+        (CASE WHEN jsonb_typeof(r.conditions) = 'array' THEN r.conditions ELSE '[]'::jsonb END)
+        || (CASE WHEN jsonb_typeof(r.rule_logic->'conditions') = 'array' THEN r.rule_logic->'conditions' ELSE '[]'::jsonb END)
+      ) AS c
+      WHERE r.tenant_id = ${tenantId}
+        AND c->>'operator' IN ('in_referenceset', 'not_in_referenceset')
+        AND coalesce(trim(c->>'value'), '') <> ''
+      ORDER BY r.name
+    `);
+    const rows = ((result as any).rows ?? result) as Array<{ id: string; name: string; isEnabled: boolean; setName: string }>;
+    const out = new Map<string, Array<{ id: string; name: string; isEnabled: boolean }>>();
+    for (const r of rows) {
+      const list = out.get(r.setName) ?? [];
+      if (!list.some((x) => x.id === r.id)) list.push({ id: String(r.id), name: String(r.name), isEnabled: !!r.isEnabled });
+      out.set(r.setName, list);
+    }
+    return out;
   }
 
   /** Bulk add values to a set, idempotent per (set, value). Returns rows inserted. */

@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useLocation } from "wouter";
+import { useLocation, Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -317,6 +317,16 @@ export default function CorrelationRules() {
     onError: (err: any) => {
       toast({ title: "Restore refused", description: err?.message || "Failed to restore this version.", variant: "destructive" });
     }
+  });
+
+  // The tenant's reference sets, for the in_referenceset / not_in_referenceset
+  // value picker. The operator names a set by its exact name, so a free-text
+  // box invited a typo that compiled to a rule testing a set that does not
+  // exist — which matches nothing (in) or everything (not in) with no error.
+  const { data: referenceSets = [] } = useQuery<Array<{ id: string; name: string; entryCount?: number }>>({
+    queryKey: ['/api/reference-sets'],
+    queryFn: () => apiJson('/api/reference-sets'),
+    staleTime: 60_000,
   });
 
   const createMutation = useMutation({
@@ -981,6 +991,39 @@ export default function CorrelationRules() {
                         </Select>
                         {opMeta?.noValue ? (
                           <div className="flex-1 text-xs text-muted-foreground italic px-2" data-testid={`input-condition-value-${idx}`}>no value needed</div>
+                        ) : (cond.operator === "in_referenceset" || cond.operator === "not_in_referenceset") ? (
+                          // Pick a set by name rather than typing one. A value the
+                          // rule already carries that no longer names a set is kept
+                          // visible and flagged, not silently dropped.
+                          <div className="flex-1 flex items-center gap-2 min-w-0">
+                            <Select
+                              value={cond.value ?? ""}
+                              onValueChange={(v) => {
+                                const updated = (formData.ruleLogic?.conditions ?? []).map((c: any, i: number) =>
+                                  i === idx ? { ...c, value: v } : c
+                                );
+                                setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
+                              }}
+                              disabled={referenceSets.length === 0 && !cond.value}
+                            >
+                              <SelectTrigger className="flex-1 text-xs font-mono" data-testid={`input-condition-value-${idx}`}>
+                                <SelectValue placeholder={referenceSets.length === 0 ? "no reference sets yet" : "pick a reference set"} />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {referenceSets.map((s) => (
+                                  <SelectItem key={s.id} value={s.name}>
+                                    {s.name}{typeof s.entryCount === "number" ? ` (${s.entryCount.toLocaleString()})` : ""}
+                                  </SelectItem>
+                                ))}
+                                {cond.value && !referenceSets.some((s) => s.name === cond.value) && (
+                                  <SelectItem value={cond.value}>{cond.value} (no such set)</SelectItem>
+                                )}
+                              </SelectContent>
+                            </Select>
+                            <Link href="/reference-sets" className="text-xs text-primary underline-offset-2 hover:underline whitespace-nowrap" title="Manage reference sets">
+                              manage
+                            </Link>
+                          </div>
                         ) : (
                           <ComboboxInput
                             className="flex-1 text-xs font-mono"

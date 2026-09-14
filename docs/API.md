@@ -433,6 +433,8 @@ Execute an ExQL query. AI-search rate limit applies (10/5 min). Any authenticate
 
 **Request:** `{ "query": "firewall action=block last 1h | count by sourceIp", "timeRange"?: "7d", "limit"?: 1–10000, "offset"? }`. If the query carries no time expression or `head` pipe, the server injects them from `timeRange`/`limit`.
 
+**Reference-set membership:** `<field> in_referenceset "Set name"` / `<field> not_in_referenceset "Set name"` (base query or `| where`) test a field against one of the tenant's [reference sets](#reference-sets--network-inventory) — exact, case-insensitive, read live, `logs` source only. On the Postgres tier it compiles to a tenant-scoped parameterised subquery; over the ClickHouse / cold tiers it is applied as a residual filter in Node after the page is fetched (the plan's `reason` says so). A set name the tenant does not have is a typed refusal: `{ "success": false, "errorCode": "EXQL_REFERENCE_SET", "supportedFields": [<the sets that exist>] }` rather than an empty result.
+
 **Response:**
 ```json
 {
@@ -963,8 +965,12 @@ Inbound, unauthenticated by session: the ticket system presents the integration'
 ## Reference Sets & Network Inventory
 
 ```
-GET|POST /api/reference-sets                 — known-good lists (IPs, domains, users) used in rules
+GET|POST /api/reference-sets                 — named value lists (IPs, domains, users, hashes) that rules and ExQL test membership against
 GET|PATCH|DELETE /api/reference-sets/:id
+GET    /api/reference-sets/:id/usage         — the correlation rules whose conditions name this set
+GET    /api/reference-sets/:id/entries       — the set's values; ?q= substring, ?limit= (≤10000), ?offset=; X-Total-Count header
+POST   /api/reference-sets/:id/entries       — add { "value" } or { "values": [...] } (≤ 10,000 per call; a set holds ≤ 100,000; 413 past either)
+DELETE /api/reference-sets/:id/entries       — remove one { "value" }
 
 GET|POST /api/network-assets                 — asset inventory (agent inventory upserts land here too)
 GET|PATCH|DELETE /api/network-assets/:id
@@ -973,7 +979,9 @@ GET|POST /api/network-segments               — network zones
 GET|PATCH|DELETE /api/network-segments/:id
 ```
 
-API keys use `read:assets` / `write:assets`.
+API keys use `read:assets` / `write:assets` (reference sets: `read:config` / `manage:config`).
+
+**Reference sets** are keyed by **name** (case-insensitive, unique per tenant): a correlation-rule condition `{ "field": "sourceIp", "operator": "in_referenceset", "value": "Known scanners" }` and the ExQL filter `sourceIp in_referenceset "Known scanners"` both resolve the set by that name. `GET /api/reference-sets` returns each set with `entryCount` and `usedByRules`. Creating or renaming a set to a name the tenant already uses answers **409**. Writes need `content_developer`+. Membership changes reach correlation rules within the engine's cache interval (120 s, per node; the entry write responses carry `cacheRefreshMs`); ExQL reads the set live.
 
 ---
 
