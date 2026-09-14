@@ -13,9 +13,9 @@
  * table another is mid-way through using, which produces failures that look
  * like product defects but are pure cross-talk (observed: `tenants` left with
  * 3 of its 12 columns after a parallel run). Correctness beats wall-clock here.
- * `--jobs N` is available for the DB-free subset, but is NOT safe in general.
+ * `--jobs N` on its own is available for the DB-free subset, but is NOT safe in
+ * general. `--jobs N --isolate` is the safe parallel mode — see ISOLATION.
  *
- * Usage:
  * TENANT TEARDOWN. 75 test files create tenants; 3 removed them. A leaked test
  * tenant is not inert — it holds a full out-of-box rule library, and the audit
  * database reached 68 tenants and 112,526 correlation_rules that way, at which
@@ -30,19 +30,70 @@
  * still owns its cleanup — the per-test report is how you find the ones that
  * do not do it — but the database no longer depends on all 75 getting it right.
  *
- * Attribution needs serial execution; under --jobs the purge still runs at the
- * end of the suite but blames nobody, because it cannot honestly tell which of
- * the concurrent files created what.
+ * Attribution needs serial execution or --isolate; under plain --jobs the purge
+ * still runs at the end of the suite but blames nobody, because it cannot
+ * honestly tell which of the concurrent files created what.
+ *
+ * ISOLATION (--isolate). The serial rule above is discipline, and discipline
+ * is what a parallel run breaks. --isolate makes the suite parallel-safe by
+ * construction instead: every file gets a private database and nothing it does
+ * — TRUNCATE, DROP TABLE, a table replaced by a stub, a tenant left behind —
+ * can reach any other file. Concretely, for the N-th file in the run:
+ *
+ *   1. CREATE DATABASE <base>_t<N> TEMPLATE <base>, where <base> is the
+ *      database DATABASE_URL names. A file copy, not a dump/restore: ~0.2 s
+ *      for the 30 MB database the suite is written against, extensions and
+ *      boot-created tables included. Postgres refuses TEMPLATE while the
+ *      template has ANY other session, so the runner never holds one on it
+ *      under --isolate (its own connections go to `postgres`/`template1` and
+ *      to the clones), the CREATE statements are serialized through that one
+ *      maintenance connection under a session advisory lock (so two runners
+ *      on one server cannot race the same template either), and a template
+ *      that is still busy after a 10 s grace — a server someone left running,
+ *      a psql in another terminal — is reported with its sessions and the run
+ *      is aborted. It is never worked around.
+ *   2. The file is spawned with DATABASE_URL rewritten to the clone. That is
+ *      the only handle any test, or any server a test boots, has on the
+ *      database: the server-booting tests pass `...process.env` to their child
+ *      and server/db.ts reads process.env.DATABASE_URL, so the real server
+ *      lands in the clone too. The requireLiveDb helper
+ *      (tests/_require-live-db.ts) only asks whether DATABASE_URL is set, so
+ *      a gate's live half runs, against the clone. ALLOW_DESTRUCTIVE_DB_TESTS=1
+ *      is set for the child unless the operator set it themselves: the clone
+ *      IS the disposable database that tests/_destructive-guard.ts asks for,
+ *      so the six guarded files that skip against a shared database actually
+ *      run here.
+ *   3. Stray backends are terminated and the clone is dropped — DROP DATABASE
+ *      … WITH (FORCE) on PG ≥ 13, terminate-then-drop with retries below that.
+ *      --keep-failed keeps the clone of a failing file for a post-mortem and
+ *      prints how to reach and remove it; the next --isolate run that needs
+ *      that name drops it first, and says so.
+ *
+ * Tenant attribution under --isolate is trivially exact: the clone was private
+ * to the file, so every tenant in it that the template did not carry was made
+ * by that file — and the purge is the DROP. The report still names the file,
+ * because the omission is the test's, and it is what would leak in a shared
+ * database.
+ *
+ * Measured against a 30 MB template on a shared 4-vCPU box: clone create
+ * ≈ 0.1–0.3 s, drop ≈ 0.1–0.7 s per file. The 12-file serial-vs-isolated
+ * comparison is in CONTRIBUTING.md, "Running the suite".
  *
  * Usage:
- *   node tools/run-tests.cjs                 # all tests, serial
- *   node tools/run-tests.cjs --filter parser # only files matching a substring
- *   node tools/run-tests.cjs --jobs 4        # concurrent (UNSAFE for DB tests)
- *   node tools/run-tests.cjs --bail          # stop at first failure
- *   node tools/run-tests.cjs --no-purge      # report leaked tenants, keep them
- *   node tools/run-tests.cjs --unwired       # only files no workflow step names (CI's catch-all lane)
- *   node tools/run-tests.cjs --unwired --list # print that set and exit
- *   node tools/run-tests.cjs --tail 6000     # chars of output printed per failing file (default 2500)
+ *   node tools/run-tests.cjs                    # all tests, serial, against DATABASE_URL
+ *   node tools/run-tests.cjs --filter parser    # only files whose name contains a substring
+ *   node tools/run-tests.cjs --files a.test.ts,b.test.ts   # exactly these files, in this order
+ *   node tools/run-tests.cjs --isolate          # each file in a private CREATE DATABASE … TEMPLATE clone
+ *   node tools/run-tests.cjs --isolate --jobs 3 # the SAFE parallel mode (private clones cannot cross-talk)
+ *   node tools/run-tests.cjs --jobs 4           # concurrent against ONE shared database — UNSAFE for DB tests
+ *   node tools/run-tests.cjs --isolate --keep-failed   # keep the clone of every failing file for debugging
+ *   node tools/run-tests.cjs --bail             # stop at first failure
+ *   node tools/run-tests.cjs --timeout 300000   # per-file kill timeout in ms (default 300000)
+ *   node tools/run-tests.cjs --no-purge         # report leaked tenants, keep them (shared mode)
+ *   node tools/run-tests.cjs --unwired          # only files no workflow step names (CI's catch-all lane)
+ *   node tools/run-tests.cjs --unwired --list   # print that set and exit
+ *   node tools/run-tests.cjs --tail 6000        # chars of output printed per failing file (default 2500)
+ *   node tools/run-tests.cjs --help             # this list
  *
  * --unwired: the CI workflow wires gates one step per file, and 213 of 839
  * files had never been wired — two of them red for weeks (a gate broken by a
@@ -55,6 +106,29 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
+const USAGE = `Usage:
+  node tools/run-tests.cjs                    # all tests, serial, against DATABASE_URL
+  node tools/run-tests.cjs --filter parser    # only files whose name contains a substring
+  node tools/run-tests.cjs --files a.test.ts,b.test.ts   # exactly these files, in this order
+  node tools/run-tests.cjs --isolate          # each file in a private CREATE DATABASE … TEMPLATE clone
+  node tools/run-tests.cjs --isolate --jobs 3 # the SAFE parallel mode (private clones cannot cross-talk)
+  node tools/run-tests.cjs --jobs 4           # concurrent against ONE shared database — UNSAFE for DB tests
+  node tools/run-tests.cjs --isolate --keep-failed   # keep the clone of every failing file for debugging
+  node tools/run-tests.cjs --bail             # stop at first failure
+  node tools/run-tests.cjs --timeout 300000   # per-file kill timeout in ms (default 300000)
+  node tools/run-tests.cjs --no-purge         # report leaked tenants, keep them (shared mode)
+  node tools/run-tests.cjs --unwired          # only files no workflow step names (CI's catch-all lane)
+  node tools/run-tests.cjs --unwired --list   # print that set and exit
+  node tools/run-tests.cjs --tail 6000        # chars of output printed per failing file (default 2500)
+  node tools/run-tests.cjs --help             # this list
+
+--isolate clones the database DATABASE_URL names once per file (CREATE DATABASE
+<base>_t<N> TEMPLATE <base>), runs the file with DATABASE_URL pointed at the
+clone, and drops the clone afterwards (DROP DATABASE … WITH (FORCE)). The role
+needs CREATEDB and the template must be idle. ALLOW_DESTRUCTIVE_DB_TESTS=1 is
+set for the child unless you set it yourself — the clone is disposable.
+`;
+
 const argv = process.argv.slice(2);
 const flag = (name, fallback) => {
   const i = argv.indexOf(name);
@@ -62,13 +136,24 @@ const flag = (name, fallback) => {
 };
 const has = (name) => argv.includes(name);
 
+if (has("--help") || has("-h")) {
+  process.stdout.write(USAGE);
+  process.exit(0);
+}
+
 const TESTS_DIR = path.join(__dirname, "..", "tests");
 const filter = flag("--filter", null);
 const jobs = Math.max(1, parseInt(flag("--jobs", "1"), 10) || 1);
 const bail = has("--bail");
+const isolate = has("--isolate");
+const keepFailed = has("--keep-failed");
 const timeoutMs = parseInt(flag("--timeout", "300000"), 10) || 300_000;
 const TAIL_CHARS = parseInt(flag("--tail", "2500"), 10) || 2500;
 
+if (keepFailed && !isolate) {
+  console.error("[run-tests] --keep-failed only means something with --isolate: without it there is no clone to keep.");
+  process.exit(1);
+}
 if (!process.env.DATABASE_URL) {
   console.error("[run-tests] DATABASE_URL is not set — most tests need a live Postgres. Aborting.");
   process.exit(1);
@@ -83,6 +168,18 @@ let files = fs.readdirSync(TESTS_DIR)
   .filter((f) => f.endsWith(".test.ts"))
   .sort();
 if (filter) files = files.filter((f) => f.includes(filter));
+// --files a.test.ts,b.test.ts: an exact set, in the order given — what a
+// like-for-like comparison of two modes over the same files needs.
+const explicitFiles = flag("--files", null);
+if (explicitFiles) {
+  const wanted = explicitFiles.split(",").map((s) => path.basename(s.trim())).filter(Boolean);
+  const missing = wanted.filter((f) => !fs.existsSync(path.join(TESTS_DIR, f)));
+  if (missing.length) {
+    console.error(`[run-tests] --files names test(s) that do not exist under tests/: ${missing.join(", ")}`);
+    process.exit(1);
+  }
+  files = wanted;
+}
 
 const unwired = has("--unwired");
 if (unwired) {
@@ -103,11 +200,205 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-if (jobs > 1) {
+// ── --isolate: one private database clone per file ──────────────────────────
+// Everything in this section talks to Postgres through ONE maintenance
+// connection on a database that is not the template (CREATE DATABASE … TEMPLATE
+// refuses while the template has other sessions, and ours would count).
+const ISOLATE_LOCK_KEY = "7304671186513";   // arbitrary bigint: serializes CREATE across runner processes
+// A just-killed process's backends exit within a second or so, so wait before
+// calling the template busy. Overridable so a gate can prove the abort quickly.
+const TEMPLATE_IDLE_GRACE_MS = parseInt(process.env.RUN_TESTS_TEMPLATE_GRACE_MS ?? "10000", 10) || 10_000;
+let admin = null;
+let serverVersionNum = 0;
+const cloneStats = [];                      // { file, createMs, dropMs|null }
+const keptClones = [];                      // { file, db, url }
+const liveClones = new Map();               // db -> file, for cleanup on abort/signal
+let templateTenants = null;                 // tenant ids every clone starts with
+
+function dbNameOf(url) {
+  try { return decodeURIComponent(new URL(url).pathname.replace(/^\//, "")); } catch { return ""; }
+}
+function urlForDb(url, db) {
+  const u = new URL(url);
+  u.pathname = `/${encodeURIComponent(db)}`;
+  return u.href;
+}
+function maskedUrl(url) {
+  try { const u = new URL(url); if (u.password) u.password = "***"; return u.href; } catch { return url; }
+}
+const qi = (name) => `"${String(name).replace(/"/g, '""')}"`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const templateDb = isolate ? dbNameOf(process.env.DATABASE_URL) : null;
+
+if (jobs > 1 && !isolate) {
   console.log(`[run-tests] WARNING: --jobs ${jobs} runs tests concurrently against a SHARED database.`);
   console.log("[run-tests] Tests that do destructive DDL will corrupt each other. Failures may be cross-talk, not real defects.");
+  console.log("[run-tests] Add --isolate to give every file a private clone of the database — that is the safe parallel mode.");
+}
+if (isolate) {
+  console.log(`[run-tests] --isolate: each file runs in a private CREATE DATABASE … TEMPLATE clone of "${templateDb}"` +
+    `${jobs > 1 ? ` — --jobs ${jobs} is safe here, the clones cannot cross-talk` : ""}.`);
 }
 console.log(`[run-tests] running ${files.length} test file(s), jobs=${jobs}\n`);
+
+// Every statement on the maintenance connection goes through one queue. pg's
+// Client accepts overlapping query() calls but has deprecated doing so (gone
+// in pg@9, and it warned on the first --jobs 3 run) — under --jobs N one
+// worker drops its clone while another is mid-CREATE, on the same connection.
+let adminChain = Promise.resolve();
+function adminQuery(text, values) {
+  const p = adminChain.then(() => admin.query(text, values));
+  adminChain = p.then(() => {}, () => {});
+  return p;
+}
+
+// The create SEQUENCE (stale check → idle wait → CREATE) must not interleave
+// with another worker's either: statements from a concurrent drop may land
+// between its steps (harmless — a different database), but two creates must
+// not, so the whole sequence runs under a second, coarser mutex.
+let cloneChain = Promise.resolve();
+function serialized(fn) {
+  const p = cloneChain.then(fn);
+  cloneChain = p.then(() => {}, () => {});
+  return p;
+}
+
+async function abortIsolate(lines) {
+  for (const l of lines) console.error(`[run-tests] ${l}`);
+  await dropAllLiveClones();
+  process.exit(1);
+}
+
+async function openAdmin() {
+  const pg = require("pg");
+  if (!templateDb) await abortIsolate(["--isolate: DATABASE_URL names no database to clone."]);
+  const tried = [];
+  for (const maint of ["postgres", "template1"]) {
+    const c = new pg.Client({ connectionString: urlForDb(process.env.DATABASE_URL, maint), application_name: "run-tests --isolate" });
+    try { await c.connect(); admin = c; break; }
+    catch (e) { tried.push(`${maint}: ${e?.message ?? e}`); }
+  }
+  if (!admin) {
+    await abortIsolate([
+      `--isolate needs a maintenance connection on the template's server, and neither worked (${tried.join("; ")}).`,
+      "Clones are created from a database OTHER than the template, because CREATE DATABASE … TEMPLATE refuses while the template has sessions — ours included.",
+    ]);
+  }
+  serverVersionNum = parseInt((await adminQuery("SHOW server_version_num")).rows[0].server_version_num, 10) || 0;
+  const { rows: role } = await adminQuery("SELECT current_user AS who, (rolcreatedb OR rolsuper) AS can FROM pg_roles WHERE rolname = current_user");
+  if (!role[0]?.can) {
+    await abortIsolate([
+      `--isolate: role "${role[0]?.who}" cannot CREATE DATABASE. Grant it once: ALTER ROLE ${qi(role[0]?.who)} CREATEDB (ci.yml does this for exsiem_ci).`,
+    ]);
+  }
+  const { rows: tpl } = await adminQuery("SELECT 1 FROM pg_database WHERE datname = $1", [templateDb]);
+  if (!tpl.length) await abortIsolate([`--isolate: template database "${templateDb}" does not exist on this server.`]);
+  const longest = `${templateDb}_t${files.length}`;
+  if (Buffer.byteLength(longest) > 63) {
+    await abortIsolate([`--isolate: clone name "${longest}" exceeds Postgres's 63-byte identifier limit — use a shorter database name as the template.`]);
+  }
+}
+
+async function otherSessions(db) {
+  const { rows } = await adminQuery(
+    "SELECT pid, application_name, state, backend_start, client_addr FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid() ORDER BY backend_start",
+    [db],
+  );
+  return rows;
+}
+
+async function templateBusy(others) {
+  await abortIsolate([
+    `--isolate: cannot clone "${templateDb}" — it has ${others.length} other session(s), and CREATE DATABASE … TEMPLATE needs it idle:`,
+    ...others.map((s) => `    pid ${s.pid}  app=${s.application_name || "-"}  state=${s.state || "-"}  from=${s.client_addr || "local"}  since ${s.backend_start?.toISOString?.() ?? s.backend_start}`),
+    "A server left running? A psql open in another terminal? Stop it, or point DATABASE_URL at a template nobody is using.",
+    `To clear them by hand: SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${templateDb.replace(/'/g, "''")}';`,
+  ]);
+}
+
+async function createClone(file, idx) {
+  return serialized(async () => {
+    const db = `${templateDb}_t${idx}`;
+    const t0 = Date.now();
+    await adminQuery("SELECT pg_advisory_lock($1::bigint)", [ISOLATE_LOCK_KEY]);
+    try {
+      const { rows } = await adminQuery("SELECT 1 FROM pg_database WHERE datname = $1", [db]);
+      if (rows.length) {
+        console.log(`[run-tests] --isolate: ${db} already exists (an aborted run or --keep-failed left it) — dropping it before cloning.`);
+        await dropDatabase(db);
+      }
+      let others = await otherSessions(templateDb);
+      const deadline = Date.now() + TEMPLATE_IDLE_GRACE_MS;
+      while (others.length && Date.now() < deadline) {
+        await sleep(500);
+        others = await otherSessions(templateDb);
+      }
+      if (others.length) await templateBusy(others);
+      try {
+        await adminQuery(`CREATE DATABASE ${qi(db)} TEMPLATE ${qi(templateDb)}`);
+      } catch (e) {
+        if (e?.code === "55006") await templateBusy(await otherSessions(templateDb));
+        throw e;
+      }
+    } finally {
+      await adminQuery("SELECT pg_advisory_unlock($1::bigint)", [ISOLATE_LOCK_KEY]);
+    }
+    liveClones.set(db, file);
+    return { db, url: urlForDb(process.env.DATABASE_URL, db), createMs: Date.now() - t0 };
+  });
+}
+
+async function dropDatabase(db) {
+  const t0 = Date.now();
+  const force = serverVersionNum >= 130000;   // DROP DATABASE … WITH (FORCE) is PG 13+
+  let lastErr = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      await adminQuery("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()", [db]);
+      await adminQuery(`DROP DATABASE IF EXISTS ${qi(db)}${force ? " WITH (FORCE)" : ""}`);
+      liveClones.delete(db);
+      return Date.now() - t0;
+    } catch (e) {
+      lastErr = e;
+      await sleep(300);
+    }
+  }
+  throw lastErr;
+}
+
+async function dropAllLiveClones() {
+  if (!admin) return;
+  for (const db of [...liveClones.keys()]) {
+    try { await dropDatabase(db); }
+    catch (e) { console.error(`[run-tests] --isolate: could not drop ${db} (${e?.message ?? e}) — drop it by hand.`); }
+  }
+}
+
+/** Tenant ids in a clone, over a connection that is closed before returning —
+ *  the runner must hold nothing on a clone while the file runs, or a nested
+ *  --isolate inside that file would find ITS template busy. */
+async function tenantIdsAt(url) {
+  const pg = require("pg");
+  const c = new pg.Client({ connectionString: url, application_name: "run-tests tenant-check" });
+  try {
+    await c.connect();
+    const { rows } = await c.query("SELECT id FROM tenants");
+    return new Set(rows.map((r) => String(r.id)));
+  } catch { return null; }
+  finally { try { await c.end(); } catch { /* closing is best effort */ } }
+}
+
+/** The environment a test file runs with. Under --isolate this is the ONLY
+ *  place the clone reaches the child: DATABASE_URL is rewritten, and every
+ *  server a test boots inherits it through `...process.env`. */
+function childEnv(clone) {
+  if (!clone) return process.env;
+  return {
+    ...process.env,
+    DATABASE_URL: clone.url,
+    ALLOW_DESTRUCTIVE_DB_TESTS: process.env.ALLOW_DESTRUCTIVE_DB_TESTS ?? "1",
+  };
+}
 
 const results = [];
 const started = Date.now();
@@ -199,7 +490,9 @@ async function collectLeaks(file, before) {
   }
 }
 
-function runOne(file) {
+const runningChildren = new Set();
+
+function runOne(file, clone) {
   return new Promise((resolve) => {
     const full = path.join(TESTS_DIR, file);
     const t0 = Date.now();
@@ -211,10 +504,11 @@ function runOne(file) {
     // wedged prefilter test). detached + kill(-pid) takes down the whole tree.
     const tsxBin = path.join(__dirname, "..", "node_modules", ".bin", "tsx");
     const child = spawn(tsxBin, [full], {
-      env: process.env,
+      env: childEnv(clone),
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });
+    runningChildren.add(child);
     let out = "";
     let timedOut = false;
     child.stdout.on("data", (d) => { out += d; });
@@ -231,10 +525,11 @@ function runOne(file) {
       if (settled) return;
       settled = true;
       clearTimeout(killer);
+      runningChildren.delete(child);
       const ms = Date.now() - t0;
       const okRun = code === 0 && !timedOut;
       results.push({ file, code, ms, out });
-      console.log(`${okRun ? "PASS" : "FAIL"}  ${file}  (${(ms / 1000).toFixed(1)}s)${okRun ? "" : timedOut ? "  TIMEOUT" : `  exit=${code}`}`);
+      console.log(`${okRun ? "PASS" : "FAIL"}  ${file}  (${(ms / 1000).toFixed(1)}s)${okRun ? "" : timedOut ? "  TIMEOUT" : `  exit=${code}`}${clone ? `  [${clone.db}]` : ""}`);
       resolve(okRun);
     };
     child.on("close", (code) => finish(code));
@@ -244,41 +539,86 @@ function runOne(file) {
   });
 }
 
+/** Shared-database mode: the file runs against DATABASE_URL as given. */
+async function runShared(file) {
+  const before = jobs === 1 ? await tenantIds() : null;
+  const okRun = await runOne(file, null);
+  if (jobs === 1) await collectLeaks(file, before);
+  return okRun;
+}
+
+/** --isolate: clone, run against the clone, attribute exactly, drop. */
+async function runIsolated(file, idx) {
+  const clone = await createClone(file, idx);
+  if (templateTenants === null) templateTenants = (await tenantIdsAt(clone.url)) ?? new Set();
+  const okRun = await runOne(file, clone);
+  // Exact by construction: nothing but this file could write to this clone.
+  const after = await tenantIdsAt(clone.url);
+  if (after) {
+    const created = [...after].filter((id) => !templateTenants.has(id) && !BASELINE_TENANTS.has(id));
+    if (created.length) leaks.push({ file, tenants: created });
+  }
+  let dropMs = null;
+  if (!okRun && keepFailed) {
+    keptClones.push({ file, db: clone.db, url: clone.url });
+    liveClones.delete(clone.db);
+  } else {
+    try { dropMs = await dropDatabase(clone.db); }
+    catch (e) { console.log(`[run-tests] --isolate: could not drop ${clone.db} (${e?.message ?? e}) — drop it by hand.`); }
+  }
+  cloneStats.push({ file, createMs: clone.createMs, dropMs });
+  return okRun;
+}
+
+// Ctrl-C mid-run must not leave clones (or their backends) behind.
+for (const sig of ["SIGINT", "SIGTERM"]) {
+  process.on(sig, async () => {
+    console.error(`\n[run-tests] ${sig}: stopping ${runningChildren.size} running file(s)${liveClones.size ? ` and dropping ${liveClones.size} clone(s)` : ""}.`);
+    for (const child of runningChildren) {
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+    await Promise.race([dropAllLiveClones(), sleep(15_000)]);
+    process.exit(130);
+  });
+}
+
 (async () => {
-  tenantClient = await openTenantClient();
-  const suiteBaseline = await tenantIds();
+  if (isolate) await openAdmin();
+  else tenantClient = await openTenantClient();
+  const suiteBaseline = isolate ? null : await tenantIds();
+  const runFile = (f, idx) => (isolate ? runIsolated(f, idx) : runShared(f));
 
   if (jobs === 1) {
-    for (const f of files) {
-      const before = await tenantIds();
-      const okRun = await runOne(f);
-      await collectLeaks(f, before);
+    for (const [i, f] of files.entries()) {
+      const okRun = await runFile(f, i + 1);
       if (!okRun && bail) break;
     }
   } else {
-    const queue = files.slice();
+    const queue = files.map((f, i) => [f, i + 1]);
     const workers = Array.from({ length: jobs }, async () => {
       while (queue.length) {
-        const f = queue.shift();
-        if (f === undefined) break;
-        const okRun = await runOne(f);
+        const next = queue.shift();
+        if (next === undefined) break;
+        const okRun = await runFile(next[0], next[1]);
         if (!okRun && bail) { queue.length = 0; break; }
       }
     });
     await Promise.all(workers);
   }
 
-  // Under --jobs, no single file can be blamed for a tenant, so sweep once
-  // against the suite baseline and say plainly that attribution is missing.
-  if (jobs > 1) await collectLeaks("(concurrent run — file not attributable)", suiteBaseline);
+  // Under plain --jobs, no single file can be blamed for a tenant, so sweep
+  // once against the suite baseline and say plainly that attribution is missing.
+  if (jobs > 1 && !isolate) await collectLeaks("(concurrent run — file not attributable)", suiteBaseline);
 
-  if (tenantClient) {
+  if (tenantClient || isolate) {
     if (leaks.length === 0) {
       console.log("\n[run-tests] no test left a tenant behind.");
     } else {
       const total = leaks.reduce((n, l) => n + l.tenants.length, 0);
-      console.log(`\n[run-tests] ${total} tenant(s) left behind by ${leaks.length} file(s)` +
-        `${noPurge ? " (--no-purge: NOT removed)" : " — purged"}:`);
+      const fate = isolate
+        ? " — dropped with their clones (attribution exact: each clone was private to its file)"
+        : noPurge ? " (--no-purge: NOT removed)" : " — purged";
+      console.log(`\n[run-tests] ${total} tenant(s) left behind by ${leaks.length} file(s)${fate}:`);
       for (const l of leaks) {
         console.log(`  ${l.file}: ${l.tenants.slice(0, 6).join(", ")}${l.tenants.length > 6 ? ` … +${l.tenants.length - 6}` : ""}`);
       }
@@ -288,7 +628,28 @@ function runOne(file) {
       console.log("      await purgeTenant(client, TENANT);");
       console.log("      ok((await tenantResidue(client, TENANT)).total === 0, \"no residue\");");
     }
-    try { await tenantClient.end(); } catch { /* closing is best effort */ }
+    if (tenantClient) { try { await tenantClient.end(); } catch { /* closing is best effort */ } }
+  }
+
+  if (isolate) {
+    const creates = cloneStats.map((s) => s.createMs);
+    const drops = cloneStats.filter((s) => s.dropMs !== null).map((s) => s.dropMs);
+    const sum = (a) => a.reduce((n, x) => n + x, 0);
+    const avg = (a) => (a.length ? Math.round(sum(a) / a.length) : 0);
+    const max = (a) => (a.length ? Math.max(...a) : 0);
+    console.log(`\n[run-tests] --isolate: ${cloneStats.length} clone(s) of "${templateDb}" — ` +
+      `create avg ${avg(creates)} ms (max ${max(creates)}), drop avg ${avg(drops)} ms (max ${max(drops)}); ` +
+      `${((sum(creates) + sum(drops)) / 1000).toFixed(1)} s of clone create/drop in total.`);
+    if (keptClones.length) {
+      console.log(`[run-tests] --keep-failed: ${keptClones.length} clone(s) kept for debugging — drop them yourself when done:`);
+      for (const k of keptClones) {
+        console.log(`  ${k.file}  →  ${k.db}`);
+        console.log(`      DATABASE_URL='${maskedUrl(k.url)}' npx tsx tests/${k.file}`);
+        console.log(`      DROP DATABASE ${qi(k.db)}${serverVersionNum >= 130000 ? " WITH (FORCE)" : ""};`);
+      }
+    }
+    await dropAllLiveClones();
+    try { await admin.end(); } catch { /* closing is best effort */ }
   }
 
   const failures = results.filter((r) => r.code !== 0);

@@ -167,6 +167,97 @@ We welcome contributions in these areas:
 
 ## Testing Guidelines
 
+### Running the suite
+
+Every file under `tests/` is a standalone `tsx` script; `tools/run-tests.cjs`
+runs a set of them and reports a summary (`node tools/run-tests.cjs --help`
+lists the flags). Two modes matter:
+
+```bash
+node tools/run-tests.cjs                      # serial, one shared database — what CI's db lanes do today
+node tools/run-tests.cjs --isolate --jobs 3   # parallel, SAFE: one CREATE DATABASE … TEMPLATE clone per file
+node tools/run-tests.cjs --isolate --keep-failed --filter offense   # keep a failing file's clone, debug it in place
+node tools/run-tests.cjs --jobs 3             # parallel, UNSAFE: files share one database, and the runner says so
+```
+
+**Why serial is the default.** About 490 of the files need a live Postgres, and
+they all use the one database `DATABASE_URL` names. Some `TRUNCATE`, drop or
+replace tables that the others are mid-way through using; run concurrently they
+produce failures that look like product defects and are pure cross-talk
+(observed: `tenants` left with 3 of its 12 columns; 48 of 459 files red in one
+run from a single `DROP TABLE`). Serial is safe by discipline, and discipline is
+exactly what a `--jobs` flag removes — so `--jobs` on its own still prints an
+UNSAFE warning.
+
+**What `--isolate` does.** For the N-th file it runs `CREATE DATABASE
+<base>_t<N> TEMPLATE <base>`, spawns the file with `DATABASE_URL` rewritten to
+the clone, and drops the clone afterwards (`DROP DATABASE … WITH (FORCE)`, stray
+backends terminated first). A server the file boots inherits the rewritten URL
+through `...process.env` — verified by watching `pg_stat_activity` during a run:
+the real server's pools (`exsiem-main` ×28, `exsiem-ddl`, `exsiem-interactive`)
+appeared on the clone and nothing ever appeared on the template. Nothing a file
+does can reach another file, so `--jobs N` is safe and the runner's tenant-leak
+report attributes exactly (the clone was private; the purge is the drop). The
+clone is disposable by construction, so the runner sets
+`ALLOW_DESTRUCTIVE_DB_TESTS=1` for it, and the six files behind
+`tests/_destructive-guard.ts` actually run — against a shared database they skip.
+Requirements: the role needs `CREATEDB` (CI's `exsiem_ci` has it), `postgres` or
+`template1` must be connectable for the maintenance connection, and the template
+must have no other session — a server left running, a `psql` in another terminal.
+The runner waits 10 s for a just-killed process's backends to go, then aborts and
+lists the sessions; it never works around a busy template. The detail is in the
+header of `tools/run-tests.cjs`.
+
+**Measured** (September 2026; 4 vCPU shared with other work, PostgreSQL 16,
+30 MB template). The 12 files: `ingest-queue-resend-charge` (TRUNCATE),
+`alerts-offense-index` (drops and replaces `alerts`/`offenses`),
+`case-tables-created-before-first-offense` (drops boot-created tables),
+`fresh-boot-detection` and `runtime-tables-exist-after-boot` (boot the real
+server), `leader-election`, `audit-tamper-evidence`, `mfa-backup-code-atomic`,
+`exql-sort-nulls-last`, `offense-stitch-dedup-race`, `startup-ddl-lock-wait`,
+`session-cookie-http`.
+
+| Run | Wall clock | Result |
+|---|---|---|
+| 12 files, serial (default mode) | 202.6 s | 12/12 pass |
+| 12 files, `--isolate --jobs 3` | 190.3 s | 12/12 pass — same files, same outcomes, same leaked tenant named |
+| 11 files (without the 3-minute boot poll), serial | 24.1 s | 11/11 pass |
+| 11 files, `--isolate --jobs 3` | 17.8 s | 11/11 pass |
+| 18 files, serial, `ALLOW_DESTRUCTIVE_DB_TESTS=1` on the shared database | 36.6 s | 16/18 — two collateral failures |
+
+Clone overhead: over the 12-file run, create avg 150 ms (max 292) and drop avg
+360 ms (max 911) — 6.1 s in total; over the 11-file run 9.0 s (create avg
+185 ms, drop avg 636 ms, max 1.6 s — a forced drop costs more while two other
+workers are busy). Creates are serialized, drops are not, and both are largely
+hidden behind the other workers. The 12-file wall clock is the one 180-second
+boot poll in either mode; the parallelism shows in the 11-file rows, and on
+this shared 4-vCPU box three `tsx` processes compete for CPU with each other
+and with everything else running, so 1.35× is what `--jobs 3` bought here.
+The point of the mode is the row below, not the speed-up.
+
+The 18-file row is why the mode exists. With the destructive guard lifted on a
+shared database, `alerts-offense-index` replaced `alerts` and `offenses` with
+stubs, and two later files died on `column "title" of relation "offenses" does
+not exist` and `column "severity" does not exist`. The same files pass under
+`--isolate`, where those stubs die with their clone.
+
+**Recommendation.** Locally, `--isolate --jobs 3`. In CI the serial
+`db-simulation` lanes are deliberately unchanged by the change that added the
+mode; switching them is a separate decision. The natural first candidate is
+`unwired-gates`, the only lane that already runs the runner (serial, ~10 min
+locally): `--isolate --jobs 2` on a 2-vCPU GitHub runner should roughly halve
+it. Two consequences to weigh first: the guarded destructive files would run in
+CI for the first time (they may be red for reasons nobody has looked at), and any
+earlier step that leaves a server connected to the CI database would trip the
+busy-template abort — loudly, which is the intended failure.
+
+The gate is `tests/run-tests-isolation.test.ts`: source pins and DB-free
+behaviour without a database, plus — with one — two files that both `TRUNCATE`
+the same table run concurrently under `--isolate --jobs 2` and must each see
+only their own rows, `--keep-failed` keeping a clone, a busy template refused,
+and the same pair without `--isolate` warned about (never asserted to fail: a
+shared-database race can pass by luck).
+
 ### Running the database-backed gates in a sandbox (no systemd)
 
 Three external reviews in a row could not run the live half of the DB-backed
