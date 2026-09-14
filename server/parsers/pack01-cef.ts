@@ -2874,14 +2874,46 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // host the detection came FROM); only Target* spellings were matched, so an
   // ENS threat event rendered as "… on unknown" with hostname NULL — the one
   // field an analyst needs to act on the detection.
-  const targetHost = line.match(/(?:TargetHostName|TargetIPV4|target_host|ComputerName|SourceHostName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  // The ThreatName fix above stopped at ThreatName. Its immediate neighbours
+  // kept the same space-forbidding capture on fields where a quoted value with
+  // spaces is not an edge case but the vendor's normal spelling, so each was
+  // truncated at the first space:
+  //
+  //   ThreatActionTaken="would be blocked"        -> "would"
+  //   AnalyzerName="Trellix Endpoint Security"    -> "Trellix"
+  //   TargetFileName="C:\Program Files\…\x.exe"   -> "C:\Program"
+  //
+  // The product name is the worst of the three, because it is not merely
+  // displayed: it feeds the classification below. Verified against this tree —
+  // `AnalyzerName="Trellix Endpoint Security"` files as source `mcafee-epo`
+  // while the very same product written `AnalyzerName="ENS"` files as
+  // `mcafee-ens`. One product, two source values, decided by whether the vendor
+  // happened to spell its name with spaces; the spaced spelling is the normal
+  // one, so the classification was usually wrong.
+  //
+  // Same three-branch shape the ThreatName fix uses: prefer a complete quoted
+  // value, and leave unquoted KV-style records matching exactly as before.
+  const _q = (re: RegExp): string | undefined => {
+    const m = line.match(re);
+    return m?.[1] ?? m?.[2] ?? m?.[3];
+  };
+  const targetHost = _q(/(?:TargetHostName|TargetIPV4|target_host|ComputerName|SourceHostName)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
   const targetIp = line.match(/(?:TargetIPV4|TargetIP|dest_ip)[=:>\s]+["']?(\d+\.\d+\.\d+\.\d+)/i)?.[1];
-  const user = line.match(/(?:TargetUserName|UserName|user_name|SourceUserName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
-  const action = line.match(/(?:ThreatActionTaken|Action|action_taken)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  const user = _q(/(?:TargetUserName|UserName|user_name|SourceUserName)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
+  const actionRaw = _q(/(?:ThreatActionTaken|Action|action_taken)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
+  // ePO's report-only verdicts — "would be blocked", "would be cleaned",
+  // "would be deleted" — say in the vendor's own words that ENS was running in
+  // observe mode and did NOT act. Truncated, they all read "would"; read whole,
+  // they would sit in the canonical verdict column looking like enforcement
+  // that never happened, which is the defect the observer-verdict gate exists
+  // to prevent. The vendor's exact words stay in the message; the column that
+  // answers "was this stopped?" states nothing, because nothing was stopped.
+  const reportOnly = /^would\b/i.test(actionRaw ?? "");
+  const action = reportOnly ? undefined : actionRaw;
   const eventId = line.match(/(?:EventID|event_id|AutoID)[=:>\s]+["']?(\d+)/i)?.[1];
-  const product = line.match(/(?:ProductName|AnalyzerName|product_name)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  const product = _q(/(?:ProductName|AnalyzerName|product_name)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
   const threatType = line.match(/(?:ThreatType|threat_type)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
-  const targetFile = line.match(/(?:TargetFileName|target_file|FileName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  const targetFile = _q(/(?:TargetFileName|target_file|FileName)[=:>\s]+(?:"([^"]{1,240})"|'([^']{1,240})'|([^"'<\s;]+))/i);
   const detectMethod = line.match(/(?:AnalyzerDetectionMethod|detection_method)[=:>\s]+["']?([^"'<;]+?)(?=\s+[A-Z][A-Za-z]*\s*[=:>]|["'<]|$)/i)?.[1]?.trim();
   // The capture used to stop at the seconds, so the `Z` on `DetectedUTC="…Z"`
   // was dropped and `new Date("2026-08-24T09:04:58")` — an ISO string with no
@@ -2900,7 +2932,12 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // unrelated word in its message. The initialism is matched case-sensitively
   // against the raw text; the descriptive spellings stay case-insensitive.
   if (/endpoint security/i.test(productLower) || /\bENS(?:\b|_)/.test(product || line)) mcProduct = "mcafee-ens";
-  else if (/viruscan|vse\b/i.test(productLower)) mcProduct = "mcafee-vse";
+  // `viruscan` — one `s` — cannot match "VirusScan", which is how McAfee spells
+  // its own product, and `vse\b` does not appear in the product name either. So
+  // this branch was unreachable and every VirusScan Enterprise record fell
+  // through to the generic `mcafee-epo`. The entry guard 85 lines above spells
+  // it with both `s`s, which is what makes this a typo rather than a choice.
+  else if (/virus\s?scan|vse\b/i.test(productLower)) mcProduct = "mcafee-vse";
   else if (/mvision|edr\b|trellix edr/i.test(productLower)) mcProduct = "trellix-edr";
   else if (/dlp\b|data loss/i.test(productLower)) mcProduct = "trellix-dlp";
   else if (/network security|nsm\b|ips\b/i.test(productLower)) mcProduct = "trellix-nsm";
@@ -2933,7 +2970,7 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
     // Carry the rest of the detection: type, the file on disk, and how it was
     // found. Those were dropped, leaving rules with only the threat name.
     message: threatName
-      ? `${threatName}${action ? ` [${action}]` : ""} on ${targetHost || targetIp || "unknown"}`
+      ? `${threatName}${actionRaw ? ` [${actionRaw}]` : ""} on ${targetHost || targetIp || "unknown"}`
         + (threatType ? ` type=${threatType}` : "")
         + (targetFile ? ` file=${targetFile}` : "")
         + (detectMethod ? ` method=${detectMethod}` : "")
