@@ -1,7 +1,7 @@
 {
-  "total": 1435,
+  "total": 1430,
   "byRule": {
-    "@typescript-eslint/no-floating-promises": 48,
+    "@typescript-eslint/no-floating-promises": 43,
     "@typescript-eslint/no-misused-promises": 289,
     "@typescript-eslint/no-unused-vars": 896,
     "eqeqeq": 3,
@@ -335,7 +335,6 @@
     "tests/parser-universe.test.ts": 10,
     "tests/prefilter-equivalence.test.ts": 1,
     "tests/purple-team-coverage.test.ts": 1,
-    "tests/query-invalidation-freshness.test.ts": 5,
     "tests/query-timeout.test.ts": 2,
     "tests/redos-shipped-rules.test.ts": 1,
     "tests/review-round2-findings.test.ts": 2,
