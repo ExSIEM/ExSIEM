@@ -19,7 +19,7 @@ if (TZ_WAS_OVERRIDDEN) {
     `compared in UTC so range queries stay correct; the UI renders in the viewer's zone.`,
   );
 }
-import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, shouldServeHttp, plannedExitCode } from "./cluster";
+import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, plannedExitCode } from "./cluster";
 import { registerRoutes, resolveIngestAuth } from "./routes";
 // Static serving + log() come from staticServe, NOT ./vite: vite.ts imports the
 // devDependencies vite/@vitejs/plugin-react/vite-plugin-compression2, and a
@@ -30,7 +30,7 @@ import { serveStatic, log } from "./staticServe";
 import { requestContext, auditMiddleware, performanceMiddleware } from "./middleware/audit";
 import { securityHeaders, requestId, sanitizeBody, preventPathTraversal, detectSQLInjection, deepRedact } from "./securityHardening";
 import { PerformanceMonitor, initializePerformanceMonitoring, initSystemMetricsPersistence, stopSystemMetricsPersistence } from "./middleware/performance-monitoring";
-import logger, { errorLog } from "./logger";
+import { errorLog } from "./logger";
 import { wsManager } from "./websocket";
 import { getSessionStore, getSession, isAuthenticated } from "./auth";
 import passport from "passport";
@@ -623,7 +623,15 @@ async function startServer(): Promise<void> {
   // rate limiter and no auth until the handler — an unauthenticated sender
   // could hold N × 20 MB of heap before its 401. The limiter is the same one
   // /api/logs/ingest uses.
-  app.use(HEC_PATH_PREFIXES, apiLimiter, hecAuthBeforeBody, hecRawBody);
+  //
+  // Express 4 does not await middleware: an async middleware's promise is
+  // dropped, so a rejection that escapes its own try/catch leaves the request
+  // hanging with no response and no log. Routing it to next() hands it to the
+  // error handler instead (Express 5 does this itself). Every async middleware
+  // registered directly on the app goes through this.
+  const asyncMiddleware = (fn: (req: any, res: any, next: any) => Promise<unknown>) =>
+    (req: any, res: any, next: (err?: unknown) => void): void => { fn(req, res, next).catch((err: unknown) => next(err)); };
+  app.use(HEC_PATH_PREFIXES, apiLimiter, asyncMiddleware(hecAuthBeforeBody), hecRawBody);
   // OTLP/HTTP: POST-only header gate. The route-level otlpAuthGate re-reads the
   // same verdict from req.__otlpAuth, so the DB lookup happens once.
   const otlpAuthBeforeBody = async (req: any, res: any, next: any) => {
@@ -674,7 +682,7 @@ async function startServer(): Promise<void> {
   // BEFORE the parser (as HEC does), so an anonymous 16 MB JSON body is
   // refused from its headers rather than buffered and parsed first.
   const OTLP_HTTP_PREFIXES = ["/v1/logs", "/v1/metrics", "/v1/traces", "/api/v1/logs", "/api/v1/metrics", "/api/v1/traces", "/api/otlp"];
-  app.use(OTLP_HTTP_PREFIXES, otlpAuthBeforeBody);
+  app.use(OTLP_HTTP_PREFIXES, asyncMiddleware(otlpAuthBeforeBody));
   const BODY_LIMIT_PREFIXES: Array<[string[], string]> = [
     // OTLP: the standard aliases and the namespaced one, at the 16mb their
     // routes declare.
@@ -779,7 +787,7 @@ async function startServer(): Promise<void> {
   registerLicenseRoutes(app);
 
   // License gate — blocks unlicensed API access after the exempt license/auth routes
-  app.use(licenseGate);
+  app.use(asyncMiddleware(licenseGate));
 
   // Registration / support routes
   registerSupportRoutes(app);
@@ -792,8 +800,10 @@ async function startServer(): Promise<void> {
   // Express matched the catch-all first and every HTTP trap was dead.
   mountHoneypotDispatcher(app);
   // Load built-in + persisted honeypots into activeRoutes (async; the dispatcher above
-  // picks them up as soon as they land in the map).
-  initDeceptionEngine(app);
+  // picks them up as soon as they land in the map). Deliberately not awaited: boot
+  // must not wait on the honeypot table, and a rejection is reported by the
+  // process-level unhandledRejection handler above rather than failing startup.
+  void initDeceptionEngine(app);
 
   // Cluster node registry routes must be registered BEFORE registerRoutes so the
   // unauthenticated heartbeat/register/forward endpoints are not shadowed by the
@@ -921,7 +931,11 @@ async function startServer(): Promise<void> {
   const _listenPort = _role === "ingest" ? 0 : port;
   const _listenHost = _role === "ingest" ? "127.0.0.1" : "0.0.0.0";
 
-  server.listen({ port: _listenPort, host: _listenHost, reusePort: _role !== "ingest" }, async () => {
+  // The boot sequence, run once the listener is up. node never awaits a listen
+  // callback, so this is invoked with `void` below: a rejection here was always
+  // an unhandled rejection (logged by the process-level handler above, worker
+  // kept alive) and still is — the `void` only says so where it happens.
+  const onListening = async () => {
     const wid = workerId();
     const label = wid ? `Worker ${wid}` : "Server";
     log(_role === "ingest"
@@ -1103,11 +1117,11 @@ async function startServer(): Promise<void> {
       // per-node worker gate this DELIVERED every scheduled report once PER NODE
       // (duplicate report emails to customers in a multi-node cluster). Gate on
       // leadership so exactly one node delivers.
-      onBecomeLeader(() =>
+      onBecomeLeader(() => {
         initReportScheduler().catch((err: any) =>
           startLog.warn(`[Report Scheduler] Init skipped: ${err?.message ?? String(err)}`, { stack: err?.stack })
-        )
-      );
+        );
+      });
       // …and stop on demotion, like the compliance scheduler: the 50 s claim
       // prevented double delivery, but a demoted ex-leader still rendered every
       // report (metrics + model call) before losing the claim.
@@ -1210,7 +1224,7 @@ async function startServer(): Promise<void> {
       _stagger(() => startDarkWebMonitor());
 
       // Clean up any SOAR executions orphaned by a previous crash (leader worker only)
-      _stagger(() => cleanupOrphanedExecutions().catch(() => {}));
+      _stagger(() => { cleanupOrphanedExecutions().catch(() => {}); });
 
       // Register enabled cron-based SOAR playbooks only on the elected leader.
       // Reconciliation also applies playbook enable/disable and schedule edits.
@@ -1230,7 +1244,7 @@ async function startServer(): Promise<void> {
       _stagger(() => {
         expireStalePendingApprovals().catch(() => {});
         stopApprovalExpirySweep(); // clear any prior handle before re-arming (re-promotion)
-        _approvalSweepTimer = setInterval(() => expireStalePendingApprovals().catch(() => {}), 5 * 60_000);
+        _approvalSweepTimer = setInterval(() => { expireStalePendingApprovals().catch(() => {}); }, 5 * 60_000);
         _approvalSweepTimer.unref?.();
       });
 
@@ -1319,14 +1333,19 @@ async function startServer(): Promise<void> {
       // (e.g. install done offline, internet restored later)
       retryPendingPings().catch(() => {});
 
-      // Start cluster node health monitor (marks stale ingest nodes offline)
-      _stagger(() => startNodeHealthMonitor());
+      // Start cluster node health monitor (marks stale ingest nodes offline).
+      // _stagger's try/catch contains a synchronous throw only; these two
+      // starters are async, so their rejection is caught here and logged the
+      // same way — one failed engine start must not be an unhandled rejection.
+      const staggerLog = (what: string) => (e: any) =>
+        startLog.error(`[startup] ${what} failed to start: ${e?.message ?? String(e)}`, { stack: e?.stack });
+      _stagger(() => { startNodeHealthMonitor().catch(staggerLog("node health monitor")); });
 
       // Initialize AI endpoint pool (multi-server load balancer)
       initAILoadBalancer();
 
       // Start fleet monitor (polls all nodes every 30s for metrics)
-      _stagger(() => startFleetMonitor());
+      _stagger(() => { startFleetMonitor().catch(staggerLog("fleet monitor")); });
 
       // Start update checker (polls GitHub releases every 6h)
       _stagger(() => initUpdateChecker());
@@ -1580,13 +1599,17 @@ async function startServer(): Promise<void> {
       } catch (e: any) { log(`netflowCollector stop failed: ${e?.message}`); }
       try {
         const { stopSyslogServer } = await import("./syslogServer");
-        stopSyslogServer();
+        // Awaited, as the comment above requires: the stop drains the buffered
+        // lines through the pool and destroys it. Unawaited, the flush below ran
+        // while that drain was still enqueueing, and this catch never saw a
+        // failure because a rejected promise does not throw into it.
+        await stopSyslogServer();
       } catch (e: any) { log(`syslogServer stop failed: ${e?.message}`); }
       // Beats + file tailer are ingest PRODUCERS: stop them here, before the
       // batch writer is flushed, so nothing new enters the lanes afterwards.
       // The tailer persists its (inode,offset) registry on stop, which is what
       // makes a restart resume instead of re-reading or skipping.
-      try { stopBeatsReceiver(); } catch (e: any) { log(`beatsReceiver stop failed: ${e?.message}`); }
+      try { await stopBeatsReceiver(); } catch (e: any) { log(`beatsReceiver stop failed: ${e?.message}`); }
       try { await stopFileTailer(); } catch (e: any) { log(`fileTailer stop failed: ${e?.message}`); }
       try {
         const { stopOtlpGrpcServer } = await import("./otlpGrpc");
@@ -1678,8 +1701,11 @@ async function startServer(): Promise<void> {
       // primary respawns the slot instead of reading a clean stop.
       process.exit(plannedExitCode() ?? 0);
     };
-    process.once("SIGTERM", () => gracefulShutdown("SIGTERM"));
-    process.once("SIGINT",  () => gracefulShutdown("SIGINT"));
+    // A signal handler cannot be awaited. gracefulShutdown catches each step's
+    // failure itself and ends in process.exit either way, so the promise is
+    // deliberately dropped here.
+    process.once("SIGTERM", () => { void gracefulShutdown("SIGTERM"); });
+    process.once("SIGINT",  () => { void gracefulShutdown("SIGINT"); });
     // Last line of defence: if this process is ended by anything that bypasses
     // the graceful path (the cluster child's exit(0) when the primary's IPC
     // channel closes, an unexpected process.exit), spill the lanes to the
@@ -1690,6 +1716,10 @@ async function startServer(): Promise<void> {
         if (spilled > 0) log(`Spilled ${spilled} buffered event(s) to the durable spool at process exit`);
       } catch { /* exiting — nothing else to do */ }
     });
+  };
+
+  server.listen({ port: _listenPort, host: _listenHost, reusePort: _role !== "ingest" }, () => {
+    void onListening();
   });
 }
 

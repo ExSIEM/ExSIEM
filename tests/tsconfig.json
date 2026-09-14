@@ -1,0 +1,6 @@
+{
+  "//": "Lint-only project. The root tsconfig.json excludes **/*.test.ts (npx tsc never typechecks tests), so ESLint's type-aware rules — which ask the TypeScript project service for the nearest tsconfig that includes the file — need this one to see tests/. It changes nothing for tsx, which reads the tsconfig in the working directory, not this one.",
+  "extends": "../tsconfig.json",
+  "include": ["./**/*.ts"],
+  "exclude": ["node_modules"]
+}

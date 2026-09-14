@@ -6521,6 +6521,8 @@ npm run db:push        # creates required extensions (pg_trgm) + all tables
 npm run dev            # hot-reload dev server on http://localhost:5000
 ```
 
+Before you push: `npm run lint` checks the files you changed (type-aware ESLint, no formatting rules) and `npm run lint:ratchet` is the CI gate — no rule and no file may gain a finding over the committed baseline. See **[CONTRIBUTING.md → Linting](CONTRIBUTING.md#linting)**.
+
 Two more `.env` settings matter on a **from-source** install, because `install.sh`
 normally handles both and a `git clone` does not:
 
