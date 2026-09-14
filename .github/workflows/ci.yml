@@ -370,6 +370,8 @@ jobs:
         run: npx tsx tests/distinct-rollup-memory-bounds.test.ts
       - name: A shared indicator's digest must not be reversible
         run: npx tsx tests/community-indicator-digest.test.ts
+      - name: A detection source's credential stays on the origin it was registered at (a directory listing cannot redirect it)
+        run: npx tsx tests/detection-hub-token-same-origin.test.ts
       # EX-SEC-001: a secure backup is confidential as a WHOLE (format 4 envelope).
       # This is the database-free half (seal/open helpers, marker leakage, tamper,
       # wrong passphrase, truncated tag, AAD); the db-simulation job runs it again
@@ -1626,6 +1628,10 @@ jobs:
         run: npx tsx tests/federated-key-lookup.test.ts
       - name: maxConcurrentExecutions must bound the approval path too
         run: npx tsx tests/soar-resume-concurrency-cap.test.ts
+      - name: Correlation-rule stats follow the selected workspace (a superadmin viewing a customer tenant saw platform-wide counts)
+        run: npx tsx tests/correlation-rule-stats-workspace.test.ts
+      - name: SOC gamification points are awarded only for actions the product's own record shows the caller performed, once each (the body used to be believed)
+        run: npx tsx tests/soc-metrics-verified-scoring.test.ts
 
   # ── Detection quality gates (DB-backed) ─────────────────────────────────────
   # The efficacy floor, reachability audit, false-positive bench and
