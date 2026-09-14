@@ -187,6 +187,65 @@ class SecurityAgent {
 }
 ```
 
+### 3. Per-tenant SSO (SAML 2.0 and OIDC)
+
+One ExSIEM install can serve several organisations, each signing in against
+**their own** identity provider. The tenant is taken from the stored
+configuration, never from the request — a login cannot name the tenant it wants
+to land in.
+
+The process-wide `SAML_*` / `OIDC_*` environment configuration still works and
+is unchanged. It is the right choice for a single-organisation install; a
+stored configuration is what an MSSP needs, and the two coexist.
+
+#### Setting one up
+
+1. **Store the configuration.** Settings → SSO, or `POST /api/sso-configs`. It
+   belongs to one tenant and carries the IdP's entry point and certificate
+   (SAML) or issuer URL, client id and client secret (OIDC). Secrets are
+   encrypted at rest with `FIELD_ENCRYPTION_KEY`.
+2. **Hand the IdP your SP metadata.** `GET /api/auth/sso/<configId>/metadata`
+   returns entity id, ACS URL and SP certificate for that configuration. Each
+   configuration has its **own** ACS URL — `/api/auth/sso/<configId>/callback` —
+   and that is what makes the tenant binding enforceable.
+3. **Set the policy.** Per configuration: an e-mail domain allowlist, whether
+   JIT provisioning may create accounts, the default role for a new account, a
+   group→role map, and whether an existing local account may be auto-linked.
+4. **Enable it.** A disabled configuration is invisible to the login page and
+   refuses its callback.
+
+#### How a login is bound to its tenant
+
+- The assertion must name **this** configuration's ACS in its `Destination`. An
+  assertion minted for another tenant's configuration is refused at the callback
+  even though it is validly signed by a certificate ExSIEM trusts — the
+  configuration check runs *before* the single-use claim, so a refused
+  cross-tenant presentation does not burn the assertion id for its rightful
+  callback.
+- Once a `(configuration, NameID)` link exists, the login binds **by subject**.
+  The asserted e-mail is not consulted again, so an IdP that later changes
+  someone's address does not strand or duplicate their account.
+- A role asserted by the IdP is mapped through the configuration's group→role
+  map and clamped to what the configuration permits. `superadmin` is
+  cross-tenant and is never reachable through SSO.
+- An e-mail auto-link is a policy decision, not a default: it is refused for an
+  account whose existing role is above the configuration's ceiling, and always
+  refused for `superadmin`.
+- A SAML assertion is **single-use fleet-wide**. An IdP-initiated (unsolicited)
+  assertion carries no `InResponseTo` and so bypasses the SP's request cache; the
+  assertion id is claimed atomically in the shared store, so replaying one —
+  against the same worker or a different one — is refused.
+- Every SSO login writes a `session_audit` and a `login_events` row, the same as
+  a local login.
+
+#### The login page
+
+`POST /api/auth/sso/discover` answers which providers an e-mail's **domain**
+offers, before anyone is signed in. It answers from the domain alone and is
+deliberately not an oracle for whether an account exists: an unknown domain, a
+domain with no SSO, and a domain whose SSO is disabled all receive the identical
+empty answer.
+
 ## Security Architecture
 
 ### Multi-Layer Security Framework

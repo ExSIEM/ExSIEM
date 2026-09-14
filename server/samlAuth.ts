@@ -7,9 +7,15 @@ import { db } from "./db";
 import { users } from "@shared/schema";
 import { eq } from "drizzle-orm";
 import { randomUUID, createHash } from "crypto";
+import { XMLParser } from "fast-xml-parser";
 import { createChildLogger } from "./logger";
 import { claimOnce } from "./authReplayGuard";
-import { isEmailDomainAllowed, resolveProvisionedRole, samlClaim, type SsoConfig } from "./ssoConfig";
+import { isEmailDomainAllowed, resolveProvisionedRole, samlClaim, ssoCallbackUrl, type SsoConfig } from "./ssoConfig";
+import {
+  ENV_SAML_LINK_CONFIG_ID, bindableSubject, findLinkedUserId, recordSsoLink,
+  linkedLoginRefusal, emailAutoLinkRefusal,
+} from "./ssoIdentityLinks";
+import { DEFAULT_TENANT_ID } from "@shared/schema";
 
 const log = createChildLogger("saml");
 
@@ -52,12 +58,105 @@ export async function samlAssertionIsReplay(id: string): Promise<boolean> {
   return !first;
 }
 
+/**
+ * The `ID` of the signed Assertion — the value the single-use guard claims.
+ *
+ * Two sources, in order, because neither alone is reliable: `getAssertion()`
+ * hands back node-saml's own parse, whose attribute shape is a detail of the
+ * XML parser it happens to use (`$.ID` under xml2js, `@_ID` elsewhere, and a
+ * plain `ID` if a future version flattens it); and it is absent entirely on
+ * some paths. The raw Response XML is always there when the signature
+ * validated, and it is the same source the Destination check above already
+ * reads, so the fallback parses it the same way.
+ *
+ * Returning `undefined` here silently disables replay protection for that
+ * login — an IdP-initiated assertion carries no InResponseTo, so nothing else
+ * would catch the repeat — which is why this reads both and why the gate
+ * presents the same assertion twice rather than trusting the shape.
+ */
 function extractAssertionId(profile: any): string | undefined {
   try {
     const a = profile?.getAssertion?.();
-    const id = a?.$?.ID ?? a?.ID;
-    return typeof id === "string" && id ? id : undefined;
+    const direct = a?.$?.ID ?? a?.["@_ID"] ?? a?.ID
+      ?? a?.Assertion?.$?.ID ?? a?.Assertion?.["@_ID"] ?? a?.Assertion?.ID;
+    if (typeof direct === "string" && direct.trim()) return direct.trim();
+  } catch { /* fall through to the raw XML */ }
+  try {
+    const xml = profile?.getSamlResponseXml?.();
+    if (typeof xml !== "string" || !xml) return undefined;
+    const doc = new XMLParser({
+      ignoreAttributes: false, attributeNamePrefix: "@_", removeNSPrefix: true,
+      allowBooleanAttributes: true, ignoreDeclaration: true, ignorePiTags: true,
+    }).parse(xml);
+    const node = doc?.Response?.Assertion ?? doc?.Assertion;
+    const one = Array.isArray(node) ? node[0] : node;
+    const id = one?.["@_ID"];
+    return typeof id === "string" && id.trim() ? id.trim() : undefined;
   } catch { return undefined; }
+}
+
+/**
+ * The `Destination` attribute of the SAML Response root, or null when absent.
+ * `undefined` means the raw Response XML was not available on the profile.
+ */
+function extractResponseDestination(profile: any): string | null | undefined {
+  let xml: unknown;
+  try { xml = profile?.getSamlResponseXml?.(); } catch { return undefined; }
+  if (typeof xml !== "string" || !xml) return undefined;
+  try {
+    const doc = new XMLParser({
+      ignoreAttributes: false, attributeNamePrefix: "@_", removeNSPrefix: true,
+      allowBooleanAttributes: true, ignoreDeclaration: true, ignorePiTags: true,
+    }).parse(xml);
+    const dest = doc?.Response?.["@_Destination"];
+    return typeof dest === "string" && dest.trim() ? dest.trim() : null;
+  } catch { return null; }
+}
+
+function urlKey(raw: string): { origin: string; path: string } | null {
+  try {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+      const u = new URL(raw);
+      return { origin: u.origin.toLowerCase(), path: u.pathname.replace(/\/+$/, "") };
+    }
+    return { origin: "", path: raw.split(/[?#]/)[0].replace(/\/+$/, "") };
+  } catch { return null; }
+}
+
+/**
+ * Config-scoped verification for a STORED (per-tenant) config: the Response
+ * must say it was sent to THIS config's ACS.
+ *
+ * node-saml checks the signature (this config's IdP certificate), the Audience
+ * (this config's SP entity id) and InResponseTo (this strategy's own request
+ * cache). None of those three separates two tenants that federate to the SAME
+ * IdP with the SAME entity id — an MSSP's shared directory, say — and an
+ * IdP-initiated assertion has no InResponseTo at all. The one field that names
+ * WHICH configuration an assertion was minted for is the Destination the IdP
+ * wrote into the signed Response, and SAML requires a signed Response to carry
+ * it (Core 3.2.1: "the recipient MUST verify that the value matches the
+ * location at which the message has been received"). We require signed
+ * Responses, so we require the Destination — and it must be this config's
+ * per-config callback: exact origin+path when the deployment's public origin
+ * is known, path only when it is not.
+ *
+ * Returns the refusal reason, or null when the Response is scoped to `cfg`.
+ */
+export function samlDestinationMismatch(profile: any, cfg: SsoConfig): string | null {
+  const dest = extractResponseDestination(profile);
+  if (dest === undefined) return "SAML Response XML unavailable for Destination verification";
+  if (dest === null) return "SAML Response carries no Destination attribute; a signed Response must state the ACS URL it was sent to";
+  const expected = urlKey(ssoCallbackUrl(cfg));
+  const got = urlKey(dest);
+  if (!expected || !got) return "SAML Response Destination is not a valid URL";
+  if (got.path !== expected.path) return "SAML Response Destination does not match this configuration's callback URL";
+  if (expected.origin && got.origin !== expected.origin) return "SAML Response Destination does not match this configuration's callback URL";
+  return null;
+}
+
+/** Fetch one user row by id (full row — the SAML callbacks select full rows). */
+async function loadUserRow(userId: string): Promise<any | undefined> {
+  return (await db.select().from(users).where(eq(users.id, userId)).limit(1))[0];
 }
 
 /**
@@ -121,6 +220,18 @@ export function registerSamlStrategy(opts?: {
     },
     async (profile: any, done: any) => {
       try {
+        // Config-scoped verification for a stored config: the Response must
+        // have been sent to THIS config's callback. Checked BEFORE the replay
+        // claim so a refused cross-config presentation does not burn the
+        // assertion id for its rightful callback.
+        if (provisioning) {
+          const scoped = samlDestinationMismatch(profile, provisioning);
+          if (scoped) {
+            log.warn("SAML login refused: assertion is not scoped to this configuration", { reason: scoped, configId: provisioning.id });
+            return done(new Error(scoped));
+          }
+        }
+
         // Reject a replayed assertion (covers the IdP-initiated/unsolicited path
         // that carries no InResponseTo and so bypasses node-saml's request cache).
         const assertionId = extractAssertionId(profile);
@@ -131,6 +242,23 @@ export function registerSamlStrategy(opts?: {
 
         const email = profile[emailClaim] || profile.email || profile.nameID;
         if (!email) return done(new Error("No email in SAML assertion"));
+
+        // Identity binding (review D-06): once a (config, NameID) link exists
+        // the login binds BY SUBJECT and the asserted e-mail is not consulted.
+        const linkConfigId = provisioning ? provisioning.id : ENV_SAML_LINK_CONFIG_ID;
+        const subject = bindableSubject(profile.nameID, profile.nameIDFormat);
+        let linkedUserId: string | null = null;
+        if (subject) {
+          linkedUserId = await findLinkedUserId(linkConfigId, subject);
+          if (linkedUserId) {
+            const linked = await loadUserRow(linkedUserId);
+            const refusal = linkedLoginRefusal(provisioning ?? null, linked);
+            if (refusal) {
+              log.warn("SAML login refused for a linked identity", { reason: refusal, configId: linkConfigId });
+              return done(new Error(refusal));
+            }
+          }
+        }
 
         // Per-tenant policy gate (DB-backed strategies only; the env strategy
         // keeps its historical behavior). Applied to EVERY login, not just JIT:
@@ -143,9 +271,11 @@ export function registerSamlStrategy(opts?: {
         }
 
         // Upsert user
-        const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
+        const existing = linkedUserId ? [] : await db.select().from(users).where(eq(users.email, email)).limit(1);
         let userId: string;
-        if (existing.length > 0) {
+        if (linkedUserId) {
+          userId = linkedUserId;
+        } else if (existing.length > 0) {
           // Refuse to auto-link a SAML login onto a pre-existing PASSWORD-based
           // local account matched only by the IdP's (possibly user-editable)
           // email attribute. Doing so would let anyone who can set that email at
@@ -165,6 +295,15 @@ export function registerSamlStrategy(opts?: {
               && (existing[0] as any).tenantId !== provisioning.tenantId) {
             log.warn("SAML login refused: account belongs to a different tenant", { email, accountTenant: (existing[0] as any).tenantId, idpTenant: provisioning.tenantId });
             return done(new Error("This account is not part of this organization"));
+          }
+          // First-login e-mail auto-link policy (review D-06): never a
+          // superadmin; for a stored config also never above the role the
+          // config could have provisioned itself, never outside its tenant,
+          // and only when the config permits e-mail auto-link at all.
+          const autoLinkRefusal = emailAutoLinkRefusal(provisioning ?? null, existing[0] as any);
+          if (autoLinkRefusal) {
+            log.warn("SAML login refused: e-mail auto-link policy", { reason: autoLinkRefusal, configId: linkConfigId });
+            return done(new Error(autoLinkRefusal));
           }
           userId = existing[0].id;
         } else {
@@ -219,6 +358,19 @@ export function registerSamlStrategy(opts?: {
           log.warn("SAML login refused: account is deactivated", { email });
           return done(null, false);
         }
+        // Persist the (config, NameID) → user binding so the NEXT login binds by
+        // subject. A subject already bound to a different account is never
+        // re-pointed — that login is refused instead.
+        if (subject && !linkedUserId) {
+          const bound = await recordSsoLink({
+            configId: linkConfigId,
+            tenantId: provisioning?.tenantId || (row as any).tenantId || DEFAULT_TENANT_ID,
+            protocol: "saml",
+            subject,
+            userId: row.id,
+          });
+          if (!bound) return done(new Error("This SSO identity is already linked to a different account"));
+        }
         // Shape the SAML principal like the OIDC one so the passport branch of
         // isAuthenticated() actually works. That branch REQUIRES `expires_at` (session
         // validity) and reads `claims.sub` for the per-request DB re-read of role/tenant.
@@ -248,6 +400,13 @@ export function registerSamlStrategy(opts?: {
     // refusal so no code path can ever auto-link SSO onto a local password account.
     async (profile: any, done: any) => {
       try {
+        if (provisioning) {
+          const scoped = samlDestinationMismatch(profile, provisioning);
+          if (scoped) {
+            log.warn("IdP-initiated SAML login refused: assertion is not scoped to this configuration", { reason: scoped, configId: provisioning.id });
+            return done(new Error(scoped));
+          }
+        }
         const assertionId = extractAssertionId(profile);
         if (assertionId && await samlAssertionIsReplay(assertionId)) {
           log.warn("SAML assertion replay rejected (idp-initiated path)", { assertionId });
@@ -262,6 +421,20 @@ export function registerSamlStrategy(opts?: {
           log.warn("IdP-initiated SAML login refused: email domain not in the tenant's allowlist", { email, tenantId: provisioning.tenantId });
           return done(new Error("Email domain is not permitted for this organization's SSO"));
         }
+        // Subject binding first, exactly as the SP-initiated path.
+        const linkConfigId = provisioning ? provisioning.id : ENV_SAML_LINK_CONFIG_ID;
+        const subject = bindableSubject(profile.nameID, profile.nameIDFormat);
+        const linkedUserId = subject ? await findLinkedUserId(linkConfigId, subject) : null;
+        if (linkedUserId) {
+          const linked = await loadUserRow(linkedUserId);
+          const refusal = linkedLoginRefusal(provisioning ?? null, linked);
+          if (refusal) return done(new Error(refusal));
+          if ((linked as any).isActive === false) {
+            log.warn("IdP-initiated SAML login refused: linked account is deactivated", { configId: linkConfigId });
+            return done(null, false);
+          }
+          return done(null, linked);
+        }
         const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
         if (existing.length > 0) {
           // Same guard as the SP-initiated path: never bind an IdP-initiated
@@ -274,6 +447,11 @@ export function registerSamlStrategy(opts?: {
               && (existing[0] as any).tenantId !== provisioning.tenantId) {
             log.warn("IdP-initiated SAML login refused: account belongs to a different tenant", { email, accountTenant: (existing[0] as any).tenantId, idpTenant: provisioning.tenantId });
             return done(new Error("This account is not part of this organization"));
+          }
+          const autoLinkRefusal = emailAutoLinkRefusal(provisioning ?? null, existing[0] as any);
+          if (autoLinkRefusal) {
+            log.warn("IdP-initiated SAML login refused: e-mail auto-link policy", { reason: autoLinkRefusal, configId: linkConfigId });
+            return done(new Error(autoLinkRefusal));
           }
           if ((existing[0] as any).isActive === false) {
             log.warn("IdP-initiated SAML login refused: account is deactivated", { email });
@@ -315,9 +493,14 @@ function samlConfigFingerprint(config: Record<string, unknown>): string {
   )).digest("hex");
 }
 
-/** passport strategy name for a tenant's SAML config. */
-export function tenantSamlStrategyName(tenantId: string): string {
-  return `saml:${tenantId}`;
+/**
+ * passport strategy name for a tenant's SAML config. A STORED config is keyed
+ * by its own id (`saml:cfg:<id>`) — the same id that appears in its callback
+ * path — so the callback route authenticates against exactly the strategy built
+ * from that row and no other tenant's strategy can be selected for it.
+ */
+export function tenantSamlStrategyName(tenantId: string, configId?: string): string {
+  return configId ? `saml:cfg:${configId}` : `saml:${tenantId}`;
 }
 
 /**
@@ -330,14 +513,18 @@ export function ensureTenantSamlStrategy(
   emailClaim?: string,
   provisioning?: SsoConfig,
 ): string {
-  const name = tenantSamlStrategyName(tenantId);
+  const name = tenantSamlStrategyName(tenantId, provisioning?.id);
   // The provisioning POLICY is part of the fingerprint: an admin editing the
   // domain allowlist / default role / jit toggle must rebuild the strategy, or
-  // the old policy would keep applying until the process restarts.
+  // the old policy would keep applying until the process restarts. So are the
+  // row's id and updated_at: any saved edit invalidates the cached strategy.
   const fp = samlConfigFingerprint({
     ...config,
     __emailClaim: emailClaim ?? "",
     __policy: provisioning ? [
+      provisioning.id,
+      provisioning.updatedAt ? provisioning.updatedAt.getTime() : 0,
+      provisioning.allowEmailAutoLink,
       provisioning.tenantId ?? "",
       provisioning.jitProvisioning,
       (provisioning.allowedEmailDomains ?? []).slice().sort(),

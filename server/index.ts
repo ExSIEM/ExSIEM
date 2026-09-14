@@ -358,6 +358,26 @@ async function startServer(): Promise<void> {
   db.execute(sql.raw("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true"))
     .catch((e: any) => startLog.warn(`users is_active column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
 
+  // SSO identity links (review D-06): the (config, NameID/sub) → user binding
+  // that makes a per-tenant SSO login bind by SUBJECT once linked, never by a
+  // possibly-edited IdP email. Fresh installs get it from shared/schema.ts; this
+  // backfills existing DBs so the first post-upgrade SSO login can persist its
+  // link. Columns and index names match the schema declaration exactly, so
+  // db:push has nothing to add or drop afterwards.
+  db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS sso_identity_links (
+    id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+    config_id text NOT NULL,
+    tenant_id varchar NOT NULL,
+    protocol text NOT NULL,
+    subject text NOT NULL,
+    user_id varchar NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at timestamp DEFAULT now(),
+    last_login_at timestamp
+  )`))
+    .then(() => db.execute(sql.raw(`CREATE UNIQUE INDEX IF NOT EXISTS sso_identity_links_config_subject_uniq ON sso_identity_links (config_id, subject)`)))
+    .then(() => db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS sso_identity_links_user_idx ON sso_identity_links (user_id)`)))
+    .catch((e: any) => startLog.warn(`sso_identity_links table migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+
   // Generic categorization tags for the SOAR `tag_entity` action. The action's
   // UPDATE (soarEngine.ts) appends to a jsonb `tags` column on alerts/offenses,
   // but the column was never declared — so every tag_entity step (shipped in
