@@ -684,7 +684,9 @@ export default function ExQLExplorer() {
                           title={result.plan.reason}
                           data-testid="total-lower-bound"
                         >
-                          (lower bound — the historical tier returned a full page and was filtered in memory)
+                          (lower bound — {result.plan.incomplete
+                            ? "the historical tier returned a full page and was filtered in memory"
+                            : "the historical tier's count was bounded; an export computes it exactly"})
                         </span>
                       )}
                       {result.rows.length < result.totalCount && (

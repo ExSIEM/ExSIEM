@@ -286,6 +286,38 @@ export function toClickHouseRow(log: any) {
           };
 }
 
+/**
+ * Group a flush batch for the ClickHouse insert by dedup token, stamping a
+ * fresh token on entries that have never been sent (roadmap item 8).
+ *
+ * The token IS the batch id: one random UUID per first attempt, stamped on
+ * every entry of that attempt as `_chToken`. A later flush that finds the
+ * stamp re-sends exactly that group under exactly that token, so the engine's
+ * insert_deduplication_token collapses the retry to a no-op — regardless of
+ * row order and of the fresh rows that have since been queued around it. A
+ * flush batch is normally one group (all fresh); after a re-queue it is two.
+ *
+ * `_chToken` rides the entry object like `_pgOnly` and `_liveScore`: the PG
+ * writers serialize explicit columns, so it never reaches the database. It
+ * also survives a spool spill, so the replay can honor it (see
+ * replayFromSpoolDualWrite). Exported for the gate.
+ */
+export function groupByChDedupToken(entries: BatchLogEntry[]): Map<string, BatchLogEntry[]> {
+  const groups = new Map<string, BatchLogEntry[]>();
+  let fresh: string | null = null;
+  for (const e of entries) {
+    let tok = (e as any)._chToken as string | undefined;
+    if (typeof tok !== "string" || !tok) {
+      fresh ??= randomUUID();
+      tok = fresh;
+      (e as any)._chToken = tok;
+    }
+    const list = groups.get(tok);
+    if (list) list.push(e); else groups.set(tok, [e]);
+  }
+  return groups;
+}
+
 class BatchLogWriter {
   private static instance: BatchLogWriter;
 
@@ -691,26 +723,39 @@ class BatchLogWriter {
       // the flag so only genuine retries skip CH.
       const freshEntries = batch.filter(log => (log as any)._pgOnly !== true);
 
+      // One insert per dedup-token group (see groupByChDedupToken). A first
+      // attempt is one group; a re-queued batch is its original group — sent
+      // again under its original token, so the engine collapses it if the
+      // first attempt actually landed — plus one group of genuinely new rows.
+      // Success is tracked PER GROUP (`_chStored`), because with two groups the
+      // first can land and the second fail: only rows that are actually in
+      // ClickHouse may have their PG rawPayload nulled below.
       if (clickhouse.isEnabled && freshEntries.length > 0) {
-        try {
-await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
-          chWritten = true;
-        } catch (chErr: any) {
-          this.stats.clickhouseWriteFailures++;
-          this.stats.clickhouseLastFailureAt = Date.now();
-          writerLog.warn(`[BatchWriter] ClickHouse write failed (${priority}), falling back to PG primary: ${chErr?.message}`);
+        let storedGroups = 0, failedGroups = 0;
+        for (const [token, group] of groupByChDedupToken(freshEntries)) {
+          try {
+            await clickhouse.insertLogs(group.map(log => toClickHouseRow(log)), { dedupToken: token });
+            for (const e of group) (e as any)._chStored = true;
+            storedGroups++;
+          } catch (chErr: any) {
+            failedGroups++;
+            this.stats.clickhouseWriteFailures++;
+            this.stats.clickhouseLastFailureAt = Date.now();
+            writerLog.warn(`[BatchWriter] ClickHouse write failed (${priority}, ${group.length} rows), falling back to PG primary: ${chErr?.message}`);
+          }
         }
+        chWritten = storedGroups > 0 && failedGroups === 0;
       }
 
       // PostgreSQL write: null rawPayload only for rows whose raw line is
-      // already durably in ClickHouse — the pgOnly retries (already there) and,
-      // when the CH insert above succeeded, the fresh rows we just wrote. If CH
-      // is disabled or its insert failed (chWritten=false), fresh rows keep
-      // their payload so PG serves as the raw store; genuine _pgOnly rows are
-      // still nulled since CH already holds them.
+      // already durably in ClickHouse — the pgOnly retries (already there) and
+      // the fresh rows whose group insert above succeeded. If CH is disabled or
+      // a group's insert failed, those rows keep their payload so PG serves as
+      // the raw store; genuine _pgOnly rows are still nulled since CH already
+      // holds them. `_chToken`/`_chStored` are internal and never persisted.
       const pgBatch = batch.map(log =>
-        ((log as any)._pgOnly === true || chWritten)
-          ? { ...log, rawPayload: null, _pgOnly: undefined }
+        ((log as any)._pgOnly === true || (log as any)._chStored === true)
+          ? { ...log, rawPayload: null, _pgOnly: undefined, _chStored: undefined }
           : log
       );
 
@@ -1179,12 +1224,20 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
   async replayFromSpoolDualWrite(opts?: { batchSize?: number; maxBatches?: number }): Promise<{ replayed: number }> {
     return this.replayFromSpool(async (logs) => {
       await (storage as any).createSecurityLogBatch(logs, { idempotent: true });
-      const chLogs = logs.filter((l: any) => l._pgOnly !== true);
+      // `_chStored` rows landed in ClickHouse before they were spilled (a
+      // group whose insert succeeded, then re-queued and overflowed); a replay
+      // may run hours later, past the engine's dedup window, so they are
+      // excluded outright rather than trusted to the token. The rest go in
+      // under their original token when they carry one (a group whose insert
+      // never got an answer), else under a fresh one per replay batch.
+      const chLogs = logs.filter((l: any) => l._pgOnly !== true && l._chStored !== true);
       if (clickhouse.isEnabled && chLogs.length) {
-        await clickhouse.insertLogs(chLogs.map((l) => toClickHouseRow(l))).catch((e: any) => {
-          this.recordSpoolReplayClickHouseLoss(chLogs.length);
-          writerLog.error(`Spool replay: ClickHouse write failed for ${chLogs.length} events — they are PERMANENTLY absent from the ClickHouse tier (Postgres has them): ${e?.message ?? String(e)}`);
-        });
+        for (const [token, group] of groupByChDedupToken(chLogs)) {
+          await clickhouse.insertLogs(group.map((l) => toClickHouseRow(l)), { dedupToken: token }).catch((e: any) => {
+            this.recordSpoolReplayClickHouseLoss(group.length);
+            writerLog.error(`Spool replay: ClickHouse write failed for ${group.length} events — they are PERMANENTLY absent from the ClickHouse tier (Postgres has them): ${e?.message ?? String(e)}`);
+          });
+        }
       }
     }, opts);
   }

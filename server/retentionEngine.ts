@@ -257,6 +257,142 @@ export async function purgeableTenantIds(): Promise<string[]> {
   return ids.filter((id) => (byTenant.has(id) ? purgeAllowedForPolicy(byTenant.get(id)) : defaultAllowed));
 }
 
+// ── DROP PARTITION retention (docs/POSTGRES_PERFORMANCE.md roadmap item 5) ───
+//
+// On a time-partitioned security_logs, a whole day that every tenant has
+// expired is dropped as a partition — an instant catalog operation that
+// creates no dead tuples — instead of being deleted 5000 rows at a time. The
+// per-tenant batched delete below still runs afterwards and picks up whatever
+// a drop could not: the boundary day, days holding a non-purgeable tenant's
+// rows, and the DEFAULT partition (late or far-future timestamps land there).
+//
+// A partition is dropped only when ALL of these hold — a drop is tenant-blind
+// and irreversible, so every rule the row delete applies per row is applied
+// here per partition:
+//   1. its upper bound is at or before the security_logs cutoff of every
+//      purgeable tenant that has rows in it (auto-delete ON, no legal hold,
+//      cutoff = the OLDER of logRetentionDays / warmRetentionDays — the same
+//      clamp enforceRetentionForTenant uses);
+//   2. it holds no row of any other tenant — a held tenant, an opted-out
+//      tenant, an unknown tenant id, or a NULL tenant_id (checked by an
+//      indexed probe per ineligible tenant, never by scanning the day);
+//   3. it holds no row that is evidence of a still-open offense (the same
+//      exclusion the row delete has).
+// log_offense_mapping rows for the dropped day are removed first — the FK
+// cascade the plain table had cannot exist on a partitioned one.
+//
+// `table` exists so the live gate can drive this against a partitioned fixture
+// while the real security_logs stays untouched; production always calls it
+// with the default. Never throws for "not partitioned" — that is a result.
+export interface PartitionDropResult {
+  partitioned: boolean;
+  dropped: Array<{ name: string; from: string; to: string; estimatedRows: number }>;
+  skipped: Array<{ name: string; reason: string }>;
+}
+
+export async function dropExpiredLogPartitions(opts: { table?: string; now?: Date } = {}): Promise<PartitionDropResult> {
+  const table = opts.table ?? "security_logs";
+  const { isPartitionedTable } = await import("./dbOptimize");
+  const out: PartitionDropResult = { partitioned: false, dropped: [], skipped: [] };
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(table)) return out;
+  if (!(await isPartitionedTable(table))) return out;
+  out.partitioned = true;
+  const nowMs = (opts.now ?? new Date()).getTime();
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  // Per-tenant purge eligibility, resolved exactly as runRetentionEnforcement does.
+  const allTenants = takeCapped(
+    await db.select({ id: tenants.id }).from(tenants).limit(probe(TENANT_SWEEP_CAP)),
+    TENANT_SWEEP_CAP, "retention:partition-tenants", "tenant",
+  );
+  const tenantIds = allTenants.map((t: { id: string }) => t.id).filter(Boolean) as string[];
+  const [defaultPolicy] = await db.select().from(retentionPolicies)
+    .where(eq(retentionPolicies.isDefault, true)).orderBy(POLICY_PRECEDENCE_SQL).limit(1);
+  const defaultRet = resolveRetention(defaultPolicy);
+  const policyRows = tenantIds.length > 0
+    ? await db.select().from(retentionPolicies).where(inArray(retentionPolicies.tenantId, tenantIds))
+    : [];
+  const byTenant = pickPolicyPerTenant(policyRows as any[]);
+  const cutoffOf = new Map<string, number>(); // purgeable tenants only
+  for (const id of tenantIds) {
+    const ret = byTenant.has(id) ? resolveRetention(byTenant.get(id)) : defaultRet;
+    if (!ret.autoDelete || ret.legalHold) continue;
+    cutoffOf.set(id, Math.min(nowMs - ret.logDays * DAY_MS, nowMs - ret.warmDays * DAY_MS));
+  }
+  if (cutoffOf.size === 0) return out; // nobody may be purged → nothing may be dropped
+
+  // Child partitions with their bounds. Only range children with a parseable
+  // FROM/TO are candidates; DEFAULT (and anything odd) is left to the row delete.
+  const parts: any = await db.execute(sql`
+    SELECT c.relname AS name, pg_get_expr(c.relpartbound, c.oid) AS bound, c.reltuples::float8 AS est
+    FROM pg_inherits i
+    JOIN pg_class c ON c.oid = i.inhrelid
+    JOIN pg_class p ON p.oid = i.inhparent
+    JOIN pg_namespace n ON n.oid = p.relnamespace
+    WHERE p.relname = ${table} AND n.nspname = 'public'
+    ORDER BY c.relname
+  `);
+  const partitionRows: Array<{ name: string; bound: string; est: number }> = (parts.rows ?? parts) as any[];
+  const NAME_RE = new RegExp(`^${table}_\\d{4}_\\d{2}_\\d{2}$`);
+
+  for (const p of partitionRows) {
+    const m = /FROM \('([^']+)'\) TO \('([^']+)'\)/.exec(String(p.bound ?? ""));
+    if (!m || !NAME_RE.test(p.name)) { out.skipped.push({ name: p.name, reason: "not a daily range partition (DEFAULT or unrecognised bound)" }); continue; }
+    const from = m[1], to = m[2];
+    const toMs = Date.parse(to.includes("T") || /[zZ]|[+-]\d\d(:?\d\d)?$/.test(to) ? to : to.replace(" ", "T") + "Z");
+    if (!Number.isFinite(toMs)) { out.skipped.push({ name: p.name, reason: `unparseable upper bound ${to}` }); continue; }
+    // Rule 1 — expired for every purgeable tenant (the min cutoff is the strictest).
+    const strictest = Math.min(...cutoffOf.values());
+    if (toMs > strictest) {
+      // Not expired for every purgeable tenant. It may still be droppable if the
+      // tenants for whom it is NOT expired have no rows in it — that is rule 2's
+      // probe, run with those tenants counted as ineligible.
+    }
+    const ineligible = tenantIds.filter((id) => !cutoffOf.has(id) || cutoffOf.get(id)! < toMs);
+    if (ineligible.length === tenantIds.length && tenantIds.length > 0) {
+      out.skipped.push({ name: p.name, reason: "not yet expired for any purgeable tenant" });
+      continue;
+    }
+    const partition = sql.raw(p.name); // validated by NAME_RE above and read from the catalog
+    // Rule 2 — no row of an ineligible / unknown / NULL tenant. Indexed probe.
+    const eligible = tenantIds.filter((id) => !ineligible.includes(id));
+    // Drizzle's sql template does NOT serialize a JS array as a PG array — it
+    // expands to a record `($1, $2, …)`, which `::text[]` cannot cast, so this
+    // probe threw `cannot cast type record to text[]` and took the whole drop
+    // pass down with it. Build the array literal and cast, the same way
+    // aiSecurityRules.ts and assetRiskEngine.ts already do. The values are
+    // tenant ids read from our own table, and they are quoted and escaped here
+    // rather than concatenated raw.
+    const eligibleLit = "{" + eligible.map((t) => `"${String(t).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(",") + "}";
+    const foreign: any = await db.execute(sql`
+      SELECT tenant_id FROM ${partition}
+      WHERE tenant_id IS NULL OR tenant_id <> ALL(${eligibleLit}::text[])
+      LIMIT 1
+    `);
+    if (((foreign.rows ?? foreign) as any[]).length > 0) {
+      out.skipped.push({ name: p.name, reason: "holds rows of a tenant that may not be purged yet (hold, auto-delete off, unexpired, or unknown tenant)" });
+      continue;
+    }
+    // Rule 3 — no evidence of a still-open offense.
+    const evidence: any = await db.execute(sql`
+      SELECT 1 FROM log_offense_mapping m
+      JOIN offenses o ON o.id = m.offense_id
+      WHERE o.status IN ('open', 'investigating', 'escalated')
+        AND EXISTS (SELECT 1 FROM ${partition} l WHERE l.id = m.log_id)
+      LIMIT 1
+    `);
+    if (((evidence.rows ?? evidence) as any[]).length > 0) {
+      out.skipped.push({ name: p.name, reason: "holds evidence of a still-open offense" });
+      continue;
+    }
+    // The cascade the plain table's FK provided, then the drop itself.
+    await db.execute(sql`DELETE FROM log_offense_mapping WHERE log_id IN (SELECT id FROM ${partition})`);
+    await db.execute(sql`DROP TABLE ${partition}`);
+    out.dropped.push({ name: p.name, from, to, estimatedRows: Math.max(0, Math.round(Number(p.est) || 0)) });
+  }
+  return out;
+}
+
 async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetention): Promise<RetentionResult[]> {
   if (!tenantId || typeof tenantId !== 'string') {
     throw new Error(`enforceRetentionForTenant: invalid tenantId: ${tenantId}`);

@@ -103,6 +103,38 @@ const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
 // and even with CH enabled the extra per-query CH round-trip is opt-in.
 const _CH_PRIMARY_ON = /^(1|on|true)$/i.test(process.env.EXQL_CH_PRIMARY ?? "");
 
+// Bounded counts on the ClickHouse tier (docs/CLICKHOUSE.md roadmap item 1).
+//
+// EXQL_CH_COUNT_MAX_ROWS — rows a count's scan may read before it stops and
+// reports a lower bound (SETTINGS max_rows_to_read + read_overflow_mode =
+// 'break'). 0 = exact counts everywhere (the pre-roadmap behaviour: an
+// unbounded scan of the whole filtered range on every search).
+// EXQL_CH_TOTAL_CAP — matches after which a search's total reads "N+"
+// ("at least 100,000 results"). A pager needs "more pages exist", not a ledger.
+//
+// Both apply to INTERACTIVE queries. A caller that is load-bearing on
+// exactness — an export, a report — passes { exactCounts: true } to
+// executeExQL and gets the unbounded scan it needs.
+const EXQL_CH_COUNT_MAX_ROWS = Math.max(0, parseInt(process.env.EXQL_CH_COUNT_MAX_ROWS ?? "10000000", 10) || 0);
+const EXQL_CH_TOTAL_CAP = Math.max(1, parseInt(process.env.EXQL_CH_TOTAL_CAP ?? "100000", 10) || 100000);
+
+/** Execution options a caller may pass to executeExQL. */
+export interface ExQLExecuteOptions {
+  /**
+   * Compute exact counts on the ClickHouse tier (unbounded scans). Default
+   * false: interactive searches get bounded counts labelled as lower bounds.
+   * Exports and reports set this — a "10,000+" in a compliance report is not
+   * a number anyone can sign.
+   */
+  exactCounts?: boolean;
+}
+
+/** The count budget for this execution, or null when exact counts are wanted. */
+export function exqlCountBudget(opts?: ExQLExecuteOptions): { maxRowsToRead: number; matchCap: number } | null {
+  if (opts?.exactCounts || EXQL_CH_COUNT_MAX_ROWS <= 0) return null;
+  return { maxRowsToRead: EXQL_CH_COUNT_MAX_ROWS, matchCap: EXQL_CH_TOTAL_CAP };
+}
+
 const log = createChildLogger("exql");
 
 // ReDoS protection: reject patterns that are too long or catastrophic.
@@ -198,6 +230,13 @@ export interface ExQLResult {
   /** True when a lossy display projection ran; `analysis` is then authoritative. */
   projectionApplied?: boolean;
   fanout?: { enabled: boolean; pgRows: number; chRows: number };
+  /**
+   * True when an aggregate's numbers (a `stats count`, a `count by`) include a
+   * ClickHouse count that stopped at its read budget — every such number is a
+   * LOWER BOUND, and `warnings` says so in words. Never set alongside a
+   * stripped coverage warning: a bounded answer is not a complete one.
+   */
+  countIsLowerBound?: boolean;
   /**
    * Cross-tier query plan — surfaces which tiers were inspected, why,
    * and how many rows came back from each. Powers a "this query hit
@@ -3401,8 +3440,8 @@ function clientSafeExqlError(err: unknown): string {
   return reason ? `Query failed: ${reason.split("\n")[0].slice(0, 300)}` : "Query failed";
 }
 
-export async function executeExQL(query: string, tenantId: string | null, offset = 0): Promise<ExQLResult> {
-  const res = await _executeExQLCore(query, tenantId, offset);
+export async function executeExQL(query: string, tenantId: string | null, offset = 0, execOpts?: ExQLExecuteOptions): Promise<ExQLResult> {
+  const res = await _executeExQLCore(query, tenantId, offset, execOpts);
   // Surface non-fatal validation warnings (unknown command / where-field that
   // the engine ignored) on every successful result, regardless of which source
   // path built it.
@@ -3413,7 +3452,7 @@ export async function executeExQL(query: string, tenantId: string | null, offset
   return res;
 }
 
-async function _executeExQLCore(query: string, tenantId: string | null, offset = 0): Promise<ExQLResult> {
+async function _executeExQLCore(query: string, tenantId: string | null, offset = 0, execOpts?: ExQLExecuteOptions): Promise<ExQLResult> {
   // V75-EXQL-003: capture the pre-projection analysis basis AT the call, not off
   // the returned array — downstream tier merges and paging re-slice `rows` into
   // new arrays, which would drop a property riding along with them.
@@ -4304,7 +4343,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // Long-range `count` is mergeable — fan out to ClickHouse and complete
             // the number when possible; otherwise the honest partial label stands.
             if (aggCoverageWarning && tenantId && aggSince != null && clickhouse.isEnabled) {
-              return await fanoutCountAggregation(aggResult, { parsed, tenantId, aggPipe: normAggPipe, sinceMs: aggSince.getTime(), warmRetentionDays: aggWarmDays, coverageWarning: aggCoverageWarning });
+              return await fanoutCountAggregation(aggResult, { parsed, tenantId, aggPipe: normAggPipe, sinceMs: aggSince.getTime(), warmRetentionDays: aggWarmDays, coverageWarning: aggCoverageWarning, execOpts });
             }
             return aggResult;
           }
@@ -4816,6 +4855,29 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             const destIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
             const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
               ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
+            // action / port / protocol / user / category (roadmap item 3): exact
+            // `=` from a base filter or an AND-semantics `| where` pipe, pushed
+            // to ClickHouse so the page it returns is already filtered. Before
+            // this they were residual-only: CH handed back an UNFILTERED newest-N
+            // page and filterTierRows dropped the non-matches in memory, so any
+            // match older than that page did not exist and the total was a
+            // floor on every such query. The residual pass below still runs —
+            // it is what applies the operators that are NOT pushed (!=, >, in,
+            // contains …) and it is harmless on the ones that are.
+            const _eqPush = (field: string): string | undefined => {
+              const base = parsed.filters.find(x => x.field === field && x.operator === "=");
+              const pipe = parsed.pipes.find(p => p.type === "where" && (p.args as any)?.field === field && (p.args as any)?.operator === "=");
+              const v = base?.value ?? (pipe ? (pipe.args as any)?.value : undefined);
+              return v != null && String(v) !== "" ? String(v) : undefined;
+            };
+            const actionFilter = _eqPush("action");
+            const protocolFilter = _eqPush("protocol");
+            const userFilter = _eqPush("user");
+            const categoryFilter = _eqPush("category");
+            const _portRaw = _eqPush("port");
+            const portFilter = _portRaw != null && /^\d{1,5}$/.test(_portRaw.trim()) && Number(_portRaw) <= 65535 ? Number(_portRaw) : undefined;
+            // Bounded vs exact count for this execution (roadmap item 1).
+            const _countBudget = exqlCountBudget(execOpts);
             // Custom-field equality predicates (np.labels.<name> = value) push
             // down to the custom_fields Map column. Without this, a long-range
             // `where np.labels.sessionId = "x"` fetched an UNFILTERED newest-N
@@ -4850,6 +4912,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 source: sourceFilter,
                 sourceIp: sourceIpFilter,
                 destIp: destIpFilter as string | undefined,
+                action: actionFilter,
+                protocol: protocolFilter,
+                user: userFilter,
+                category: categoryFilter,
+                port: portFilter,
                 search: searchFilter,
                 customFields: Object.keys(customFieldPush).length > 0 ? customFieldPush : undefined,
                 // Full page window under global offset paging (F-004); the CH
@@ -4873,12 +4940,20 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // fetch, so issuing it was a full scan whose answer was thrown away
                 // on exactly the common SOC shapes (`action:denied last 60d`).
                 withTotal: tierResidualFilters.length === 0,
+                // …and when we do use it, bound it unless the caller is
+                // load-bearing on exactness (exports/reports). A bounded
+                // total comes back flagged and is surfaced as "at least N".
+                countMode: _countBudget ? "bounded" : "exact",
+                countBudget: _countBudget ?? undefined,
               }),
             ]);
 
             const chSettled = chResult[0];
             const chRows = chSettled.status === "fulfilled" ? chSettled.value.rows : [];
             const chTotal = chSettled.status === "fulfilled" ? chSettled.value.total : 0;
+            // A bounded count says so (queryLogs countMode:"bounded"); an exact
+            // one never sets it. Carried into the plan below, never dropped.
+            const chTotalIsLowerBound = chSettled.status === "fulfilled" && chSettled.value.totalIsLowerBound === true;
 
             // A rejected fan-out means the tier that holds most of the range did
             // not answer. Recorded, not just logged — see `degraded` on the plan
@@ -4966,7 +5041,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // is not: "1,247 results" for a query with half a million matches is
             // the kind of number an analyst closes an investigation on.
             const _chFetchCap = Math.min(tierMergeNeed, 5000);
-            const _totalIsFloor = _residualTotal && chRows.length >= _chFetchCap;
+            // Two ways the total is a floor: the residual page filled (the rows
+            // are then incomplete too), or the no-residual count was BOUNDED
+            // (the rows are the full page; only the number is a floor).
+            const _pageFloor = _residualTotal && chRows.length >= _chFetchCap;
+            const _boundedFloor = !_residualTotal && chTotalIsLowerBound;
+            const _totalIsFloor = _pageFloor || _boundedFloor;
             fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chFiltered.length };
             queryPlan = {
               // A tier that ERRORED is not a tier that answered. Listing it kept
@@ -4984,10 +5064,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     { tier: "clickhouse", rows: chFiltered.length },
                   ],
               ...(chError ? { degraded: [{ tier: "clickhouse", error: chError }], incomplete: true } : {}),
-              ...(_totalIsFloor ? { totalCountIsLowerBound: true, incomplete: true } : {}),
+              // `incomplete` means the ROWS are not exhaustive — true of the
+              // page floor, not of a bounded count (its page is whole).
+              ...(_totalIsFloor ? { totalCountIsLowerBound: true, ...(_pageFloor ? { incomplete: true } : {}) } : {}),
             };
-            if (_totalIsFloor) {
+            if (_pageFloor) {
               queryPlan.reason += `; the ClickHouse read filled its ${_chFetchCap}-row page, and ${tierResidualFilters.length > 0 ? "filters ClickHouse cannot evaluate were re-applied in memory" : "no exact count was requested"} — totalCount is a LOWER BOUND, not the number of matches`;
+            } else if (_boundedFloor) {
+              queryPlan.reason += `; the ClickHouse count was bounded (EXQL_CH_COUNT_MAX_ROWS read budget / EXQL_CH_TOTAL_CAP match cap) — totalCount is a LOWER BOUND, not the number of matches; an export computes it exactly`;
             }
 
             // Cold-tier gap-fill: CH's raw store is TTL'd at CH_RAW_TTL_DAYS, but the
@@ -8820,7 +8904,7 @@ export function buildColdWarnings(cold: {
 }
 
 /** Extract CH-pushable equality filters; ok:false if ANY filter can't be represented. Exported for tests. */
-export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean; level?: string; source?: string; sourceIp?: string; destIp?: string; category?: string; search?: string; customFields?: Record<string, string> } {
+export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean; level?: string; source?: string; sourceIp?: string; destIp?: string; category?: string; action?: string; protocol?: string; user?: string; port?: number; search?: string; customFields?: Record<string, string> } {
   const out: any = { ok: true };
   if (parsed.pipes.some(p => p.type === "where_or")) return { ok: false }; // OR can't be flattened
   const flat: Array<{ field: string; operator: string; value: any }> = [
@@ -8864,6 +8948,21 @@ export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean;
       case "destination_ip":
       case "dest_ip":   out.destIp = String(f.value); break;
       case "category":  out.category = String(f.value); break;
+      // action / protocol / user / port (roadmap item 3): real, indexed
+      // ClickHouse columns with exact-equality predicates in buildCountWhere.
+      // Before this a `stats count by source action:denied last 60d` refused
+      // the fan-out and returned the hot/warm partial with a coverage warning.
+      case "action":    out.action = String(f.value); break;
+      case "protocol":  out.protocol = String(f.value); break;
+      case "user":      out.user = String(f.value); break;
+      case "port": {
+        // Only a UInt16 literal is pushable; anything else would be a
+        // predicate ClickHouse cannot apply, which means an over-count.
+        const p = String(f.value).trim();
+        if (!/^\d{1,5}$/.test(p) || Number(p) > 65535) return { ok: false };
+        out.port = Number(p);
+        break;
+      }
       default: return { ok: false }; // a filter CH can't apply → would over-count
     }
   }
@@ -8925,10 +9024,23 @@ function stripWarning(result: ExQLResult, warning: string): ExQLResult {
 
 async function fanoutCountAggregation(
   result: ExQLResult,
-  ctx: { parsed: ParsedQuery; tenantId: string; aggPipe: Pipe; sinceMs: number; warmRetentionDays: number; coverageWarning: string },
+  ctx: { parsed: ParsedQuery; tenantId: string; aggPipe: Pipe; sinceMs: number; warmRetentionDays: number; coverageWarning: string; execOpts?: ExQLExecuteOptions },
 ): Promise<ExQLResult> {
   try {
     if ((ctx.aggPipe.args.fn || "count").toLowerCase() !== "count") return result;
+    // Bounded vs exact (roadmap item 1). A `stats count` is the analyst's
+    // number, so the bound here is the READ budget only — no "N+" match cap —
+    // and a bounded answer keeps its coverage warning and gains an explicit
+    // one: the sum is a floor, and it is presented as one.
+    const countBudget = exqlCountBudget(ctx.execOpts);
+    const lowerBoundWarning =
+      `The historical tier's count stopped at its read budget (EXQL_CH_COUNT_MAX_ROWS=${countBudget?.maxRowsToRead ?? 0} rows), ` +
+      `so every count that includes ClickHouse is a LOWER BOUND, not a total. Narrow the time range, or run the query as an export/report for an exact figure.`;
+    const markLowerBound = (res: ExQLResult): ExQLResult => {
+      const warnings = [...(res.warnings ?? [])];
+      if (!warnings.includes(lowerBoundWarning)) warnings.push(lowerBoundWarning);
+      return { ...res, countIsLowerBound: true, warnings };
+    };
     // top/rare carry an explicit N and a direction (rare = ascending by count). They
     // have no args.fn, so the count guard above lets them through — but ClickHouse
     // countBy only returns the most-frequent groups (DESC, top 5000), which cannot
@@ -9007,14 +9119,28 @@ async function fanoutCountAggregation(
     // Whole range is within PG's physical retention → PG count already complete.
     if (chUntil.getTime() <= since.getTime()) return stripIfComplete(result);
 
-    const chOpts = { tenantId: ctx.tenantId, since, until: chUntil, level: push.level, source: push.source, sourceIp: push.sourceIp, destIp: push.destIp, category: push.category, search: push.search, customFields: push.customFields };
+    const chOpts = {
+      tenantId: ctx.tenantId, since, until: chUntil,
+      level: push.level, source: push.source, sourceIp: push.sourceIp, destIp: push.destIp, category: push.category,
+      action: push.action, protocol: push.protocol, user: push.user, port: push.port,
+      search: push.search, customFields: push.customFields,
+    };
 
     if (totalOnly) {
-      const chTotal = await clickhouse.countTotal(chOpts);
+      let chTotal: number;
+      let chIsLowerBound = false;
+      if (countBudget) {
+        const v = await clickhouse.countTotalBounded(chOpts, { maxRowsToRead: countBudget.maxRowsToRead });
+        chTotal = v.total;
+        chIsLowerBound = v.isLowerBound;
+      } else {
+        chTotal = await clickhouse.countTotal(chOpts);
+      }
       const alias = ctx.aggPipe.args.fnAlias || "count";
       const cur = Number(result.rows?.[0]?.[alias] ?? 0);
       const rows = [{ ...(result.rows?.[0] ?? {}), [alias]: cur + chTotal }];
-      return stripIfComplete({ ...result, rows });
+      // A floor keeps its coverage warning — a bounded answer is not a complete one.
+      return chIsLowerBound ? markLowerBound({ ...result, rows }) : stripIfComplete({ ...result, rows });
     }
 
     const rawField = byFields[0];
@@ -9039,7 +9165,17 @@ async function fanoutCountAggregation(
     // most tenants clear (env-tunable) and, more importantly, its being HIT is
     // now detected and reported instead of silently truncating.
     const CH_GROUP_CAP = Math.min(Math.max(parseInt(process.env.EXQL_CH_GROUP_CAP ?? "5000", 10) || 5000, 1), 100_000);
-    const chRows = await clickhouse.countBy({ ...chOpts, groupColumn: chCol, limit: CH_GROUP_CAP });
+    let chRows: Array<{ grp: string; cnt: number }>;
+    let chIsLowerBound = false;
+    if (countBudget) {
+      // Bounded: when the read budget breaks the scan, every group's count is
+      // a floor AND groups below the cut may be missing — one flag covers both.
+      const v = await clickhouse.countByBounded({ ...chOpts, groupColumn: chCol, limit: CH_GROUP_CAP }, { maxRowsToRead: countBudget.maxRowsToRead });
+      chRows = v.rows;
+      chIsLowerBound = v.isLowerBound;
+    } else {
+      chRows = await clickhouse.countBy({ ...chOpts, groupColumn: chCol, limit: CH_GROUP_CAP });
+    }
     // ClickHouse returned a full page, so there were at least as many distinct
     // groups as we asked for and the ones below the cut are unaccounted for.
     const groupsTruncated = chRows.length >= CH_GROUP_CAP;
@@ -9061,9 +9197,12 @@ async function fanoutCountAggregation(
         `Narrow the query, or raise EXQL_CH_GROUP_CAP.`;
       const warnings = [...(result.warnings ?? [])];
       if (!warnings.includes(truncWarning)) warnings.push(truncWarning);
-      return { ...result, rows: finalRows, totalCount: finalRows.length, warnings };
+      const truncated = { ...result, rows: finalRows, totalCount: finalRows.length, warnings };
+      return chIsLowerBound ? markLowerBound(truncated) : truncated;
     }
-    return stripIfComplete({ ...result, rows: finalRows, totalCount: finalRows.length });
+    // Named apart from the merged ROW pool above — this is the merged RESULT.
+    const mergedResult = { ...result, rows: finalRows, totalCount: finalRows.length };
+    return chIsLowerBound ? markLowerBound(mergedResult) : stripIfComplete(mergedResult);
   } catch (err: any) {
     log.warn(`count fan-out to ClickHouse failed (keeping partial result): ${err?.message ?? String(err)}`);
     return result;

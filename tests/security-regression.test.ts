@@ -4444,8 +4444,16 @@ function goCaseWords(src: string, probe: string): string[] {
   // chFiltered.length counts matches within the PAGE, not within the range. It
   // must be labelled: "1,247 results" for a query with half a million matches is
   // a number an analyst closes an investigation on.
-  ok(/_totalIsFloor = _residualTotal && chRows\.length >= _chFetchCap/.test(eqCode)
-    && /totalCountIsLowerBound: true, incomplete: true/.test(eqCode),
+  // Two ways a total can be a floor, and they differ in whether the ROWS are
+  // also short: the residual page filled (rows incomplete too), or the count was
+  // BOUNDED by the read budget (the page is whole, only the number is a floor).
+  // Pinned as the two conditions plus the flagging, rather than as one
+  // expression, because collapsing them back into a single `_totalIsFloor =
+  // _residualTotal && …` would silently stop flagging the bounded case.
+  ok(/_pageFloor = _residualTotal && chRows\.length >= _chFetchCap/.test(eqCode)
+    && /_boundedFloor = !_residualTotal && chTotalIsLowerBound/.test(eqCode)
+    && /_totalIsFloor = _pageFloor \|\| _boundedFloor/.test(eqCode)
+    && /totalCountIsLowerBound: true, \.\.\.\(_pageFloor \? \{ incomplete: true \}/.test(eqCode),
     "exqlEngine.ts CH long-range: a page-capped total is flagged totalCountIsLowerBound + incomplete, not reported as an exact count");
 }
 
@@ -6088,7 +6096,14 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/if \(ctx\.aggPipe\.type === "top" \|\| ctx\.aggPipe\.type === "rare"\) return result;/.test(eq),
     "exqlEngine fanoutCountAggregation: must bail for top/rare so the DESC/no-limit merge cannot invert order or drop the N cap");
   // The bail must sit inside fanoutCountAggregation (before the grouped countBy merge).
-  ok(/fanoutCountAggregation[\s\S]{0,900}ctx\.aggPipe\.type === "top" \|\| ctx\.aggPipe\.type === "rare"/.test(eq),
+  // Scope to the body of fanoutCountAggregation rather than to a character
+  // budget after its name: the bail's DISTANCE from the function header is not
+  // the invariant, its being inside the function AND ahead of the countBy merge
+  // is. A fixed window silently fails the moment anything is added above it.
+  const fanoutBody = (eq.match(/async function fanoutCountAggregation\([\s\S]*?\n\}/) ?? [""])[0];
+  const bailAt = fanoutBody.indexOf('ctx.aggPipe.type === "top" || ctx.aggPipe.type === "rare"');
+  const mergeAt = fanoutBody.indexOf("mergeGroupCounts(");
+  ok(fanoutBody.length > 0 && bailAt > 0 && mergeAt > bailAt,
     "exqlEngine: the top/rare fan-out bail must live in fanoutCountAggregation, ahead of the CH countBy merge");
 }
 
