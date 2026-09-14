@@ -3,6 +3,78 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1299.0] - 2026-09-14
+
+### Fixed
+
+- **ePO quoted values were cut at the first space.** `parseMcAfeeEPO` read its
+  fields with `["']?([^"'<\s;]+)` — a capture that accepts an opening quote and
+  then forbids whitespace, so it stops at the first space *inside* the quotes.
+  One instance of that was fixed earlier, for `ThreatName`. The fix stopped
+  there, and the neighbouring captures read fields where a quoted value with
+  spaces is the vendor's ordinary spelling, not an edge case:
+
+  - `AnalyzerName="Trellix Endpoint Security"` → `Trellix`
+  - `ThreatActionTaken="would be blocked"` → `would`
+  - `TargetFileName="C:\Program Files\…\x.exe"` → `C:\Program`
+
+  The product name is the one that did real damage, because it is not merely
+  displayed — it picks the `source` that every rule and dashboard groups by.
+  Before the fix, `AnalyzerName="Trellix Endpoint Security"` filed as
+  `mcafee-epo` while the same product written `AnalyzerName="ENS"` filed as
+  `mcafee-ens`: one product, two sources, decided by whether the vendor spelled
+  its name with a space — and the spaced spelling is the normal one. Reverting
+  this change alone breaks **seven** product classifications, which is the
+  measure of how many were wrong.
+
+  All five captures now use the same three-branch shape the `ThreatName` fix
+  introduced: prefer a complete quoted value, and leave unquoted KV-style
+  records matching byte-for-byte as before.
+
+- **A report-only verdict sat in the enforcement column.** `would be blocked`,
+  `would be cleaned` and `would be deleted` are ENS saying what it *would* have
+  done while running in observe mode. Nothing was blocked. Truncated they all
+  read `would`; read whole they would sit in the canonical action column looking
+  like enforcement that never happened. That column answers "was this stopped?",
+  so for these it now answers nothing, and the vendor's exact words stay in the
+  message where an analyst reads what the product actually said. A real
+  `blocked` is still `block`.
+
+- **The `mcafee-vse` branch was unreachable by one letter.** `/viruscan/` — one
+  `s` — cannot match `VirusScan`, which is how McAfee spells its own product,
+  and `vse\b` does not occur in the product name either, so every VirusScan
+  Enterprise record fell through to the generic `mcafee-epo`. The entry guard in
+  the same file spells it with both `s`s, which is what makes it a typo rather
+  than a decision. Found while checking whether the classifier had more of the
+  same defect; the other ten branches were tested and are correct.
+
+### Testing
+
+- `tests/epo-quoted-values-and-report-only-verdicts.test.ts` asserts each
+  product in **both** spellings the vendor uses — the pair is the point, since
+  before the fix the two spellings of one product produced two different
+  sources — pins the report-only family to no verdict while pinning a real block
+  to `block`, pins paths and display names containing spaces, and pins unquoted
+  KV records as unchanged, because the risk in a three-branch alternation is
+  that it disturbs the bare case.
+- Each of the three changes was reverted on its own and shown to turn the gate
+  red: the spelling fix (2 failures), the report-only handling (3), and the
+  quoted captures (7 product classifications).
+- Blast radius across the corpus against a control worktree on the same base
+  commit: **4 field differences in 3,213 records** — two ePO records moving from
+  `mcafee-epo` to `mcafee-ens`, which is the classification fix. Rule firings
+  with the three added fixtures held back are identical to control at 751/177
+  and 702/177.
+
+### Note on the build
+
+`npx tsc --noEmit` reports three errors in this container, all of the form
+`Cannot find module '@simplewebauthn/browser'` / `'@simplewebauthn/server'`.
+They are **not** from this change: the same three appear at the control commit
+with these changes absent. The passkeys work added those dependencies to
+`package.json` and this container's `node_modules` predates them; an install
+resolves it. No dependency or lockfile was touched here.
+
 ## [2.1298.0] - 2026-09-13
 
 ### Changed — the benign corpus decided the shape of a rule
