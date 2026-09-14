@@ -2503,6 +2503,22 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   // negation / exists rules (data-exfil, allowlist-violation) fire reliably.
   const skipCountGate = (rule.threshold ?? 1) <= 1;
 
+  // A drill neither consumes nor is gated by production cooldown state (see
+  // isSimulatedTrigger). Measured before this: a purple-team "run all" scored
+  // lat-002 MISSED because its only detector, "Windows Event 4648 - Logon with
+  // Explicit Credentials" (threshold 1, 5-minute window), had fired for cred-003
+  // fifty seconds earlier and the rule-level last_triggered gate refused the
+  // second fire — the operator was told to build a detection they already had.
+  // The converse is the security defect: that drill alert stamped last_triggered
+  // and would have silenced a REAL 4648 alert for the rest of the window. So a
+  // simulated trigger skips the per-group and rule-level cooldown checks, does
+  // not mark its group fired and does not stamp last_triggered; trigger_count
+  // still advances (a drill fire is a fire of the rule). It is dedup'd per
+  // scenario rather than per window in alertFingerprint. Trusting the marker
+  // here can only produce MORE simulated-tagged alerts, never fewer real ones —
+  // the same trust createAlertFromRule already places in it for paging and SOAR.
+  const simulated = isSimulatedTrigger(log);
+
   // If groupBy is set, restrict the count to events sharing the group value.
   // `rule.groupByField` is already alias-normalized at compile time (see the
   // CompiledRule build: normalizeGroupByField(ruleLogic.groupBy)).
@@ -2519,7 +2535,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     if (!groupVal) return;
     // Per-group cooldown (the rule's global last_triggered can't express it),
     // measured in EVENT time so replayed/backfilled distinct bursts aren't coalesced.
-    if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs, evtAnchorMs)) return;
+    if (!simulated && isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs, evtAnchorMs)) return;
     usePerGroup = true;
     // When the group maps to a real column, narrow the candidate fetch in SQL as a
     // pure optimization; the authoritative grouping is done in memory below. Fold the
@@ -2592,6 +2608,11 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   // Feed the accurate in-memory decision into the atomic fire gate below. Single-
   // event rules (skipCountGate) already confirmed THIS event matches → TRUE.
   const countGate = skipCountGate ? sql`TRUE` : (thresholdMet ? sql`TRUE` : sql`FALSE`);
+  // Rule-level cooldown (non-grouped rules) and the last_triggered stamp (both
+  // branches): production triggers keep both; a drill is exempt from both, so a
+  // drill can neither be silenced by nor silence a real alert on the same rule.
+  const cooldownGate = simulated ? sql`TRUE` : sql`(last_triggered IS NULL OR last_triggered < ${windowStart})`;
+  const stampTriggered = simulated ? sql`` : sql`last_triggered = NOW(),`;
 
   let fired = false;
   if (usePerGroup) {
@@ -2607,7 +2628,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // fire; the trigger_count bump stays atomic.
     const result = await db.execute(sql`
       UPDATE correlation_rules
-         SET last_triggered = NOW(),
+         SET ${stampTriggered}
              trigger_count  = COALESCE(trigger_count, 0) + 1
        WHERE id = ${rule.id}
          AND ${countGate}
@@ -2622,17 +2643,17 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
       const lockResult = await tx.execute(sql`
         SELECT id FROM correlation_rules
          WHERE id = ${rule.id}
-           AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+           AND ${cooldownGate}
          FOR UPDATE SKIP LOCKED
       `);
       if ((lockResult as any).rows?.length === 0) return; // another worker holds the lock or already fired
 
       const result = await tx.execute(sql`
         UPDATE correlation_rules
-           SET last_triggered = NOW(),
+           SET ${stampTriggered}
                trigger_count  = COALESCE(trigger_count, 0) + 1
          WHERE id = ${rule.id}
-           AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+           AND ${cooldownGate}
            AND ${countGate}
         RETURNING id
       `);
@@ -2645,7 +2666,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // of truth and only counts a real INSERT (after rule/alert suppression and the
     // ON-CONFLICT dedup gate). Counting on the threshold-fire double-counted genuine
     // alerts and over-counted every suppressed/deduped fire.
-    if (usePerGroup && groupVal) markGroupFired(rule.id, groupVal, evtAnchorMs);
+    if (usePerGroup && groupVal && !simulated) markGroupFired(rule.id, groupVal, evtAnchorMs);
 
     // F-001/F-008 (evidence completeness + accuracy): the offense/alert preserves
     // EVERY contributing event as evidence — and it is now the EXACT set of in-memory
@@ -3333,6 +3354,19 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
  * Same rule + same group/source + same rule-window bucket = same fingerprint.
  * Used with a UNIQUE index to deduplicate across cluster workers.
  */
+/**
+ * A DRILL trigger: purple-team telemetry injected into the live pipeline so the
+ * real rules evaluate it (purpleTeamEngine.buildInjectedEntry). createAlertFromRule
+ * keeps the literal form of this predicate for its own tagging and no-page/no-SOAR
+ * decisions; the cooldown gate in fireIfThresholdMet and the alert fingerprint
+ * below consult THIS one, so the places that must agree on what a drill is are
+ * written from one definition.
+ */
+export function isSimulatedTrigger(log: BatchLogEntry): boolean {
+  return log.source === "purple-team-simulator"
+    || (log.rawPayload as any)?.simulatedAttack === true;
+}
+
 export function alertFingerprint(rule: CompiledRule, log: BatchLogEntry, groupVal?: string): string {
   // Bucket from the log's timestamp, not processing time, so the same event
   // always maps to the same fingerprint across workers/paths (see IOC dedup).
@@ -3353,7 +3387,18 @@ export function alertFingerprint(rule: CompiledRule, log: BatchLogEntry, groupVa
   // fingerprint, and ON CONFLICT folds all-but-one group's alert into a dedup
   // hit — silently dropping N-1 targeted accounts of a password spray.
   const discriminator = rule.groupByField ? (groupVal ?? "") : (log.sourceIp ?? "");
-  const key = `${rule.tenantId}:${rule.id}:${discriminator}:${bucket}`;
+  // A drill dedups per SCENARIO, not per window. A purple-team "run all" plays
+  // ~30 scenarios inside one rule window, and two of them can legitimately
+  // exercise the same rule (cred-003 and lat-002 both carry a 4648). Folded into
+  // one window-keyed alert, the second scenario's fire merged into the first
+  // scenario's row — created before the second scenario injected anything, so
+  // outside its scoring window — and the scenario scored MISSED for a detection
+  // that works. The drill's own scenario id is the natural unit: one alert per
+  // (rule, scenario), still one alert for the many rows one scenario injects.
+  const drill = isSimulatedTrigger(log)
+    ? `:drill:${String((log.rawPayload as any)?.scenarioId ?? (log.rawPayload as any)?.purpleTeamRunId ?? "")}`
+    : "";
+  const key = `${rule.tenantId}:${rule.id}:${discriminator}${drill}:${bucket}`;
   return createHash("sha256").update(key).digest("hex").slice(0, 32);
 }
 

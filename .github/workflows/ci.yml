@@ -1780,6 +1780,12 @@ jobs:
         run: npx tsx tests/detection-e2e.test.ts
       - name: Purple-team coverage (#171 — no scenario ships inert; new coverage rules fire on real telemetry via the live evaluator)
         run: npx tsx tests/purple-team-coverage.test.ts
+      # The other half of the same claim: every scenario is RUN through the live
+      # correlation evaluator and must actually raise an alert. The gate above
+      # asks whether a detector exists; this one asks whether the drill fires it,
+      # which is what a "0 of 5 ransomware rules" coverage report is read as.
+      - name: Purple-team coverage FIRES (every scenario raises an alert through the live evaluator)
+        run: npx tsx tests/purple-team-coverage-fires.test.ts
       - name: 'Tenant-switch authorization order (V88-001) — requireAdmin ran BEFORE the effective-role clamp on ~250 routes, admitting an MSSP home admin into a view-only customer tenant; the verdict is now order-independent'
         run: npx tsx tests/tenant-switch-authorization-order.test.ts
       - name: 'API-key schema upgrade path — 2.1234.0 added issued_role to the model and the migration file but NOT to the boot-time ADD COLUMN block, which is the path an EXISTING install takes; Drizzle then selected a column the upgraded table lacked and GET /api/api-keys answered 500. Every column the model names must survive a drop-and-boot'
