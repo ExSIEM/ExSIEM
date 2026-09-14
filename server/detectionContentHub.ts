@@ -262,7 +262,7 @@ function sourceOrigin(u: string): string | undefined { try { return new URL(u).o
  * protects it completely.
  */
 export function credentialAllowedFor(targetUrl: string, credentialOrigin: string): boolean {
-  let target = "";
+  let target: string;
   try { target = new URL(targetUrl).origin; } catch { return false; }
   if (target === credentialOrigin) return true;
   return credentialOrigin === "https://api.github.com" && target === "https://raw.githubusercontent.com";

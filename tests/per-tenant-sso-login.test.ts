@@ -52,7 +52,7 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
-import { createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign as cryptoSign } from "crypto";
+import { generateKeyPairSync, randomBytes, randomUUID, sign as cryptoSign } from "crypto";
 import { inflateRawSync } from "zlib";
 import pg from "pg";
 import { SignedXml } from "xml-crypto";

@@ -394,7 +394,7 @@ export default function ReferenceSetsPage() {
                       <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()} disabled={!!bulkBusy} data-testid="btn-upload-csv">
                         {bulkBusy === "csv" ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Upload className="h-3.5 w-3.5 mr-1" />} Upload CSV
                       </Button>
-                      <input ref={fileRef} type="file" accept=".csv,.txt,text/csv,text/plain" className="hidden" onChange={onCsvChosen} data-testid="input-csv-file" />
+                      <input ref={fileRef} type="file" accept=".csv,.txt,text/csv,text/plain" className="hidden" onChange={(ev) => { void onCsvChosen(ev); }} data-testid="input-csv-file" />
                     </div>
                   </ContentDevOnly>
                 )}

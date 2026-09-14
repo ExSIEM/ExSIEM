@@ -336,7 +336,7 @@ try {
   ok(isScimError(dup, 409) && dup.json?.scimType === "uniqueness", `a duplicate userName (any case) is 409 uniqueness (got ${dup.status})`);
   const create2 = await scim(tokenA, "POST", "/Users", { schemas: [USER_SCHEMA], userName: U2 }, { contentType: "application/json" });
   ok(create2.status === 201 && create2.json?.roles?.[0]?.value === "viewer", `a plain application/json body is parsed too; no roles → viewer (got ${create2.status}, ${create2.json?.roles?.[0]?.value})`);
-  const u2Id: string = create2.json?.id ?? "";
+  const _u2Id: string = create2.json?.id ?? "";
   const bad = await scim(tokenA, "POST", "/Users", { schemas: [USER_SCHEMA], userName: "not-an-email" });
   ok(isScimError(bad, 400), "a userName that is not an email is 400");
 

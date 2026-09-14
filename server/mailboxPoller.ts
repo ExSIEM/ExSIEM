@@ -325,10 +325,10 @@ function tokenCacheKey(cfg: MailboxSourceConfig, scope: string): string {
   return `${cfg.platform}|${cfg.mailbox}|${cfg.clientId || cfg.serviceAccountEmail}|${scope}`;
 }
 
-function tokenErrorText(res: MailboxFetchResponse): string {
+async function tokenErrorText(res: MailboxFetchResponse): Promise<string> {
   let detail = "";
   try {
-    const j = res.json();
+    const j = await res.json();
     const code = typeof j?.error === "string" ? j.error : (j?.error?.code ?? "");
     const desc = typeof j?.error_description === "string" ? j.error_description : (j?.error?.message ?? "");
     detail = [code, desc].filter(Boolean).join(": ").slice(0, 200);
@@ -355,8 +355,8 @@ async function getGraphToken(cfg: MailboxSourceConfig): Promise<string> {
     timeoutMs: 15_000,
     maxBytes: 64 * 1024,
   });
-  if (!res.ok) throw new Error(`Microsoft Graph token request failed: ${tokenErrorText(res)}`);
-  const j = res.json() as { access_token?: string; expires_in?: number };
+  if (!res.ok) throw new Error(`Microsoft Graph token request failed: ${await tokenErrorText(res)}`);
+  const j = await res.json() as { access_token?: string; expires_in?: number };
   if (!j?.access_token) throw new Error("Microsoft Graph token response carried no access_token");
   const ttl = Number.isFinite(j.expires_in) ? Math.max(60, Number(j.expires_in)) : 3600;
   _tokenCache.set(key, { token: j.access_token, expiresAt: Date.now() + (ttl - 60) * 1000 });
@@ -413,8 +413,8 @@ async function getGmailToken(cfg: MailboxSourceConfig, scope: string): Promise<s
     timeoutMs: 15_000,
     maxBytes: 64 * 1024,
   });
-  if (!res.ok) throw new Error(`Google token request failed: ${tokenErrorText(res)}`);
-  const j = res.json() as { access_token?: string; expires_in?: number };
+  if (!res.ok) throw new Error(`Google token request failed: ${await tokenErrorText(res)}`);
+  const j = await res.json() as { access_token?: string; expires_in?: number };
   if (!j?.access_token) throw new Error("Google token response carried no access_token");
   const ttl = Number.isFinite(j.expires_in) ? Math.max(60, Number(j.expires_in)) : 3600;
   _tokenCache.set(key, { token: j.access_token, expiresAt: Date.now() + (ttl - 60) * 1000 });
@@ -453,7 +453,7 @@ export function htmlToText(html: string): string {
       .replace(/<(script|style|head|title)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
       .replace(/<br\s*\/?>|<\/(p|div|tr|li|h[1-6]|blockquote|pre)>/gi, "\n")
       .replace(/<[^>]{0,2048}>/g, " "),
-  ).replace(/[ \t ]+/g, " ").replace(/\n[ \t]+/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  ).replace(/[ \t\u00a0]+/g, " ").replace(/\n[ \t]+/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 // A URL, as it appears in prose or an attribute. Trailing sentence punctuation
@@ -650,7 +650,7 @@ export interface ParsedRfc822Headers {
  */
 export function parseRfc822Headers(text: string, maxBytes = 64 * 1024): ParsedRfc822Headers {
   const truncated = text.length > maxBytes;
-  const head = text.slice(0, maxBytes).replace(/^﻿/, "");
+  const head = text.slice(0, maxBytes).replace(/^\ufeff/, "");
   const blank = head.search(/\r?\n\r?\n/);
   const block = blank >= 0 ? head.slice(0, blank) : head;
   const lines = block.split(/\r?\n/);
@@ -1054,9 +1054,9 @@ function graphHeaders(token: string): Record<string, string> {
 
 async function graphJson(url: string, token: string, init: MailboxFetchInit = {}): Promise<any> {
   const res = await mfetch(url, { ...init, headers: { ...graphHeaders(token), ...(init.headers ?? {}) } });
-  if (!res.ok) throw new Error(`Microsoft Graph ${init.method ?? "GET"} failed: ${tokenErrorText(res)}`);
+  if (!res.ok) throw new Error(`Microsoft Graph ${init.method ?? "GET"} failed: ${await tokenErrorText(res)}`);
   if (res.status === 204) return null;
-  try { return res.json(); } catch { return null; }
+  try { return await res.json(); } catch { return null; }
 }
 
 function graphAddr(x: any): string | null { return extractAddress(x?.emailAddress?.address ?? null); }
@@ -1127,7 +1127,7 @@ async function graphAttachments(cfg: MailboxSourceConfig, token: string, message
           maxBytes: bounds.maxAttachmentBytes,
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        bytes = Buffer.from(res.text(), "utf8");
+        bytes = Buffer.from(await res.text(), "utf8");
         meta.contentType = "message/rfc822";
       } else {
         const full = await graphJson(`${base}/${encodeURIComponent(String(a.id))}`, token, { maxBytes: Math.ceil(bounds.maxAttachmentBytes * 1.4) + 65536 });
@@ -1225,10 +1225,14 @@ async function gmailJson(url: string, token: string, init: MailboxFetchInit = {}
   const res = await mfetch(url, { ...init, headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(init.headers ?? {}) } });
   if (!res.ok) {
     if (res.status === 404) return { status: 404, body: null };
-    throw new Error(`Gmail ${init.method ?? "GET"} failed: ${tokenErrorText(res)}`);
+    throw new Error(`Gmail ${init.method ?? "GET"} failed: ${await tokenErrorText(res)}`);
   }
-  let body: any = null;
-  try { body = res.json(); } catch { body = null; }
+  // await, or `body` is the PROMISE rather than the parsed document — and
+  // every caller reads it as `r.body?.messages` / `r.body?.historyId`, which
+  // on a promise is `undefined`: the poll listed nothing and never advanced
+  // its cursor. A rejected parse also only reaches the catch once awaited.
+  let body: any;
+  try { body = await res.json(); } catch { body = null; }
   return { status: res.status, body };
 }
 

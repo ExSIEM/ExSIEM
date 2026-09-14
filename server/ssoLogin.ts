@@ -349,7 +349,7 @@ export function registerSsoLoginRoutes(app: Express, deps: { authLimiter: Reques
     const at = email.lastIndexOf("@");
     const domain = at > 0 ? email.slice(at + 1).toLowerCase() : "";
     if (!domain) return res.json(none);
-    let cfgs: SsoConfig[] = [];
+    let cfgs: SsoConfig[];
     try { cfgs = await findSsoConfigsForEmailDomain(domain); } catch { cfgs = []; }
     if (cfgs.length === 0) return res.json(none);
     res.json({ sso: true, providers: cfgs.map(toPublicSsoProvider) });
@@ -365,7 +365,7 @@ export function registerSsoLoginRoutes(app: Express, deps: { authLimiter: Reques
    * provider is redirected to its historical route.
    */
   app.get("/api/auth/sso/start", authLimiter, async (req: Request, res: Response, next: NextFunction) => {
-    let cfg: SsoConfig | null = null;
+    let cfg: SsoConfig | null;
     const configId = typeof req.query?.config === "string" ? req.query.config.trim() : "";
     if (configId) {
       cfg = await getSsoConfigForLogin(configId);

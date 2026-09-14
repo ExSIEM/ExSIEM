@@ -77,7 +77,14 @@ mp.__setMailboxFetchForTests(async (url, init = {}) => {
       const res = await r.handler(u, init);
       const status = res.status ?? 200;
       const text = res.text ?? (res.body === undefined ? "" : JSON.stringify(res.body));
-      return { ok: status >= 200 && status < 300, status, statusText: "", json: () => JSON.parse(text), text: () => text, headers: {} };
+      // json()/text() return PROMISES, exactly as a real Response does. They used
+      // to return the value synchronously, which quietly made this whole double
+      // unable to see a missing `await`: `const body = res.json()` then reads
+      // correctly here and is a Promise in production, so every `body?.messages`
+      // is undefined and the poll silently lists nothing. That is precisely the
+      // defect that shipped in gmailJson and that these 144 assertions missed.
+      return { ok: status >= 200 && status < 300, status, statusText: "",
+        json: async () => JSON.parse(text), text: async () => text, headers: {} };
     }
   }
   throw new Error(`unmocked request: ${init.method ?? "GET"} ${url}`);
@@ -252,7 +259,7 @@ console.log("\n=== pure parsers ===");
 
 // ═════════════════════════════════════════════════════════════════════════════
 console.log("\n=== Microsoft Graph: one reported message → one email_reported event ===");
-let graphEvent: any = null;
+let graphEvent: any;
 {
   reset();
   installGraphRoutes();
@@ -411,7 +418,7 @@ console.log("\n=== the fetch path is the SSRF guard, with a vendor-host allowlis
 
 // ═════════════════════════════════════════════════════════════════════════════
 console.log("\n=== Gmail: service-account JWT, first poll (list + profile historyId), history poll ===");
-let gmailEvent: any = null;
+let gmailEvent: any;
 {
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } });
   const SA_EMAIL = "exsiem-reader@proj.iam.gserviceaccount.com";

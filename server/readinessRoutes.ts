@@ -14,7 +14,7 @@
 import type { Express, Request, Response } from "express";
 import crypto from "node:crypto";
 import { db } from "./db";
-import { sql, eq, and } from "drizzle-orm";
+import { sql, eq } from "drizzle-orm";
 import { users } from "@shared/schema";
 import { isAuthenticated } from "./auth";
 import { requireAdmin, roleAtLeast, effectiveRoleFor } from "./rbac";
@@ -88,7 +88,7 @@ export function registerReadinessRoutes(app: Express): void {
     try {
       res.set("Cache-Control", "no-store");
       res.json(await getDeploymentShape());
-    } catch (e: any) {
+    } catch {
       res.status(500).json({ error: "Failed to read deployment shape" });
     }
   });

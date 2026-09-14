@@ -104,7 +104,7 @@ function readBody(req: IncomingMessage): Promise<string> {
 const fake = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   const url = new URL(req.url ?? "/", "http://fake");
   const raw = await readBody(req);
-  let body: any = null; try { body = raw ? JSON.parse(raw) : null; } catch { body = raw; }
+  let body: any; try { body = raw ? JSON.parse(raw) : null; } catch { body = raw; }
   seen.push({ method: req.method ?? "", path: url.pathname, auth: String(req.headers.authorization ?? ""), body });
   const json = (status: number, obj: any) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
   let m: RegExpMatchArray | null;
@@ -217,7 +217,7 @@ async function mkUser(email: string, role: string, tenant: string): Promise<stri
     [email, hash, role, tenant]);
   return r.rows[0].id;
 }
-const adminAId = await mkUser(ADMIN_A, "admin", TENANT_A);
+const _adminAId = await mkUser(ADMIN_A, "admin", TENANT_A);
 await mkUser(ADMIN_B, "admin", TENANT_B);
 const a = makeApi();
 const b = makeApi();
