@@ -1500,6 +1500,14 @@ jobs:
         run: npx tsx tests/case-tables-created-before-first-offense.test.ts
       - name: Auto-create-case concurrency (12 parallel escalations → one case; no longer pre-creates the table itself)
         run: npx tsx tests/case-auto-create-race.test.ts
+      # Real server + a fake Jira/ServiceNow on loopback (the documented
+      # EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS on-prem switch, not a weakened
+      # guard): ticket created and linked, webhook moves the case through the
+      # validated transition, redelivery is a no-op, wrong token 401, tenant B's
+      # identical key untouched, unknown ticket 202, poll sweep applies a
+      # change, resolving the case posts the comment / closes the incident.
+      - name: Ticket status flows both ways (Jira/ServiceNow webhook → case, poll fallback, case resolve → ticket; token-gated, tenant-scoped, idempotent)
+        run: npx tsx tests/ticket-two-way-sync.test.ts
       - name: Fleet enrollment against a real database (expiry correct under every server timezone, cap holds under a concurrent herd)
         run: npx tsx tests/agent-enrollment-live.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)

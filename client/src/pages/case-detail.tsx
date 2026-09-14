@@ -81,6 +81,19 @@ interface CaseEvidence {
   attachment?: { id: string; originalName: string; mimeType?: string; fileSize?: number };
 }
 
+// The Jira issue / ServiceNow incident linked to a case (GET /api/cases/:id → ticketLinks).
+interface TicketLink {
+  id: string;
+  provider: string;
+  externalKey: string;
+  url?: string | null;
+  lastStatus?: string | null;
+  lastCaseStatus?: string | null;
+  lastSyncedAt?: string | null;
+  lastSyncSource?: string | null;
+  lastError?: string | null;
+}
+
 interface CaseDetail {
   id: string;
   tenantId: string;
@@ -105,6 +118,7 @@ interface CaseDetail {
   updatedAt: string;
   activities: CaseActivity[];
   evidence: CaseEvidence[];
+  ticketLinks?: TicketLink[];
 }
 
 interface User {
@@ -844,6 +858,80 @@ function AutomationPanel({
 
 // ─── Linked offense card ──────────────────────────────────────────────────────
 
+// The external ticket raised for this case. Two-way: the service desk's
+// status flows into the case (webhook or poll), and resolving the case here
+// posts back to the ticket. Small on purpose — the case is the record.
+function TicketCard({ caseId, links }: { caseId: string; links: TicketLink[] }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const create = useMutation({
+    mutationFn: (provider: "jira" | "servicenow") => apiJson(`/api/cases/${caseId}/ticket`, "POST", { provider }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
+      toast({ title: "Ticket created" });
+    },
+    onError: (e: any) => toast({ title: "Ticket not created", description: e?.message ?? String(e), variant: "destructive" }),
+  });
+  const label = (p: string) => (p === "jira" ? "Jira" : p === "servicenow" ? "ServiceNow" : p);
+  const when = (iso?: string | null) =>
+    iso && !isNaN(new Date(iso).getTime()) ? new Date(iso).toLocaleString() : "—";
+  return (
+    <Card data-testid="panel-ticket">
+      <CardHeader className="pb-2">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Link2 className="h-4 w-4" />
+          Ticket
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {links.length === 0 ? (
+          <>
+            <p className="text-xs text-muted-foreground">No Jira or ServiceNow ticket is linked to this case.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" disabled={create.isPending} onClick={() => create.mutate("jira")} data-testid="btn-create-ticket-jira">
+                Create in Jira
+              </Button>
+              <Button size="sm" variant="outline" disabled={create.isPending} onClick={() => create.mutate("servicenow")} data-testid="btn-create-ticket-servicenow">
+                Create in ServiceNow
+              </Button>
+            </div>
+          </>
+        ) : (
+          links.map((l) => (
+            <div key={l.id} className="space-y-2" data-testid={`ticket-link-${l.provider}`}>
+              <div className="flex justify-between items-center gap-2">
+                <span className="text-muted-foreground">{label(l.provider)}</span>
+                {l.url ? (
+                  <a href={l.url} target="_blank" rel="noreferrer noopener" className="font-medium underline inline-flex items-center gap-1">
+                    {l.externalKey}
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : (
+                  <span className="font-medium">{l.externalKey}</span>
+                )}
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Ticket status</span>
+                <span>{l.lastStatus ?? "not yet reported"}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Last synced</span>
+                <span className="text-right">
+                  {when(l.lastSyncedAt)}
+                  {l.lastSyncedAt && l.lastSyncSource ? ` (${l.lastSyncSource})` : ""}
+                </span>
+              </div>
+              {l.lastError && (
+                <p className="text-xs text-red-600 dark:text-red-400">Last sync error: {l.lastError}</p>
+              )}
+            </div>
+          ))
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 function LinkedOffenseCard({ offenseId }: { offenseId: string }) {
   const [, setLocation] = useLocation();
 
@@ -1266,6 +1354,9 @@ export default function CaseDetailPage() {
 
               {/* Linked offense — severity, live status, AI narrative, deep link */}
               {caseData.offenseId && <LinkedOffenseCard offenseId={caseData.offenseId} />}
+
+              {/* Linked Jira / ServiceNow ticket — key, last status, last sync */}
+              <TicketCard caseId={caseData.id} links={caseData.ticketLinks ?? []} />
 
               {/* Case Info */}
               <Card>

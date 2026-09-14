@@ -15,6 +15,7 @@ import multer from "multer";
 import { ObjectStorageService, parseObjectPath, objectStorageClient, pipeObjectToResponse } from "./objectStorage";
 import { requireAnalyst, requireAdmin } from "./rbac";
 import { escapeLike } from "./storage";
+import { listTicketLinksForCase, publicTicketLink, isTicketProvider } from "./ticketLinks";
 
 const caseLog = createChildLogger("case-routes");
 
@@ -287,7 +288,11 @@ async function logActivity(
   tenantId: string,
   activityType: string,
   content: string,
-  performedBy: string,
+  // null = automation (a ticket webhook, the poll sweep): case_activities.
+  // performed_by is a foreign key to users, so "system" is not a value it can
+  // hold — the SLA sweeper and the playbook-run recorder write NULL for the
+  // same reason.
+  performedBy: string | null,
   oldValue?: string,
   newValue?: string,
 ) {
@@ -310,6 +315,128 @@ async function logActivity(
       updatedAt: new Date(),
     })
     .where(and(eq(cases.id, caseId), eq(cases.tenantId, tenantId)));
+}
+
+/** The timeline writer, for the ticket-sync module (notes about ticket movement). */
+export { logActivity as logCaseActivity };
+
+// ─── Case status transitions: ONE path for every writer ──────────────────────
+//
+// PATCH /api/cases/:id was the only status writer, so its rules — the valid set,
+// the closed_at/closed_by stamps, clearing them (and the disposition) on reopen,
+// the SLA re-evaluation, the timeline row, the audit event, the live event —
+// lived inline in that handler. Two-way ticketing adds writers that are not a
+// request at all (an inbound Jira/ServiceNow status, the poll sweep), and a
+// second copy of those rules is how they drift. The rules live here; the PATCH
+// route and applyCaseStatusChange both consume them.
+
+export const VALID_CASE_STATUSES = new Set(["open", "in_progress", "pending", "resolved", "closed"]);
+export const TERMINAL_CASE_STATUSES = new Set(["resolved", "closed"]);
+
+/**
+ * The column writes a status change implies beyond `status` itself.
+ * `userId` is the AUTHENTICATED actor (never a client-supplied closedBy —
+ * cases.closed_by is a bare varchar with no FK, so a caller could stamp any
+ * string) or null for automation. `disposition` is the same request's value
+ * when the caller is the PATCH route: a reopen clears a stale disposition
+ * unless that request sets a new one.
+ */
+export function statusTransitionUpdates(status: string, userId: string | null, disposition?: string | null): Record<string, any> {
+  const updates: Record<string, any> = { status };
+  if (status === "closed" || status === "resolved") {
+    updates.closedAt = new Date();
+    // Attribution is the authenticated user (or null for automation), never req.body.
+    updates.closedBy = userId;
+  } else {
+    // Reopening a closed/resolved case clears the terminal stamps — otherwise the
+    // active case keeps a stale "Closed" date/actor that the detail view renders
+    // and downstream consumers treat as still-closed. The disposition is a
+    // conclusion, so it goes with them: a reopened case is undecided again.
+    updates.closedAt = null;
+    updates.closedBy = null;
+    if (disposition === undefined) updates.disposition = null;
+  }
+  return updates;
+}
+
+export interface CaseStatusChangeResult {
+  changed: boolean;
+  previousStatus: string;
+  status: string;
+  case: any | null;
+}
+
+/**
+ * Move a case to `status` through the same validated path the PATCH route
+ * takes, for writers that have no request: an inbound ticket status, the
+ * poll sweep. Same status → no write, no timeline row (idempotent). Writes the
+ * row first and the timeline entry after (a failed write must never leave the
+ * forensic timeline asserting a transition that never happened), audits it,
+ * and announces it over the tenant WebSocket.
+ */
+export async function applyCaseStatusChange(opts: {
+  caseId: string;
+  tenantId: string;
+  status: string;
+  actorUserId: string | null;
+  /** Timeline wording prefix — e.g. "Ticket SEC-12 moved to Done by Alice". */
+  reason?: string;
+  /** Who is writing: ticket_webhook | ticket_poll | … (audit detail). */
+  source?: string;
+  details?: Record<string, any>;
+}): Promise<CaseStatusChangeResult> {
+  const { caseId, tenantId, status } = opts;
+  if (!VALID_CASE_STATUSES.has(status)) throw new Error(`Invalid case status: ${status}`);
+  const [prev] = await db.select().from(cases)
+    .where(and(eq(cases.id, caseId), eq(cases.tenantId, tenantId))).limit(1);
+  if (!prev) return { changed: false, previousStatus: "", status, case: null };
+  if (prev.status === status) return { changed: false, previousStatus: prev.status, status, case: prev };
+
+  const updates: Record<string, any> = { updatedAt: new Date(), ...statusTransitionUpdates(status, opts.actorUserId) };
+  // Same SLA contract as PATCH: ASSIGN the predicate (a terminal status clears
+  // the live flag), and still record an unobserved breach on the way out.
+  updates.slaBreached = isSlaBreached(prev.slaDeadline, status);
+  const wasBreached = isSlaBreached(prev.slaDeadline, prev.status);
+
+  await db.update(cases).set(updates).where(and(eq(cases.id, caseId), eq(cases.tenantId, tenantId)));
+
+  const prefix = opts.reason ? `${opts.reason} — ` : "";
+  await logActivity(caseId, tenantId, "status_change",
+    `${prefix}Status changed from ${prev.status} to ${status}`,
+    opts.actorUserId, prev.status, status);
+  if ((updates.slaBreached || wasBreached) && !prev.slaBreached) {
+    await logActivity(caseId, tenantId, "sla_breach",
+      `SLA breached — deadline ${new Date(prev.slaDeadline!).toISOString()} passed with the case still ${updates.slaBreached ? status : prev.status}`,
+      opts.actorUserId, "false", "true");
+  }
+
+  const [updated] = await db.select().from(cases)
+    .where(and(eq(cases.id, caseId), eq(cases.tenantId, tenantId))).limit(1);
+  auditLog(SecurityEvents.CASE_UPDATED, {
+    caseId, caseTitle: updated?.title, tenantId,
+    changedFields: Object.keys(updates).filter((k) => k !== "updatedAt"),
+    statusChange: `${prev.status} -> ${status}`,
+    source: opts.source ?? "system",
+    ...(opts.details ?? {}),
+    description: `Case ${caseId} status ${prev.status} -> ${status} (${opts.source ?? "system"})`,
+  });
+  emitCaseEvent("updated", tenantId, updated);
+  return { changed: true, previousStatus: prev.status, status, case: updated };
+}
+
+/**
+ * The other direction of two-way ticketing: a case resolved/closed in ExSIEM
+ * tells its linked ticket. Fire-and-forget by design — the ticket system is a
+ * third party, and a failure there is recorded on the link (lastError), never
+ * surfaced as a failed case update. Dynamic import: ticketSync imports this
+ * module, so a static import here would be a cycle.
+ */
+function notifyLinkedTicketsOfCaseStatus(opts: {
+  caseId: string; tenantId: string; status: string; resolutionNotes: string | null; actorUserId: string | null;
+}): void {
+  import("./ticketSync")
+    .then((m) => m.syncCaseStatusOutbound(opts))
+    .catch((err: any) => caseLog.warn(`ticket outbound sync for case ${opts.caseId} failed: ${err?.message ?? String(err)}`));
 }
 
 // Was a closure inside registerCaseRoutes; hoisted to module scope with
@@ -479,6 +606,33 @@ export async function ensureCaseTables(): Promise<void> {
     `);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_info_requests_case ON case_info_requests(case_id)`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_info_requests_status ON case_info_requests(status)`);
+    // The case ↔ external ticket link (server/ticketLinks.ts). Tenant-scoped like
+    // every lookup on it: an inbound Jira/ServiceNow status resolves the tenant
+    // from the integration whose token signed the request and finds the link
+    // INSIDE that tenant, never from anything the payload says.
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS case_ticket_links (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id VARCHAR NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        case_id VARCHAR NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+        integration_id VARCHAR REFERENCES integration_connectors(id) ON DELETE SET NULL,
+        provider TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        external_key TEXT NOT NULL,
+        url TEXT,
+        last_status TEXT,
+        last_case_status TEXT,
+        last_synced_at TIMESTAMP,
+        last_sync_source TEXT,
+        last_error TEXT,
+        last_payload JSONB,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      )
+    `);
+    await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS uq_case_ticket_links_case_provider ON case_ticket_links(case_id, provider)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_ticket_links_tenant_key ON case_ticket_links(tenant_id, provider, external_key)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_ticket_links_tenant_ext ON case_ticket_links(tenant_id, provider, external_id)`);
     // CREATE TABLE IF NOT EXISTS silently no-ops when the table already
     // exists with the WRONG shape, and this module is the only migration the
     // case tables have (they are not in drizzle-kit's push set). Observed in
@@ -1008,10 +1162,49 @@ export function registerCaseRoutes(app: any) {
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
         .limit(1);
 
-      res.json({ ...refreshed[0], activities, evidence: evidenceWithFiles });
+      // The linked Jira issue / ServiceNow incident, if one was raised for this
+      // case (key, URL, last provider status, last sync) — never the raw payload.
+      const ticketLinks = (await listTicketLinksForCase(tenantId, id)).map(publicTicketLink);
+
+      res.json({ ...refreshed[0], activities, evidence: evidenceWithFiles, ticketLinks });
     } catch (error: any) {
       caseLog.error(`GET /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch case" });
+    }
+  });
+
+  // ── POST /api/cases/:id/ticket ────────────────────────────────────────────
+  // Raise the external ticket for this case in the tenant's active Jira /
+  // ServiceNow integration and record the link. One ticket per provider per
+  // case (409 on a second request). The same path the SOAR create_ticket step
+  // takes when its ticketSystem names a provider.
+  app.post("/api/cases/:id/ticket", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const userId: string | null = req.user?.claims?.sub ?? req.user?.id ?? null;
+      const { id } = req.params;
+      const c = await getCaseWithAccessCheck(req, res, id);
+      if (!c) return;
+      const tenantId = c.tenantId;
+      const provider = req.body?.provider;
+      if (!isTicketProvider(provider)) {
+        return res.status(400).json({ error: "provider must be 'jira' or 'servicenow'" });
+      }
+      const existing = (await listTicketLinksForCase(tenantId, id)).find((l) => l.provider === provider);
+      if (existing) {
+        return res.status(409).json({ error: `This case already has a ${provider} ticket (${existing.externalKey})`, link: publicTicketLink(existing) });
+      }
+      // Dynamic import: ticketSync imports this module.
+      const { createTicketForCase } = await import("./ticketSync");
+      const result = await createTicketForCase({ tenantId, caseId: id, provider, actorUserId: userId });
+      if (!result.ok) return res.status(result.status).json({ error: result.error });
+      auditLog(SecurityEvents.CASE_UPDATED, {
+        caseId: id, caseTitle: c.title, provider, ticket: result.link.externalKey,
+        description: `Case ${id}: ${provider} ticket ${result.link.externalKey} created`,
+      }, req);
+      res.status(201).json({ link: publicTicketLink(result.link) });
+    } catch (error: any) {
+      caseLog.error(`POST /api/cases/:id/ticket failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to create ticket" });
     }
   });
 
@@ -1092,7 +1285,7 @@ export function registerCaseRoutes(app: any) {
       // "deleted") would be written, making the case vanish from every
       // status-filtered view and breaking the stats summary (counted in total,
       // in no byStatus bucket). GET /api/cases already validates these.
-      const VALID_CASE_STATUSES = new Set(["open", "in_progress", "pending", "resolved", "closed"]);
+      // VALID_CASE_STATUSES is the module-level set every status writer shares.
       const VALID_CASE_PRIORITIES = new Set(["critical", "high", "medium", "low"]);
       if (status !== undefined && !VALID_CASE_STATUSES.has(status)) return res.status(400).json({ error: "Invalid status" });
       if (priority !== undefined && !VALID_CASE_PRIORITIES.has(priority)) return res.status(400).json({ error: "Invalid priority" });
@@ -1151,24 +1344,10 @@ export function registerCaseRoutes(app: any) {
       // after the case row actually changes (see the write-then-log note below).
       const statusChanged = status !== undefined && status !== prev.status;
       if (statusChanged) {
-        updates.status = status;
-        if (status === "closed" || status === "resolved") {
-          updates.closedAt = new Date();
-          // Attribution must be the AUTHENTICATED user, never a client-supplied
-          // `closedBy` (cases.closed_by is a bare varchar with no FK, so an analyst
-          // could stamp any string / another user's id and spoof the close record).
-          updates.closedBy = userId;
-        } else {
-          // Reopening a closed/resolved case must clear the terminal stamps —
-          // otherwise the active case keeps a stale "Closed" date/actor that the
-          // detail view renders and downstream consumers treat as still-closed.
-          // (Mirrors the offense PATCH reopen fix.) The disposition is a
-          // conclusion, so it is cleared with them — a reopened case is
-          // undecided again unless this same request sets a new one.
-          updates.closedAt = null;
-          updates.closedBy = null;
-          if (disposition === undefined) updates.disposition = null;
-        }
+        // closed_at/closed_by stamps (attributed to the AUTHENTICATED user, never
+        // a client-supplied closedBy), cleared again with the disposition on
+        // reopen — the one rule set shared with applyCaseStatusChange.
+        Object.assign(updates, statusTransitionUpdates(status, userId, disposition));
       }
 
       // Assignment change (timeline row also deferred until after the write).
@@ -1236,6 +1415,16 @@ export function registerCaseRoutes(app: any) {
         description: `Case ${id} updated`,
       }, req);
       emitCaseEvent("updated", tenantId, updated[0]);
+      // Two-way ticketing, outbound: a case resolved/closed here tells its linked
+      // Jira issue / ServiceNow incident. Fire-and-forget — recorded on the link
+      // on failure, never a reason this update fails.
+      if (statusChanged && TERMINAL_CASE_STATUSES.has(status)) {
+        notifyLinkedTicketsOfCaseStatus({
+          caseId: id, tenantId, status,
+          resolutionNotes: updated[0]?.resolutionNotes ?? null,
+          actorUserId: userId ?? null,
+        });
+      }
       res.json(updated[0]);
     } catch (error: any) {
       caseLog.error(`PATCH /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

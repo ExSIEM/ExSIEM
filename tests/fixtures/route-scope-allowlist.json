@@ -928,5 +928,11 @@
     "file": "server/updateService.ts",
     "scope": "unauthenticated",
     "reason": "machine-authenticated inline on ingest nodes (cluster key + mTLS) or session superadmin on the manager; the handler runs isAuthenticated itself"
+  },
+  {
+    "route": "POST /api/integrations/tickets/webhook/:provider",
+    "file": "server/ticketSync.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential — the Jira/ServiceNow integration's own webhookToken (constant-time), tenant taken from that integration, ticket looked up inside it"
   }
 ]
