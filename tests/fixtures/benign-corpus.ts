@@ -2302,4 +2302,27 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<189>date=2026-09-23 time=09:26:0{i} devname="FG100F" devid="FG100FTK2000123{i}" logid="0100044548" type="event" subtype="system" level="information" vd="root" logdesc="Object attribute configured" user="admin" ui="GUI(10.0.0.9)" action="Delete" cfgtid=191276{i} cfgpath="system.admin" cfgobj="svcacct" cfgattr="accprofile[super_admin]" msg="Delete system.admin svcacct"` },
   { id: "cisco-admin-login-success", bucket: "clean", why: "The device's own administrator logging in at privilege 15. Privilege 15 is on the line, an account is not being created, and the rule has to tell those apart.",
     line: `<134>Sep 23 09:26:1{i} rtr-core0{i} %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: admin] [Source: 10.0.0.9] [localport: 22] [privilege 15] at 09:26:10 UTC Wed Sep 23 2026` },
+
+  // The routine counterparts of the perimeter and hypervisor rewrites. Every one
+  // of these carries the rewritten rule's vocabulary and is the opposite event.
+  { id: "asa-acl-permissive-rule-removed", bucket: "clean", why: "The any-any rule being TAKEN OUT. Cisco spells removal by prefixing the same command with `no`, so the line the rule reads and the line undoing it differ by two characters.",
+    line: `<134>Sep 24 09:30:0{i} asa0{i} %ASA-5-111008: User 'admin' executed the 'no access-list outside_access_in extended permit ip any any' command.` },
+  { id: "cisco-acl-deny-any-any", bucket: "clean", why: "The implicit-deny line every well-built ACL ends with. `deny ip any any log` is good practice and shares every token but the verb.",
+    line: `<134>Sep 24 09:30:1{i} rtr-core0{i} %SYS-5-CONFIG_I: Configured from console by admin on vty0: ip access-list extended OUTSIDE_IN deny ip any any log` },
+  { id: "fortigate-policy-all-all-deny", bucket: "clean", why: "A FortiGate policy that matches everything and DENIES it — srcaddr[all] dstaddr[all] with action[deny], which is a block rule, not an open door.",
+    line: `<189>date=2026-09-24 time=09:30:2{i} devname="FG100F" devid="FG100FTK2000123{i}" logid="0100044547" type="event" subtype="system" level="information" vd="root" logdesc="Object attribute configured" user="admin" ui="GUI(10.0.0.9)" action="Add" cfgtid=191280{i} cfgpath="firewall.policy" cfgobj="100" cfgattr="srcintf[port1]dstintf[port2]srcaddr[all]dstaddr[all]service[ALL]action[deny]" msg="Add firewall.policy 100"` },
+  { id: "iptables-exposure-rule-removed", bucket: "clean", why: "An RDP hole being CLOSED. `Admin Interface Exposed to Internet` had no negation and fired on this — the remediation — because -D and -A both put 0.0.0.0/0 within reach of --dport 3389.",
+    line: `<134>Sep 24 09:30:3{i} lnx0{i} kernel: iptables: -D INPUT -s 0.0.0.0/0 -p tcp --dport 3389 -j ACCEPT removed by root` },
+  { id: "cisco-acl-permit-hitcount", bucket: "clean", why: "An existing permit rule's hit COUNTER, which names the ACL and the word permitted on every matching packet. It is traffic, not a config change.",
+    line: `<134>Sep 24 09:30:4{i} rtr-core0{i} %SEC-6-IPACCESSLOGP: list OUTSIDE_IN permitted tcp 10.0.0.{i}(51234) -> 10.0.0.5(443), 14 packets, hitcount 14` },
+  { id: "esxi-noperm-readonly-monitor", bucket: "clean", why: "A read-only monitoring account polling a datastore it has no rights on. vim.fault.NoPermission was a branch of the hypervisor-login rule until this template showed what that costs: at 60 events an hour, threshold 3 per source makes the monitoring account an incident every ten minutes forever.",
+    line: `<134>Sep 24 09:31:3{i} esxi0{i} Hostd: [Originator@6876 sub=Solo.Vmomi] vim.fault.NoPermission on datastore-1{i} for user CORP\\svc_monitor from 10.0.0.42, privilege Datastore.Browse` },
+  { id: "esxi-hostd-login-success", bucket: "clean", why: "A successful vSphere Client login. hostd writes the login and the rejection through the same event manager with the same `user@ip` shape; only the verb differs.",
+    line: `<134>Sep 24 09:31:0{i} esxi0{i} Hostd: [Originator@6876 sub=Vimsvc.ha-eventmgr] Event 46 : User root@10.0.0.9 logged in as VMware vSphere Client/8.0.2` },
+  { id: "esxi-hostd-vpxuser-login", bucket: "clean", why: "vCenter's own service account logging into the host, which happens continuously on any managed cluster.",
+    line: `<134>Sep 24 09:31:1{i} esxi0{i} Hostd: [Originator@6876 sub=Vimsvc.ha-eventmgr] Event 47 : User vpxuser@127.0.0.1 logged in as VMware vim-java 1.0` },
+  { id: "vcenter-sso-login-success", bucket: "clean", why: "vCenter SSO accepting a credential, logged by the same component that logs the failure.",
+    line: `<134>Sep 24 09:31:2{i} vcsa0{i} vpxd: [Originator@6876 sub=[SSO][SsoAdminServiceImpl]] login success for user administrator@vsphere.local from 10.0.0.9` },
+  { id: "windows-5145-share-read-routine", bucket: "clean", why: "One 5145 share access — somebody opening a spreadsheet. The rule that reads these counts 100 per user in ten minutes, so ordinary share use has to sit far below it.",
+    line: `<13>Sep 24 09:32:0{i} FS0{i} Microsoft-Windows-Security-Auditing: 5145 A network share object was checked to see whether client can be granted desired access. Subject: Account Name: jdoe Network Information: Source Address: 10.0.0.5{i} Share Information: Share Name: \\\\*\\FINANCE Relative Target Name: budget.xlsx Access Request Information: Accesses: ReadData (or ListDirectory) ReadAttributes` },
 ];

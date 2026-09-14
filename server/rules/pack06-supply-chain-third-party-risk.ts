@@ -775,10 +775,41 @@ export const RULES_PACK06: SeedRule[] = [
   // ── Virtualization & Hypervisor Attacks ───────────────────────────────────
   {
     name: "vSphere/ESXi Unauthorized Management API Access",
-    description: "Detects unauthorized access to VMware vSphere or ESXi management APIs.",
+    description: "Repeated rejected logins to a hypervisor's management interface from one source. This is the front door of every ESXi ransomware campaign on record: the crew reaches vCenter or hostd over HTTPS or the SDK, guesses at root, and once it is in, `esxcli` does the rest. The rule is volumetric by design — one rejected login is a typo.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ESXi.*API.*unauthori[sz]ed|vSphere.*management.*unauth.*access|VMware.*SOAP.*API.*unauth|esxcli.*unauthori[sz]ed|vCenter.*API.*access.*unusual)" },
+      // Every branch of the old pattern required the hypervisor to describe the
+      // access as unauthorised: `ESXi.*API.*unauthori[sz]ed`,
+      // `vSphere.*management.*unauth.*access`, `vCenter.*API.*access.*unusual`.
+      // No VMware component writes any of those words. What hostd actually
+      // writes, on the API and UI path alike, is:
+      //
+      //   Hostd: [Originator@6876 sub=Vimsvc.ha-eventmgr] Event 45 :
+      //     Cannot login root@203.0.113.7
+      //
+      // and on the shell path, `Rejected password for user root from …`. vCenter
+      // records an SSO failure through `vmware-sts-idmd` / vpxd instead.
+      //
+      // `Cannot login user@ip` was measured MISS against the WHOLE library — not
+      // just this rule — while `Rejected password for user root` and sshd's
+      // `Failed password` were already picked up by the generic brute-force
+      // rules. So the gap is specifically hostd's own wording for a rejected
+      // API or UI login, which is the path that does not go through sshd at all
+      // and therefore reaches none of those rules.
+      // `vim.fault.NoPermission` was a branch here and CAME OUT. It is an
+      // AUTHORIZATION fault, not a rejected login: a read-only monitoring
+      // account querying a datastore it has no rights on raises it on every
+      // poll, and at threshold 3 per source in ten minutes that account is an
+      // incident every ten minutes forever. `InvalidLogin` stays — that one is
+      // the credential being refused.
+      { field: "message", operator: "regex", value: "(?i)(cannot\\s+login\\s+\\S{1,40}@|rejected\\s+password\\s+for\\s+user|(vpxd|hostd|vmware-sts-idmd|SsoAdminServiceImpl)[^\\n]{0,80}(failed\\s+to\\s+authenticat|authenticat\\w{0,4}\\s+fail|login\\s+fail|invalid\\s+credential)|vim\\.fault\\.InvalidLogin)" },
+      // THERE IS DELIBERATELY NO NEGATION, and that is a finding rather than an
+      // omission. One was written here — `\blogged\s+in\b|login\s+success|…` —
+      // against hostd's `User root@10.0.0.9 logged in`, and deleting it left the
+      // suite green: every branch above already requires a REFUSAL verb, so no
+      // success line can reach a negation at all. It was decoration, and this
+      // repo has shipped a test that could not fail before. Narrowing the
+      // positive is what actually removed the false positive; see NoPermission.
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,

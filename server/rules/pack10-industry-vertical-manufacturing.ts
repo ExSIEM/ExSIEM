@@ -378,6 +378,13 @@ export const RULES_PACK10: SeedRule[] = [
       // review saying the same. Port 443 open to the world is a web server and
       // stays out; 22, 3389, 5985, 9200, 6379 and friends do not.
       { field: "message", operator: "regex", value: "(?i)((\\bmanagement|\\badmin|\\bmgmt)[^\\n]{0,24}(\\binterface|\\bconsole|\\bpanel|\\bport|\\bendpoint)[^\\n]{0,60}(\\bexposed|\\breachable|\\bopen|\\baccessible)[^\\n]{0,40}(\\binternet|0\\.0\\.0\\.0/0|::/0|\\bpublic|\\bany)|0\\.0\\.0\\.0/0[^\\n]{0,60}(:|port\\s*)(22|23|3389|5985|8443|9200|6379|27017|2375|5601|10000|161)\\b|(security\\s?group|firewall rule)[^\\n]{0,60}0\\.0\\.0\\.0/0[^\\n]{0,60}(\\bssh|\\brdp|\\bwinrm|\\badmin|\\bmgmt))" },
+      // The rule had NO negation and fired on its own remediation. Measured
+      // while probing the firewall rewrite next door: `iptables: -D INPUT -s
+      // 0.0.0.0/0 -p tcp --dport 3389 -j ACCEPT removed by root` is the exposure
+      // being CLOSED, and it satisfies the second branch exactly as the `-A`
+      // form does — `0.0.0.0/0`, then `--dport 3389` inside the 60-character
+      // window. Closing the hole raised a critical named for the hole.
+      { field: "message", operator: "not_regex", value: "(?i)(-D\\s+(INPUT|FORWARD|OUTPUT)|\\bno\\s+access-list|revoke[\\s_-]?security|\\brevoked\\b|\\bremoved\\b|\\bremediat\\w{0,3}|\\bno longer\\b|\\bPASS\\b|\\bcompliant\\b)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,

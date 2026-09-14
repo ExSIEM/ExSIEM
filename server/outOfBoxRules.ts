@@ -136,6 +136,33 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1300.0 ─────────────────────────────────────────────────────────────
+  // "NAS/File Server Ransomware Encryption" — WITHDRAWN, and withdrawn on
+  // measurement rather than on taste. Its six branches each required the log to
+  // narrate the conclusion: `NAS.*file.*encrypt.*bulk`,
+  // `file.*server.*share.*encrypt.*ransomware`, `CIFS.*share.*mass.*encrypt`.
+  // No file server writes "ransomware", "mass" or "bulk" about itself, and at
+  // threshold 500 in five minutes it had never fired.
+  //
+  // It was not replaced, because the event is already covered THREE times. Five
+  // real lines were probed — a Windows 5145 with `Relative Target Name:
+  // payroll.xlsx.lockbit`, a 4663 writing `HOW_TO_DECRYPT.txt`, an smbd_audit
+  // `renameat` to `.locked`, and a Synology rename event — and every one of them
+  // raised `Ransomware Indicator`, `Ransomware Note File Dropped` or
+  // `Ransomware File Extension Mass Rename`. A fourth rule on the same event
+  // would raise the multiplicity this repo measures and buy no detection; the
+  // note in `Ransomware File Extension Mass Rename` records the same
+  // de-duplication being done once already.
+  "NAS/File Server Ransomware Encryption": null,
+  // "Firewall Rule Change Increases Attack Surface" — WITHDRAWN as a duplicate
+  // claim. Its five branches (`firewall.*rule.*add.*any.*inbound`,
+  // `ACL.*change.*source.*any.*allow`, `firewall.*policy.*broadening`) were the
+  // same any-any allow rule that "Firewall Policy Modified - Permissive Rule
+  // Added" claims, written in the same prose style, and both stood UNTESTED
+  // against the whole corpus. One of the two was rewritten to read the vendors'
+  // own config syntax; keeping the other would mean two alerts per event from
+  // two rules with one detection between them.
+  "Firewall Rule Change Increases Attack Surface": null,
   // ── 2.1297.0 ─────────────────────────────────────────────────────────────
   // "Backup Schedule Modification" — RENAMED. Its five branches each required
   // the log to say "unauthorized", "suspicious" or "unauthorised" about itself

@@ -1757,21 +1757,17 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1486"],
   },
-  {
-    name: "NAS/File Server Ransomware Encryption",
-    description: "Detects ransomware encrypting NAS or file server shares at high speed.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(NAS.*file.*encrypt.*bulk|file.*server.*share.*encrypt.*ransomware|SMB.*share.*file.*encrypt.*rapid|CIFS.*share.*mass.*encrypt|network.*share.*file.*modify.*rapid.*bulk|NAS.*share.*ransomware)" },
-    ],
-    ruleLogic: { threshold: 500 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Ransomware",
-    alertTitle: "NAS/File Server Ransomware Encryption In Progress",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
-  },
+  // NOT A RULE: "NAS/File Server Ransomware Encryption" was WITHDRAWN in
+  // 2.1300.0, and this note is here so the gap is not re-filled by somebody
+  // reading the rule list and noticing a NAS is missing from it. Its six
+  // branches each required the file server to narrate the conclusion
+  // (`CIFS.*share.*mass.*encrypt`), which no product does, and at threshold 500
+  // in five minutes it had never fired. It was not replaced because the event
+  // is covered three times over: a Windows 5145 naming `payroll.xlsx.lockbit`,
+  // a 4663 writing `HOW_TO_DECRYPT.txt`, an smbd_audit `renameat` to `.locked`
+  // and a Synology rename event were all probed, and each raised
+  // `Ransomware Indicator`, `Ransomware Note File Dropped` or
+  // `Ransomware File Extension Mass Rename`. See RETIRED_RULE_NAMES.
 
   // ── Security Tool Integration ─────────────────────────────────────────────────
   {

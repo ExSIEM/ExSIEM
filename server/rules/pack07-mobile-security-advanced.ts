@@ -390,21 +390,14 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562"],
   },
-  {
-    name: "Firewall Rule Change Increases Attack Surface",
-    description: "Detects firewall rule changes that open new inbound ports from any source.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(firewall.*rule.*add.*any.*inbound|FW.*rule.*0\\.0\\.0\\.0.*allow.*inbound|firewall.*permit.*any.*new.*rule|ACL.*change.*source.*any.*allow|firewall.*policy.*broadening)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Firewall Rule Added Opening Broad Inbound Access",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1562.004"],
-  },
+  // NOT A RULE: "Firewall Rule Change Increases Attack Surface" was WITHDRAWN
+  // in 2.1300.0 as a DUPLICATE CLAIM, not because the technique is uninteresting.
+  // Its five branches were the same any-any inbound allow rule that
+  // `Firewall Policy Modified - Permissive Rule Added` claims, in the same prose
+  // style, and both stood UNTESTED. That one was rewritten to read the vendors'
+  // own config syntax — ASA `permit ip any any`, FortiOS
+  // `srcaddr[all]dstaddr[all]action[accept]`, an iptables 0.0.0.0/0 ACCEPT — and
+  // owns the technique now. See RETIRED_RULE_NAMES.
   {
     name: "SSL/TLS Certificate About to Expire on Critical Service",
     description: "Detects SSL/TLS certificates expiring within 14 days on critical services.",
