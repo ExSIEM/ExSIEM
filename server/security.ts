@@ -915,6 +915,12 @@ const DURABLE_AUDIT_EVENTS: ReadonlySet<string> = new Set([
   // Support access must be DURABLE: "who could see this deployment, and when"
   // is a compliance question, and a rotating winston file is not an answer.
   'support_access_granted', 'support_access_revoked', 'support_access_rejected',
+  // SCIM provisioning: who minted/revoked an IdP credential, and every account
+  // an IdP created, changed or deactivated through it. The IdP is not a
+  // session, so these rows carry the token id and the target user as the
+  // resource rather than an actor id.
+  'scim_token_created', 'scim_token_revoked',
+  'scim_user_created', 'scim_user_updated', 'scim_user_deactivated',
 ]);
 
 // Enhanced audit logging for security events using structured logging
@@ -1115,7 +1121,16 @@ export const SecurityEvents = {
   // consent to look at this deployment IS the entire point of the key.
   SUPPORT_ACCESS_GRANTED: 'support_access_granted',
   SUPPORT_ACCESS_REVOKED: 'support_access_revoked',
-  SUPPORT_ACCESS_REJECTED: 'support_access_rejected'
+  SUPPORT_ACCESS_REJECTED: 'support_access_rejected',
+  // SCIM 2.0 provisioning (server/scimRoutes.ts). Token lifecycle and every
+  // IdP-driven account mutation are durable; auth failures are winston-only
+  // (rate-limited, and a flood of bad bearers must not flood the audit table).
+  SCIM_TOKEN_CREATED: 'scim_token_created',
+  SCIM_TOKEN_REVOKED: 'scim_token_revoked',
+  SCIM_USER_CREATED: 'scim_user_created',
+  SCIM_USER_UPDATED: 'scim_user_updated',
+  SCIM_USER_DEACTIVATED: 'scim_user_deactivated',
+  SCIM_AUTH_FAILURE: 'scim_auth_failure',
 } as const;
 
 // ==========================================

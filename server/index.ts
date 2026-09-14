@@ -52,6 +52,7 @@ import { ensureNodeMetricsTable } from "./fleetMonitor";
 import { ensureAttackChainsTable } from "./attackChainPredictor";
 import { ensureMaintenanceTable, startMaintenanceMonitor } from "./maintenanceMonitor";
 import { ensureApiKeyColumns } from "./apiKeyService";
+import { ensureScimSchema } from "./scimRoutes";
 import { seedOutOfBoxPlaybooks } from "./outOfBoxPlaybooks";
 import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
@@ -519,6 +520,10 @@ async function startServer(): Promise<void> {
   // edit, and the runtime-tables gate expects it present after boot.
   ensureRuleVersionsTable()
     .catch((e: any) => startLog.warn(`correlation_rule_versions table creation skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // SCIM provisioning: scim_tokens + the users.scim_* columns, so an upgraded
+  // install has them before the first IdP call (fresh installs get them from
+  // db:push; both are declared in shared/schema.ts).
+  ensureScimSchema().catch((e: any) => startLog.warn(`scim schema ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   ]); });
 
   // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)
@@ -604,6 +609,9 @@ async function startServer(): Promise<void> {
     "/services/collector", "/api/hec", "/api/agents/logs", "/api/logs/ingest",
     "/api/otlp", "/api/v1/logs", "/api/v1/metrics", "/api/v1/traces",
     "/v1/logs", "/v1/metrics", "/v1/traces",
+    // SCIM provisioning authenticates by bearer token on every call and must
+    // never see a session: riding the lane makes "no session" structural.
+    "/scim/",
   ];
   // Health/liveness probes are EXACT paths, never prefixes (V71-OPS-001): with
   // "/api/health" in the startsWith list, the admin-gated /api/health/detailed
@@ -712,6 +720,11 @@ async function startServer(): Promise<void> {
     app.use(prefixes, express.json({ limit }));
     app.use(prefixes, express.urlencoded({ extended: false, limit }));
   }
+  // SCIM 2.0 provisioning (server/scimRoutes.ts): one User per request, so
+  // 64 KB is generous; registered BEFORE the 1 MB default so the tighter cap is
+  // the one that applies. IdPs send `application/scim+json` (RFC 7644 §3.1),
+  // which the default parser's `application/json` type would not parse at all.
+  app.use("/scim", express.json({ limit: "64kb", type: ["application/json", "application/scim+json"] }));
   // Every OTHER endpoint (offense/case/webhook/user creates, etc.) has no reason
   // to accept megabytes: a single request can no longer buffer 10mb of JSON on a
   // trivial create, which was a cheap memory-exhaustion DoS vector.

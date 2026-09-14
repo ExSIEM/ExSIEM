@@ -282,8 +282,10 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   { prefixes: ["/api/ai", "/api/harness", "/api/agentic"], scopes: ["use:ai", "manage:ai"] },
   // Compliance.
   { prefixes: ["/api/compliance", "/api/siem/compliance-reports"], scopes: ["manage:compliance"] },
-  // Users / roles / access.
-  { prefixes: ["/api/users", "/api/roles", "/api/access-control", "/api/user-management"], scopes: ["manage:users"] },
+  // Users / roles / access. /api/scim is the SCIM provisioning-token lifecycle:
+  // it refuses API-key auth outright (scimRoutes.ts), and is mapped here too so
+  // the write floor never treats it as an unmapped long-tail path.
+  { prefixes: ["/api/users", "/api/roles", "/api/access-control", "/api/user-management", "/api/scim"], scopes: ["manage:users"] },
   // Tenants.
   { prefixes: ["/api/tenants"], scopes: ["manage:tenants"] },
   // Configuration / integrations / storage / notifications / log sources / data-export.
@@ -479,6 +481,9 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // ── Admin surface ──────────────────────────────────────────────────────────
   // Users / roles / access-control — user directory + grants.
   { prefixes: ["/api/users", "/api/roles", "/api/access-control", "/api/user-management"], scopes: ["read:users", "manage:users"] },
+  // SCIM provisioning tokens — credential metadata (prefix, ceiling, tenant);
+  // the routes refuse API keys anyway, this keeps the inventory honest.
+  { prefixes: ["/api/scim"], scopes: ["manage:users"] },
   // Security audit trail / access history. `/api/security` covers the securityRoutes
   // surface (audit-events, login-events, active sessions, lockouts, security
   // dashboard) — all admin/audit-sensitive; the `pre + "/"` match below means it does

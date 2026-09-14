@@ -1434,6 +1434,13 @@ jobs:
         run: npx tsx tests/ai-agent-revocation.test.ts
       - name: Auth replay guard is fleet-wide (TOTP/SAML single-use survives a cold worker cache; one winner under concurrency)
         run: npx tsx tests/auth-replay-guard-shared.test.ts
+      # SCIM 2.0 provisioning against the REAL server and a REAL database: two
+      # tenants and two tokens, the role ceiling, a cross-tenant id that is a
+      # 404, deactivation that ends live sessions, a revoked token, the body
+      # cap, the per-token limiter, and no secret field in any response.
+      - name: 'SCIM 2.0 provisioning — bearer-only, tenant-bound tokens with a role ceiling; deactivate-not-delete revokes sessions; cross-tenant ids are 404; no secret in any response'
+        run: npx tsx tests/scim-provisioning.test.ts
+        timeout-minutes: 12
       - name: Artifact retention honours legal hold + auto-delete opt-in (forensic evidence is never purged for a held or opted-out tenant; purge drains; artifact_count refresh is scoped)
         run: npx tsx tests/artifact-retention-legalhold-gate.test.ts
       - name: alerts.offense_id is indexed (unindexed FK — the migrations defining it never run, since db:push/db:migrate are a schema diff)

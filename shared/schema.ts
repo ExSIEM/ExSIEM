@@ -247,6 +247,14 @@ export const users = pgTable("users", {
   lockedUntil: timestamp("locked_until"),
   eulaAcceptedAt: timestamp("eula_accepted_at"),
   eulaVersion: varchar("eula_version", { length: 20 }),
+  // SCIM 2.0 provisioning (server/scimRoutes.ts). `scimManaged` marks a row an
+  // IdP created, or took over, through /scim/v2 — the account's lifecycle is
+  // then the IdP's, and it was created with NO password (SSO or a reset only).
+  // `scimExternalId` is the IdP's own identifier for the user; Okta and Entra
+  // send it as `externalId` and later look the user up by it. Both columns are
+  // also added at boot by ensureScimSchema() so an upgraded install has them.
+  scimManaged: boolean("scim_managed").notNull().default(false),
+  scimExternalId: text("scim_external_id"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
@@ -4858,6 +4866,36 @@ export const apiKeys = pgTable("api_keys", {
 export const insertApiKeySchema = createInsertSchema(apiKeys).omit({ id: true, createdAt: true });
 export type InsertApiKey = z.infer<typeof insertApiKeySchema>;
 export type ApiKey = typeof apiKeys.$inferSelect;
+
+// SCIM 2.0 provisioning bearer tokens (server/scimRoutes.ts).
+//
+// One row per credential an identity provider (Okta, Entra ID) presents to
+// /scim/v2. Deliberately NOT an api_keys row: an API key authenticates AS its
+// owner, inherits that person's role and can reach the whole /api surface,
+// whereas a SCIM token authenticates as nobody — it is bound to one tenant,
+// reaches only the SCIM user endpoints, and carries a PROVISIONABLE CEILING
+// (`maxRole`) above which it can neither create nor promote a user. The
+// ceiling is never above `admin`; `superadmin` is cross-tenant and can never
+// be provisioned through an IdP. Only the SHA-256 of the token is stored (a
+// 256-bit random secret, so a fast hash is the right one); the raw value is
+// shown once at creation and never again. Revocation is a timestamp so the
+// audit trail keeps the row.
+export const scimTokens = pgTable("scim_tokens", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  tokenHash: text("token_hash").notNull(),
+  tokenPrefix: text("token_prefix").notNull(),
+  maxRole: text("max_role").notNull().default("analyst"),
+  createdBy: varchar("created_by"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  lastUsedAt: timestamp("last_used_at"),
+  revokedAt: timestamp("revoked_at"),
+}, (table) => [
+  index("idx_scim_tokens_tenant").on(table.tenantId),
+  uniqueIndex("scim_tokens_hash_uniq").on(table.tokenHash),
+]);
+export type ScimToken = typeof scimTokens.$inferSelect;
 
 export const ipAccessRules = pgTable("ip_access_rules", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

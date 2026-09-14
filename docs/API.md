@@ -37,7 +37,7 @@ All endpoints are prefixed with the base URL of your ExSIEM instance (e.g. `http
 [Endpoint Agents & Fleet](#endpoint-agents--fleet) (agent auth, machine & operator endpoints, installers, groups, EDR collectors) · [Agent Identity Service](#agent-identity-service-ais)
 
 **Reporting & governance**
-[Reports](#reports) · [Security & Access Control](#security--access-control) · [Webhooks & Notifications](#webhooks--notifications) · [Reference Sets & Network Inventory](#reference-sets--network-inventory)
+[Reports](#reports) · [Security & Access Control](#security--access-control) (IP rules, SSO configs, SCIM provisioning tokens, audit log) · [Webhooks & Notifications](#webhooks--notifications) · [Reference Sets & Network Inventory](#reference-sets--network-inventory)
 
 **Platform administration**
 [Data Export](#data-export) · [Storage, Retention & Backups](#storage-retention--backups) · [Cluster / HA](#cluster--ha) · [Multi-Tenant Management](#multi-tenant-management) · [Users, Roles & LDAP](#user-management-roles--ldap) · [GeoIP & Reputation](#geoip-enrichment--reputation) · [Executive Risk & ROI](#executive-risk--roi) · [License, Community & Support](#license-community--support) · [System & Observability](#system--observability) · [Mobile & Push](#mobile-api--push) · [WebSocket API](#websocket-api)
@@ -902,6 +902,25 @@ POST /api/sso-configs/:id/test       — test the stored config
 ```
 
 The pre-auth login flow endpoints (`/api/auth/sso/providers`, `/api/auth/saml/*`) are documented under [Authentication](#sso-saml--oidc).
+
+### SCIM Provisioning Tokens
+
+Credentials an identity provider (Okta, Entra ID) presents to the SCIM 2.0 surface at `/scim/v2`, which is mounted only when `SCIM_ENABLED=true`. All **admin**, session only — an API key is refused with `403`.
+
+```
+GET    /api/scim/tokens       — list (masked: prefix, ceiling, last use, revoked — never the secret)
+POST   /api/scim/tokens       — mint: { "name", "maxRole"?: "viewer" | "analyst" | "content_developer" | "admin" }
+DELETE /api/scim/tokens/:id   — revoke (the IdP gets 401 from its next call on)
+```
+
+**POST response** (the `token` is returned **once**; only its SHA-256 is stored):
+```json
+{ "id": "…", "name": "Okta production", "tenantId": "…", "maxRole": "analyst",
+  "tokenPrefix": "exsiem_scim_ab12cd34…", "token": "exsiem_scim_…", "baseUrl": "https://<host>/scim/v2" }
+```
+`maxRole` (default `analyst`) is the provisionable ceiling: a role the IdP asks for above it is clamped down and audited, `superadmin` can never be provisioned, and the token cannot modify an existing user above its ceiling. `503 scim_disabled` while `SCIM_ENABLED` is not `true`.
+
+The SCIM surface itself — `GET /scim/v2/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas`, `GET|POST /scim/v2/Users`, `GET|PUT|PATCH|DELETE /scim/v2/Users/:id` — is bearer-only, tenant-bound to the token, rate-limited per token (`SCIM_RATE_LIMIT_PER_MIN`), capped at 64 KB bodies, and documented with the Okta / Entra setup in [USER_MANAGEMENT_GUIDE.md](USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id). `DELETE` deactivates and revokes the user's sessions; nothing is ever hard-deleted through SCIM.
 
 ### Security Audit Log
 

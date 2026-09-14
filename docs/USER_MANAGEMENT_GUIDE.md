@@ -7,6 +7,7 @@ ExSIEM implements a comprehensive user management system with strict tenant isol
 ## Table of Contents
 
 - [User Management APIs](#user-management-apis)
+- [SCIM Provisioning (Okta / Entra ID)](#scim-provisioning-okta--entra-id)
 - [Role-Based Access Control](#role-based-access-control)
 - [Tenant Isolation Architecture](#tenant-isolation-architecture)
 - [Admin Operations](#admin-operations)
@@ -316,6 +317,75 @@ const deleteUser = async (
   });
 };
 ```
+
+## SCIM Provisioning (Okta / Entra ID)
+
+ExSIEM serves a SCIM 2.0 (RFC 7643 / RFC 7644) endpoint so an identity provider can create, update and deactivate user accounts instead of an admin doing it by hand. It is **off by default** — set `SCIM_ENABLED=true` and restart (reference: [CONFIGURATION.md](CONFIGURATION.md#scim-provisioning)).
+
+### What the IdP gets, and what it does not
+
+| | |
+|---|---|
+| Base URL | `https://<host>/scim/v2` |
+| Authentication | `Authorization: Bearer <token>` — a SCIM token minted by a tenant admin (below). No session, no cookie and no API key is ever accepted on `/scim/v2`; a revoked or unknown token is `401` with a SCIM error body. |
+| Tenant | Always the token's tenant. It is never read from the request; a user in any other tenant is a `404` on every read and write. |
+| Resources | `Users` only (no Groups). `ServiceProviderConfig`, `ResourceTypes` and `Schemas` are served for discovery; all of them need the bearer. |
+| Filters | `userName eq "…"` (case-insensitive) and `externalId eq "…"`. Anything else is `400 invalidFilter`. `startIndex` / `count` pagination, `count` ≤ 200. |
+| Role ceiling | Every token carries `maxRole` (default `analyst`, never above `admin`). A role the IdP sends above it is **clamped down** to the ceiling and audited; `superadmin` is refused outright; superadmins are invisible to the surface; and a token cannot modify an existing user whose role is above its ceiling (`403`). |
+| Deactivate | `DELETE /Users/:id` and `active: false` both **deactivate** (`isActive=false`). The row is never deleted — audit history and every reference to the user survive — and every live session of that user is revoked immediately, so the next request from an open browser tab is a `401`. `active: true` reactivates. |
+| Passwords | None. A provisioned account has no password; the user signs in through SSO, or an admin issues a reset. SCIM never sets or returns credentials, MFA secrets or backup codes. |
+| Limits | 64 KB request bodies; `SCIM_RATE_LIMIT_PER_MIN` requests per minute per token (default 300, and 5× that per source address). |
+
+#### Supported attributes
+
+| SCIM attribute | ExSIEM | Notes |
+|---|---|---|
+| `userName` | `email` — the login identity | Required; must be an email address. Globally unique on the instance: a `409 uniqueness` means the address already exists somewhere. Case is stored as sent and matched case-insensitively. |
+| `name.givenName` / `name.familyName` | `firstName` / `lastName` | |
+| `active` | `isActive` | Booleans, and Entra's `"True"` / `"False"` strings, both accepted. |
+| `externalId` | `scimExternalId` | The IdP's own id for the user; filterable. |
+| `roles[].value` | `role` | `viewer`, `analyst`, `content_developer` or `admin`, clamped to the token's ceiling. Omitted → `viewer` on create, unchanged on update. A role set through SCIM clears any custom `roleId` so the text role governs. |
+| `emails`, `displayName`, `title`, `phoneNumbers`, `addresses`, the enterprise extension | — | Accepted and ignored. `emails` is ignored **on purpose**: `userName` is the login identity, and an IdP mapping must not be able to change it through a second attribute. |
+
+`PATCH` follows RFC 7644 §3.5.2: `replace` / `add` with a `path` (`active`, `userName`, `externalId`, `name.givenName`, `name.familyName`, `roles`) or with a whole-object `value` and no path; `remove` clears `externalId` or a name part. Operation names are case-insensitive (Entra's `Replace` works). `PUT` replaces the attributes above; a `PUT` that carries no `roles` leaves the role alone.
+
+An account the IdP creates, or takes over by writing to it, is marked SCIM-managed (`users.scim_managed`). An existing locally-created user with the same `userName` is linked, not duplicated — provided its role is within the token's ceiling.
+
+### Mint a token
+
+As a tenant admin, from a browser session (an API key is refused with `403`):
+
+```bash
+curl -sS -X POST https://<host>/api/scim/tokens \
+  -H "Content-Type: application/json" -b cookies.txt \
+  -d '{"name":"Okta production","maxRole":"analyst"}'
+# → { "id": "…", "name": "Okta production", "maxRole": "analyst",
+#     "tokenPrefix": "exsiem_scim_ab12cd34…",
+#     "token": "exsiem_scim_…64 hex…",          ← shown ONCE; only its SHA-256 is stored
+#     "baseUrl": "https://<host>/scim/v2" }
+```
+
+`GET /api/scim/tokens` lists the tenant's tokens masked (prefix, ceiling, last use, revoked); `DELETE /api/scim/tokens/:id` revokes one — the IdP gets `401` from its next call on. Choose `maxRole` as the highest role you want the IdP to be able to hand out: `admin` is allowed, and means a mistaken or compromised IdP mapping can create tenant admins.
+
+### Okta
+
+1. Open the ExSIEM app integration (the SAML 2.0 / OIDC app your users sign in with, or **Applications → Create App Integration**), and on **General → App Settings** enable **Enable SCIM provisioning**.
+2. **Provisioning → Integration**: SCIM connector base URL `https://<host>/scim/v2`; Unique identifier field for users `userName`; Supported provisioning actions: *Push New Users* and *Push Profile Updates* on, *Push Groups* off (no Groups resource); Authentication Mode **HTTP Header**, Authorization = the token. *Test Connector Configuration* — Okta calls `GET /Users?filter=userName eq "…"` and `GET /ServiceProviderConfig`.
+3. **Provisioning → To App**: enable *Create Users*, *Update User Attributes* and *Deactivate Users*.
+4. **Attribute Mappings**: `userName` ← `user.email` (or `user.login` where the login is the email), `givenName` / `familyName` as usual. To set the ExSIEM role from Okta, map a custom attribute to `roles` with an expression such as `[{value: "analyst", primary: true}]`; leave `roles` unmapped and every user lands as `viewer`.
+5. **Assignments**: assign the users or groups to provision. Unassigning or deactivating a user in Okta deactivates it in ExSIEM and ends its sessions; re-assigning reactivates the same account.
+
+### Microsoft Entra ID
+
+1. **Enterprise applications → New application → Create your own application** (non-gallery, "Integrate any other application"), then **Provisioning → Get started → Provisioning Mode: Automatic**.
+2. **Admin Credentials**: Tenant URL `https://<host>/scim/v2`, Secret Token = the token. *Test Connection* — Entra calls `GET /Users?filter=userName eq "…"`.
+3. **Mappings → Provision Microsoft Entra ID Users**: keep `userName` ← `userPrincipalName` only if the UPN is the user's email; otherwise map `userName` ← `mail`. Keep `active` ← `Switch([IsSoftDeleted], , "False", "True", "True", "False")`, `externalId` ← `objectId`, and `name.givenName` / `name.familyName`. `emails[type eq "work"].value` may stay mapped — it is ignored. To set the role, add a mapping to `roles[primary eq "True"].value` with a constant or an app-role expression. Remove mappings to attributes not listed above, or Entra reports `invalidPath` for every user.
+4. **Settings**: Scope *Sync only assigned users and groups*; **Provisioning Status: On**. Assign users under *Users and groups*.
+5. An Entra soft delete sends `active: false` (a `PATCH` with `Replace`); a later hard delete sends `DELETE`. Both deactivate; neither removes the row.
+
+### Audit
+
+Token creation and revocation, and every SCIM create, update and deactivation, land in the durable security audit trail (`GET /api/security/audit-events`; event types `scim_token_created`, `scim_token_revoked`, `scim_user_created`, `scim_user_updated`, `scim_user_deactivated`) with the token id and the target user as the resource. Failed bearer attempts are logged and rate-limited but not written to the table, so a flood of bad tokens cannot fill it.
 
 ## Role-Based Access Control
 
