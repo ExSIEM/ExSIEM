@@ -24,6 +24,7 @@ import { requireContentDev, requireAdmin, requireAnalyst, effectiveRoleFor } fro
 import { canViewPlatformTelemetry, telemetryScopeFor } from "../platformTelemetryScope";
 import { createChildLogger } from "../logger";
 import { encryptWebhookEndpoint, decryptWebhookEndpoint, requestTenantId } from "../security";
+import { encryptConfigSecrets } from "../integrationRoutes";
 import { isSafeRegex } from "../customParserEngine";
 import { backtestCorrelationRule, backtestDays } from "../ruleBacktest";
 import { recordAlertFeedback, correlationRuleStats } from "../alertFeedback";
@@ -3625,7 +3626,9 @@ router.get("/integration-providers", isAuthenticated, async (req: Request, res: 
         category: 'ticketing',
         description: 'Create and manage tickets in Jira from SIEM alerts',
         requiredFields: ['baseUrl', 'email', 'apiToken', 'projectKey'],
-        optionalFields: ['issueType', 'assignee', 'priority'],
+        // webhookToken / pollTickets / statusMap: two-way status sync
+        // (docs/CONFIGURATION.md → Two-way ticketing).
+        optionalFields: ['issueType', 'assignee', 'priority', 'webhookToken', 'pollTickets', 'statusMap'],
         capabilities: ['create_ticket', 'update_ticket', 'sync_status', 'add_comments'],
         webhookSupport: true
       },
@@ -3635,7 +3638,9 @@ router.get("/integration-providers", isAuthenticated, async (req: Request, res: 
         category: 'ticketing',
         description: 'Integrate with ServiceNow ITSM for incident management',
         requiredFields: ['instanceUrl', 'username', 'password'],
-        optionalFields: ['assignmentGroup', 'category', 'severity'],
+        // webhookToken / pollTickets / statusMap / closeCode: two-way status
+        // sync (docs/CONFIGURATION.md → Two-way ticketing).
+        optionalFields: ['assignmentGroup', 'category', 'severity', 'webhookToken', 'pollTickets', 'statusMap', 'closeCode'],
         capabilities: ['create_incident', 'update_incident', 'sync_status', 'query_incidents'],
         webhookSupport: true
       },
@@ -3845,7 +3850,10 @@ router.post("/integrations/from-provider", isAuthenticated, requireAdmin, enforc
       name: validation.data.name,
       provider: finalProvider,
       connectorType: connectorType as any,
-      config: validation.data.config,
+      // Credential sub-keys (apiToken, password, webhookToken, …) encrypted at
+      // rest, as the sibling /api/integrations create already does; the
+      // dispatch boundary decrypts (dual-read, so older plaintext rows still work).
+      config: encryptConfigSecrets(validation.data.config as Record<string, any>) as any,
       isEnabled: validation.data.isEnabled,
       status: 'configuring',
       tenantId,
@@ -3880,7 +3888,7 @@ function maskConnectorSecrets<T extends { config?: any; provider?: string; apiEn
   // `authToken` is Twilio's full-account secret; it was missing here (though masked by
   // the sibling integrationRoutes.sanitizeConfig), so GET /api/siem/integrations echoed
   // it in cleartext to ANY authenticated tenant user (incl. read-only viewers).
-  const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "routingKey", "secret", "apiSecret", "credentials", "webhookUrl", "token", "authToken"];
+  const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "routingKey", "secret", "apiSecret", "credentials", "webhookUrl", "token", "webhookToken", "authToken"];
   let out: any = connector;
   if (connector.config && typeof connector.config === "object") {
     const masked = { ...connector.config };
@@ -3979,7 +3987,8 @@ router.post("/integrations", isAuthenticated, requireAdmin, enforceTenantIsolati
     const [connector] = await db.insert(integrationConnectors).values({
       ...validation.data,
       apiEndpoint: encryptWebhookEndpoint((validation.data as any).provider, (validation.data as any).apiEndpoint),
-      config: encConfig,
+      // Then the credential sub-keys (idempotent on the already-encrypted webhookUrl).
+      config: encryptConfigSecrets(encConfig as Record<string, any>) as any,
       tenantId,
       createdBy: userId
     }).returning();
@@ -4161,6 +4170,9 @@ router.patch("/integrations/:id", isAuthenticated, requireAdmin, enforceTenantIs
       if (typeof (patchData.config as any).webhookUrl === 'string') {
         (patchData.config as any).webhookUrl = encryptWebhookEndpoint(provForEnc, (patchData.config as any).webhookUrl);
       }
+      // Credential sub-keys: a resubmitted mask ("••••••••") restores the stored
+      // value, a changed one is encrypted, an already-encrypted one passes through.
+      patchData.config = encryptConfigSecrets(patchData.config as Record<string, any>, exCfg);
     }
     if (patchData.apiEndpoint !== undefined) {
       patchData.apiEndpoint = encryptWebhookEndpoint(provForEnc, patchData.apiEndpoint);

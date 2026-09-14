@@ -534,6 +534,31 @@ export default function Integrations() {
                 />
               </div>
             ))}
+            {/* Optional fields — e.g. the Jira/ServiceNow webhookToken, pollTickets and
+                statusMap that drive two-way ticket status sync. */}
+            {selectedProvider?.optionalFields?.map((field: string) => (
+              <div key={field}>
+                <Label htmlFor={field}>{field.replace(/([A-Z])/g, ' $1').replace(/^./, str => str.toUpperCase())} (optional)</Label>
+                <Input
+                  id={field}
+                  type={
+                    field.toLowerCase().includes('apikey') ||
+                    field.toLowerCase().includes('secret') ||
+                    field.toLowerCase().includes('token') ||
+                    field.toLowerCase().includes('password') ||
+                    (field.toLowerCase().includes('key') && !field.toLowerCase().includes('project'))
+                      ? 'password' : 'text'
+                  }
+                  value={formData.config[field] || ''}
+                  onChange={(e) => setFormData({
+                    ...formData,
+                    config: { ...formData.config, [field]: e.target.value }
+                  })}
+                  placeholder={`Enter ${field} (optional)`}
+                  data-testid={`input-${field}`}
+                />
+              </div>
+            ))}
             <div className="flex items-center gap-2">
               <Switch
                 checked={formData.isEnabled}
@@ -610,6 +635,27 @@ export default function Integrations() {
             {editingIntegration && safeProviders.find((p: Provider) => p.id === editingIntegration.provider)?.requiredFields.map((field: string) => (
               <div key={field}>
                 <Label htmlFor={`edit-${field}`}>{field.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase())}</Label>
+                <Input
+                  id={`edit-${field}`}
+                  type={
+                    field.toLowerCase().includes('apikey') || field.toLowerCase().includes('secret') ||
+                    field.toLowerCase().includes('token') || field.toLowerCase().includes('password') ||
+                    (field.toLowerCase().includes('key') && !field.toLowerCase().includes('project'))
+                      ? 'password' : 'text'
+                  }
+                  value={editFormData.config[field] || ''}
+                  onChange={(e) => setEditFormData({
+                    ...editFormData,
+                    config: { ...editFormData.config, [field]: e.target.value }
+                  })}
+                  placeholder={`New ${field} (leave blank to keep current)`}
+                  data-testid={`input-edit-${field}`}
+                />
+              </div>
+            ))}
+            {editingIntegration && safeProviders.find((p: Provider) => p.id === editingIntegration.provider)?.optionalFields?.map((field: string) => (
+              <div key={field}>
+                <Label htmlFor={`edit-${field}`}>{field.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase())} (optional)</Label>
                 <Input
                   id={`edit-${field}`}
                   type={

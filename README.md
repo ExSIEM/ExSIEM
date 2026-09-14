@@ -94,6 +94,11 @@ playbooks address *your* IdP, WAF and mail gateway by relative path, so point
 until you do, those steps fail naming the endpoint they wanted instead of
 reporting a containment that never happened
 ([configuration reference](docs/CONFIGURATION.md#soar-integration-endpoints)).
+Ticketing is two-way: a Jira issue or ServiceNow incident raised for a case
+stays linked to it — the service desk's status changes flow back into the case
+through a token-authenticated webhook (or a poll fallback), and resolving the
+case posts the resolution to the ticket
+([two-way ticketing](docs/CONFIGURATION.md#two-way-ticketing-jira--servicenow)).
 
 **AI playbooks obey the boundary you set:** ask the generator for something
 local-only — "do not contact external systems", "no containment", "read-only" —
@@ -7574,7 +7579,7 @@ is honest — and the docs say so in the same words.
 | **BLADE / UEBA** | 22 behavioral anomaly detectors: Z-score baselines, impossible travel, lateral hopping, data staging, off-hours privileged access, mass file access; per-entity risk timeline and peer comparison |
 | **Threat Hunting** | Hypothesis-driven hunt management, query tracking, AI-assisted analysis, escalation |
 | **MITRE ATT&CK** | Live coverage heatmap across all 14 tactics, gap analysis, recommended rules |
-| **Cases** | Full incident management: evidence upload, activity timeline, offense linking; **auto-created** on high/critical offense escalation with SLA deadlines |
+| **Cases** | Full incident management: evidence upload, activity timeline, offense linking; **auto-created** on high/critical offense escalation with SLA deadlines; linked Jira/ServiceNow tickets sync status both ways |
 | **Network Hierarchy** | Asset and network segment management, attack path visualization |
 | **Network Baseline** (`/network-baseline`) | 30-day statistical profiling per IP; 3σ volume spike detection; off-hours detection; active hours heatmap |
 | **NetFlow** | Layer-3 flow analysis, top talkers, traffic timeline (NetFlow v5/v9/IPFIX) |

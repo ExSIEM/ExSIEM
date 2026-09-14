@@ -903,6 +903,33 @@ GET|PATCH|DELETE /api/notification-channels/:id
 
 **Create request:** `{ "name", "type", "url", "events": ["offense.created", "alert.critical", "threat.detected"], "isActive" }`. `type` values: `slack`, `discord`, `teams`, `telegram`, `pagerduty`, `opsgenie`, `servicenow`, `jira`, `ntfy`, `email`, `custom`. Webhook secrets are encrypted at rest and never returned on reads.
 
+### Ticket status webhooks (Jira / ServiceNow → case)
+
+```
+POST /api/integrations/tickets/webhook/jira
+POST /api/integrations/tickets/webhook/servicenow
+```
+
+Inbound, unauthenticated by session: the ticket system presents the integration's `webhookToken` (configured on the Jira/ServiceNow integration, ≥ 16 characters, encrypted at rest) as `X-Webhook-Token: <token>` or `?token=<token>`; it is compared in constant time. The tenant is the one that owns the matching integration; the ticket is looked up inside that tenant only.
+
+**Jira** — point a Jira webhook (Issue *updated*, optionally *created*) at the URL with `?token=`. The standard event body is accepted; what is read:
+
+```json
+{ "issue": { "id": "10042", "key": "SEC-12",
+             "fields": { "status": { "name": "Done", "statusCategory": { "key": "done" } } } },
+  "user": { "displayName": "Alice" } }
+```
+
+**ServiceNow** — a Business Rule (after update on `incident`) POSTs a flat record (also accepted under `incident` or `result`):
+
+```json
+{ "sys_id": "c1a2…", "number": "INC0010001", "state": "6", "state_label": "Resolved", "updated_by": "bob" }
+```
+
+**Responses:** `202 { "accepted": true }` for every authenticated delivery — a linked ticket that moved, a linked ticket whose status is unchanged (no-op), and an unknown ticket all answer identically, so the endpoint does not reveal which tickets are linked. `401` missing/wrong token · `404` unknown provider · `413` body over 256 KB · `429` more than 120 deliveries per minute for one integration.
+
+**Effect:** the provider status maps to a case status (default map and per-integration `statusMap` in `docs/CONFIGURATION.md` → *Two-way ticketing*) and is applied through the same validated transition as `PATCH /api/cases/:id`, with a timeline entry *"Ticket SEC-12 moved to Done by Alice"* and an audit event. Resolving or closing the case in ExSIEM posts a comment to the Jira issue / resolves or closes the ServiceNow incident.
+
 ---
 
 ## Reference Sets & Network Inventory
@@ -931,7 +958,7 @@ GET    /api/cases                       — list (filters below; X-Total-Count h
 POST   /api/cases                       — create (analyst+)
 GET    /api/cases/stats/summary         — counts by status/priority + live SLA-breach count
 GET    /api/cases/deleted               — recycle bin (admin; ?limit=200, max 500)
-GET    /api/cases/:id                   — case + timeline (activities) + evidence
+GET    /api/cases/:id                   — case + timeline (activities) + evidence + ticketLinks
 PATCH  /api/cases/:id                   — update fields/status/assignment/SLA (analyst+)
 DELETE /api/cases/:id                   — delete, snapshotted restorably (admin)
 POST   /api/cases/:id/restore           — restore a deleted case (admin)
@@ -951,9 +978,12 @@ POST   /api/cases/:id/evidence                — attach (analyst+): { "title" (
 DELETE /api/cases/:id/evidence/:evidenceId    — remove (admin)
 POST   /api/cases/:id/assign                  — { "assignedTo": "<userId>" | null } (analyst+)
 POST   /api/cases/:id/link-offense            — { "offenseId": "..." } (analyst+)
+POST   /api/cases/:id/ticket                  — { "provider": "jira" | "servicenow" } (analyst+): raise the ticket in the tenant's active integration and link it
 ```
 
 `evidenceType` values: `log_snippet`, `screenshot`, `file`, `ip_address`, `domain`, `hash`, `note`, `artifact`.
+
+**Tickets:** `POST /api/cases/:id/ticket` answers `201 { "link": { provider, externalId, externalKey, url, lastStatus, lastCaseStatus, lastSyncedAt, lastSyncSource, lastError } }`, `409` when the case already has a ticket in that provider, `404` when no active integration of that provider exists, `502` when the provider refused. `GET /api/cases/:id` carries the same objects under `ticketLinks`. Status then flows both ways — see [Ticket status webhooks](#ticket-status-webhooks-jira--servicenow--case) and `docs/CONFIGURATION.md` → *Two-way ticketing*.
 
 ---
 

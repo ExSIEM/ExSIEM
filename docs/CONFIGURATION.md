@@ -416,6 +416,62 @@ only genuinely new titles ask the breaker.
 | `BLADE_BASELINE_WARMUP_DAYS` | `7` | BLADE (UEBA) warm-up: while the tenant's log estate is younger than this many days, only **critical** behavioral anomalies mint offenses — high-severity ones stay alerts. Baselines built on days of data flag nearly everything (a fresh estate produced 1,484 open BLADE offenses in nine hours); a week in, deviation starts meaning something. `0` disables. Anomalies always persist as alerts regardless. |
 | `BLADE_OFFENSE_MAX_PER_CYCLE` | `10` | At most this many **new** BLADE offenses per tenant per 5-minute sweep (highest-arriving first); further anomalies that sweep raise alerts only. 10/cycle is still 120/hour — beyond any triage pace. `0` disables. Suppressions surface as `exsiem_blade_offenses_suppressed_total`. Absorbing a recurrence into an existing BLADE offense is never capped. |
 
+### Two-way ticketing (Jira / ServiceNow)
+
+A Jira issue or ServiceNow incident raised for a case — from the case page's
+**Ticket** panel, `POST /api/cases/:id/ticket`, or a SOAR `create_ticket` step
+whose `ticketSystem` is `jira` or `servicenow` — is remembered on the case
+(`case_ticket_links`: key, id, URL, last provider status). From then on status
+flows both ways:
+
+- **Ticket → case.** The ticket system POSTs its new status to
+  `/api/integrations/tickets/webhook/jira` or `.../servicenow`, authenticated
+  by the integration's own **`webhookToken`** (set it on the integration; at
+  least 16 characters; encrypted at rest) sent as `?token=` or
+  `X-Webhook-Token`. The tenant is the one that owns that integration and the
+  ticket is looked up inside it — nothing in the payload chooses the tenant.
+  The mapped case status is applied through the same validated transition the
+  case PATCH uses (timeline entry *"Ticket SEC-12 moved to Done by …"*, audit
+  event, live update). A status equal to the last one seen is ignored, so
+  redeliveries are no-ops. Unknown tickets answer `202` with nothing done;
+  wrong or missing tokens `401`; bodies over 256 KB `413`; more than 120
+  deliveries a minute per integration `429`.
+- **Poll fallback.** When the ticket system cannot reach ExSIEM, set
+  **`pollTickets`** to `true` on the integration and the cluster leader
+  re-reads every open case's ticket on the interval below (at most 200 links
+  per pass, oldest first) and applies the same mapping.
+- **Case → ticket.** Resolving or closing a case posts the resolution to Jira
+  as a comment (workflow transition ids differ per instance, so none is
+  attempted) and resolves (`state` 6) or closes (`state` 7) the ServiceNow
+  incident with `close_notes` and a `close_code` (**`closeCode`** on the
+  integration; default `Solution provided`). A failure is recorded on the link
+  and never blocks the case update.
+
+| Variable | Default | Description |
+|---|---|---|
+| `TICKET_SYNC_INTERVAL_MINUTES` | `15` | Minutes between poll sweeps of linked tickets for open cases (integrations with `pollTickets=true` only). `0` disables the sweep; the inbound webhook keeps working. Leader-only, like every other shared-table writer. |
+
+**Default status map** (override per integration with a `statusMap` JSON
+object of provider status → case status, keyed by Jira status *name* or
+category, or ServiceNow `state` number or label — e.g.
+`{"In Review": "pending", "Won't Do": "closed"}`):
+
+| Provider | Ticket status | Case status |
+|---|---|---|
+| Jira | category `new` | `open` |
+| Jira | category `indeterminate` | `in_progress` |
+| Jira | category `done` | `resolved` |
+| ServiceNow | `1` New | `open` |
+| ServiceNow | `2` In Progress | `in_progress` |
+| ServiceNow | `3` On Hold | `pending` |
+| ServiceNow | `6` Resolved | `resolved` |
+| ServiceNow | `7` Closed / `8` Canceled | `closed` |
+
+Provider-side setup (the Jira webhook, the ServiceNow Business Rule) is in the
+[enablement guide](COMPLETE_ENABLEMENT_GUIDE.md#two-way-ticketing-jira--servicenow);
+the payloads are in [API.md](API.md#ticket-status-webhooks-jira--servicenow--case).
+Outbound calls obey the SSRF policy below like every other integration target.
+
 ---
 
 ## Public Address

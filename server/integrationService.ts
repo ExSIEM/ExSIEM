@@ -144,6 +144,7 @@ import { integrationConnectors } from '@shared/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { MailService } from '@sendgrid/mail';
 import { isEncrypted, decryptField, decryptWebhookEndpoint } from './security';
+import { upsertTicketLink } from './ticketLinks';
 
 const mailService = new MailService();
 if (process.env.SENDGRID_API_KEY) {
@@ -168,6 +169,10 @@ export const INTEGRATION_SECRET_KEYS = [
   // at rest / decrypted at the dispatch boundary like every other secret. (The top-level
   // apiEndpoint COLUMN, an alternate delivery target, is handled by encryptWebhookEndpoint.)
   'webhookUrl',
+  // The per-integration shared secret a Jira webhook / ServiceNow Business Rule
+  // presents (?token= or X-Webhook-Token) to POST ticket status into a case.
+  // A bearer for writing case status — encrypted at rest like every other one.
+  'webhookToken',
 ];
 // A custom_webhook's free-form `config.headers` is an escape hatch for secrets:
 // an operator can put `Authorization: Bearer …` / `X-Api-Key: …` there instead of
@@ -210,12 +215,30 @@ export interface NotificationPayload {
   sourceIp?: string;
   mitreTechnique?: string;
   category?: string;
+  /**
+   * Set by the case-ticket path (ticketSync.createTicketForCase, the SOAR
+   * create_ticket step): a successful Jira/ServiceNow create then records a
+   * case_ticket_links row for this case, which is what the inbound status
+   * webhook, the poll fallback and the outbound resolve all key on.
+   */
+  caseId?: string;
 }
 
-interface IntegrationResult {
+/** The identity a ticketing provider handed back for the ticket it created. */
+export interface CreatedTicket {
+  /** Jira issue id / ServiceNow sys_id. */
+  externalId: string;
+  /** Jira key (SEC-123) / ServiceNow number (INC0010001). */
+  externalKey: string;
+  url: string | null;
+}
+
+export interface IntegrationResult {
   success: boolean;
   provider: string;
   error?: string;
+  /** Jira / ServiceNow only: the ticket that was created. */
+  ticket?: CreatedTicket;
 }
 
 // A STABLE dedup identity for on-call platforms (PagerDuty `dedup_key`,
@@ -703,7 +726,22 @@ export async function sendServiceNowNotification(
       throw new Error(`ServiceNow API error: ${response.status}`);
     }
 
-    return { success: true, provider: 'servicenow' };
+    // The Table API answers `{ result: { sys_id, number, … } }`. Hand the
+    // identity back so a case can be linked to the incident; a 2xx whose body
+    // does not parse still means the incident exists, so it stays a success —
+    // just one nothing can be linked to.
+    let ticket: CreatedTicket | undefined;
+    try {
+      const r = response.json()?.result;
+      const sysId = typeof r?.sys_id === 'string' ? r.sys_id : '';
+      if (sysId) {
+        const number = typeof r?.number === 'string' && r.number ? r.number : sysId;
+        const base = String(config.instanceUrl).replace(/\/+$/, '');
+        ticket = { externalId: sysId, externalKey: number, url: `${base}/nav_to.do?uri=${encodeURIComponent(`incident.do?sys_id=${sysId}`)}` };
+      }
+    } catch { /* unparseable 2xx body — created, but unlinkable */ }
+
+    return { success: true, provider: 'servicenow', ...(ticket ? { ticket } : {}) };
   } catch (error) {
     return { success: false, provider: 'servicenow', error: error instanceof Error ? error.message : String(error) };
   }
@@ -781,7 +819,20 @@ export async function sendJiraNotification(
       throw new Error(`Jira API error: ${response.status}`);
     }
 
-    return { success: true, provider: 'jira' };
+    // POST /rest/api/3/issue answers `{ id, key, self }`. The key is what an
+    // analyst types and what every webhook event carries; the browse URL is the
+    // canonical human link (`self` is the REST resource, not a page).
+    let ticket: CreatedTicket | undefined;
+    try {
+      const created = response.json();
+      const key = typeof created?.key === 'string' ? created.key : '';
+      if (key) {
+        const base = String(instanceUrl).replace(/\/+$/, '');
+        ticket = { externalId: created?.id != null ? String(created.id) : key, externalKey: key, url: `${base}/browse/${encodeURIComponent(key)}` };
+      }
+    } catch { /* unparseable 2xx body — created, but unlinkable */ }
+
+    return { success: true, provider: 'jira', ...(ticket ? { ticket } : {}) };
   } catch (error) {
     return { success: false, provider: 'jira', error: error instanceof Error ? error.message : String(error) };
   }
@@ -1058,7 +1109,11 @@ export async function sendEmailNotification(
 export async function sendNotificationToAllIntegrations(
   tenantId: string,
   payload: NotificationPayload,
-  filterProviders?: string[]
+  filterProviders?: string[],
+  // connectorIds: deliver to exactly these connectors (still tenant-scoped and
+  // still enabled+active). The case-ticket path raises ONE ticket in ONE
+  // connector; a provider filter alone would raise one per configured Jira.
+  opts?: { connectorIds?: string[] },
 ): Promise<IntegrationResult[]> {
   const results: IntegrationResult[] = [];
 
@@ -1075,6 +1130,9 @@ export async function sendNotificationToAllIntegrations(
 
     for (const connector of connectors) {
       if (filterProviders && !filterProviders.includes(connector.provider)) {
+        continue;
+      }
+      if (opts?.connectorIds && !opts.connectorIds.includes(connector.id)) {
         continue;
       }
 
@@ -1183,6 +1241,23 @@ export async function sendNotificationToAllIntegrations(
               lastError: null,
             })
             .where(and(eq(integrationConnectors.id, connector.id), eq(integrationConnectors.tenantId, tenantId)));
+          // A ticket raised FOR A CASE is remembered on the case. Recorded
+          // here, at the one dispatch boundary, so the SOAR step, the case
+          // route and any future caller get the link without each re-implementing
+          // it. A link that cannot be written is logged, not a delivery failure —
+          // the ticket exists either way.
+          if (payload.caseId && result.ticket && (connector.provider === 'jira' || connector.provider === 'servicenow')) {
+            try {
+              await upsertTicketLink({
+                tenantId, caseId: payload.caseId, integrationId: connector.id,
+                provider: connector.provider,
+                externalId: result.ticket.externalId, externalKey: result.ticket.externalKey, url: result.ticket.url,
+                source: 'create',
+              });
+            } catch (linkErr: any) {
+              intLog.warn(`ticket ${result.ticket.externalKey} created for case ${payload.caseId} but the link could not be recorded: ${linkErr?.message ?? String(linkErr)}`);
+            }
+          }
         } else {
           breaker?.onFailure();
           await db.update(integrationConnectors)

@@ -246,6 +246,63 @@ conclude it through the case workflow.
 **Verify:** run a playbook manually against a test offense — execution history
 records each step's outcome; a webhook step hits your test receiver.
 
+### Two-way ticketing (Jira / ServiceNow)
+
+A ticket raised for a case stays linked to it: the service desk's status
+changes flow into the case, and resolving the case flows back to the ticket
+(reference: CONFIGURATION.md → *Two-way ticketing*; payloads: API.md → *Ticket
+status webhooks*).
+
+1. **Integration.** Settings → Integrations → add **Jira** (`baseUrl`, `email`,
+   `apiToken`, `projectKey`) or **ServiceNow** (`instanceUrl`, `username`,
+   `password`). In the optional fields set **`webhookToken`** to a random secret
+   of at least 16 characters (`openssl rand -hex 24`), and run **Test** — only
+   an active integration raises tickets.
+2. **Raise a ticket for a case.** On the case page, **Ticket → Create in
+   Jira / ServiceNow** (or `POST /api/cases/:id/ticket`, or a SOAR
+   `create_ticket` step with `ticketSystem: "jira" | "servicenow"` on a run that
+   has a case). The key, URL and last status appear in the panel.
+3. **Jira → case (webhook).** Jira → Settings → System → **WebHooks** → Create:
+   URL `https://<exsiem>/api/integrations/tickets/webhook/jira?token=<webhookToken>`,
+   events **Issue: updated** (and *created* if you want the first status
+   recorded), optionally a JQL filter on your project. Jira Cloud webhooks
+   cannot set headers, hence the query-string token.
+4. **ServiceNow → case (Business Rule).** System Definition → **Business
+   Rules** → New: table `Incident`, *after* **Update** (and *Insert*),
+   condition *State changes*, **Advanced** script:
+
+   ```javascript
+   (function executeRule(current, previous) {
+     var r = new sn_ws.RESTMessageV2();
+     r.setEndpoint('https://<exsiem>/api/integrations/tickets/webhook/servicenow');
+     r.setHttpMethod('POST');
+     r.setRequestHeader('Content-Type', 'application/json');
+     r.setRequestHeader('X-Webhook-Token', '<webhookToken>');
+     r.setRequestBody(JSON.stringify({
+       sys_id: current.getUniqueValue(), number: current.number.toString(),
+       state: current.state.toString(), state_label: current.state.getDisplayValue(),
+       updated_by: current.sys_updated_by.toString()
+     }));
+     r.execute();
+   })(current, previous);
+   ```
+
+   Keep the token in a System Property rather than the script if your instance
+   policy requires it.
+5. **No inbound path?** If the ticket system cannot reach ExSIEM, set the
+   integration's **`pollTickets`** to `true`; the leader re-reads open cases'
+   tickets every `TICKET_SYNC_INTERVAL_MINUTES` (default 15) and applies the
+   same status map.
+6. **Case → ticket.** Nothing to configure: resolving or closing the case posts
+   the resolution to the Jira issue as a comment and resolves/closes the
+   ServiceNow incident (`closeCode` on the integration sets the resolution
+   code; default `Solution provided`).
+
+**Verify:** move the ticket in Jira/ServiceNow — the case's status and timeline
+follow within seconds (webhook) or one poll interval; resolve the case — the
+comment / incident state appears on the ticket. A wrong token answers `401`; a
+ticket that is not linked answers `202` and changes nothing.
+
 ---
 
 ## 9. AI: harness, models, analyst

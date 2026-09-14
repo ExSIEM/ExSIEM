@@ -42,6 +42,8 @@ const BOOT_CREATED_TABLES = [
   "case_deletions",
   "case_attachments",
   "case_evidence",
+  // Case ↔ external ticket links (Jira/ServiceNow), boot-created by caseRoutes.
+  "case_ticket_links",
   "cases",
   "cloudtrail_collectors",
   // Time-bounded containment leases, created by server/containmentDispatch.ts.

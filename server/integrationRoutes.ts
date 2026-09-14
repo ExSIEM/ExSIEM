@@ -540,6 +540,11 @@ router.get('/providers/available', isAuthenticated, async (req: Request, res: Re
         { key: 'instanceUrl', label: 'Instance URL', type: 'url', required: true, placeholder: 'https://your-instance.service-now.com' },
         { key: 'username', label: 'Username', type: 'text', required: true },
         { key: 'password', label: 'Password', type: 'password', required: true },
+        // Two-way sync (docs/CONFIGURATION.md → Two-way ticketing): the shared
+        // secret a Business Rule presents to POST incident state back into the
+        // case, and whether the leader polls open incidents as a fallback.
+        { key: 'webhookToken', label: 'Inbound webhook token (status sync)', type: 'password', required: false, placeholder: 'Shared secret your Business Rule sends as ?token= or X-Webhook-Token' },
+        { key: 'pollTickets', label: 'Poll open incidents for state changes', type: 'select', required: false, options: ['false', 'true'], defaultValue: 'false' },
       ],
     },
     {
@@ -553,6 +558,11 @@ router.get('/providers/available', isAuthenticated, async (req: Request, res: Re
         { key: 'email', label: 'Email', type: 'email', required: true },
         { key: 'apiToken', label: 'API Token', type: 'password', required: true },
         { key: 'projectKey', label: 'Project Key', type: 'text', required: true, placeholder: 'SEC' },
+        // Two-way sync (docs/CONFIGURATION.md → Two-way ticketing): the shared
+        // secret the Jira webhook presents to POST issue status back into the
+        // case, and whether the leader polls open issues as a fallback.
+        { key: 'webhookToken', label: 'Inbound webhook token (status sync)', type: 'password', required: false, placeholder: 'Shared secret your Jira webhook sends as ?token= or X-Webhook-Token' },
+        { key: 'pollTickets', label: 'Poll open issues for status changes', type: 'select', required: false, options: ['false', 'true'], defaultValue: 'false' },
       ],
     },
     {
@@ -575,7 +585,7 @@ function sanitizeConfig(config: Record<string, any>, provider: string): Record<s
   // 'authToken' is Twilio's full-account secret; it was previously missing here, so a
   // GET /api/integrations[/:id] returned it in cleartext to ANY authenticated tenant
   // user (incl. read-only viewers, since the GET routes are isAuthenticated-only).
-  const sensitiveFields = ['password', 'botToken', 'authHeader', 'apiKey', 'apiToken', 'routingKey', 'secret', 'webhookUrl', 'token', 'authToken'];
+  const sensitiveFields = ['password', 'botToken', 'authHeader', 'apiKey', 'apiToken', 'routingKey', 'secret', 'webhookUrl', 'token', 'authToken', 'webhookToken'];
   const sanitized = { ...config };
 
   for (const field of sensitiveFields) {

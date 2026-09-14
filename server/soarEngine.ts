@@ -42,6 +42,7 @@ import { db } from "./db";
 import { soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions, alerts, offenses } from "@shared/schema";
 import { eq, and, ne, desc, sql, asc, inArray } from "drizzle-orm";
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendNotificationToAllIntegrations, isSensitiveHeaderName } from "./integrationService";
+import { createTicketForCase } from "./ticketSync";
 import { encryptField, decryptField, isEncrypted } from "./security";
 import { storage, escapeLike } from "./storage";
 import { dispatchContainment, recordContainmentLease } from "./containmentDispatch";
@@ -468,7 +469,9 @@ export const ADVISORY_CONFIG_KEYS: Record<string, string[]> = {
   enrichment: ["lookupType", "enrichmentType", "fields", "sources", "multiField", "indicators", "target", "ip", "sandbox",
     "source", "classify", "analysis_type", "identity", "provider", "checks", "domain",
     "urls", "registry"],
-  create_ticket: ["dueInHours", "ticketSystem", "escalate", "escalationLevel", "confidential", "restricted",
+  // `ticketSystem` left this list when create_ticket learned to raise the
+  // external Jira/ServiceNow ticket for the run's case (server/ticketSync.ts).
+  create_ticket: ["dueInHours", "escalate", "escalationLevel", "confidential", "restricted",
     "includeUserList", "attachments", "forensicsRequired", "notifyManagement"],
   send_notification: ["includeArtifacts", "includeMetrics", "includeAnomalies", "includeTopAlerts",
     "requiresReadReceipt", "includeResourceList", "confidential", "includeAffectedUsers",
@@ -959,6 +962,32 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
             ...(ticketTags.length ? { tags: ticketTags } : {}),
             ...(wantedOwner && !assignee ? { ownerUnresolved: wantedOwner } : {}),
           };
+          // `ticketSystem: "jira" | "servicenow"` — authored by 14 shipped steps
+          // and, until two-way ticketing, read by nothing. It now raises the
+          // external ticket for the case this run acts on and links it
+          // (server/ticketSync.ts), so the service desk's status flows back into
+          // the case and the case's resolution flows out. A run with no case
+          // has nothing to link; no active integration is a configuration gap
+          // reported in the step output, not a failed step (the offense ticket
+          // above still exists) — mirroring send_notification's skip. A
+          // configured integration that refuses the ticket DOES fail the step:
+          // "created" must not be recorded when nothing was.
+          const ticketSystem = typeof config.ticketSystem === "string" ? config.ticketSystem.trim().toLowerCase() : "";
+          if (ticketSystem === "jira" || ticketSystem === "servicenow") {
+            const linkCaseId: string | null = context.caseId ?? null;
+            if (!linkCaseId) {
+              output.externalTicket = { skipped: true, reason: "this run has no case to link the ticket to" };
+            } else {
+              const created = await createTicketForCase({ tenantId: context.tenantId, caseId: linkCaseId, provider: ticketSystem, actorUserId: null, reuseExisting: true });
+              if (created.ok) {
+                output.externalTicket = { provider: ticketSystem, key: created.link.externalKey, url: created.link.url, caseId: linkCaseId, reusedExisting: created.reused };
+              } else if (created.status === 404) {
+                output.externalTicket = { skipped: true, reason: created.error };
+              } else {
+                throw new Error(`create_ticket: ${created.error}`);
+              }
+            }
+          }
         }
         break;
       }
@@ -1922,6 +1951,11 @@ async function runPlaybookSteps(
     tenantId: playbook.tenantId,
     triggerData: { ...hydrated, ...(inputData || {}) },
     executionId: execution.id,
+    // The case this run was resolved to at insert (a case trigger, or the
+    // offense's/alert's case). create_case overwrites it when it opens one;
+    // create_ticket links its external ticket to it. Protected from template
+    // writes (PROTECTED_CONTEXT_KEYS), so trigger data cannot redirect it.
+    ...((execution as any).caseId ? { caseId: (execution as any).caseId } : {}),
     // The entity this run was triggered on. Callers pass it SEPARATELY from
     // inputData (the manual /execute route reads {triggerEntityId, inputData}
     // as distinct req.body fields; the AI/mobile paths do the same), so an

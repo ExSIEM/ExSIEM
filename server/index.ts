@@ -94,6 +94,7 @@ import { sweepAgentHealth } from "./agentHealth";
 import { rolloutTick } from "./agentRollout";
 import { alertOnExpiredActions } from "./expiredActionAlerts";
 import { startSavedSearchScheduler } from "./savedSearches";
+import { registerTicketWebhookRoute, startTicketSyncScheduler, stopTicketSyncScheduler } from "./ticketSync";
 import { startAssetDiscovery } from "./assetDiscovery";
 import { scheduleAssetRiskScoring } from "./assetRiskEngine";
 import { registerCaseRoutes, ensureCaseTables } from "./caseRoutes";
@@ -274,6 +275,7 @@ async function stopSingletonEngines(): Promise<void> {
     ["agentHealthSweep",     () => stopAgentHealthSweep()],
     ["approvalExpirySweep",  () => stopApprovalExpirySweep()],
     ["soarScheduler",        () => stopSoarScheduler()],
+    ["ticketSyncScheduler",  () => stopTicketSyncScheduler()],
     ["caseSlaSweeper",       () => stopCaseSlaSweeper()],
     ["maintenanceMonitor",   () => maintenance.stopMaintenanceMonitor?.()],
     ["artifactLifecycle",    () => artifact.stopArtifactLifecycle?.()],
@@ -679,6 +681,12 @@ async function startServer(): Promise<void> {
     // OTLP: the standard aliases and the namespaced one, at the 16mb their
     // routes declare.
     [OTLP_HTTP_PREFIXES, "16mb"],
+    // Inbound ticket-status webhooks (Jira / ServiceNow → case): unauthenticated
+    // until the token check inside the handler, so the buffer they can force is
+    // held to 256 KB — a Jira issue event is a few KB; nothing legitimate is
+    // larger. Prefix-scoped here because a route-level parser cannot LOWER a
+    // limit the global parser has already applied.
+    [["/api/integrations/tickets/webhook"], "256kb"],
     // Everything else that legitimately batches.
     [["/api/logs", "/api/siem/logs", "/api/agents", "/api/fluentbit",
       "/api/ingest", "/services/collector", "/api/hec",
@@ -794,6 +802,13 @@ async function startServer(): Promise<void> {
   // Load built-in + persisted honeypots into activeRoutes (async; the dispatcher above
   // picks them up as soon as they land in the map).
   initDeceptionEngine(app);
+
+  // Inbound ticket-status webhook (Jira / ServiceNow → case). Registered BEFORE
+  // registerRoutes for the same reason as the node registry below: it is
+  // machine-authenticated by the integration's own shared secret, and the
+  // `/api/integrations` mount inside registerRoutes carries isAuthenticated +
+  // enforceTenantIsolation, which would 401 a ticket system's POST first.
+  registerTicketWebhookRoute(app);
 
   // Cluster node registry routes must be registered BEFORE registerRoutes so the
   // unauthenticated heartbeat/register/forward endpoints are not shadowed by the
@@ -1222,6 +1237,11 @@ async function startServer(): Promise<void> {
       // it. Leader-gated like every other shared-table writer.
       _stagger(() => startCaseSlaSweeper());
 
+      // Ticket poll fallback (Jira / ServiceNow → case status for open cases
+      // whose integration opts into polling; TICKET_SYNC_INTERVAL_MINUTES, 0
+      // disables). Writes case status, so leader-only like the SLA sweeper.
+      _stagger(() => startTicketSyncScheduler());
+
       // Expire waiting_approval SOAR executions past their playbook's
       // approvalTimeoutMinutes window (the knob was configurable + shown in the UI
       // but nothing enforced it — approvals lingered forever, and a late approval
@@ -1558,6 +1578,7 @@ async function startServer(): Promise<void> {
         ["cloudTrailPollers", stopCloudTrailPollers],
         ["azureCollectors",   stopAzureCollectors],
         ["savedSearchScheduler", stopSavedSearchScheduler],
+        ["ticketSyncScheduler", stopTicketSyncScheduler],
         ["edrCollectors",     stopEdrCollectors],
         ["aiResourceManager", () => aiResourceManager.stop()],
       ];
