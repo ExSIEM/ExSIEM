@@ -3,6 +3,141 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1302.0] - 2026-09-15
+
+### Fixed — a rule named for firewalls that fired on a printer
+
+`Firewall Admin Login Failure` and `Network Device Admin Login Failure` sat
+**adjacent in the same file**. They shared five of their eleven prose branches
+verbatim — `admin.*login.*(?:\bfail|\bdenied)`, `Administrator.*login.*denied`,
+`auth_failure.*user=admin`, `Authentication.*failed.*Invalid` — and carried the
+same severity, the same technique (T1110.001) and the same category. The only
+real difference was the threshold: **1** against **3 from one source**, so the
+first raised a HIGH on a single mistyped password.
+
+Measured against real vendor lines, the pair was close to inverted.
+
+**It fired on things that are not firewalls:**
+
+- a web application — `Authentication failed: Invalid credentials for user
+  jdoe`, an ordinary login typo, at HIGH;
+- a printer — `login denied - incorrect username or password for user guest`;
+- a vCenter SSO failure, which `vSphere/ESXi Unauthorized Management API Access`
+  already owns.
+
+**And it missed the two vendors its name was about:**
+
+- Cisco ASA writes `%ASA-6-113015: AAA user authentication Rejected : reason =
+  Invalid password : … user = admin` — "Rejected", not "failed";
+- PAN-OS writes `auth-fail … failed authentication for user 'admin'` — and never
+  says "login" at all.
+
+The survivor reads three separate facts rather than one prose chain:
+
+1. an **ADMIN** subject — this is what rejects the web app and the printer;
+   `jdoe` and `guest` are not administrators, and no amount of failure
+   vocabulary should make them one;
+2. a **FAILED** authentication, in each vendor's own verb (failed, denied,
+   rejected, `failed to sign in`);
+3. a **DEVICE or management-plane** marker — `devname=`, `%ASA-`, `auth-fail`,
+   `id=firewall`, `ui="https(`, `vty0`, `DSM`. This is the condition the old
+   rule did not have at all, and it is what rejects vCenter.
+
+It now matches FortiGate, PAN-OS, ASA, SonicWall and Cisco IOS — and a
+**Synology NAS admin console**, whose `User [admin] … failed to sign in to DSM`
+raised nothing in the entire library, not even the generic brute-force rules,
+because "failed to sign in" is not "failed login".
+
+Hypervisor markers are deliberately absent: hostd, vpxd and vSphere belong to
+the rule that owns them, and adding them here would raise two highs for one
+rejected login.
+
+### Removed — `Firewall Admin Login Failure`
+
+Withdrawn as the noisier of two adjacent rules making one claim, and withdrawn on
+measurement rather than on the duplication alone: it is the one that fired on the
+web app, the printer and vCenter. Declared in `RETIRED_RULE_NAMES` as `null`, so
+the row is deleted rather than left running the dead definition forever.
+
+### Fixed — a negation removed before it shipped
+
+A `not_regex` was written for the surviving rule against the same device
+ACCEPTING the administrator — FortiOS writes the pair through one `status=`
+field, `success` against `failed`. Before shipping it, each quiet line was
+checked against each condition individually, and all three success lines turned
+out to be rejected by **condition 1**: `Administrator admin logged in
+successfully` carries no failure verb beside the admin token, so nothing ever
+reached the negation.
+
+It was removed. This is the eighth non-discriminating guard this session and the
+first caught by checking rather than by a mutation turning up green.
+
+Both positives are exercised by a line the *other* one accepts, which is what
+makes each load-bearing: the web app and the printer pass condition 2's
+vocabulary and fail condition 1; vCenter passes condition 1 and fails condition
+2. Asserted per condition, not just as a set.
+
+### Fixed — `rules:reachable` was calling two rules dead, and the instrument was the blind one
+
+The sweep reported `Reported Phishing Attachment Hash Matches IOC` and
+`Reported Phishing with Failed Authentication and a Link` as "conditions could
+not be satisfied together". Both rules were fine.
+
+They ask for `threat.indicator.file.hash.sha256` and `url.full` to be **present**
+— fields `server/mailboxPoller.ts` populates on every message it ingests. An
+`exists` condition carries no `value`, so the audit's `!c.value` guard skipped
+it, the field was never set on the constructed record, and the record then failed
+the very condition the audit had declined to satisfy.
+
+`tools/rule-reachability-audit.mjs` already carried a paragraph fixing exactly
+this class for `not_equals ""`. It fixed half the problem and left the other half
+reading identically.
+
+Reachability is now **1341/1341, 100%** — constructed 1329 → 1331.
+
+**This sweep shipped red in 2.1300.0.** The rules arrived with the 2.1299.0 merge
+and `rules:reachable` was run before that merge and not after. That is mine to
+own, and it is the reason this entry exists rather than a future one.
+
+**Two changes made in the same pass were reverted**, because isolating each
+showed neither moved the number:
+
+- writing a dotted ECS path as a nested shape as well as the flat key — the
+  evaluator resolves a dotted field name as an own property, so the flat key
+  alone is enough;
+- harvesting the template-literal form of an emitted `source:`, so the poller's
+  ``source: `mailbox:${ctx.mailbox}` `` became visible to the vocabulary
+  harvester. It added 13 sources and changed no verdict.
+
+Both are plausible and both are unexercised, which in this repo is the definition
+of decoration. The gate asserts they are **absent**, so they are not re-added on
+the same reasoning by the next person who notices the same blind spot.
+
+### Fixed — a gate that crashed instead of failing
+
+Gate 894's per-condition assertions indexed `pos[1]` directly, so the mutation
+that DELETES the device condition threw `Cannot read properties of undefined`
+and aborted the suite — every assertion after gate 894 silently never ran. On a
+real regression that would hide everything downstream of it. Guarded on
+`pos.length`, and the mutation now reports two failures instead of a stack trace.
+
+### Measured
+
+Detection efficacy 1312 → **1318/1318**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity **1.38**. PROVEN
+**731**; UNTESTED 608 → **607** of 1,341. `rules:verify`, `rules:reachable`
+(now 100%), `rules:collide`, `rules:deadbranch`, `rules:healthy`,
+`parsers:claims`, `parser-universe`, `category-fidelity`,
+`log-category-canonical`, `repo-integrity` and `npm-install-contract` clean.
+Security-regression gate 11,764 assertions. `tsc` clean.
+
+Eleven mutations were reintroduced and shown to turn the suite red, then
+restored: dropping the device condition, dropping the admin requirement,
+restoring the ASA/PAN-OS-blind prose pattern, dropping the Synology marker,
+dropping `auth-fail` and `%ASA-`, reducing to threshold 1, re-adding the
+unreachable negation, undeclaring the withdrawal, and three against the
+reachability audit.
+
 ## [2.1301.0] - 2026-09-15
 
 ### Fixed
