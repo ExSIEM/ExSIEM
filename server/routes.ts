@@ -23,7 +23,7 @@ import { createServer as createHttpsServer } from "https";
 import { getClusterServerTlsOptions, clusterServerTlsEnabled } from "./lib/clusterTls";
 import { startPuntConsumer } from "./puntConsumer";
 import passport from "passport";
-import { storage, computeBatchRollupStatus, escapeLike } from "./storage";
+import { storage, computeBatchRollupStatus } from "./storage";
 import { safeDate } from "./lib/dates";
 import { createChildLogger } from "./logger";
 import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
@@ -73,15 +73,14 @@ function reportKafkaPublishDrop(err: any, batchLen: number): void {
     _kafkaDropCount = 0;
   }
 }
-import { setupLocalAuth, hashPassword, verifyPassword, claimTotpCode } from "./localAuth";
+import { setupLocalAuth, hashPassword, claimTotpCode } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck, detailedHealthCheck } from "./routes/health";
 import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
-import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
-import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable , planRolloutWaves } from "@shared/schema";
+import { insertUploadedFileSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable, planRolloutWaves } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
@@ -91,10 +90,9 @@ import { sql, and, eq, inArray, desc, ilike, or } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
 import { broadcastToTenant } from "./webPushService";
 import multer from "multer";
-import type { UploadedFile, Tenant, NetworkAsset, NetworkSegment } from "@shared/schema";
-import { ObjectStorageService, ObjectNotFoundError, parseObjectPath, objectStorageClient, pipeObjectToResponse, deleteStoredObjects } from "./objectStorage";
+import type { UploadedFile, Tenant } from "@shared/schema";
+import { ObjectStorageService, parseObjectPath, objectStorageClient, pipeObjectToResponse, deleteStoredObjects } from "./objectStorage";
 import { randomUUID, randomBytes, createHash } from "crypto";
-import { ObjectPermission } from "./objectAcl";
 import { isSafeRegex } from "./customParserEngine";
 import { OriService } from "./oriService";
 import { AiCacheService } from "./aiCacheService";
@@ -105,13 +103,12 @@ import { isUsableCompletion, aiModelProvider, buildOpenAIChatTokenParams, normal
 import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
 import { batchLogWriter } from './batchLogWriter';
 import { getPipelineStats, normalizeAiThreat, refreshIocCache } from './realtimePipeline';
-import { parseLogFile } from './logParsers';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL, validateExQL, detectUnknownSqlSource } from './exqlEngine';
 import { zeroResultConsistencyCheck } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
-import { triageAnomaly, recordAnomalyFeedback, suggestDetectorTuning, ensureBladeAITable, type AnomalyInput } from './bladeAI';
+import { ensureBladeAITable } from './bladeAI';
 import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
 import { listUserTaskAccess, setUserTaskAccess } from './aiTaskAcl';
 import { AI_TASK_TYPES, soarPlaybookExecutions } from '@shared/schema';
@@ -151,7 +148,7 @@ import { keywordFromProse } from "./aiLogSearchFallback";
 import socOperations from "./routes/socOperations";
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
-import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels, extractAssistantText } from './aiService';
+import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, extractAssistantText } from './aiService';
 import { isOverBudget as aiIsOverBudget, recordUsage as aiRecordUsage, estimateTokens as aiEstimateTokens, getBudgetStatus as aiGetBudgetStatus } from './aiTokenBudget';
 import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
 import { getParserHealthStats } from './parserHealth';
@@ -189,14 +186,14 @@ import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, o
 import { TACTIC_META, tacticMeta, tacticsForTechniques, tacticForCategory } from './lib/killChain';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { selectOffenseSummary } from './offenseSummarySelection';
-import { executePlaybook, checkPlaybookTriggers, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets, playbookStepsBudgetProblem, playbookStepsHash } from "./soarEngine";
+import { executePlaybook, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets, playbookStepsBudgetProblem, playbookStepsHash } from "./soarEngine";
 import { snapshotPlaybookVersion, listPlaybookVersions, revertPlaybookToVersion } from './soarPlaybookVersions';
 // Redact each step's action_config secrets for a GET response so a webhook/API
 // token in a playbook step is never returned in cleartext to a tenant user.
 const _redactSteps = (steps: any[]): any[] => (Array.isArray(steps) ? steps.map(s => ({ ...s, actionConfig: redactActionConfigSecrets((s as any).actionConfig) })) : steps);
 import { seedDemoData, purgeDemoData, getDemoDataStatus } from './demoSeeder';
 import { runFullIntegrationSeed } from './fullIntegrationSeeder';
-import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, uebaUserProfiles, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
+import { alerts as alertsTable, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
 import { tenants as tenantsTable, offenses as offensesTable, users as usersTable, userTenantGrants as userTenantGrantsTable } from '@shared/schema';
 import { DEFAULT_TENANT_ID } from '@shared/schema';
 import { kafka } from './kafkaClient';
@@ -213,12 +210,20 @@ import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig, en
 import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus, ssoCallbackPath } from './ssoConfig';
 import { registerSsoLoginRoutes } from './ssoLogin';
 import { registerPasskeyRoutes } from './passkeys';
+import { registerPerformanceRoutes } from './routes/performance';
+import { registerThreatIntelRoutes } from './routes/threatIntel';
+import { registerSavedSearchRoutes } from './routes/savedSearches';
+import { registerReferenceSetRoutes } from './routes/referenceSets';
+import { registerAttackPathRoutes } from './routes/attackPaths';
+import { registerUebaRoutes } from './routes/ueba';
+import { registerAiAgentRoutes } from './routes/aiAgent';
+import { registerScheduledReportRoutes } from './routes/scheduledReports';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
-import { detectionRules, correlationRules } from '@shared/schema';
+import { detectionRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
 import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken } from './activeResponse';
 import { rolloutTick, haltRollout } from './agentRollout';
-import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, sweepAgentHealth, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
+import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
 import { clientCertFingerprint, evaluateAgentCertPin, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
 import { assembleThreatScanBlock, validateThreatRuleDefinition, VALID_SEVERITIES } from './threatScan';
@@ -234,7 +239,6 @@ import { seedAiSecurityRules } from './aiSecurityRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
 import { listRoutes } from './routeInventory';
 import { requireScope, ipAllowed, keyHasScope, apiKeyRateExceeded, recordApiKeyUsage } from './apiKeyService';
-import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression, validateReportRecipients } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
 import { isPrivateHost, isMetadataHost, isPublicFetchUrlSafe, safeFetchJson, guardedFetch, privateOutboundAllowed } from './lib/ssrfGuard';
@@ -243,24 +247,19 @@ import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification, isAllowedWebhookUrl } from './integrationService';
 import { resolveGrantedCapabilities, newAgentRun, computePolicyHash } from './aiAgentIdentity';
 import { generateInstanceKeyPair, signVerificationRequest, dropInstanceKey } from './aiAgentKeys';
-import { registerInstance, issueAttestation, expireInstance, listInstances } from './aiAgentService';
-import { getActivePolicyHash, getActivePolicyRules, setActivePolicyRules, DEFAULT_POLICY_RULES } from './aiAgentPolicy';
-import { verifyAgentAction, listDecisions } from './aiAgentGateway';
-import { revokeAgent, clearRevocation, listRevocations, revocationCacheAge } from './aiAgentRevocation';
+import { registerInstance, issueAttestation, expireInstance } from './aiAgentService';
+import { getActivePolicyHash } from './aiAgentPolicy';
+import { verifyAgentAction } from './aiAgentGateway';
 import { detectHardware } from './hardwareDetector';
 import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from './localAiDiscovery';
 import { recommendModels } from './aiModelRecommender';
 import { MODEL_CATALOG } from './aiModelCatalog';
-import { startModelInstall, getInstallJob, listInstallJobs } from './aiModelInstaller';
+import { startModelInstall, getInstallJob } from './aiModelInstaller';
 import { autoDiscoverAndRegisterOllama as _autoDiscoverOllamaForInstall } from './ollamaDiscovery';
-import { getFeeds as tiGetFeeds, addFeed as tiAddFeed, removeFeed as tiRemoveFeed, runThreatIntelCycle, getFeedStats } from './threatIntelHub';
-import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch, coerceAlertMinResults } from './savedSearches';
 import { getIpReputation, batchIpReputation, lookupGeo } from './ipReputationEngine';
-import { enrichIndicator, getEnrichment, getEnrichmentStats, startEnrichmentWorker } from './iocEnrichmentService';
+import { enrichIndicator, getEnrichment, getEnrichmentStats } from './iocEnrichmentService';
 import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps, getIpActivitySummary } from './networkBaseline';
-import { inferenceJobs, aiQueryCache } from '@shared/schema';
 import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as iocEntriesTable } from '@shared/schema';
-import { gte } from 'drizzle-orm';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
 import { existsSync, readFileSync, statSync, openSync, readSync, closeSync, createWriteStream, mkdirSync, renameSync, rmSync } from 'fs';
 import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, MsiUnavailableError, type InstallerOs, type RuntimeFile } from './agentInstaller';
@@ -8731,103 +8730,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   });
 
   // Enhanced performance monitoring endpoints
-  
-  // Get comprehensive performance dashboard metrics
-  // PLATFORM scope. getDashboardMetrics() accepts a tenantId and does not use
-  // it: the payload is collectSystemMetrics() (host CPU, load average, memory),
-  // getAPIPerformanceAnalytics() (every endpoint on the node, every tenant's
-  // traffic) and getRecentAlerts() (global). Passing the tenant made it read as
-  // scoped when nothing scoped it, so the argument is gone too (v82-auth-001).
-  app.get("/api/performance/dashboard", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
-    try {
-      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics();
-      res.json(dashboardMetrics);
-    } catch (error: any) {
-      routeLog.error(`GET /api/performance/dashboard failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch dashboard metrics" });
-    }
-  });
-
-  // Get API performance analytics — PLATFORM scope: per-endpoint timing for the
-  // whole node, across every tenant's traffic, with no tenant partition
-  // available (v82-auth-001).
-  app.get("/api/performance/api", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
-    try {
-      const apiAnalytics = PerformanceMonitor.getAPIPerformanceAnalytics();
-      const analyticsArray = Array.from(apiAnalytics.entries()).map(([endpointKey, metrics]) => ({
-        endpointKey,
-        ...metrics
-      }));
-      res.json(analyticsArray);
-    } catch (error: any) {
-      routeLog.error(`GET /api/performance/api failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch API performance analytics" });
-    }
-  });
-
-  // Get system metrics with detailed performance information — superadmin only
-  // (leaks infra details). The inline role comparison this used to carry was
-  // correct, but a duplicated check is invisible to an audit of middleware
-  // chains; requireSuperAdmin reads the same DB-backed session role.
-  app.get("/api/performance/system", isAuthenticated, apiLimiter, requireSuperAdmin, async (req: any, res) => {
-    try {
-      const systemMetrics = PerformanceMonitor.collectSystemMetrics();
-      res.json(systemMetrics);
-    } catch (error: any) {
-      routeLog.error(`GET /api/performance/system failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to collect system metrics" });
-    }
-  });
-
-  // Get performance alerts
-  // PLATFORM scope: `alerts` here is getRecentAlerts(), the node's global alert
-  // buffer. getDashboardMetrics ignores the tenant argument, so this was never
-  // tenant-filtered despite reading req.tenantId (v82-auth-001).
-  app.get("/api/performance/alerts", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
-    try {
-      const { timeWindow } = req.query;
-      const rawTimeWindow = timeWindow ? parseInt(timeWindow as string) : NaN;
-      // Clamp timeWindow to 1–10080 minutes (1 minute to 7 days); default 1440 minutes (24h)
-      const timeWindowMin = (!isNaN(rawTimeWindow) && rawTimeWindow > 0) ? Math.min(rawTimeWindow, 10080) : 1440;
-      const timeWindowMs = timeWindowMin * 60 * 1000;
-      
-      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics();
-      const alerts = dashboardMetrics.alerts;
-      
-      res.json({
-        alerts: alerts.recent,
-        summary: {
-          total: alerts.total,
-          critical: alerts.critical,
-          high: alerts.high,
-          timeWindow: `${timeWindowMs / (60 * 1000)} minutes`
-        }
-      });
-    } catch (error: any) {
-      routeLog.error(`GET /api/performance/alerts failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch performance alerts" });
-    }
-  });
-
-  // Detect performance regressions — PLATFORM scope. detectPerformanceRegressions
-  // walks getAPIPerformanceAnalytics(), the node-wide map, and STAMPS the
-  // caller's tenantId onto each result. Nothing filters by it, so the output was
-  // every tenant's slow endpoints labelled as this tenant's — worse than
-  // unfiltered, because it presented platform data as tenant data
-  // (v82-auth-001). Admin-only, and the tenant stamp is gone.
-  app.get("/api/performance/regressions", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
-    try {
-      const regressions = PerformanceMonitor.detectPerformanceRegressions();
-      res.json({
-        regressions,
-        count: regressions.length,
-        timestamp: new Date().toISOString()
-      });
-    } catch (error: any) {
-      routeLog.error(`GET /api/performance/regressions failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to detect performance regressions" });
-    }
-  });
+  // Extracted to server/routes/performance.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerPerformanceRoutes(app);
 
   // Performance analytics for specific time periods
   // PLATFORM scope: built from the same tenant-ignoring getDashboardMetrics()
@@ -16701,511 +16606,21 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // ── Threat intelligence feeds ────────────────────────────────────────────
-  // The frontend at client/src/pages/threat-intel.tsx expects these endpoints.
-  // Feed registry lives in threatIntelHub (in-memory, global) — adequate for
-  // pilot deployments; a persistent per-tenant feed table is a follow-up.
+  // Extracted to server/routes/threatIntel.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerThreatIntelRoutes(app);
 
-  // Estate-wide feed totals — the list below caps at 500 (createdAt DESC), so
-  // "Total IOCs" folded over it summed only the 500 newest feeds.
-  app.get("/api/threat-intel/feeds/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      res.json(await getFeedStats((req as any).tenantId));
-    } catch (error: any) {
-      routeLog.error(`Error fetching threat feed stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch threat feed stats" });
-    }
-  });
-
-  app.get("/api/threat-intel/feeds", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const feeds = await tiGetFeeds((req as any).tenantId);
-      // Mask api keys — they're operator credentials for paid feeds (OTX,
-      // commercial MISP, etc.) and should never reach the browser. The hub
-      // itself still uses the unmasked key when polling because pollFeed
-      // reads from the DB directly.
-      const masked = feeds.map((f: any) => ({
-        ...f,
-        apiKey: f.apiKey ? "***hidden***" : undefined,
-      }));
-      res.json(masked);
-    } catch (error: any) {
-      routeLog.error(`Error listing threat-intel feeds: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to list feeds" });
-    }
-  });
-
-  app.post("/api/threat-intel/feeds", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      // Accept `format` as a UI-friendly alias for `type` (the dropdown
-      // typically shows "Format: stix/csv/json"), and `feedUrl` for `url`.
-      const b = req.body ?? {};
-      const name = b.name;
-      const type = b.type ?? b.format;
-      const url = b.url ?? b.feedUrl;
-      const { apiKey, isEnabled, pollIntervalMinutes } = b;
-      if (!name || !type || !url) {
-        return res.status(400).json({ message: "name, type (or format), and url are required" });
-      }
-      const ALLOWED_TYPES = new Set(["taxii", "misp", "csv", "json", "abusech", "otx", "plaintext"]);
-      if (!ALLOWED_TYPES.has(type)) {
-        return res.status(400).json({ message: `Unsupported feed type: ${type}` });
-      }
-      try { new URL(url); } catch { return res.status(400).json({ message: "Invalid url" }); }
-      const interval = Number.isFinite(pollIntervalMinutes) ? Math.max(5, Math.min(1440, Number(pollIntervalMinutes))) : 60;
-      const feed = await tiAddFeed((req as any).tenantId, {
-        name: String(name).slice(0, 200),
-        type,
-        url: String(url).slice(0, 2000),
-        apiKey: apiKey ? String(apiKey).slice(0, 500) : undefined,
-        isEnabled: !!isEnabled,
-        pollIntervalMinutes: interval,
-      });
-      // Mask the apiKey in the response (matches GET /api/threat-intel/feeds)
-      res.status(201).json({ ...feed, apiKey: feed.apiKey ? "***hidden***" : undefined });
-    } catch (error: any) {
-      routeLog.error(`Error adding threat-intel feed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to add feed" });
-    }
-  });
-
-  // The free-feed catalogue. Read-only and tenant-independent: it is a list of
-  // public sources, not tenant data. An operator should not have to go and find
-  // a reputation feed's URL, guess its format, and invent a confidence for it.
-  app.get("/api/threat-intel/catalogue", apiLimiter, isAuthenticated, async (_req: any, res) => {
-    try {
-      const { FEED_CATALOGUE } = await import("./threatFeedCatalogue");
-      res.json({
-        feeds: FEED_CATALOGUE,
-        // Said in the payload, not only in a code comment: none of these URLs
-        // was fetched from the build environment (its egress policy refuses
-        // these hosts), so the UI can show what is documented rather than
-        // implying a health check nobody ran.
-        verificationNote: "Catalogue entries are recorded from publisher documentation and were not fetched during the build. A feed's real reachability is established by its first poll, which reports an error rather than a silent zero.",
-      });
-    } catch (error: any) {
-      routeLog.error(`Error listing threat-intel catalogue: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to list feed catalogue" });
-    }
-  });
-
-  // Enable one catalogue feed for this tenant by its stable key. The URL, type
-  // and poll interval come from the catalogue, never from the request body: a
-  // caller cannot use this endpoint to register an arbitrary URL under a
-  // trusted publisher's name and confidence.
-  app.post("/api/threat-intel/catalogue/:key/enable", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const { catalogueFeed } = await import("./threatFeedCatalogue");
-      const entry = catalogueFeed(String(req.params.key));
-      if (!entry) return res.status(404).json({ message: "Unknown catalogue feed" });
-
-      const apiKey = req.body?.apiKey ? String(req.body.apiKey).slice(0, 500) : undefined;
-      if (entry.requiresKey && !apiKey) {
-        return res.status(400).json({
-          message: `${entry.name} requires an API key from ${entry.publisher}. Add one and retry.`,
-          requiresKey: true,
-        });
-      }
-
-      const feed = await tiAddFeed((req as any).tenantId, {
-        name: entry.name,
-        type: entry.type,
-        url: entry.url,
-        apiKey,
-        isEnabled: true,
-        pollIntervalMinutes: 60,
-      });
-      res.status(201).json({
-        ...feed,
-        apiKey: feed.apiKey ? "***hidden***" : undefined,
-        publisher: entry.publisher,
-        licence: entry.licence,
-        confidence: entry.confidence,
-        notes: entry.notes,
-      });
-    } catch (error: any) {
-      routeLog.error(`Error enabling catalogue feed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to enable feed" });
-    }
-  });
-
-  app.delete("/api/threat-intel/feeds/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const removed = await tiRemoveFeed((req as any).tenantId, String(req.params.id));
-      if (!removed) return res.status(404).json({ message: "Feed not found" });
-      res.json({ message: "Feed removed" });
-    } catch (error: any) {
-      routeLog.error(`Error removing threat-intel feed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to remove feed" });
-    }
-  });
-
-  app.post("/api/threat-intel/poll", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      // Scope the poll cycle to the calling tenant — global polls are reserved
-      // for the background scheduler.
-      const result = await runThreatIntelCycle((req as any).tenantId);
-      res.json(result);
-    } catch (error: any) {
-      routeLog.error(`Error polling threat-intel feeds: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to poll feeds" });
-    }
-  });
-
-  // ── Saved searches ───────────────────────────────────────────────────────
-  // Frontend at client/src/pages/saved-searches.tsx uses these endpoints.
-  // Underlying CRUD already exists in server/savedSearches.ts; this just
-  // exposes it over HTTP with tenant scoping.
-
-  app.get("/api/saved-searches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const searches = await listSavedSearches(tenantId);
-      res.json(searches);
-    } catch (error: any) {
-      routeLog.error(`Error listing saved searches: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to list saved searches" });
-    }
-  });
-
-  app.post("/api/saved-searches", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { name, query, description, schedule, isEnabled, alertOnResults, alertSeverity, alertMinResults, tags } = req.body ?? {};
-      if (!name || !query) return res.status(400).json({ message: "name and query are required" });
-      const ALLOWED_SEVERITY = new Set(["critical", "high", "medium", "low"]);
-      const sev = ALLOWED_SEVERITY.has(alertSeverity) ? alertSeverity : "medium";
-      const search = await createSavedSearch({
-        tenantId,
-        name: String(name).slice(0, 200),
-        // Cap query length like every sibling field. Uncapped, a ~1 MB ExQL query
-        // (bounded only by the global body limit) would persist and, if scheduled,
-        // be re-parsed/executed every scheduler cycle.
-        query: String(query).slice(0, 10000),
-        description: description ? String(description).slice(0, 2000) : undefined,
-        schedule: schedule ? String(schedule).slice(0, 200) : undefined,
-        isEnabled: isEnabled !== false,
-        alertOnResults: !!alertOnResults,
-        alertSeverity: sev,
-        alertMinResults: alertMinResults === undefined ? 1 : coerceAlertMinResults(alertMinResults),
-        tags: Array.isArray(tags) ? tags.slice(0, 50).map((t: any) => String(t).slice(0, 100)) : [],
-        createdBy: (req as any).user?.claims?.sub,
-      });
-      res.status(201).json(search);
-    } catch (error: any) {
-      routeLog.error(`Error creating saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to create saved search" });
-    }
-  });
-
-  // Single-item GET (closes an API_GAPS backlog entry): the editing UI previously
-  // fetched the whole list and filtered client-side. Tenant-scoped read.
-  app.get("/api/saved-searches/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const existing = await getSavedSearch(String(req.params.id));
-      if (!existing || existing.tenantId !== tenantId) return res.status(404).json({ message: "Saved search not found" });
-      res.json(existing);
-    } catch (error: any) {
-      routeLog.error(`Error fetching saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch saved search" });
-    }
-  });
-
-  app.patch("/api/saved-searches/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      // Verify the search exists and belongs to this tenant before patching
-      const existing = await getSavedSearch(String(req.params.id));
-      if (!existing || existing.tenantId !== tenantId) return res.status(404).json({ message: "Saved search not found" });
-      const patch: any = {};
-      const { name, query, description, schedule, isEnabled, alertOnResults, alertSeverity, alertMinResults, tags } = req.body ?? {};
-      if (name !== undefined)            patch.name = String(name).slice(0, 200);
-      if (query !== undefined)           patch.query = String(query).slice(0, 10000);
-      if (description !== undefined)     patch.description = description === null ? null : String(description).slice(0, 2000);
-      if (schedule !== undefined)        patch.schedule = schedule === null ? null : String(schedule).slice(0, 200);
-      if (isEnabled !== undefined)       patch.isEnabled = !!isEnabled;
-      if (alertOnResults !== undefined)  patch.alertOnResults = !!alertOnResults;
-      if (alertSeverity !== undefined && ["critical","high","medium","low"].includes(alertSeverity)) patch.alertSeverity = alertSeverity;
-      if (alertMinResults !== undefined)   patch.alertMinResults = coerceAlertMinResults(alertMinResults);
-      if (Array.isArray(tags))           patch.tags = tags.slice(0, 50).map((t: any) => String(t).slice(0, 100));
-      const updated = await updateSavedSearch(String(req.params.id), patch, tenantId);
-      if (!updated) return res.status(404).json({ message: "Saved search not found" });
-      res.json(updated);
-    } catch (error: any) {
-      routeLog.error(`Error updating saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to update saved search" });
-    }
-  });
-
-  app.delete("/api/saved-searches/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const ok = await deleteSavedSearch(String(req.params.id), tenantId);
-      if (!ok) return res.status(404).json({ message: "Saved search not found" });
-      res.json({ message: "Saved search deleted" });
-    } catch (error: any) {
-      routeLog.error(`Error deleting saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to delete saved search" });
-    }
-  });
-
-  app.post("/api/saved-searches/:id/run", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const search = await getSavedSearch(String(req.params.id), tenantId);
-      if (!search || search.tenantId !== tenantId) return res.status(404).json({ message: "Saved search not found" });
-      // Pass tenantId so runSavedSearch is tenant-safe BY CONSTRUCTION (its internal
-      // getSavedSearch is tenant-scoped), not only via the pre-check above — a future
-      // caller that forgets the pre-check still can't run another tenant's query.
-      const result = await runSavedSearch(String(req.params.id), tenantId);
-      if (!result) return res.status(404).json({ message: "Saved search not found" });
-      res.json(result);
-    } catch (error: any) {
-      routeLog.error(`Error running saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to run saved search" });
-    }
-  });
-
-  // Read the cached materialised result of a saved search — no ExQL
-  // re-execution. Used by dashboards / sidebars that pin saved searches:
-  // sub-10ms response for queries that would take 50–500ms to run live.
-  // If no run has happened yet, returns { cached: false } so the UI can
-  // show a "not yet computed" affordance.
-  app.get("/api/saved-searches/:id/cached", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { getSavedSearchCachedResult } = await import("./savedSearches");
-      const cached = await getSavedSearchCachedResult(String(req.params.id), tenantId);
-      if (!cached) return res.status(404).json({ message: "Saved search not found" });
-      res.json(cached);
-    } catch (error: any) {
-      routeLog.error(`Error reading cached saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to read cached saved search" });
-    }
-  });
+  // Extracted to server/routes/savedSearches.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerSavedSearchRoutes(app);
 
   // Reference set management API endpoints.
   //
   // The list carries what the Reference Sets page needs to be a tuning surface
-  // rather than a metadata card: how many values each set holds and how many
-  // correlation rules name it (`usedByRules`) — the second is what tells an
-  // analyst that emptying or deleting a set changes a detection. Both come from
-  // one query each over the tenant, not one per set.
-  app.get("/api/reference-sets", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const referenceSets = await storage.getReferenceSets(tenantId);
-      const [counts, usage] = tenantId
-        ? await Promise.all([storage.getReferenceSetEntryCounts(tenantId), storage.getReferenceSetRuleUsage(tenantId)])
-        : [new Map<string, number>(), new Map<string, Array<{ id: string; name: string; isEnabled: boolean }>>()];
-      res.json(referenceSets.map((s: any) => ({
-        ...s,
-        entryCount: counts.get(String(s.id)) ?? 0,
-        usedByRules: usage.get(String(s.name ?? "").toLowerCase().trim())?.length ?? 0,
-      })));
-    } catch (error: any) {
-      routeLog.error(`Error fetching reference sets: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch reference sets" });
-    }
-  });
+  // Extracted to server/routes/referenceSets.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerReferenceSetRoutes(app);
 
-  app.post("/api/reference-sets", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
-      const refSetData: Record<string, any> = {
-        ...req.body,
-        // category required by schema; default to 'custom' so minimal payloads
-        // ({name, values}) work without forcing every caller to pick one.
-        category: req.body.category || "custom",
-        // owner is the creator — do NOT accept an arbitrary body value.
-        owner: userId,
-        tenantId: (req as any).tenantId,
-        createdBy: userId
-      };
-      // isPublic has no defined cross-tenant read semantics today (no read path
-      // honors it) — drop the client value so it can't be set as a latent footgun
-      // that a future cross-tenant read would silently trust.
-      delete refSetData.isPublic;
-
-      const result = insertReferenceSetSchema.safeParse(refSetData);
-      if (!result.success) {
-        return res.status(400).json({ message: "Invalid reference set data", errors: result.error });
-      }
-      // Rules and ExQL name a set, case-insensitively; two sets with one name
-      // would be tested as one list by the engine and shown as two here.
-      if (!String(result.data.name ?? "").trim()) return res.status(400).json({ message: "name required" });
-      const clash = (req as any).tenantId ? await storage.findReferenceSetByName((req as any).tenantId, result.data.name) : undefined;
-      if (clash) return res.status(409).json({ message: `A reference set named "${clash.name}" already exists`, referenceSetId: clash.id });
-
-      const refSet = await storage.createReferenceSet(result.data);
-      auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: refSet.id, name: refSet.name }, req);
-      res.status(201).json(refSet);
-    } catch (error: any) {
-      routeLog.error(`Error creating reference set: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Failed to create reference set" });
-    }
-  });
-
-  app.patch("/api/reference-sets/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const { id } = req.params;
-      // Verify ownership before updating — no update route existed, so the UI's
-      // "Update Reference Set" POSTed a duplicate instead of editing.
-      const existing = await storage.getReferenceSet(id);
-      if (!existing) return res.status(404).json({ message: "Reference set not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "reference set")) return;
-      // Whitelist mutable fields — prevent tenantId/id/owner injection. isPublic is
-      // deliberately NOT accepted: it has no defined cross-tenant read semantics
-      // today, so allowing it to be toggled is a latent footgun.
-      const { name, description, category, tags } = req.body;
-      const updateData: Record<string, any> = {};
-      if (name !== undefined) {
-        if (!String(name).trim()) return res.status(400).json({ message: "name cannot be empty" });
-        const clash = (req as any).tenantId ? await storage.findReferenceSetByName((req as any).tenantId, String(name)) : undefined;
-        if (clash && clash.id !== id) return res.status(409).json({ message: `A reference set named "${clash.name}" already exists`, referenceSetId: clash.id });
-      }
-      if (name        !== undefined) updateData.name        = name;
-      if (description !== undefined) updateData.description = description;
-      if (category    !== undefined) updateData.category    = category;
-      if (tags        !== undefined) updateData.tags        = tags;
-
-      const refSet = await storage.updateReferenceSet(id, updateData);
-      auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: id, changes: Object.keys(updateData) }, req);
-      res.json(refSet);
-    } catch (error: any) {
-      routeLog.error(`Error updating reference set: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Failed to update reference set" });
-    }
-  });
-
-  // Delete a set (its entries and IOC mappings cascade). A rule that names the
-  // set keeps compiling — `in_referenceset` against a missing set simply never
-  // matches, and `not_in_referenceset` matches everything — so the response
-  // reports which rules were pointing at it rather than pretending the delete
-  // was free. The page asks for confirmation with that same count beforehand.
-  app.delete("/api/reference-sets/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const { id } = req.params;
-      const existing = await storage.getReferenceSet(id);
-      if (!existing) return res.status(404).json({ message: "Reference set not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "reference set")) return;
-      const tenantId = (req as any).tenantId;
-      const usage = tenantId ? await storage.getReferenceSetRuleUsage(tenantId) : new Map();
-      const rules = usage.get(String((existing as any).name ?? "").toLowerCase().trim()) ?? [];
-      await storage.deleteReferenceSet(id, tenantId);
-      auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: id, name: (existing as any).name, deleted: true, rulesReferencing: rules.length }, req);
-      res.json({ deleted: true, rulesReferencing: rules });
-    } catch (error: any) {
-      routeLog.error(`Error deleting reference set: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Failed to delete reference set" });
-    }
-  });
-
-  // ── Reference-set entries (the membership VALUES). A rule's in_referenceset
-  // operator tests a log field against these; empty until populated here. All
-  // tenant-scoped via the parent set, mirroring the reference-set PATCH gate.
-  const refSetGuard = async (req: any, res: any): Promise<boolean> => {
-    const existing = await storage.getReferenceSet(req.params.id);
-    if (!existing) { res.status(404).json({ message: "Reference set not found" }); return false; }
-    if (!assertTenantAccess(req, res, (existing as any).tenantId, "reference set")) return false;
-    return true;
-  };
-
-  // Which correlation rules test this set — the "used by N rules" detail.
-  app.get("/api/reference-sets/:id/usage", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const existing = await storage.getReferenceSet(req.params.id);
-      if (!existing) return res.status(404).json({ message: "Reference set not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "reference set")) return;
-      const tenantId = (req as any).tenantId;
-      const usage = tenantId ? await storage.getReferenceSetRuleUsage(tenantId) : new Map();
-      const rules = usage.get(String((existing as any).name ?? "").toLowerCase().trim()) ?? [];
-      res.json({ referenceSetId: req.params.id, name: (existing as any).name, rules });
-    } catch (error: any) {
-      routeLog.error(`Error reading reference-set usage: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to read reference-set usage" });
-    }
-  });
-
-  // Entries, paged and searchable (`?q=` substring, case-insensitive; `?limit=`
-  // ≤ 10,000; `?offset=`). The body stays the plain array earlier callers read;
-  // the page reads the matching total from X-Total-Count (the cases list's
-  // convention) so it can show "12 of 4,310" without a second request.
-  app.get("/api/reference-sets/:id/entries", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      if (!(await refSetGuard(req, res))) return;
-      const tenantId = (req as any).tenantId;
-      const q = typeof req.query?.q === "string" ? req.query.q.slice(0, REFERENCE_SET_LIMITS.valueLength) : undefined;
-      const limitRaw = Number(req.query?.limit);
-      const offsetRaw = Number(req.query?.offset);
-      const limit = Number.isFinite(limitRaw) ? limitRaw : undefined;
-      const offset = Number.isFinite(offsetRaw) ? offsetRaw : undefined;
-      const [entries, total] = await Promise.all([
-        storage.listReferenceSetEntries(req.params.id, tenantId, { q, limit, offset }),
-        storage.countReferenceSetEntries(req.params.id, tenantId, q),
-      ]);
-      res.set("X-Total-Count", String(total));
-      res.json(entries);
-    } catch (error: any) {
-      routeLog.error(`Error listing reference-set entries: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to list reference-set entries" });
-    }
-  });
-
-  app.post("/api/reference-sets/:id/entries", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      if (!(await refSetGuard(req, res))) return;
-      // Accept a single {value} or a bulk {values:[...]}.
-      const raw = req.body?.values ?? (req.body?.value !== undefined ? [req.body.value] : []);
-      const values = Array.isArray(raw) ? raw.map((v: any) => String(v)) : [];
-      if (values.length === 0) return res.status(400).json({ message: "value or values[] required" });
-      // Two bounds, both from shared/referenceSets.ts so the page chunks to the
-      // same numbers: one call carries at most `entriesPerRequest` values (the
-      // storage layer would otherwise accept 100,000 in one INSERT), and a set
-      // may not grow past `entriesPerSet` — every member is held in memory on
-      // every engine node. The cap check is count-then-insert, so two concurrent
-      // callers can overshoot by at most one request; it is a ceiling, not a
-      // ledger.
-      if (values.length > REFERENCE_SET_LIMITS.entriesPerRequest) {
-        return res.status(413).json({
-          message: `At most ${REFERENCE_SET_LIMITS.entriesPerRequest} values per request (got ${values.length}) — send them in batches`,
-          limit: REFERENCE_SET_LIMITS.entriesPerRequest,
-        });
-      }
-      const tenantId = (req as any).tenantId;
-      const existingCount = await storage.countReferenceSetEntries(req.params.id, tenantId);
-      const distinct = new Set(values.map((v: string) => v.trim()).filter(Boolean)).size;
-      if (existingCount + distinct > REFERENCE_SET_LIMITS.entriesPerSet) {
-        return res.status(413).json({
-          message: `A reference set holds at most ${REFERENCE_SET_LIMITS.entriesPerSet} values; this one has ${existingCount} and the request adds up to ${distinct}`,
-          entryCount: existingCount,
-          cap: REFERENCE_SET_LIMITS.entriesPerSet,
-        });
-      }
-      const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
-      const added = await storage.addReferenceSetEntries(req.params.id, tenantId, values, userId);
-      auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: req.params.id, entriesAdded: added }, req);
-      res.status(201).json({ added, entryCount: existingCount + added, cacheRefreshMs: REFERENCE_SET_LIMITS.cacheRefreshMs });
-    } catch (error: any) {
-      routeLog.error(`Error adding reference-set entries: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Failed to add reference-set entries" });
-    }
-  });
-
-  app.delete("/api/reference-sets/:id/entries", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      if (!(await refSetGuard(req, res))) return;
-      const value = req.body?.value ?? req.query?.value;
-      if (value === undefined) return res.status(400).json({ message: "value required" });
-      const removed = await storage.removeReferenceSetEntry(req.params.id, (req as any).tenantId, String(value));
-      if (!removed) return res.status(404).json({ message: "Value not found in set" });
-      auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: req.params.id, entryRemoved: String(value) }, req);
-      res.json({ removed: true, cacheRefreshMs: REFERENCE_SET_LIMITS.cacheRefreshMs });
-    } catch (error: any) {
-      routeLog.error(`Error removing reference-set entry: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Failed to remove reference-set entry" });
-    }
-  });
 
   // MFA enforcement policy (admin-only)
   app.get('/api/admin/mfa-policy', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
@@ -22207,124 +21622,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // ==========================================
-  // ATTACK PATH VISUALIZATION API
-  // ==========================================
-
-  app.get("/api/attack-paths", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const offenseId = req.query.offenseId as string | undefined;
-      const paths = await storage.getAttackPaths(offenseId, tenantId);
-      res.json(paths);
-    } catch (error: any) {
-      routeLog.error(`Error fetching attack paths: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch attack paths" });
-    }
-  });
-
-  // Registered BEFORE /:id — Express matches in order, so a "/stats" route
-  // declared after it would be captured as an attack-path id and 404.
-  //
-  // The page's four headline cards used to be folded in the browser over the
-  // list response, which getAttackPaths() caps at 500. They therefore reported
-  // the loaded page, not the estate: "500 Attack Paths" for any tenant above
-  // 500, and "Affected Nodes" summed over an arbitrary created_at DESC slice.
-  // Counted in SQL here so the labels are true.
-  app.get("/api/attack-paths/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const offenseId = req.query.offenseId as string | undefined;
-      res.json(await storage.getAttackPathStats(offenseId, tenantId));
-    } catch (error: any) {
-      routeLog.error(`Error fetching attack path stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch attack path stats" });
-    }
-  });
-
-  app.get("/api/attack-paths/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const path = await storage.getAttackPath(req.params.id);
-      if (!path) return res.status(404).json({ message: "Attack path not found" });
-      if (!assertTenantAccess(req, res, (path as any).tenantId, "Attack path")) return;
-      const nodes = await storage.getAttackPathNodes(req.params.id);
-      const edges = await storage.getAttackPathEdges(req.params.id);
-      res.json({ ...path, nodes, edges });
-    } catch (error: any) {
-      routeLog.error(`Error fetching attack path: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch attack path" });
-    }
-  });
-
-  app.post("/api/attack-paths", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { nodes, edges, ...pathData } = req.body;
-      
-      const path = await storage.createAttackPath({
-        ...pathData,
-        tenantId,
-        totalNodes: nodes?.length || 0,
-        totalEdges: edges?.length || 0
-      });
-
-      const createdNodes: Record<string, string> = {};
-      if (nodes && Array.isArray(nodes)) {
-        const nodeResults = await Promise.all(nodes.map((node: any) =>
-          storage.createAttackPathNode({ ...node, attackPathId: path.id })
-        ));
-        nodeResults.forEach((createdNode: any, idx: number) => {
-          const node = nodes[idx];
-          createdNodes[node.tempId || node.nodeLabel] = createdNode.id;
-        });
-      }
-
-      if (edges && Array.isArray(edges)) {
-        await Promise.all(edges.map((edge: any) =>
-          storage.createAttackPathEdge({
-            ...edge,
-            attackPathId: path.id,
-            sourceNodeId: createdNodes[edge.sourceNodeTempId] || edge.sourceNodeId,
-            targetNodeId: createdNodes[edge.targetNodeTempId] || edge.targetNodeId
-          })
-        ));
-      }
-
-      res.status(201).json(path);
-    } catch (error: any) {
-      routeLog.error(`Error creating attack path: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to create attack path" });
-    }
-  });
-
-  app.patch("/api/attack-paths/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const existing = await storage.getAttackPath(req.params.id);
-      if (!existing) return res.status(404).json({ message: "Attack path not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Attack path")) return;
-      const { tenantId: _, ...updateData } = req.body;
-      const path = await storage.updateAttackPath(req.params.id, updateData);
-      res.json(path);
-    } catch (error: any) {
-      routeLog.error(`Error updating attack path: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to update attack path" });
-    }
-  });
-
-  app.delete("/api/attack-paths/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const existing = await storage.getAttackPath(req.params.id);
-      if (!existing) return res.status(404).json({ message: "Attack path not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Attack path")) return;
-      await storage.deleteAttackPath(req.params.id, (req as any).tenantId);
-      res.json({ success: true });
-    } catch (error: any) {
-      routeLog.error(`Error deleting attack path: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to delete attack path" });
-    }
-  });
+  // Extracted to server/routes/attackPaths.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerAttackPathRoutes(app);
 
   // ==========================================
   // COST & ROI DASHBOARD API
@@ -22907,493 +22207,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   // ==========================================
 
   // UEBA aggregate stats — used by the dashboard tile. Returns per-risk-level
-  // counts + total open anomalies. Pulled from the existing UEBA tables;
-  // tenant-scoped via storage methods.
-  app.get("/api/ueba/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      // "open" is not a valid UEBA anomaly status (valid: new/investigating/
-      // confirmed/false_positive/resolved), so this counter always returned 0 and
-      // the dashboard showed no behavioral anomalies. Count the unreviewed set.
-      const anomalies = await storage.getUebaAnomalies(undefined, tenantId, ["new", "investigating"]);
-      // Aggregate profiles in the DB, not over getUebaUserProfiles() which caps at 500
-      // ordered by riskScore DESC — on a tenant with >500 users totalProfiles maxed at
-      // 500 AND byRiskLevel was skewed toward critical/high (the loaded page is the
-      // highest-risk profiles). COUNT + GROUP BY risk_level is exact. Fall back on error.
-      const byRisk = { critical: 0, high: 0, medium: 0, low: 0, none: 0 };
-      let totalProfiles = 0;
-      try {
-        const rows: any = await db.execute(sql`
-          SELECT COALESCE(risk_level,'none') AS risk_level, COUNT(*)::int AS n
-          FROM ueba_user_profiles
-          WHERE tenant_id = ${tenantId}
-          GROUP BY COALESCE(risk_level,'none')
-        `);
-        for (const r of ((rows as any).rows ?? [])) {
-          const n = Number(r.n) || 0;
-          totalProfiles += n;
-          const rl = r.risk_level as keyof typeof byRisk;
-          if (rl in byRisk) byRisk[rl] += n;
-        }
-      } catch {
-        const profiles = await storage.getUebaUserProfiles(tenantId, undefined);
-        totalProfiles = profiles.length;
-        for (const p of profiles as any[]) {
-          const r = (p.riskLevel ?? "none") as keyof typeof byRisk;
-          if (r in byRisk) byRisk[r]++;
-        }
-      }
-      // The UEBA page's own four cards need two more counts than the dashboard
-      // tile did, and it was computing all four in the browser over the capped
-      // profile/anomaly lists — the very skew the comment above documents. Count
-      // them here so the page has something true to render.
-      let watchedProfiles = 0;
-      let newAnomalies = 0;
-      try {
-        const w: any = await db.execute(sql`
-          SELECT COUNT(*) FILTER (WHERE is_watched)::int AS n
-          FROM ueba_user_profiles WHERE tenant_id = ${tenantId}`);
-        watchedProfiles = Number(((w as any).rows ?? w)[0]?.n) || 0;
-        const a: any = await db.execute(sql`
-          SELECT COUNT(*)::int AS n
-          FROM ueba_anomalies WHERE tenant_id = ${tenantId} AND status = 'new'`);
-        newAnomalies = Number(((a as any).rows ?? a)[0]?.n) || 0;
-      } catch {
-        // Fall back to the capped lists rather than failing the tile outright.
-        // Marked below so a caller can tell an exact count from a floor.
-        watchedProfiles = -1;
-        newAnomalies = -1;
-      }
-
-      res.json({
-        totalProfiles,
-        openAnomalies: anomalies.length,
-        byRiskLevel: byRisk,
-        // -1 means "could not count exactly"; the UI shows a dash rather than a lie.
-        watchedProfiles,
-        newAnomalies,
-        highRiskProfiles: byRisk.critical + byRisk.high,
-      });
-    } catch (error: any) {
-      routeLog.error(`Error fetching UEBA stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch UEBA stats" });
-    }
-  });
-
-  // Accept both /api/ueba/user-profiles (canonical) and /api/ueba/profiles
-  // (README/legacy) on the same handler.
-  app.get(["/api/ueba/user-profiles", "/api/ueba/profiles"], apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const riskLevel = req.query.riskLevel as string | undefined;
-      const limit = Math.min(Math.max(parseInt(req.query.limit as string || "500", 10) || 500, 1), 2000);
-      const offset = Math.max(parseInt(req.query.offset as string || "0", 10) || 0, 0);
-      const profiles = await storage.getUebaUserProfiles(tenantId, riskLevel, limit, offset);
-      res.json(profiles);
-    } catch (error: any) {
-      routeLog.error(`Error fetching UEBA user profiles: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch user profiles" });
-    }
-  });
-
-  // Aggregate UEBA stats for dashboard widgets — profile counts by risk level
-  // plus open-anomaly totals, scoped to the caller's tenant.
-
-  app.get("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const profile = await storage.getUebaUserProfile(req.params.id);
-      if (!profile) return res.status(404).json({ message: "User profile not found" });
-      if (!assertTenantAccess(req, res, (profile as any).tenantId, "User profile")) return;
-      const anomalies = await storage.getUebaAnomalies(req.params.id);
-      res.json({ ...profile, anomalies });
-    } catch (error: any) {
-      routeLog.error(`Error fetching UEBA user profile: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch user profile" });
-    }
-  });
-
-  app.post("/api/ueba/user-profiles", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const _profileDataParsed = insertUebaUserProfileSchema.safeParse({ ...req.body, tenantId });
-      if (!_profileDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _profileDataParsed.error.errors });
-      const profileData = _profileDataParsed.data;
-      const profile = await storage.createUebaUserProfile(profileData);
-      res.status(201).json(profile);
-    } catch (error: any) {
-      routeLog.error(`Error creating UEBA user profile: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Failed to create user profile" });
-    }
-  });
-
-  app.patch("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const existing = await storage.getUebaUserProfile(req.params.id);
-      if (!existing) return res.status(404).json({ message: "User profile not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
-      const updateData = insertUebaUserProfileSchema.partial().omit({ tenantId: true }).parse(req.body);
-      const profile = await storage.updateUebaUserProfile(req.params.id, updateData);
-      res.json(profile);
-    } catch (error: any) {
-      routeLog.error(`Error updating UEBA user profile: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to update user profile" });
-    }
-  });
-
-  app.get("/api/ueba/anomalies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const status = req.query.status as string | undefined;
-      const userProfileId = req.query.userProfileId as string | undefined;
-      // The dashboard polls this every 30s and renders a handful of cards —
-      // default to 200 rows instead of the storage-layer 500 cap; an explicit
-      // ?limit is honored up to that cap.
-      let limit = parseInt(req.query.limit as string, 10);
-      if (isNaN(limit) || limit < 1) limit = 200;
-      if (limit > 500) limit = 500;
-      // Short per-tenant cache keyed on every query param that shapes the
-      // result, so concurrent pollers share one DB read.
-      const cache = CacheService.getInstance();
-      const cacheKey = `ueba-anomalies:${tenantId}:${userProfileId ?? ""}:${status ?? ""}:${limit}`;
-      const cached = cache.get<any>('query', cacheKey);
-      if (cached) {
-        res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
-        return res.json(cached);
-      }
-      const anomalies = await storage.getUebaAnomalies(userProfileId, tenantId, status, limit);
-      // The UI binds to `anomalyScore`, but the schema only has
-      // `riskContribution` (rule-output magnitude) and `baselineDeviation`
-      // (std-dev distance from baseline). Compute a single rendered value
-      // here so the dashboard cards stop showing "undefined" / NaN.
-      const withScore = (anomalies as any[]).map((a) => ({
-        ...a,
-        anomalyScore: a.anomalyScore
-          ?? a.riskContribution
-          ?? a.baselineDeviation
-          ?? 0,
-      }));
-      cache.set('query', cacheKey, withScore, 15_000);
-      res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
-      res.json(withScore);
-    } catch (error: any) {
-      routeLog.error(`Error fetching UEBA anomalies: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch anomalies" });
-    }
-  });
-
-  // Run a BLADE/UEBA analysis cycle on demand for the caller's tenant. The
-  // engine otherwise runs every 5 minutes; this lets an analyst trigger
-  // behavioral detection immediately (e.g. during an investigation) and lets
-  // tests verify detector coverage deterministically. Builds baselines from the
-  // 14-day window and runs all detectors on the latest analysis window.
-  app.post("/api/ueba/analyze", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { runUebaAnalysis } = await import("./uebaEngine");
-      const result = await runUebaAnalysis(tenantId);
-      res.json({ ok: true, ...result });
-    } catch (error: any) {
-      routeLog.error(`Error running UEBA analysis: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to run UEBA analysis" });
-    }
-  });
-
-  app.post("/api/ueba/anomalies", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const _anomalyDataParsed = insertUebaAnomalySchema.safeParse({ ...req.body, tenantId });
-      if (!_anomalyDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _anomalyDataParsed.error.errors });
-      const anomalyData = _anomalyDataParsed.data;
-      const anomaly = await storage.createUebaAnomaly(anomalyData);
-      res.status(201).json(anomaly);
-    } catch (error: any) {
-      routeLog.error(`Error creating UEBA anomaly: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Failed to create anomaly" });
-    }
-  });
-
-  // Single-item GET (API_GAPS backlog closure). Same tenant gate as the PATCH.
-  app.get("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const [anomaly] = await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.id, req.params.id)).limit(1);
-      if (!anomaly) return res.status(404).json({ message: "Anomaly not found" });
-      if (!assertTenantAccess(req, res, (anomaly as any).tenantId, "Anomaly")) return;
-      res.json(anomaly);
-    } catch (error: any) {
-      routeLog.error(`Error fetching UEBA anomaly: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch anomaly" });
-    }
-  });
-
-  app.patch("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const [existing] = await db.select({ tenantId: uebaAnomalies.tenantId })
-        .from(uebaAnomalies).where(eq(uebaAnomalies.id, req.params.id)).limit(1);
-      if (!existing) return res.status(404).json({ message: "Anomaly not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Anomaly")) return;
-      const updateData = insertUebaAnomalySchema.partial().omit({ tenantId: true }).parse(req.body);
-      const anomaly = await storage.updateUebaAnomaly(req.params.id, updateData);
-      res.json(anomaly);
-    } catch (error: any) {
-      routeLog.error(`Error updating UEBA anomaly: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to update anomaly" });
-    }
-  });
-
-  // ── BLADE AI: triage / explanation / active learning / detector tuning ──
-  // All powered by the model assigned to the "anomaly_detection" task (AI Tasks
-  // settings page). Degrade gracefully when no model is configured.
-  const loadAnomalyForTenant = async (req: any, res: any): Promise<AnomalyInput | null> => {
-    const [row] = await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.id, req.params.id)).limit(1);
-    if (!row) { res.status(404).json({ message: "Anomaly not found" }); return null; }
-    if (!assertTenantAccess(req, res, (row as any).tenantId, "Anomaly")) return null;
-    return {
-      id: (row as any).id, anomalyType: (row as any).anomalyType, severity: (row as any).severity,
-      description: (row as any).description, baselineDeviation: (row as any).baselineDeviation,
-      evidenceData: (row as any).evidenceData,
-    };
-  };
-
-  app.post("/api/ueba/anomalies/:id/triage", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const anomaly = await loadAnomalyForTenant(req, res);
-      if (!anomaly) return;
-      const triage = await triageAnomaly(anomaly, (req as any).tenantId, (req as any).user?.id ?? (req as any).user?.claims?.sub);
-      if (!triage) return res.status(200).json({ available: false, message: "No AI model is assigned to the anomaly_detection task, or it could not score this anomaly." });
-      res.json({ available: true, triage });
-    } catch (error: any) {
-      routeLog.error(`Anomaly triage error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to triage anomaly" });
-    }
-  });
-
-  app.post("/api/ueba/anomalies/:id/feedback", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const verdict = req.body?.verdict;
-      if (!["confirmed", "false_positive"].includes(verdict)) return res.status(400).json({ message: "verdict must be 'confirmed' or 'false_positive'" });
-      const anomaly = await loadAnomalyForTenant(req, res);
-      if (!anomaly) return;
-      await recordAnomalyFeedback(anomaly, verdict, (req as any).tenantId);
-      await storage.updateUebaAnomaly(req.params.id, { status: verdict } as any);
-      res.json({ success: true, learned: true });
-    } catch (error: any) {
-      routeLog.error(`Anomaly feedback error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to record feedback" });
-    }
-  });
-
-  app.get("/api/ueba/detector-tuning", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const suggestions = await suggestDetectorTuning((req as any).tenantId);
-      res.json({ suggestions });
-    } catch (error: any) {
-      routeLog.error(`Detector tuning error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to compute detector tuning" });
-    }
-  });
-
-  app.get("/api/ueba/risk-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const rules = await storage.getUebaRiskRules(tenantId);
-      res.json(rules);
-    } catch (error: any) {
-      routeLog.error(`Error fetching UEBA risk rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch risk rules" });
-    }
-  });
-
-  app.post("/api/ueba/risk-rules", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const userId = req.user?.claims?.sub;
-      const _ruleDataParsed = insertUebaRiskRuleSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
-      if (!_ruleDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _ruleDataParsed.error.errors });
-      const ruleData = _ruleDataParsed.data;
-      const rule = await storage.createUebaRiskRule(ruleData);
-      res.status(201).json(rule);
-    } catch (error: any) {
-      routeLog.error(`Error creating UEBA risk rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Failed to create risk rule" });
-    }
-  });
-
-  // Single-item GET (API_GAPS backlog closure). Same tenant gate as the PATCH.
-  app.get("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const [rule] = await db.select().from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
-      if (!rule) return res.status(404).json({ message: "Risk rule not found" });
-      if (!assertTenantAccess(req, res, (rule as any).tenantId, "Resource")) return;
-      res.json(rule);
-    } catch (error: any) {
-      routeLog.error(`Error fetching UEBA risk rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch risk rule" });
-    }
-  });
-
-  app.patch("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const [existing] = await db.select({ tenantId: uebaRiskRules.tenantId })
-        .from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
-      if (!existing) return res.status(404).json({ message: "Risk rule not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
-      // Validate the update the same way create does. Create runs
-      // insertUebaRiskRuleSchema; this PATCH passed req.body straight to .set()
-      // with zero validation, so a non-numeric riskScoreImpact (a `real NOT NULL`
-      // column) or an off-enum anomalySeverity could reach the DB. The uebaEngine
-      // consumer clamps/normalizes at read time, so impact is low — but validating
-      // here keeps create and update symmetric and turns a would-be 500 into a 400.
-      const { tenantId: _, createdBy: _cb, ...rawUpdate } = req.body;
-      const _updateParsed = insertUebaRiskRuleSchema.partial().safeParse(rawUpdate);
-      if (!_updateParsed.success) return res.status(400).json({ message: "Validation failed", details: _updateParsed.error.errors });
-      const rule = await storage.updateUebaRiskRule(req.params.id, _updateParsed.data);
-      res.json(rule);
-    } catch (error: any) {
-      routeLog.error(`Error updating UEBA risk rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to update risk rule" });
-    }
-  });
-
-  app.delete("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const [existing] = await db.select({ tenantId: uebaRiskRules.tenantId })
-        .from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
-      if (!existing) return res.status(404).json({ message: "Risk rule not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
-      await storage.deleteUebaRiskRule(req.params.id);
-      res.json({ success: true });
-    } catch (error: any) {
-      routeLog.error(`Error deleting UEBA risk rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to delete risk rule" });
-    }
-  });
-
-  // GET /api/ueba/entity-timeline/:entityId — risk event timeline for an entity
-  app.get("/api/ueba/entity-timeline/:entityId", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { entityId } = req.params;
-      const days = Math.max(1, Math.min(parseInt(req.query.days as string) || 30, 365));
-      const since = new Date(Date.now() - days * 86400000);
-
-      // Escape LIKE special characters so entityId is treated literally
-      const escapedEntityId = entityId.replace(/[\\%_]/g, '\\$&');
-      // Get alerts for this entity from security_logs
-      const logs = await db.select({
-        timestamp: securityLogs.timestamp,
-        message: securityLogs.message,
-        level: securityLogs.level,
-        category: securityLogs.category,
-        sourceIp: securityLogs.sourceIp,
-      }).from(securityLogs)
-        .where(and(
-          eq(securityLogs.tenantId, tenantId),
-          sql`(${securityLogs.sourceIp} = ${entityId} OR ${securityLogs.message} ILIKE ${'%' + escapedEntityId + '%'} ESCAPE '\\')`,
-          sql`${securityLogs.timestamp} >= ${since}`,
-        ))
-        .orderBy(desc(securityLogs.timestamp))
-        .limit(500);
-
-      // Get UEBA anomalies for this entity (match by userProfileId or sourceIp)
-      const anomalies = await db.select().from(uebaAnomalies)
-        .where(and(
-          eq(uebaAnomalies.tenantId, tenantId),
-          sql`(${uebaAnomalies.userProfileId} = ${entityId} OR ${uebaAnomalies.sourceIp} = ${entityId})`,
-          sql`${uebaAnomalies.detectedAt} >= ${since}`,
-        ))
-        .orderBy(desc(uebaAnomalies.detectedAt))
-        .limit(100);
-
-      // Build daily risk score timeline
-      const dayMap = new Map<string, { logs: number; anomalies: number; riskScore: number }>();
-      for (const log of logs) {
-        const day = (log.timestamp as Date).toISOString().slice(0, 10);
-        const entry = dayMap.get(day) || { logs: 0, anomalies: 0, riskScore: 0 };
-        entry.logs++;
-        if (log.level === 'error' || log.level === 'warn') entry.riskScore += 5;
-        dayMap.set(day, entry);
-      }
-      for (const anom of anomalies) {
-        const day = (anom.detectedAt as Date).toISOString().slice(0, 10);
-        const entry = dayMap.get(day) || { logs: 0, anomalies: 0, riskScore: 0 };
-        entry.anomalies++;
-        entry.riskScore += (anom.riskContribution as number) || 10;
-        dayMap.set(day, entry);
-      }
-
-      const timeline = Array.from(dayMap.entries())
-        .map(([date, data]) => ({ date, ...data }))
-        .sort((a, b) => a.date.localeCompare(b.date));
-
-      res.json({ entityId, timeline, recentLogs: logs.slice(0, 20), anomalies: anomalies.slice(0, 10) });
-    } catch (err: any) {
-      routeLog.error(`GET /api/ueba/entity-timeline/:entityId failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  // GET /api/ueba/peer-comparison/:userId — compare user risk vs peers
-  app.get("/api/ueba/peer-comparison/:userId", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { userId } = req.params;
-
-      // Aggregate over the FULL tenant population (only the three columns the
-      // comparison needs). The prior `.limit(50)` capped this at an arbitrary,
-      // unordered 50 rows — so for any tenant with >50 profiles the target user's row
-      // was usually absent (userScore/percentile → 0) and "peers" was a random ≤49-row
-      // subset. The single-pass loop below was explicitly written to survive large
-      // populations, so no in-app cap is needed; narrowing the projection keeps memory
-      // bounded even at ~100k profiles.
-      const profiles = await db.select({
-        id: uebaUserProfiles.id,
-        userId: uebaUserProfiles.userId,
-        riskScore: uebaUserProfiles.riskScore,
-      }).from(uebaUserProfiles)
-        .where(eq(uebaUserProfiles.tenantId, tenantId));
-
-      type ProfileRow = (typeof profiles)[number];
-      // Match on EITHER the profile PK (id) or the userId column. The UEBA page
-      // passes the profile's `id` (its detail endpoint keys on id), but this route
-      // only checked `userId` — so `user` was never found: userScore/percentile
-      // came back 0 and the selected user was wrongly counted among its own peers.
-      const user = profiles.find((p: ProfileRow) => p.id === userId || p.userId === userId);
-      const peers = profiles.filter((p: ProfileRow) => p.id !== userId && p.userId !== userId);
-
-      // Single-pass sum / max / below-count — the prior `Math.max(...peer
-      // Scores)` spread would have stack-overflowed once peerScores hit
-      // ~100 k entries (large tenants). Three array passes collapsed to one.
-      let peerSum = 0, peerMax = 0, peerBelowUser = 0;
-      const userScore = (user?.riskScore as number) || 0;
-      for (const p of peers) {
-        const s = (p.riskScore as number) || 0;
-        peerSum += s;
-        if (s > peerMax) peerMax = s;
-        if (s < userScore) peerBelowUser++;
-      }
-      const peerScoresLen = peers.length;
-      const avgPeerScore = peerScoresLen > 0 ? peerSum / peerScoresLen : 0;
-      const maxPeerScore = peerMax;
-      const percentile = peerBelowUser / Math.max(peerScoresLen, 1) * 100;
-
-      res.json({
-        userId,
-        userScore: (user?.riskScore as number) || 0,
-        avgPeerScore: Math.round(avgPeerScore),
-        maxPeerScore,
-        percentile: Math.round(percentile),
-        totalPeers: peers.length,
-      });
-    } catch (err: any) {
-      routeLog.error(`GET /api/ueba/peer-comparison/:userId failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
+  // Extracted to server/routes/ueba.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerUebaRoutes(app);
 
   // ── HTTP Log Ingestion Endpoint ─────────────────────────────────────────
   // Allows any log shipper (Fluent Bit, Filebeat, Logstash, rsyslog http output,
@@ -24507,175 +23323,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   // ─── AI agent containment ─────────────────────────────────────────────────
   // The revocation channel from the agent-identity model: kill one run, every run
   // belonging to a principal, or the whole investigator. Admin-only, audited, and
-  // effective between actions of an already-running plan.
-  app.get("/api/ai-agent/revocations", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      res.json({ revocations: await listRevocations((req as any).tenantId), cache: revocationCacheAge() });
-    } catch (error: any) {
-      routeLog.error(`List AI agent revocations failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to list revocations" });
-    }
-  });
-
-  app.post("/api/ai-agent/revocations", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const { scope, value, reason, expiresAt } = req.body ?? {};
-      if (!["run", "principal", "agent_type"].includes(scope)) {
-        return res.status(400).json({ error: "scope must be one of: run, principal, agent_type" });
-      }
-      if (typeof value !== "string" || !value.trim()) {
-        return res.status(400).json({ error: "value is required" });
-      }
-      if (typeof reason !== "string" || reason.trim().length < 3) {
-        return res.status(400).json({ error: "reason is required — containment must be explainable after the fact" });
-      }
-      // Revocation keys are a GLOBAL namespace (aiAgentRevocation.isRevoked has no
-      // tenant segment): an agent_type stop halts every tenant's investigator and a
-      // principal stop follows the user id wherever it acts. So a tenant admin may
-      // only stop what is theirs — a principal who is a member of the tenant they
-      // are acting in — and the platform-wide emergency stop takes the platform role.
-      if (effectiveRoleFor(req) !== "superadmin") {
-        if (scope === "agent_type") {
-          return res.status(403).json({ error: "agent_type revocation halts every tenant's investigator; superadmin access required" });
-        }
-        if (scope === "principal") {
-          const principal = await storage.getUser(value.trim());
-          if (!principal || principal.tenantId !== (req as any).tenantId) {
-            // Uniform 404: don't confirm a user id from another tenant exists.
-            return res.status(404).json({ error: "principal not found in this tenant" });
-          }
-        }
-      }
-      const row = await revokeAgent({
-        scope, value: value.trim(), reason: reason.trim(),
-        revokedBy: req.user?.claims?.sub ?? req.user?.id ?? null,
-        tenantId: (req as any).tenantId ?? null,
-        expiresAt: expiresAt ? new Date(expiresAt) : null,
-      });
-      // Containment is a security event in its own right — someone decided the
-      // agent could not be trusted, and that decision must outlive the session.
-      await storage.createSecurityAuditEvent({
-        eventType: "ai_agent_revoked", severity: scope === "agent_type" ? "critical" : "high",
-        source: "ai-agent-containment",
-        description: `AI investigator revoked (${row.scope}=${row.value}): ${row.reason}`,
-        details: row, userId: row.revokedBy ?? "system", tenantId: (req as any).tenantId ?? null,
-        ipAddress: req.ip ?? "unknown", userAgent: String(req.get?.("User-Agent") ?? "unknown"),
-        outcome: "success",
-      } as any).catch((e: any) => routeLog.error(`revocation audit write failed: ${e?.message ?? String(e)}`));
-      res.status(201).json(row);
-    } catch (error: any) {
-      routeLog.error(`AI agent revoke failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to revoke" });
-    }
-  });
-
-  app.delete("/api/ai-agent/revocations/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      // Tenant-scope the clear: without passing the caller's tenant, any admin
-      // could lift ANOTHER tenant's AI-agent revocation (kill-switch) by id —
-      // a cross-tenant mutation of a security control. clearRevocation enforces
-      // the scope in-SQL; a foreign/global id returns false → the same 404 a
-      // nonexistent id yields (matching assertTenantAccess's not-found shape).
-      const cleared = await clearRevocation(req.params.id, {
-        isSuperAdmin: !!(req as any).isSuperAdmin,
-        tenantId: (req as any).tenantId,
-      });
-      if (!cleared) return res.status(404).json({ error: "Revocation not found or already cleared" });
-      await storage.createSecurityAuditEvent({
-        eventType: "ai_agent_revocation_cleared", severity: "medium", source: "ai-agent-containment",
-        description: `AI investigator revocation ${req.params.id} lifted`,
-        details: { revocationId: req.params.id },
-        userId: req.user?.claims?.sub ?? req.user?.id ?? "system",
-        tenantId: (req as any).tenantId ?? null,
-        ipAddress: req.ip ?? "unknown", userAgent: String(req.get?.("User-Agent") ?? "unknown"),
-        outcome: "success",
-      } as any).catch(() => {});
-      res.json({ cleared: true });
-    } catch (error: any) {
-      routeLog.error(`AI agent revocation clear failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to clear revocation" });
-    }
-  });
-
-  // ─── AI agent identity: instances, policy, and the decision trail ─────────
-  // Read paths are tenant-scoped by the modules themselves (listInstances and
-  // listDecisions both refuse to run without a tenant), so there is no call shape
-  // here that can read across tenants.
-
-  app.get("/api/ai-agent/instances", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      res.json({ instances: await listInstances((req as any).tenantId) });
-    } catch (error: any) {
-      routeLog.error(`List agent instances failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to list agent instances" });
-    }
-  });
-
-  // The decision trail: every allow, deny and escalate the gateway produced, with
-  // params hashed rather than stored. This is the record that answers "what did
-  // the agent try to do, and who decided it could?".
-  app.get("/api/ai-agent/decisions", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const limit = Math.max(1, Math.min(Number(req.query.limit) || 100, 500));
-      res.json({ decisions: await listDecisions((req as any).tenantId, limit) });
-    } catch (error: any) {
-      routeLog.error(`List agent decisions failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to list agent decisions" });
-    }
-  });
-
-  app.get("/api/ai-agent/policy", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      res.json({
-        rules: getActivePolicyRules(),
-        policyHash: getActivePolicyHash(),
-        defaults: DEFAULT_POLICY_RULES,
-      });
-    } catch (error: any) {
-      routeLog.error(`Read agent policy failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to read agent policy" });
-    }
-  });
-
-  // Installing a rule set is all-or-nothing: one bad rule refuses the whole set
-  // and the previous one stays in force, because a partly-applied policy is a
-  // policy nobody wrote. Changing it also changes the policy hash, which
-  // invalidates every outstanding attestation token — that is the point.
-  //
-  // The active rule set is PROCESS-WIDE: setActivePolicyRules writes two module
-  // variables, rules with tenantId:null govern every tenant, and the hash change
-  // invalidates every tenant's outstanding attestation tokens on this worker. A
-  // tenant admin therefore must not be able to install it — that let tenant A
-  // remove the escalate-to-human rules tenant B's investigator runs under. It is
-  // platform configuration, so it takes the platform role (on the EFFECTIVE role:
-  // a superadmin switched into a tenant is that tenant's admin here).
-  app.put("/api/ai-agent/policy", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      if (effectiveRoleFor(req) !== "superadmin") {
-        return res.status(403).json({ error: "The AI agent policy is platform-wide; superadmin access required" });
-      }
-      const rules = req.body?.rules;
-      if (!Array.isArray(rules)) return res.status(400).json({ error: "rules must be an array" });
-      const before = getActivePolicyHash();
-      const result = setActivePolicyRules(rules);
-      if (!result.installed) {
-        return res.status(400).json({ error: "Policy refused — no rule was applied", problems: result.problems });
-      }
-      await storage.createSecurityAuditEvent({
-        eventType: "ai_agent_policy_changed", severity: "high", source: "ai-agent-identity",
-        description: `AI agent policy replaced: ${rules.length} rules, hash ${before.slice(0, 12)} -> ${result.hash.slice(0, 12)}`,
-        details: { ruleCount: rules.length, previousHash: before, newHash: result.hash },
-        userId: req.user?.claims?.sub ?? req.user?.id ?? "system",
-        tenantId: (req as any).tenantId ?? null,
-        ipAddress: req.ip ?? "unknown", userAgent: String(req.get?.("User-Agent") ?? "unknown"),
-        outcome: "success",
-      } as any).catch((e: any) => routeLog.error(`policy audit write failed: ${e?.message ?? String(e)}`));
-      res.json({ installed: true, policyHash: result.hash, ruleCount: rules.length });
-    } catch (error: any) {
-      routeLog.error(`Set agent policy failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to set agent policy" });
-    }
-  });
+  // Extracted to server/routes/aiAgent.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerAiAgentRoutes(app);
 
   // ─── Alerts: Bulk Operations ──────────────────────────────────────────────
   // Must match the alert status enum AND the statuses the bulk handlers below
@@ -25222,189 +23872,9 @@ ${briefCtx}
   // ─── Scheduled Reports CRUD ───────────────────────────────────────────────
 
   // GET /api/scheduled-reports — list all schedules for tenant
-  app.get("/api/scheduled-reports", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const result = await db.execute(
-        sql`SELECT * FROM scheduled_reports WHERE tenant_id = ${tenantId} ORDER BY created_at DESC LIMIT 500`
-      );
-      const rows = ((result as any).rows ?? result) as any[];
-      res.json(rows);
-    } catch (error: any) {
-      routeLog.error(`GET /api/scheduled-reports failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to fetch scheduled reports" });
-    }
-  });
-
-  // POST /api/scheduled-reports — create a new schedule
-  // The scheduled-report run attaches the full executive PDF to the mail. An
-  // analyst-chosen recipient list was checked for SYNTAX only, which left an
-  // exfiltration channel to any mailbox. Analysts may address the tenant's own
-  // users; sending outside that set takes an admin (on the effective role).
-  async function recipientsOutsideTenant(req: any, tenantId: string, list: string[]): Promise<string[]> {
-    if (roleAtLeast(effectiveRoleFor(req), "admin")) return [];
-    if (list.length === 0) return [];
-    const rows: any = await db.execute(sql`SELECT lower(email) AS email FROM users WHERE tenant_id = ${tenantId} AND email IS NOT NULL`);
-    const members = new Set(((rows.rows ?? rows) as any[]).map((r) => String(r.email)));
-    return list.filter((r) => !members.has(String(r).toLowerCase()));
-  }
-
-  app.post("/api/scheduled-reports", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      // Accept both camelCase (UI convention) and snake_case (raw SQL convention)
-      const b = req.body ?? {};
-      const name = b.name;
-      const report_type = b.report_type ?? b.reportType;
-      const framework = b.framework;
-      const schedule = b.schedule;
-      const recipients = b.recipients;
-      const format = b.format;
-      if (!name || !report_type || !schedule) {
-        return res.status(400).json({ error: "name, reportType (or report_type), and schedule are required" });
-      }
-      if (!validateCronExpression(schedule)) {
-        return res.status(400).json({ error: "Invalid cron expression" });
-      }
-      // Validate + normalize recipients before persisting: an analyst-controlled
-      // list that emails the tenant PDF out is an exfiltration/spam channel unless
-      // every entry is a well-formed address and the list is bounded. The strict
-      // addr-spec also guarantees the values are safe inside the PG array literal.
-      const recipCheck = validateReportRecipients(recipients);
-      if (!recipCheck.ok) return res.status(400).json({ error: recipCheck.error });
-      const recipientList = recipCheck.recipients!;
-      const outside = await recipientsOutsideTenant(req, tenantId, recipientList);
-      if (outside.length > 0) {
-        return res.status(403).json({ error: `Only an admin may send reports outside the tenant's own users (${outside.slice(0, 3).join(", ")}${outside.length > 3 ? ", …" : ""})` });
-      }
-      const recipientPg = `{${recipientList.map(r => `"${r}"`).join(',')}}`;
-      const result = await db.execute(
-        sql`INSERT INTO scheduled_reports (tenant_id, name, report_type, framework, schedule, recipients, format)
-            VALUES (${tenantId}, ${name}, ${report_type}, ${framework ?? null}, ${schedule},
-                    ${recipientPg}::text[], ${format ?? 'json'})
-            RETURNING *`
-      );
-      const rows = ((result as any).rows ?? result) as any[];
-      const created = rows[0];
-      scheduleReport(created);
-      res.status(201).json(created);
-    } catch (error: any) {
-      routeLog.error(`POST /api/scheduled-reports failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to create scheduled report" });
-    }
-  });
-
-  // PUT /api/scheduled-reports/:id — update a schedule
-  // Single-item GET (API_GAPS backlog closure). Tenant-scoped in the query, so a
-  // cross-tenant id returns 404 — same boundary as the PUT/DELETE below.
-  app.get("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { id } = req.params;
-      const result = await db.execute(
-        sql`SELECT * FROM scheduled_reports WHERE id = ${id} AND tenant_id = ${tenantId} LIMIT 1`
-      );
-      const rows = ((result as any).rows ?? result) as any[];
-      if (!rows.length) return res.status(404).json({ error: "Scheduled report not found" });
-      res.json(rows[0]);
-    } catch (error: any) {
-      routeLog.error(`GET /api/scheduled-reports/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to fetch scheduled report" });
-    }
-  });
-
-  app.put("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { id } = req.params;
-      // Accept camelCase aliases on PUT for consistency with the POST handler.
-      const b = req.body ?? {};
-      const name = b.name;
-      const report_type = b.report_type ?? b.reportType;
-      const framework = b.framework;
-      const schedule = b.schedule;
-      const recipients = b.recipients;
-      const format = b.format;
-      const is_active = b.is_active ?? b.isActive;
-      if (schedule !== undefined && !validateCronExpression(schedule)) {
-        return res.status(400).json({ error: "Invalid cron expression" });
-      }
-      // Build the PG array literal the same way the POST handler does, but only
-      // when recipients was supplied — a null leaves the column untouched via
-      // COALESCE. Previously the PUT read `recipients` but never wrote it, so a
-      // recipient-list update returned 200 yet the report kept emailing the old
-      // list forever (create persisted recipients, update silently didn't).
-      // Same validation as POST; recipients===undefined leaves the column
-      // untouched via COALESCE, an empty/invalid list is rejected 400.
-      let recipientPg: string | null = null;
-      if (recipients !== undefined) {
-        const recipCheck = validateReportRecipients(recipients);
-        if (!recipCheck.ok) return res.status(400).json({ error: recipCheck.error });
-        const outside = await recipientsOutsideTenant(req, tenantId, recipCheck.recipients!);
-        if (outside.length > 0) {
-          return res.status(403).json({ error: `Only an admin may send reports outside the tenant's own users (${outside.slice(0, 3).join(", ")}${outside.length > 3 ? ", …" : ""})` });
-        }
-        recipientPg = `{${recipCheck.recipients!.map(r => `"${r}"`).join(',')}}`;
-      }
-      const result = await db.execute(
-        sql`UPDATE scheduled_reports
-            SET name        = COALESCE(${name ?? null}, name),
-                report_type = COALESCE(${report_type ?? null}, report_type),
-                framework   = COALESCE(${framework ?? null}, framework),
-                schedule    = COALESCE(${schedule ?? null}, schedule),
-                format      = COALESCE(${format ?? null}, format),
-                recipients  = COALESCE(${recipientPg}::text[], recipients),
-                is_active   = COALESCE(${is_active !== undefined ? is_active : null}, is_active)
-            WHERE id = ${id} AND tenant_id = ${tenantId}
-            RETURNING *`
-      );
-      const rows = ((result as any).rows ?? result) as any[];
-      if (!rows.length) return res.status(404).json({ error: "Scheduled report not found" });
-      const updated = rows[0];
-      cancelScheduledReport(id);
-      if (updated.is_active) scheduleReport(updated);
-      res.json(updated);
-    } catch (error: any) {
-      routeLog.error(`PUT /api/scheduled-reports/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to update scheduled report" });
-    }
-  });
-
-  // DELETE /api/scheduled-reports/:id — delete a schedule (admin only)
-  app.delete("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { id } = req.params;
-      const callerUser = await storage.getUser(req.user?.claims?.sub ?? req.user?.id);
-      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
-        return res.status(403).json({ message: "Admin access required" });
-      }
-      const delResult = await db.execute(
-        sql`DELETE FROM scheduled_reports WHERE id = ${id} AND tenant_id = ${tenantId} RETURNING id`
-      );
-      const delRows = ((delResult as any).rows ?? delResult) as any[];
-      if (!delRows.length) return res.status(404).json({ error: "Scheduled report not found" });
-      cancelScheduledReport(id);
-      res.json({ success: true });
-    } catch (error: any) {
-      routeLog.error(`DELETE /api/scheduled-reports/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to delete scheduled report" });
-    }
-  });
-
-  // POST /api/scheduled-reports/:id/run-now — trigger immediately
-  app.post("/api/scheduled-reports/:id/run-now", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { id } = req.params;
-      const result = await runReportNow(id, tenantId);
-      if (!result.success) return res.status(404).json(result);
-      res.json(result);
-    } catch (error: any) {
-      routeLog.error(`POST /api/scheduled-reports/:id/run-now failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ error: "Failed to run scheduled report" });
-    }
-  });
+  // Extracted to server/routes/scheduledReports.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerScheduledReportRoutes(app);
 
   // GET /api/network/baseline/:ip — compute baseline for an IP
   app.get("/api/network/baseline/:ip", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {

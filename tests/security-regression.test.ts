@@ -36,6 +36,16 @@ let _ruleSrcCache: string | null = null;
 const readRuleSource = () => (_ruleSrcCache ??= ["server/outOfBoxRules.ts",
   ...readdirSync(join(ROOT, "server", "rules")).filter(f => /^pack\d+.*\.ts$/.test(f)).sort()
     .map(f => "server/rules/" + f)].map(read).join("\n"));
+// server/routes.ts is getting the same mechanical split: domain blocks move to
+// server/routes/*.ts and are registered at the exact position they occupied, so
+// Express's matching order is unchanged (tests/route-inventory-stable.test.ts
+// proves that). Source-text assertions about ROUTE HANDLERS must therefore see
+// the whole corpus — the remaining monolith plus every extracted module — or
+// they start failing the moment a handler moves without changing.
+let _routeSrcCache: string | null = null;
+const readRouteSource = () => (_routeSrcCache ??= ["server/routes.ts",
+  ...readdirSync(join(ROOT, "server", "routes")).filter(f => f.endsWith(".ts")).sort()
+    .map(f => "server/routes/" + f)].map(read).join("\n"));
 // LINE comments first, then block comments — the order is load-bearing, not
 // cosmetic. With block-first, a `/*` written inside a line comment (a glob in
 // prose: `server/rules/*.ts`, `gpt-5*/o-series`, `/api/*`) is a real opening
@@ -528,7 +538,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const lg = stripComments(read("server/logGate.ts"));
   ok(/isSafeRegex/.test(lg) && !/const REDOS_CHECKS =/.test(lg),
     "logGate.ts: gate-rule regex compile must use canonical isSafeRegex, not a local REDOS_CHECKS");
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
   ok(/not a safe regex \(ReDoS risk/.test(rt),
     "routes.ts: POST /api/gate-rules must reject unsafe regex fields at write time");
   // The ReDoS write-guard must check the REAL columns compiled onto the hot path
@@ -782,7 +792,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 32. Bulk offense update must honor the terminal-state guard ───────────────
 {
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
   ok(/bulkUpdateOffenses[\s\S]{0,600}NOT IN \('closed','false_positive'\)/.test(rt),
     "routes.ts: bulkUpdateOffenses must exclude terminal offenses (no reopen via bulk)");
   const soc = stripComments(read("server/routes/socOperations.ts"));
@@ -5015,7 +5025,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 341. PUT /api/scheduled-reports/:id must persist recipient updates ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // The PUT read `recipients` but the SET clause omitted it, so a recipient-list
   // update returned 200 yet the report kept emailing the old list forever.
   ok(/recipients  = COALESCE\(\$\{recipientPg\}::text\[\], recipients\)/.test(rt),
@@ -6868,7 +6878,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "edrCollectors: must export the shared, full-secret-set EXTRA_CONFIG_SECRET_KEY_RE");
   ok(/EXTRA_CONFIG_SECRET_KEY_RE\.test\(k\) && typeof v === "string" && v && !isEncrypted\(v\)\) \? encryptField\(v\) : v/.test(ec),
     "edrCollectors encryptExtraConfig: secret-named keys must be encryptField'd (non-secret keys pass through)");
-  const rtEc = stripLineComments(read("server/routes.ts"));
+  const rtEc = stripLineComments(readRouteSource());
   ok(/EXTRA_CONFIG_SECRET_KEY_RE\.test\(k\)/.test(rtEc),
     "routes.ts redactExtraConfig must mask via the SAME shared EXTRA_CONFIG_SECRET_KEY_RE (mask/encrypt can't drift)");
   ok(/JSON\.stringify\(encryptExtraConfig\(data\.extraConfig\)\)/.test(ec) &&
@@ -6892,7 +6902,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 472. Admin AI probe-endpoint must connect-time-pin (guardedFetch) — DNS-rebind close ─
 {
   const ld = stripComments(read("server/localAiDiscovery.ts"));
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
   // /api/ai/probe-endpoint pre-flight-validates the user URL with isPublicFetchUrlSafe, then
   // fetched with unpinned global fetch — a DNS-rebind between the resolve and the fetch could
   // reach loopback/metadata (internal read-oracle). probeAnyEndpoint takes a guardPublic opt
@@ -9367,7 +9377,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // Both bulk helpers must COALESCE to keep the first resolution.
   // Runtime-proven vs live Postgres: a resolved-at-10:30 offense bulk-closed at 14:00
   // keeps 10:30 (MTTR 30m) under COALESCE vs 14:00 (MTTR 240m) under the old now().
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
   ok(/resolvedAt: \(status === "resolved" \|\| status === "closed"\) \? sql`COALESCE\(\$\{offensesTable\.resolvedAt\}, now\(\)\)` : null/.test(rt),
     "routes.ts: bulkUpdateOffenses must COALESCE(resolvedAt, now()) on resolve/close (preserve first resolution)");
   ok(/resolvedAt: \(status === "resolved" \|\| status === "closed"\) \? sql`COALESCE\(\$\{alertsTable\.resolvedAt\}, now\(\)\)` : null/.test(rt),
@@ -14029,7 +14039,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 719. The AI investigator's authority is per-action, bounded and recorded ─
 {
   const ag = stripComments(read("server/agenticAI.ts"));
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
   const id = stripComments(read("server/aiAgentIdentity.ts"));
   // One `allowResponseActions` boolean used to authorise block_ip, isolate_host,
   // create_ticket AND run_playbook together — ambient authority over a plan a
@@ -14448,7 +14458,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const rev = stripComments(read("server/aiAgentRevocation.ts"));
   const ag = stripComments(read("server/agenticAI.ts"));
   const idx = stripComments(read("server/index.ts"));
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
   // Capabilities and provenance (entry 719) still could not STOP a run: a grant
   // expired on its own 10-minute schedule and nothing could shorten it.
   ok(/export function authorizeAgentAction\(/.test(rev)
@@ -14869,7 +14879,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const beh = read("server/aiAgentBehavior.ts");
   const pol = read("server/aiAgentPolicy.ts");
   const ag = read("server/agenticAI.ts");
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
 
   for (const claim of [
     "that the agent runtime holding the private key is uncompromised",
@@ -15817,7 +15827,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 771. Retention-policy writes must reject non-positive day windows ──────────
 {
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
   const re = stripComments(read("server/retentionEngine.ts"));
   // A negative/zero *RetentionDays is silently rewritten by the engine's posDays()
   // clamp to the column default, so a stored `logRetentionDays:-10` runs as 90 —
@@ -15895,7 +15905,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 774. Tenant create must validate alertThreshold, matching the PATCH path ───
 {
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
   // alertThreshold is a plain text column (no schema enum), and
   // checkAndSendThreatAlerts reads it as `severityOrder[x] || 1` — so a typo'd
   // value silently degrades to the "low" threshold (alert on everything). PATCH
@@ -15910,7 +15920,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 775. MISP config writes must SSRF-guard the URL at config time ─────────────
 {
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
   const ms = stripComments(read("server/mispService.ts"));
   // MISP's `url` is fetched server-side by sync/test/search. MispService already
   // refuses a private/loopback/metadata host at fetch time, so an unguarded write
@@ -15981,7 +15991,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 778. Create/update validation asymmetries: enum enforced on one path only ──
 {
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
   // storage-buckets: PATCH validated storageBackend against the enum; POST only
   // checked presence. The backend drives a runtime switch that defaults an
   // unknown value to LOCAL disk — so a typo'd backend at create silently routed
@@ -16268,7 +16278,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 788. POST /api/agents must route the created row through maskAgent ─────────
 {
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
   // Every agent handler (list/get/revoke/enroll-cert) masks apiKeyHash via
   // maskAgent; the create handler alone returned the raw row, exposing the
   // apiKeyHash column. No marginal disclosure (the one-time plaintext apiKey is
@@ -16536,7 +16546,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // Use line-only stripping: routes.ts has string/regex literals containing
   // stray `/*` that make the block-comment regex over-strip and delete code
   // (see stripLineComments' note), which would break this positional slice.
-  const r = stripLineComments(read("server/routes.ts"));
+  const r = stripLineComments(readRouteSource());
   // Scope the checks to the OCSF export handler body.
   const at = r.indexOf('app.get("/api/logs/ocsf/export"');
   const body = at >= 0 ? r.slice(at, at + 2400) : "";
@@ -16585,7 +16595,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "aiAgentRevocation.clearRevocation: a non-superadmin with no tenant context clears nothing");
   ok(/\$\{isSuper \? sql`` : sql`AND tenant_id = \$\{scope\.tenantId\}`\}/.test(ar),
     "aiAgentRevocation.clearRevocation: the UPDATE is tenant-scoped in SQL (no TOCTOU)");
-  const rt = stripLineComments(read("server/routes.ts"));
+  const rt = stripLineComments(readRouteSource());
   ok(/clearRevocation\(req\.params\.id, \{\s*isSuperAdmin: !!\(req as any\)\.isSuperAdmin,\s*tenantId: \(req as any\)\.tenantId,/.test(rt),
     "routes ai-agent revocations DELETE: passes the caller's tenant scope to clearRevocation");
 }
@@ -16602,7 +16612,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "storage setNetworkSegmentsParent: accepts a tenant scope");
   ok(/tenantId\s*\?\s*and\(inArray\(networkSegments\.id, ids\), eq\(networkSegments\.tenantId, tenantId\)\)/.test(st),
     "storage setNetworkSegmentsParent: scopes the batch UPDATE by tenant when given one");
-  const rt2 = stripLineComments(read("server/routes.ts"));
+  const rt2 = stripLineComments(readRouteSource());
   ok(/setNetworkSegmentsParent\(childIds, parentId, user\?\.tenantId \?\? undefined\)/.test(rt2),
     "routes network-segments import: passes the caller's tenant to setNetworkSegmentsParent");
 }
