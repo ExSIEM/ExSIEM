@@ -3,7 +3,7 @@
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
 import {
-  NormalizedLog, _cbProcessFields, _flexibleEventTime, _isJsonDoc, _parseRfc3164Utc, _yearlessUtcMs, checkPointSeverityLevel, decodeXmlEntities, extractHashIocs,
+  NormalizedLog, _cbProcessFields, _flexibleEventTime, _isJsonDoc, _kvZoneSuffix, _parseRfc3164Utc, _yearlessUtcMs, checkPointSeverityLevel, decodeXmlEntities, extractHashIocs,
   extractIPs, extractTimestamp, normalizeAction, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto,
   safeUser, worstLevel,
 } from "./common";
@@ -125,13 +125,32 @@ export function parseSophos(line: string): NormalizedLog | null {
   // here so the parser is safe on any call path, not just the one it has today.
   if (!/\bdevice=[^]*\bsrcip=|\blog_type=[^]*\bsrcip=/.test(line)) return null;
   const fields: Record<string, string> = {};
-  const kvRe = /(\w+)="?([^"\s]+)"?/g;
+  // `"?([^"\s]+)"?` accepts an opening quote and then forbids whitespace, so a
+  // quoted value was cut at its first space — in a GENERIC scanner, meaning
+  // every field of every record this parser reads, not one field. Verified
+  // against this tree: `user_name="John Doe"` filed the principal as "John",
+  // and `msg="ProxyDeny: HTTP Request categories"` became the message
+  // "ProxyDeny:". Firewalls quote exactly the values that contain spaces —
+  // rule names, application names, policy names, display names, the message.
+  //
+  // This is the same quote-aware form the other three generic KV scanners in
+  // this codebase already use (pack01-cef twice, and line 22 of this very
+  // file); an unquoted value still matches as `\S+`, exactly as before.
+  const kvRe = /(\w+)=(?:"([^"]*)"|(\S+))/g;
   let kv;
-  while ((kv = kvRe.exec(line)) !== null) fields[kv[1]] = kv[2];
+  while ((kv = kvRe.exec(line)) !== null) fields[kv[1]] = kv[2] ?? kv[3];
   if (!fields.device && !fields.srcip && !fields.log_type) return null;
 
   return {
-    timestamp: fields.date && fields.time ? new Date(`${fields.date} ${fields.time}`) : new Date(),
+    // SFOS states its zone in a field of its own, `timezone="UTC"`, one token
+    // along from the date and time this reads — and it was read by nothing, so
+    // `new Date("<date> <time>")` was the COLLECTOR's local time. Verified
+    // against this tree: a deny logged at 09:15:44 UTC filed itself at 13:15:44
+    // UTC on a New York collector. The same defect was fixed for the other
+    // SFOS parser earlier; this instance sits behind a different dispatch path
+    // and no corpus record reached it, so the sweep that found the first one
+    // did not see this one.
+    timestamp: fields.date && fields.time ? new Date(`${fields.date} ${fields.time}${_kvZoneSuffix(line)}`) : new Date(),
     source: "sophos", level: normalizeLevel(fields.severity || fields.priority || "6"),
     category: fields.log_type || fields.log_subtype || "firewall",
     message: fields.message || fields.reason || line,
@@ -150,9 +169,20 @@ export function parseWatchGuard(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("msg_id=") && !line.includes("Firebox")) return null;
   const fields: Record<string, string> = {};
-  const kvRe = /(\w+)="?([^"\s]+)"?/g;
+  // `"?([^"\s]+)"?` accepts an opening quote and then forbids whitespace, so a
+  // quoted value was cut at its first space — in a GENERIC scanner, meaning
+  // every field of every record this parser reads, not one field. Verified
+  // against this tree: `user_name="John Doe"` filed the principal as "John",
+  // and `msg="ProxyDeny: HTTP Request categories"` became the message
+  // "ProxyDeny:". Firewalls quote exactly the values that contain spaces —
+  // rule names, application names, policy names, display names, the message.
+  //
+  // This is the same quote-aware form the other three generic KV scanners in
+  // this codebase already use (pack01-cef twice, and line 22 of this very
+  // file); an unquoted value still matches as `\S+`, exactly as before.
+  const kvRe = /(\w+)=(?:"([^"]*)"|(\S+))/g;
   let kv;
-  while ((kv = kvRe.exec(line)) !== null) fields[kv[1]] = kv[2];
+  while ((kv = kvRe.exec(line)) !== null) fields[kv[1]] = kv[2] ?? kv[3];
 
   // Positional traffic/IPS form (no src_ip=/dst_ip= kv):
   //   msg_id="3000-0148" Allow 1-Trusted 0-External 60 tcp 20 127

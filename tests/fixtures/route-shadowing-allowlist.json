@@ -1,0 +1,12 @@
+[
+  {
+    "shadowed": "GET /api/reports/history",
+    "by": "GET /api/reports/:id",
+    "reason": "NOT actually shadowed: the :id handler declines it explicitly — `if (id === \"history\") return next()` — so control reaches the literal route registered later. An Express handler may refuse a match, which a stack-order analysis alone cannot see. If that next() is ever removed, this entry becomes a lie and the endpoint silently starts returning 'report not found' for a valid history request."
+  },
+  {
+    "shadowed": "PATCH /api/tenants/current",
+    "by": "PATCH /api/tenants/:id",
+    "reason": "Genuinely unreachable, and harmless. The later registration is only a URL rewriter (sets req.url to /api/tenants/<caller's tenant> and calls next()), and the :id handler already resolves `current` to the caller's own tenant itself — so the behaviour a caller gets is the intended one and the rewriter is dead code. Left in place rather than deleted so the routes.ts split stays provably behaviour-neutral; removing it is a separate, safe cleanup."
+  }
+]

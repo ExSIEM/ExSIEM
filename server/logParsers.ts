@@ -13806,10 +13806,23 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   //   · reuses safeIp/safeUser/safePort, so a malformed value is dropped rather
   //     than written through as a bogus grouping key
   if (!/^\s*[[{]/.test(line)) {
+    // The value class accepted an OPENING quote and then forbade whitespace, so
+    // a quoted value was cut at its first space — and this backfill is what
+    // fills the user column for every non-JSON record whose parser left it
+    // empty. `user_name="John Doe"` arrived as "John": a principal that joins
+    // to nothing, splits a threshold window, and reads as a different person.
+    //
+    // Whitespace still ends an UNQUOTED value, which is load-bearing — without
+    // it `user=jdoe action=login` would file "jdoe action=login" — so spaces
+    // are admitted only where the record delimited the value itself and
+    // therefore said where it ends. The same helper harvests IPs and ports,
+    // where the bare branch is the only one that ever matches, so those are
+    // untouched by construction.
     const kv = (keys: string[]): string | undefined => {
       for (const k of keys) {
-        const m = new RegExp(`(?:^|[\\s,;(\\[])${k}\\s*[=:]\\s*"?([^\\s",;)\\]]+)`, "i").exec(line);
-        if (m?.[1]) return m[1];
+        const m = new RegExp(`(?:^|[\\s,;(\\[])${k}\\s*[=:]\\s*(?:"([^"\\n]{1,128})"|([^\\s",;)\\]]+))`, "i").exec(line);
+        const v = m?.[1] ?? m?.[2];
+        if (v) return v;
       }
       return undefined;
     };

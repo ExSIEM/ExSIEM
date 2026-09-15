@@ -1280,6 +1280,8 @@ jobs:
         run: npx tsx tests/stated-event-times-are-not-ingest-stamped.test.ts
       - name: ePO quoted values keep their spaces, and a report-only verdict is not an enforcement (product name decided the source)
         run: npx tsx tests/epo-quoted-values-and-report-only-verdicts.test.ts
+      - name: A quoted value keeps its spaces in the shared path (display names filed as just the first name)
+        run: npx tsx tests/quoted-values-survive-their-own-spaces.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)
@@ -1853,6 +1855,14 @@ jobs:
         run: |
           psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
           npx drizzle-kit push --force
+      # Express matches in REGISTRATION ORDER, so moving a literal route below a
+      # :param sibling makes it silently unreachable — no error, no type failure,
+      # just the wrong handler answering 200. client-routes-resolve and
+      # api-surface prove a path is registered; neither can see it being eaten.
+      # This walks Express's own router stack and pins the ordered table, the
+      # guards on each route, and the absence of unexplained shadowing.
+      - name: Route table is unchanged in shape, order and guards
+        run: npx tsx tests/route-inventory-stable.test.ts
       - name: Detection engine end-to-end (grouped-spray → N alerts, single-event numeric, NULL-inclusive negation, reserved-word column)
         run: npx tsx tests/detection-e2e.test.ts
       # DROP PARTITION retention is the one purge path that is irreversible AND

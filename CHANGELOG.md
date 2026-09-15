@@ -3,6 +3,71 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1301.0] - 2026-09-15
+
+### Fixed
+
+- **Quoted principals were cut at the first space, in the shared path.** Three
+  independent copies of one shape — a value pattern that accepts an *opening*
+  quote and then forbids whitespace, so a quoted value ends at its first space
+  even though the quotes already said where it ended:
+
+  | where | what it feeds |
+  |---|---|
+  | `_extActor` in `server/parsers/common.ts` | the generic syslog parser and the dispatcher |
+  | the `kv()` backfill in `server/logParsers.ts` | the user column of every non-JSON record whose parser left it empty |
+  | two generic KV scanners in `server/parsers/pack02-sonicwall.ts` | every field of every Sophos and WatchGuard record |
+
+  So `user_name="John Doe"` filed the principal as `John` — across the product,
+  not in one vendor's parser. A truncated name joins to nothing, splits a
+  threshold window instead of filling one, and reads as a different person.
+  `msg="ProxyDeny: HTTP Request categories"` became the message `ProxyDeny:`,
+  which is the whole content of the record gone.
+
+  The unquoted case is deliberately unchanged. Its whitespace stop is
+  load-bearing: without it `user=jdoe action=login` files `jdoe action=login` as
+  the principal, and the `|` stop is what keeps a pipe-delimited record from
+  doing the same. Spaces are admitted only where the record delimited the value
+  itself. The two generic scanners now use the quote-aware form the other three
+  scanners in this codebase already used — including one in the same file.
+
+- **The second SFOS parser ignored `timezone=`.** `parseSophos` built its
+  timestamp from `date=` and `time=` without reading the zone field sitting one
+  token away, so a deny logged at 09:15:44 UTC filed itself at 13:15:44 on a New
+  York collector. The same defect was fixed for the other SFOS parser two
+  releases ago; this instance sits behind a different dispatch path and no
+  corpus record reached it, so that round's corpus sweep could not see it. A
+  fixture now puts a record on this path, which closes the gap for the earlier
+  gate as well.
+
+### Testing
+
+- `tests/quoted-values-survive-their-own-spaces.test.ts` pins quoted display
+  names — domain-qualified, JSON, and three-part — through both the extractor
+  and end-to-end through the dispatcher, since the column an analyst groups by
+  is filled by the second copy of the pattern. Half the file holds the opposite
+  line: seven assertions that an *unquoted* value still stops at whitespace, a
+  pipe, a comma, a semicolon and a brace, that placeholders are still refused,
+  and that addresses and ports are untouched.
+- Each of the four changes was reverted on its own and shown to turn the gate
+  red: `_extActor` (4 failures), the dispatcher backfill (1), the generic
+  scanners (1), the stated-zone read (2, both under non-UTC clocks).
+- Blast radius against a control worktree on the same base commit: **1 field
+  difference in 3,216 records**. That number is the finding, not a reassurance —
+  the corpus contained no record with a quoted display name at all, which is how
+  three copies of this shape survived. Three fixtures now cover the path. Rule
+  firings with those held back are identical to control at 753/177 and 705/177.
+
+### Known, recorded, not fixed
+
+- `src_user=` is not in the principal key list, so a WatchGuard record naming
+  its user that way still files no principal. Verified identical at the control
+  commit — this is a pre-existing gap, not a regression from the above. It is
+  left alone deliberately: on a firewall, whether `src_user` is the party inside
+  the organisation depends on the direction of the traffic, so adding the key
+  without that reasoning would put an external address in the user column of
+  every inbound record.
+
 ## [2.1300.0] - 2026-09-14
 
 ### Fixed — the probe printed the same thing for "no rule matched" and "no rules loaded"

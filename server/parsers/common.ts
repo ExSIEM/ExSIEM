@@ -1451,8 +1451,22 @@ export function _extActor(line: string): string | undefined {
   // segment — `ACME\jrivera|action=Question Asked|object=…` landed in the user
   // column, an account name that joins to nothing anywhere and that gives the
   // column unbounded cardinality. No principal contains a pipe.
-  const m = /\b(?:username|user_name|user|db_user|dbuser|os_user|osuser|account_name|accountname|principal|actor|logonid|logon_id|userid|acid)"?\s*[=:]\s*"?([^\s",;{}[\]|]{1,128})"?/i.exec(line);
-  const v = m?.[1];
+  // The value class above accepted an OPENING quote and then forbade
+  // whitespace, so a quoted principal was cut at its first space:
+  // `user_name="John Doe"` filed as "John". A display name with a space is the
+  // ordinary case in Active Directory, in SFOS, and in most JSON audit records,
+  // and this helper feeds BOTH the dispatcher's enrichment and the generic
+  // syslog parser — so the truncation reached the user column of every record
+  // either of them touched, not one vendor's.
+  //
+  // The exclusions are kept exactly as they were for UNQUOTED values, because
+  // they are load-bearing: without the whitespace stop, `user=jdoe action=login`
+  // would put "jdoe action=login" in the user column, and the `|` stop is what
+  // keeps a pipe-delimited record from doing the same. Spaces are admitted only
+  // where the record itself has delimited the value with quotes and therefore
+  // said where it ends.
+  const m = /\b(?:username|user_name|user|db_user|dbuser|os_user|osuser|account_name|accountname|principal|actor|logonid|logon_id|userid|acid)"?\s*[=:]\s*(?:"([^"\n]{1,128})"|([^\s",;{}[\]|]{1,128}))/i.exec(line);
+  const v = m?.[1] ?? m?.[2];
   return v && !/^(?:n\/?a|unknown|none|null|-)$/i.test(v) ? v : undefined;
 }
 
