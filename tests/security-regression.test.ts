@@ -3315,7 +3315,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 226. Retention-policy create must honor a target tenantId ONLY for a superadmin ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // The per-tenant "Quick Assign" now sends the target tenantId. The server must
   // scope the policy to it only when the caller is a superadmin; a per-tenant admin
   // must be pinned to their own context tenant (no cross-tenant policy injection).
@@ -4619,7 +4619,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/updateRetentionPolicyWithTenantCheck\(id: string, tenantId: string, policy: Partial<RetentionPolicy>, isSuperAdmin = false\)/.test(st) &&
      /isSuperAdmin\s*\?\s*sql`\(\$\{retentionPolicies\.tenantId\} = \$\{tenantId\} OR \$\{retentionPolicies\.tenantId\} IS NULL\)`/.test(st),
     "storage.ts updateRetentionPolicyWithTenantCheck: the null-tenant (platform default) branch must be gated on isSuperAdmin");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/updateRetentionPolicyWithTenantCheck\(req\.params\.id, tenantId, validation\.data, !!\(req as any\)\.isSuperAdmin\)/.test(rt),
     "routes.ts PATCH /api/retention-policies/:id must pass isSuperAdmin to the tenant-checked update");
 }

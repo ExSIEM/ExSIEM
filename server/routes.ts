@@ -80,7 +80,7 @@ import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
-import { insertUploadedFileSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable, planRolloutWaves } from "@shared/schema";
+import { insertUploadedFileSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable, planRolloutWaves } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
@@ -94,7 +94,6 @@ import type { UploadedFile, Tenant } from "@shared/schema";
 import { ObjectStorageService, parseObjectPath, objectStorageClient, pipeObjectToResponse, deleteStoredObjects } from "./objectStorage";
 import { randomUUID, randomBytes, createHash } from "crypto";
 import { isSafeRegex } from "./customParserEngine";
-import { OriService } from "./oriService";
 import { AiCacheService } from "./aiCacheService";
 import { CacheService } from "./cacheService";
 import { PerformanceMonitor } from "./middleware/performance-monitoring";
@@ -193,7 +192,7 @@ import { snapshotPlaybookVersion, listPlaybookVersions, revertPlaybookToVersion 
 const _redactSteps = (steps: any[]): any[] => (Array.isArray(steps) ? steps.map(s => ({ ...s, actionConfig: redactActionConfigSecrets((s as any).actionConfig) })) : steps);
 import { seedDemoData, purgeDemoData, getDemoDataStatus } from './demoSeeder';
 import { runFullIntegrationSeed } from './fullIntegrationSeeder';
-import { alerts as alertsTable, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
+import { alerts as alertsTable, credentialBreaches, darkWebMentions } from '@shared/schema';
 import { tenants as tenantsTable, offenses as offensesTable, users as usersTable, userTenantGrants as userTenantGrantsTable } from '@shared/schema';
 import { DEFAULT_TENANT_ID } from '@shared/schema';
 import { kafka } from './kafkaClient';
@@ -210,6 +209,10 @@ import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig, en
 import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus, ssoCallbackPath } from './ssoConfig';
 import { registerSsoLoginRoutes } from './ssoLogin';
 import { registerPasskeyRoutes } from './passkeys';
+import { registerOriRoutes } from './routes/ori';
+import { registerPlaybookRoutes } from './routes/playbooks';
+import { registerRetentionPolicyRoutes } from './routes/retentionPolicies';
+import { registerCredentialMonitoringRoutes } from './routes/credentialMonitoring';
 import { registerPerformanceRoutes } from './routes/performance';
 import { registerThreatIntelRoutes } from './routes/threatIntel';
 import { registerSavedSearchRoutes } from './routes/savedSearches';
@@ -10652,174 +10655,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Ori.co GPU hosting routes
-  const oriService = new OriService(storage);
-
-  // Configure Ori.co API access for tenant
-  app.post("/api/ori/configure", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { apiToken, projectId } = req.body;
-      
-      if (!apiToken) {
-        return res.status(400).json({ message: "API token is required" });
-      }
-
-      await oriService.configureOriAccess(tenantId, apiToken, projectId);
-      
-      // Security audit log
-      auditLog(SecurityEvents.CONFIGURATION_CHANGE, { 
-        action: "ori_configuration",
-        tenantId 
-      }, req);
-
-      res.json({ message: "Ori.co access configured successfully" });
-    } catch (error: any) {
-      routeLog.error(`Ori operation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Operation failed" });
-    }
-  });
-
-  // Get available GPU instance types
-  app.get("/api/ori/instance-types", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const region = req.query.region as string || "us-east-1";
-      
-      const instanceTypes = await oriService.getAvailableInstanceTypes(tenantId, region);
-      res.json(instanceTypes);
-    } catch (error: any) {
-      routeLog.error(`GET /api/ori/instance-types failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch instance types" });
-    }
-  });
-
-  // Deploy GPU instance for AI model testing
-  app.post("/api/ori/deploy", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { modelId, instanceType, gpuCount, region, modelConfig } = req.body;
-
-      if (!modelId || !instanceType) {
-        return res.status(400).json({ message: "Model ID and instance type are required" });
-      }
-
-      const instanceId = await oriService.deployInstance(tenantId, modelId, {
-        instanceType,
-        gpuCount: gpuCount || 1,
-        region: region || "us-east-1",
-        modelConfig,
-      });
-
-      // Security audit log
-      auditLog(SecurityEvents.DEPLOYMENT_ACTION, { 
-        action: "ori_gpu_deploy",
-        instanceType,
-        modelId,
-        tenantId 
-      }, req);
-
-      res.status(201).json({ instanceId, message: "GPU instance deployment started" });
-    } catch (error: any) {
-      routeLog.error(`Ori operation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Operation failed" });
-    }
-  });
-
-  // Get instance status
-  app.get("/api/ori/instances/:instanceId", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { instanceId } = req.params;
-
-      const status = await oriService.getInstanceStatus(tenantId, instanceId);
-      if (!status) {
-        return res.status(404).json({ message: "Instance not found" });
-      }
-
-      res.json(status);
-    } catch (error: any) {
-      routeLog.error(`GET /api/ori/instances/:instanceId failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to get instance status" });
-    }
-  });
-
-  // Pause instance
-  app.post("/api/ori/instances/:instanceId/pause", isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { instanceId } = req.params;
-
-      await oriService.pauseInstance(tenantId, instanceId);
-      
-      // Security audit log
-      auditLog(SecurityEvents.DEPLOYMENT_ACTION, { 
-        action: "ori_gpu_pause",
-        instanceId,
-        tenantId 
-      }, req);
-
-      res.json({ message: "Instance paused successfully" });
-    } catch (error: any) {
-      routeLog.error(`Ori operation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Operation failed" });
-    }
-  });
-
-  // Resume instance
-  app.post("/api/ori/instances/:instanceId/resume", isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { instanceId } = req.params;
-
-      await oriService.resumeInstance(tenantId, instanceId);
-      
-      // Security audit log
-      auditLog(SecurityEvents.DEPLOYMENT_ACTION, { 
-        action: "ori_gpu_resume",
-        instanceId,
-        tenantId 
-      }, req);
-
-      res.json({ message: "Instance resumed successfully" });
-    } catch (error: any) {
-      routeLog.error(`Ori operation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Operation failed" });
-    }
-  });
-
-  // Terminate instance
-  app.delete("/api/ori/instances/:instanceId", isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const { instanceId } = req.params;
-
-      await oriService.terminateInstance(tenantId, instanceId);
-      
-      // Security audit log
-      auditLog(SecurityEvents.DEPLOYMENT_ACTION, { 
-        action: "ori_gpu_terminate",
-        instanceId,
-        tenantId 
-      }, req);
-
-      res.json({ message: "Instance terminated successfully" });
-    } catch (error: any) {
-      routeLog.error(`Ori operation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Operation failed" });
-    }
-  });
-
-  // Get cost summary
-  app.get("/api/ori/cost-summary", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const costSummary = await oriService.getCostSummary(tenantId);
-      res.json(costSummary);
-    } catch (error: any) {
-      routeLog.error(`GET /api/ori/cost-summary failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to get cost summary" });
-    }
-  });
+  // Extracted to server/routes/ori.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerOriRoutes(app);
 
   // Upload files — all authenticated users (analysts upload evidence/screenshots)
   app.post("/api/files/upload", uploadLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation,
@@ -19650,111 +19488,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.status(500).json({ message: "Failed to delete report template" });
     }
   });
-
-  // Automation Playbooks Routes
-  app.get("/api/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const playbooks = await (storage as any).getAutomationPlaybooks(tenantId);
-      res.json(playbooks);
-    } catch (error: any) {
-      routeLog.error(`Error fetching playbooks: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch playbooks" });
-    }
-  });
-
-  app.post("/api/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, requirePermission("playbooks:create"), async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const userId = req.user?.claims?.sub || req.user?.id;
-      const _playbookDataParsed = insertAutomationPlaybookSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
-      if (!_playbookDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _playbookDataParsed.error.errors });
-      const playbookData = _playbookDataParsed.data;
-      const playbook = await (storage as any).createAutomationPlaybook(playbookData);
-      res.json(playbook);
-    } catch (error: any) {
-      routeLog.error(`Error creating playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      if (error?.name === "ZodError" && error?.errors) {
-        const fieldErrors = error.errors.map((e: any) => `${e.path.join(".")}: ${e.message}`).join("; ");
-        return res.status(400).json({ message: `Validation failed: ${fieldErrors}` });
-      }
-      res.status(400).json({ message: "Failed to create playbook" });
-    }
-  });
-
-  app.post("/api/playbooks/:id/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, requirePermission("playbooks:execute"), async (req: any, res) => {
-    try {
-      const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
-      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
-      const userId = req.user?.claims?.sub || req.user?.id;
-      const execution = await (storage as any).executePlaybook(req.params.id, userId, req.body.triggerEvent);
-      res.json(execution);
-    } catch (error: any) {
-      routeLog.error(`Error executing playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to execute playbook" });
-    }
-  });
-
-  app.get("/api/playbooks/:id/executions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
-      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
-      const execLimit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 500, 1), 2000);
-      const executions = await (storage as any).getPlaybookExecutions(req.params.id, execLimit);
-      res.json(executions);
-    } catch (error: any) {
-      routeLog.error(`Error fetching playbook executions: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch playbook executions" });
-    }
-  });
-
-  // Single-item GET (API_GAPS backlog closure). Same tenant gate as the PATCH.
-  app.get("/api/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
-      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
-      res.json(playbook);
-    } catch (error: any) {
-      routeLog.error(`Error fetching playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch playbook" });
-    }
-  });
-
-  app.patch("/api/playbooks/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
-
-      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
-      
-      const { tenantId: _, createdBy: __, ...updateData } = req.body;
-      const updated = await (storage as any).updateAutomationPlaybook(req.params.id, updateData);
-      res.json(updated);
-    } catch (error: any) {
-      routeLog.error(`Error updating playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to update playbook" });
-    }
-  });
-
-  app.delete("/api/playbooks/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
-      
-      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
-      
-      await (storage as any).deleteAutomationPlaybook(req.params.id);
-      res.json({ success: true });
-    } catch (error: any) {
-      routeLog.error(`Error deleting playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to delete playbook" });
-    }
-  });
+  // Extracted to server/routes/playbooks.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerPlaybookRoutes(app);
 
   // Integration Webhooks Routes
   // Webhook rows carry a `secret` (HMAC signing secret) and an `authentication`
@@ -19939,281 +19675,9 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  // Retention Policy Routes - Global platform settings for data lifecycle management
-  app.get("/api/retention-policies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const policies = await storage.getRetentionPolicies(tenantId);
-      res.json(policies);
-    } catch (error: any) {
-      routeLog.error(`Error fetching retention policies: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch retention policies" });
-    }
-  });
-
-  app.get("/api/retention-policies/default", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    // Role from the DB-backed session only — never the raw IdP claim (see above).
-    const callerRole = (req as any).user?.role;
-    if (!["admin", "superadmin"].includes(callerRole)) {
-      return res.status(403).json({ message: "Admin access required" });
-    }
-    try {
-      const policy = await storage.getDefaultRetentionPolicy();
-      // "No default policy yet" is a normal pre-config state, not a fetch
-      // failure — return null so the UI doesn't surface a console error.
-      res.json(policy ?? null);
-    } catch (error: any) {
-      routeLog.error(`Error fetching default retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch default retention policy" });
-    }
-  });
-
-  // Every visible tenant's effective retention policy in ONE request.
-  //
-  // The /tenants page draws a retention line on each tenant card. It used to
-  // ask /api/retention-policies/tenant/:id once per card: measured at 79 of the
-  // page's 87 requests on a 79-tenant deployment, ~160 database queries, and
-  // 79 React Query subscriptions each committing its own render — 572ms of
-  // main-thread blocking with a 318ms freeze, on a backend answering each
-  // individual call in under 50ms. The server was never slow; the page just
-  // asked it 79 times.
-  //
-  // MUST stay registered before "/api/retention-policies/:id" below, or Express
-  // matches this path as an id lookup for a policy named "effective".
-  app.get("/api/retention-policies/effective", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const currentTenantId = (req as any).tenantId;
-      const isSuper = (req as any).isSuperAdmin === true;
-      // Same visibility rule as the single-tenant route: superadmins manage
-      // every tenant from /tenants, everyone else is locked to their own. A
-      // non-superadmin asking about other tenants gets their own scope back
-      // rather than a 403, because the batch is a page-level read, not an
-      // attempt to address one specific foreign tenant.
-      const tenantIds = isSuper
-        ? (await storage.getTenants()).map((t: any) => t.id)
-        : (currentTenantId ? [currentTenantId] : []);
-
-      const policies = await storage.getEffectiveRetentionPolicies(tenantIds);
-      const out: Record<string, any> = {};
-      for (const id of tenantIds) out[id] = policies.get(id) ?? null;
-      res.json(out);
-    } catch (error: any) {
-      routeLog.error(`Error fetching effective retention policies: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch effective retention policies" });
-    }
-  });
-
-  app.get("/api/retention-policies/tenant/:tenantId", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const currentTenantId = (req as any).tenantId;
-      const isSuper = (req as any).isSuperAdmin === true;
-      // Superadmins manage every tenant from the /tenants page, so they may read
-      // any tenant's retention policy; everyone else is locked to their own.
-      if (!isSuper && req.params.tenantId !== currentTenantId) {
-        return res.status(403).json({ message: "Access denied: cannot view retention policies for other tenants" });
-      }
-      const policy = await storage.getRetentionPolicyForTenant(req.params.tenantId);
-      res.json(policy || null);
-    } catch (error: any) {
-      routeLog.error(`Error fetching tenant retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch tenant retention policy" });
-    }
-  });
-
-  app.get("/api/retention-policies/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const policy = await storage.getRetentionPolicy(req.params.id);
-      if (!policy) {
-        return res.status(404).json({ message: "Retention policy not found" });
-      }
-      // Only allow access to own tenant policies or platform-wide policies
-      if (policy.tenantId && policy.tenantId !== tenantId) {
-        return res.status(403).json({ message: "Access denied" });
-      }
-      res.json(policy);
-    } catch (error: any) {
-      routeLog.error(`Error fetching retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch retention policy" });
-    }
-  });
-
-  // Every retention window the schema exposes. A non-positive value is
-  // nonsensical and, worse, silent: the retention engine's posDays() clamp
-  // (server/retentionEngine.ts) substitutes the column DEFAULT for any value < 1,
-  // so a stored `logRetentionDays: -10` runs as 90 days — the configured policy
-  // and the effective policy diverge with no error. Reject at write time on both
-  // create and update, alongside the existing tier-ordering check.
-  const RETENTION_DAY_FIELDS = [
-    "logRetentionDays", "warmRetentionDays", "coldRetentionDays", "frozenRetentionDays",
-    "hotRetentionDays", "archiveRetentionDays", "alertRetentionDays", "aiInsightRetentionDays",
-    "offenseRetentionDays", "iocRetentionDays", "reportRetentionDays",
-  ] as const;
-  const firstBadRetentionDay = (vd: any): string | null => {
-    for (const k of RETENTION_DAY_FIELDS) {
-      const v = vd[k];
-      if (v != null && (!Number.isInteger(v) || v < 1)) return k;
-    }
-    return null;
-  };
-
-  app.post("/api/retention-policies", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const userId = req.user?.claims?.sub;
-      
-      // Pre-process common UI/CLI aliases before the strict schema rejects them.
-      // The schema is tier-aware (hot/warm/cold/frozen) but most callers just
-      // think in days. Translate a single `retentionDays` to logRetentionDays.
-      // `tenantId` is also pulled out here (the .strict() schema would 400 on it):
-      // it names the TARGET tenant a superadmin is assigning to (e.g. from the
-      // /tenants page's per-tenant "Quick Assign"). It is honored ONLY for a
-      // superadmin; for a per-tenant admin it is ignored and their own context
-      // tenant is used, so it can't be abused for cross-tenant policy injection.
-      const { retentionDays, tenantId: bodyTenantId, ...rest } = req.body ?? {};
-      const normalisedBody = retentionDays !== undefined
-        ? { ...rest, logRetentionDays: rest.logRetentionDays ?? Number(retentionDays) }
-        : rest;
-      // Create a strict schema that excludes tenantId and createdBy - server assigns these
-      const createSchema = insertRetentionPolicySchema.omit({ tenantId: true, createdBy: true }).strict();
-      const validation = createSchema.safeParse(normalisedBody);
-      if (!validation.success) {
-        return res.status(400).json({ message: "Invalid request body", errors: validation.error.issues });
-      }
-      // Reject a policy where logRetentionDays < the tiering boundaries: warm→cold
-      // archives at warmRetentionDays, so a shorter logRetentionDays would (absent the
-      // engine-side clamp) delete rows before they're archived, or leave archived rows
-      // outliving the window. The runtime clamp makes this non-destructive regardless,
-      // but rejecting the config avoids a surprising, hard-to-reason-about policy.
-      {
-        const vd: any = validation.data;
-        const badDay = firstBadRetentionDay(vd);
-        if (badDay)
-          return res.status(400).json({ message: `${badDay} must be a positive integer (>= 1 day).` });
-        if (vd.logRetentionDays != null && vd.warmRetentionDays != null && vd.logRetentionDays < vd.warmRetentionDays)
-          return res.status(400).json({ message: "logRetentionDays must be >= warmRetentionDays (logs are archived to cold at warmRetentionDays)." });
-        if (vd.logRetentionDays != null && vd.coldRetentionDays != null && vd.logRetentionDays < vd.coldRetentionDays)
-          return res.status(400).json({ message: "logRetentionDays must be >= coldRetentionDays." });
-      }
-
-      // isDefault creates a platform-wide (tenantId=null) policy that governs
-      // EVERY tenant lacking its own. Only a superadmin may set it — otherwise a
-      // per-tenant admin (requireAdmin allows tenant admins) could inject a
-      // global default (e.g. logRetentionDays:1) and prematurely delete other
-      // tenants' data. Non-superadmins get a tenant-scoped policy regardless.
-      const wantsDefault = validation.data.isDefault === true;
-      if (wantsDefault && !(req as any).isSuperAdmin) {
-        return res.status(403).json({ message: "Only a superadmin may create a platform-wide default retention policy" });
-      }
-
-      // Resolve the target tenant. Default → null (superadmin-gated above). Otherwise
-      // a superadmin may target an explicit tenant (the /tenants per-tenant assign);
-      // everyone else is pinned to their own context tenant regardless of any body
-      // tenantId, so a per-tenant admin can neither target nor overwrite another
-      // tenant's policy.
-      const targetTenantId = wantsDefault
-        ? null
-        : (bodyTenantId && (req as any).isSuperAdmin ? String(bodyTenantId) : tenantId);
-
-      const policy = await storage.createRetentionPolicy({
-        ...validation.data,
-        tenantId: targetTenantId,
-        createdBy: userId
-      });
-      
-      await auditLog({
-        event: SecurityEvents.RETENTION_POLICY_CREATED,
-        success: true,
-        details: `Created retention policy: ${policy.name}`,
-        userId,
-        policyId: policy.id
-      }, req);
-
-      res.json(policy);
-    } catch (error: any) {
-      routeLog.error(`Error creating retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to create retention policy" });
-    }
-  });
-
-  app.patch("/api/retention-policies/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const userId = req.user?.claims?.sub;
-      
-      // Strict update schema excluding protected fields that server manages
-      const updateSchema = insertRetentionPolicySchema.omit({ tenantId: true, createdBy: true }).partial().strict();
-      const validation = updateSchema.safeParse(req.body);
-      if (!validation.success) {
-        return res.status(400).json({ message: "Invalid request body", errors: validation.error.issues });
-      }
-      // Ordering check when both fields are present in the update (the engine-side
-      // clamp is the authoritative non-destructive safety net; this is UX). A partial
-      // update touching only one side is left to the clamp.
-      {
-        const vd: any = validation.data;
-        const badDay = firstBadRetentionDay(vd);
-        if (badDay)
-          return res.status(400).json({ message: `${badDay} must be a positive integer (>= 1 day).` });
-        if (vd.logRetentionDays != null && vd.warmRetentionDays != null && vd.logRetentionDays < vd.warmRetentionDays)
-          return res.status(400).json({ message: "logRetentionDays must be >= warmRetentionDays (logs are archived to cold at warmRetentionDays)." });
-        if (vd.logRetentionDays != null && vd.coldRetentionDays != null && vd.logRetentionDays < vd.coldRetentionDays)
-          return res.status(400).json({ message: "logRetentionDays must be >= coldRetentionDays." });
-      }
-
-      // Same guard as create: only a superadmin may flip a policy to the
-      // platform-wide default (the tiering/retention engines fall back to any
-      // isDefault=true row across ALL tenants).
-      if (validation.data.isDefault === true && !(req as any).isSuperAdmin) {
-        return res.status(403).json({ message: "Only a superadmin may mark a retention policy as the platform default" });
-      }
-
-      // Atomic update with tenant check - prevents TOCTOU race conditions
-      const updated = await storage.updateRetentionPolicyWithTenantCheck(req.params.id, tenantId, validation.data, !!(req as any).isSuperAdmin);
-      if (!updated) {
-        return res.status(404).json({ message: "Retention policy not found or access denied" });
-      }
-      
-      await auditLog({
-        event: SecurityEvents.RETENTION_POLICY_UPDATED,
-        success: true,
-        details: `Updated retention policy: ${updated.name}`,
-        userId,
-        policyId: updated.id
-      }, req);
-
-      res.json(updated);
-    } catch (error: any) {
-      routeLog.error(`Error updating retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to update retention policy" });
-    }
-  });
-
-  app.delete("/api/retention-policies/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const userId = req.user?.claims?.sub;
-      
-      // Atomic delete with tenant check - prevents TOCTOU race conditions
-      const deleted = await storage.deleteRetentionPolicyWithTenantCheck(req.params.id, tenantId, !!(req as any).isSuperAdmin);
-      if (!deleted) {
-        return res.status(404).json({ message: "Retention policy not found, access denied, or cannot delete default policy" });
-      }
-      
-      await auditLog({
-        event: SecurityEvents.RETENTION_POLICY_DELETED,
-        success: true,
-        details: `Deleted retention policy: ${deleted.name}`,
-        userId,
-        policyId: deleted.id
-      }, req);
-
-      res.json({ success: true });
-    } catch (error: any) {
-      routeLog.error(`Error deleting retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to delete retention policy" });
-    }
-  });
+  // Extracted to server/routes/retentionPolicies.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerRetentionPolicyRoutes(app);
 
   // ==========================================
   // SOAR PLAYBOOKS API
@@ -21974,84 +21438,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   // DARK WEB & CREDENTIAL MONITORING API
   // ==========================================
 
-  app.get("/api/credential-monitoring/domains", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const domains = await storage.getCredentialMonitoringDomains(tenantId);
-      res.json(domains);
-    } catch (error: any) {
-      routeLog.error(`Error fetching monitored domains: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch monitored domains" });
-    }
-  });
-
-  app.post("/api/credential-monitoring/domains", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const userId = req.user?.claims?.sub;
-      const _domainDataParsed = insertCredentialMonitoringDomainSchema.safeParse({
-        ...req.body,
-        tenantId,
-        createdBy: userId,
-        verificationCode: randomBytes(8).toString('hex'),
-      });
-      if (!_domainDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _domainDataParsed.error.errors });
-      const domainData = _domainDataParsed.data;
-      const domain = await storage.createCredentialMonitoringDomain(domainData);
-      res.status(201).json(domain);
-    } catch (error: any) {
-      routeLog.error(`Error creating monitored domain: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Failed to create monitored domain" });
-    }
-  });
-
-  // Single-item GET (API_GAPS backlog closure). Tenant-scoped via the same
-  // list-scan the PATCH uses; returns the record exactly as the list route does
-  // (the verificationCode is a DNS-TXT token the admin must see to verify).
-  app.get("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const domains = await storage.getCredentialMonitoringDomains(tenantId);
-      const domain = domains.find((d: any) => d.id === req.params.id);
-      if (!domain) return res.status(404).json({ message: "Domain not found" });
-      res.json(domain);
-    } catch (error: any) {
-      routeLog.error(`Error fetching monitored domain: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch monitored domain" });
-    }
-  });
-
-  app.patch("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      // Verify the domain belongs to this tenant before allowing update
-      const domains = await storage.getCredentialMonitoringDomains(tenantId);
-      if (!domains.find((d: any) => d.id === req.params.id)) {
-        return res.status(404).json({ message: "Domain not found" });
-      }
-      const updateData = insertCredentialMonitoringDomainSchema.partial().omit({ tenantId: true, createdBy: true, verificationCode: true }).parse(req.body);
-      const domain = await storage.updateCredentialMonitoringDomain(req.params.id, updateData);
-      res.json(domain);
-    } catch (error: any) {
-      routeLog.error(`Error updating monitored domain: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to update monitored domain" });
-    }
-  });
-
-  app.delete("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const [existing] = await db.select({ tenantId: credentialMonitoringDomains.tenantId })
-        .from(credentialMonitoringDomains).where(eq(credentialMonitoringDomains.id, req.params.id)).limit(1);
-      if (!existing) return res.status(404).json({ message: "Domain not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Domain")) return;
-      await storage.deleteCredentialMonitoringDomain(req.params.id, (req as any).tenantId);
-      res.json({ success: true });
-    } catch (error: any) {
-      routeLog.error(`Error deleting monitored domain: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to delete monitored domain" });
-    }
-  });
+  // Extracted to server/routes/credentialMonitoring.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerCredentialMonitoringRoutes(app);
 
   // Estate-wide dark-web figures. Both list endpoints cap at 1000 rows ordered
   // by discovery date, and the console folded "New Breaches" and "Critical
