@@ -12,6 +12,7 @@ import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
 import { redactPlatformTelemetry } from "../platformTelemetryScope";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter, exqlSearchLimiter, requestTenantId, auditLog } from "../security";
+import { exqlInFlightCap } from "../exqlInFlight";
 import { createChildLogger } from "../logger";
 const featureLog = createChildLogger("features");
 import {
@@ -750,7 +751,7 @@ export function exqlInflightStats() {
   return { inflight: _exqlInflight, max: EXQL_MAX_INFLIGHT, maxPerUser: EXQL_MAX_INFLIGHT_PER_USER, users: _exqlInflightByUser.size };
 }
 
-router.post("/exql/execute", exqlSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/exql/execute", exqlSearchLimiter, isAuthenticated, exqlInFlightCap, enforceTenantIsolation, async (req: Request, res: Response) => {
   const userKey = String((req as any).user?.id ?? (req as any).user?.claims?.sub ?? req.ip ?? "anon");
   const release = acquireExqlSlot(userKey);
   if (!release) {
@@ -802,7 +803,7 @@ async function attachZeroResultConsistency(result: any, originalQuery: string, e
 
 // /api/logs/exql — UI alias for /api/exql/execute (same structured-only path,
 // same structured limiter; see the P2-01 note above).
-router.post("/logs/exql", exqlSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/logs/exql", exqlSearchLimiter, isAuthenticated, exqlInFlightCap, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId: string | null = (req as any).tenantId ?? null;
     const isSuperAdmin = (req as any).isSuperAdmin;

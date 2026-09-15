@@ -209,6 +209,7 @@ import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig, en
 import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus, ssoCallbackPath } from './ssoConfig';
 import { registerSsoLoginRoutes } from './ssoLogin';
 import { registerPasskeyRoutes } from './passkeys';
+import { exqlInFlightCap } from './exqlInFlight';
 import { registerSystemSecurityRoutes } from './routes/systemSecurity';
 import { registerWebhookRoutes } from './routes/webhooks';
 import { registerReportTemplateRoutes } from './routes/reportTemplates';
@@ -11227,7 +11228,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       : aiSearchLimiter(req, res, next);
   };
 
-  app.post("/api/logs/ai-search", searchRateLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/logs/ai-search", searchRateLimiter, isAuthenticated, apiLimiter, exqlInFlightCap, requireAnalyst, enforceTenantIsolation, async (req, res) => {
     try {
       const { query, timeRange, startDate, endDate, logLevel, category, source, tenantId } = req.body;
 

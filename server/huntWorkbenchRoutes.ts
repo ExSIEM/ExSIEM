@@ -16,6 +16,7 @@ import { sql, and, eq, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation, exqlSearchLimiter } from "./security";
+import { exqlInFlightCap } from "./exqlInFlight";
 import { db } from "./db";
 import { savedHunts, huntResults, alerts } from "@shared/schema";
 import { executeExQL } from "./exqlEngine";
@@ -359,7 +360,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
 
   // ── POST /api/hunts/:id/run — execute now ─────────────────────────────────
 
-  app.post("/api/hunts/:id/run", isAuthenticated, exqlSearchLimiter, requireAnalyst, async (req: any, res: any) => {
+  app.post("/api/hunts/:id/run", isAuthenticated, exqlSearchLimiter, exqlInFlightCap, requireAnalyst, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;

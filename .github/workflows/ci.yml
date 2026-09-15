@@ -1863,6 +1863,11 @@ jobs:
       # guards on each route, and the absence of unexplained shadowing.
       - name: Route table is unchanged in shape, order and guards
         run: npx tsx tests/route-inventory-stable.test.ts
+      # A rate limit bounds how OFTEN a search runs; this bounds how many run AT
+      # ONCE. The assertions that matter are the release paths — a cap that
+      # leaks slots is a permanent outage of the endpoint, not a weaker cap.
+      - name: ExQL searches are bounded by concurrency, not just rate
+        run: npx tsx tests/exql-inflight-cap.test.ts
       - name: Detection engine end-to-end (grouped-spray → N alerts, single-event numeric, NULL-inclusive negation, reserved-word column)
         run: npx tsx tests/detection-e2e.test.ts
       # DROP PARTITION retention is the one purge path that is irreversible AND
