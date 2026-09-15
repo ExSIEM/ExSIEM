@@ -64,7 +64,8 @@ const isStale = (qc: any, key: readonly string[]) =>
 console.log("\n=== why invalidating the list did not refresh the cards ===");
 {
   const qc = freshClient();
-  qc.invalidateQueries({ queryKey: ["/api/agents"] });
+  // `void`: invalidateQueries returns a promise the gate deliberately does not await — it asserts the SYNCHRONOUS cache-marking, not the refetch.
+  void qc.invalidateQueries({ queryKey: ["/api/agents"] });
   ok(!isStale(qc, AGENT_SUMMARY),
     "invalidating [\"/api/agents\"] does NOT reach the fleet summary — the defect, reproduced");
   ok(isStale(qc, AGENT_LIST),
@@ -72,7 +73,7 @@ console.log("\n=== why invalidating the list did not refresh the cards ===");
 }
 {
   const qc = freshClient();
-  qc.invalidateQueries({ queryKey: ["/api/offenses"] });
+  void qc.invalidateQueries({ queryKey: ["/api/offenses"] });
   ok(!isStale(qc, OFFENSE_COUNTS),
     "invalidating [\"/api/offenses\"] does NOT reach /api/offenses/counts either");
 }
@@ -82,7 +83,7 @@ console.log("\n=== the shapes now shipped do reach them ===");
 {
   // agents.tsx — prefix predicate over every agent-derived query.
   const qc = freshClient();
-  qc.invalidateQueries({
+  void qc.invalidateQueries({
     predicate: (q: any) => typeof q.queryKey[0] === "string" && q.queryKey[0].startsWith("/api/agents"),
   });
   ok(isStale(qc, AGENT_SUMMARY), "the agent predicate reaches the fleet summary");
@@ -93,7 +94,7 @@ console.log("\n=== the shapes now shipped do reach them ===");
   const qc2 = freshClient();
   qc2.getQueryCache().build(qc2, { queryKey: ["/api/agent-groups"] }).setData({ seeded: true });
   qc2.getQueryCache().build(qc2, { queryKey: ["/api/agent-version"] }).setData({ seeded: true });
-  qc2.invalidateQueries({
+  void qc2.invalidateQueries({
     predicate: (q: any) => typeof q.queryKey[0] === "string" && q.queryKey[0].startsWith("/api/agents"),
   });
   ok(!isStale(qc2, ["/api/agent-groups"]) && !isStale(qc2, ["/api/agent-version"]),
@@ -102,7 +103,7 @@ console.log("\n=== the shapes now shipped do reach them ===");
 {
   // onboarding.tsx — demo seeding changes essentially everything.
   const qc = freshClient();
-  qc.invalidateQueries();
+  void qc.invalidateQueries();
   ok(isStale(qc, OFFENSE_COUNTS) && isStale(qc, OFFENSE_LIST) && isStale(qc, AGENT_SUMMARY),
     "the demo seed's blanket invalidation reaches every derived query");
 }

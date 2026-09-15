@@ -80,7 +80,7 @@ import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
-import { insertUploadedFileSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable, planRolloutWaves } from "@shared/schema";
+import { insertUploadedFileSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable, planRolloutWaves } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
@@ -209,6 +209,13 @@ import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig, en
 import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus, ssoCallbackPath } from './ssoConfig';
 import { registerSsoLoginRoutes } from './ssoLogin';
 import { registerPasskeyRoutes } from './passkeys';
+import { registerSystemSecurityRoutes } from './routes/systemSecurity';
+import { registerWebhookRoutes } from './routes/webhooks';
+import { registerReportTemplateRoutes } from './routes/reportTemplates';
+import { registerGeoipRoutes } from './routes/geoip';
+// Shared route helpers (upload config + SSRF guards) — moved to
+// server/routes/shared.ts so the extracted domain modules can use them too.
+import { isAllowedFetchUrl, isLoopbackEndpoint, upload } from './routes/shared';
 import { registerOriRoutes } from './routes/ori';
 import { registerPlaybookRoutes } from './routes/playbooks';
 import { registerRetentionPolicyRoutes } from './routes/retentionPolicies';
@@ -244,7 +251,7 @@ import { listRoutes } from './routeInventory';
 import { requireScope, ipAllowed, keyHasScope, apiKeyRateExceeded, recordApiKeyUsage } from './apiKeyService';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
-import { isPrivateHost, isMetadataHost, isPublicFetchUrlSafe, safeFetchJson, guardedFetch, privateOutboundAllowed } from './lib/ssrfGuard';
+import { isPublicFetchUrlSafe, safeFetchJson, guardedFetch } from './lib/ssrfGuard';
 import { authenticateForwarder, generateForwarderSecret } from './forwarderAuth';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification, isAllowedWebhookUrl } from './integrationService';
@@ -278,122 +285,6 @@ import { getStagingStats } from './stagingFlusher';
 import { generateReport, ReportDataUnavailable, clampPromptField } from './reportGenerator';
 import { foldLogCategory } from "@shared/logCategory";
 
-// Browsers and operating systems disagree wildly on the MIME type for a .csv:
-// Chrome on a machine with Excel installed sends application/vnd.ms-excel,
-// many send application/octet-stream when the OS has no mapping, and text/csv
-// is only one of several correct answers. The old allowlist accepted ONLY
-// text/csv / text/plain / application/json, so the dashboard's primary
-// "Upload Security Logs" feature rejected a large share of genuine CSV uploads
-// with "Invalid file type" — verified: a .csv sent as application/vnd.ms-excel
-// or application/octet-stream was refused. The extension is still required (so
-// an .exe can't ride in under a text MIME), and the three accepted extensions
-// are all text formats parsed and normalised downstream, so broadening the MIME
-// side to the real-world variants is safe. An empty or octet-stream MIME — the
-// generic "unknown" fallbacks — is accepted only when the extension is valid.
-const SECURITY_LOG_UPLOAD_MIMES = new Set([
-  'text/csv', 'application/csv', 'application/x-csv', 'text/x-csv',
-  'text/comma-separated-values', 'application/vnd.ms-excel',
-  'text/plain', 'text/x-log',
-  'application/json', 'text/json',
-]);
-const GENERIC_UPLOAD_MIMES = new Set(['application/octet-stream', '']);
-// .log included: BindPlane/Fluent Bit agents ship files named *.log — the
-// advertised upload endpoints rejecting the forwarder's default filename was
-// an operational trap (Build 47 audit). A .log file takes the same plain-text
-// parse path as .txt.
-const SECURITY_LOG_UPLOAD_EXTENSIONS = ['.csv', '.txt', '.json', '.log'];
-
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: {
-    fileSize: 10 * 1024 * 1024, // 10MB limit
-    // busboy's defaults for everything except fileSize are Infinity: a
-    // multipart body may carry any number of 1 MB text parts, each buffered
-    // into req.body, so one request could hold gigabytes of heap. One file,
-    // a handful of small fields, nothing else.
-    files: 1,
-    fields: 20,
-    parts: 25,
-    fieldSize: 64 * 1024,
-  },
-  fileFilter: (req, file, cb) => {
-    const mime = (file.mimetype || '').toLowerCase().split(';')[0].trim();
-    const hasValidExtension = SECURITY_LOG_UPLOAD_EXTENSIONS.some((ext) =>
-      file.originalname.toLowerCase().endsWith(ext)
-    );
-    // The extension is authoritative — it selects the parse path and is always
-    // required. The MIME must be either a recognised text/CSV/JSON variant or a
-    // generic fallback; it can never be the ONLY thing on the allowlist.
-    const hasAcceptableMime = SECURITY_LOG_UPLOAD_MIMES.has(mime) || GENERIC_UPLOAD_MIMES.has(mime);
-
-    if (hasValidExtension && hasAcceptableMime) {
-      cb(null, true);
-    } else {
-      cb(new Error('Invalid file type. Only CSV, TXT, and JSON files are allowed.'));
-    }
-  },
-});
-
-// Local AI model types that legitimately run on the same host — exempt from SSRF check
-const LOCAL_AI_MODEL_TYPES = new Set([
-  "local", "ollama", "vllm", "llamafile", "gguf", "transformers", "onnx", "tensorrt",
-]);
-
-// Block SSRF targets: loopback, private ranges, link-local, cloud metadata.
-// Local AI model types (Ollama, vLLM, etc.) are exempt when LOCAL_AI_ALLOWED=true
-// or when explicitly flagged as a local model type in the request body.
-/**
- * Config-time outbound URL check.
- *
- * `allowPrivateIntegration` opts an EDR/collector configuration into the same
- * policy the POLLER already honours. server/edrCollectors.ts checks
- * EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS at poll time and the create/update/test
- * routes did not, so the documented switch for on-prem Splunk/Elastic let the
- * collector run but not be configured — the API refused the URL before it could
- * ever be polled. Metadata stays blocked in both modes.
- */
-function isAllowedFetchUrl(raw: string, modelType?: string, allowPrivateIntegration = false): boolean {
-  let url: URL;
-  try { url = new URL(raw); } catch { return false; }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
-  const h = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-
-  // Local AI backends (Ollama/vLLM/llamafile, etc.) run on the same host. For
-  // those model types ONLY, permit loopback — but never RFC1918/link-local/
-  // metadata, even here (a request-supplied modelType must not open the door to
-  // internal-network or cloud-metadata SSRF).
-  const isLocalModelType = modelType && LOCAL_AI_MODEL_TYPES.has(modelType);
-  if (isLocalModelType) {
-    const isLoopback = h === 'localhost' || /^127\./.test(h) || h === '::1' || h.startsWith('::ffff:127.');
-    if (isLoopback) return true;
-    // non-loopback hosts fall through to the standard public-only check below
-  }
-
-  // Delegate to the single hardened SSRF host check (server/lib/ssrfGuard.ts),
-  // which blocks loopback, RFC1918, link-local/metadata (169.254.169.254),
-  // CGNAT, IPv6 ULA/link-local, IPv4-mapped IPv6, decimal/hex/octal IP
-  // encodings, and metadata hostnames — closing the literal-IP bypasses the old
-  // dotted-quad-only regexes missed (e.g. 127.0.0.2, 2130706434, 0x7f000001).
-  if (allowPrivateIntegration && privateOutboundAllowed()) return !isMetadataHost(h);
-  return !isPrivateHost(h);
-}
-
-// A loopback endpoint literal (localhost / 127.x / ::1). Local AI runtimes
-// (Ollama, vLLM, llamafile, …) legitimately run on the same host, so the
-// DNS-resolving SSRF re-check may be skipped ONLY for a literal loopback host.
-// It must NOT be skipped based on a request-supplied modelType: a caller who
-// declares modelType:"ollama" with endpoint a HOSTNAME that resolves to an
-// internal/metadata IP would otherwise bypass the resolving check entirely
-// (the literal isAllowedFetchUrl check can't see where a hostname resolves),
-// turning the model /test into an SSRF read-oracle against the internal network.
-function isLoopbackEndpoint(raw: string): boolean {
-  try {
-    const h = new URL(raw).hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    return h === 'localhost' || /^127\./.test(h) || h === '::1' || h.startsWith('::ffff:127.');
-  } catch {
-    return false;
-  }
-}
 
 // CSV Processing function
 
@@ -18567,190 +18458,9 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  // System security and lockdown management endpoints
-  app.get("/api/system-security", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
-        return res.status(403).json({ message: "Admin access required" });
-      }
-
-      const tenantId = req.tenantId;
-      let systemSec = await storage.getSystemSecurity(tenantId);
-
-      // Auto-create a default record if none exists yet
-      if (!systemSec) {
-        systemSec = await storage.createSystemSecurity({
-          tenantId,
-          isLocked: false,
-          allowSelfDeletion: false,
-          maintenanceMode: false,
-          maintenanceMessage: null,
-          allowedOperations: ["health_check", "login"],
-        } as any);
-      }
-
-      // Don't expose sensitive fields like emergency codes
-      const { emergencyUnlockCode, ...securityInfo } = systemSec;
-      res.json(securityInfo);
-    } catch (error: any) {
-      routeLog.error(`Error fetching system security: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch system security configuration" });
-    }
-  });
-
-  app.post("/api/system-security/lockdown", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
-        return res.status(403).json({ message: "Admin access required" });
-      }
-
-      const { allowSelfDeletion = false, maintenanceMessage } = req.body;
-      const tenantId = req.tenantId;
-      const userId = req.user?.claims?.sub || req.user?.id;
-
-      const systemSec = await storage.enableSystemLockdown(tenantId, userId, allowSelfDeletion);
-
-      // Update maintenance message if provided
-      if (maintenanceMessage) {
-        await storage.updateSystemSecurity(systemSec.id, { maintenanceMessage });
-      }
-
-      auditLog(SecurityEvents.SYSTEM_LOCKDOWN, {
-        action: "lockdown_enabled",
-        allowSelfDeletion,
-        maintenanceMessage: !!maintenanceMessage
-      }, req);
-
-      // Strip the stored HASH from the response; surface the PLAINTEXT emergency unlock
-      // code exactly once. It is required to unlock (a break-glass second factor beyond
-      // admin auth) and is never retrievable again — the operator must save it now.
-      const { emergencyUnlockCode, emergencyUnlockCodePlaintext, ...securityInfo } = systemSec;
-      res.json({
-        message: "System lockdown enabled successfully",
-        emergencyUnlockCode: emergencyUnlockCodePlaintext,
-        warning: "Save this emergency unlock code now — it is shown only once and is required to disable lockdown. A superadmin can force-unlock if it is lost.",
-        security: securityInfo
-      });
-    } catch (error: any) {
-      routeLog.error(`Error enabling system lockdown: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to enable system lockdown" });
-    }
-  });
-
-  app.post("/api/system-security/unlock", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
-        return res.status(403).json({ message: "Admin access required" });
-      }
-
-      const { emergencyCode } = req.body;
-      const tenantId = req.tenantId;
-      // Superadmin is the recovery authority: it may force-unlock without the code so a
-      // lost code can never permanently brick a tenant. A tenant admin MUST supply the
-      // correct break-glass code (verified constant-time, with a failed-attempt cooldown).
-      const bypass = currentUser?.role === 'superadmin';
-
-      let systemSec;
-      try {
-        systemSec = await storage.disableSystemLockdown(tenantId, { emergencyCode, bypass });
-      } catch (e: any) {
-        const msg = String(e?.message ?? e);
-        if (msg.startsWith("LOCKDOWN_COOLDOWN:")) {
-          const secs = Number(msg.split(":")[1]) || 900;
-          auditLog(SecurityEvents.SYSTEM_LOCKDOWN, { action: "lockdown_unlock_cooldown" }, req);
-          return res.status(429).json({ message: `Too many failed unlock attempts. Try again in ${secs} seconds.`, retryAfterSeconds: secs });
-        }
-        if (msg === "LOCKDOWN_MAX_ATTEMPTS") {
-          auditLog(SecurityEvents.SYSTEM_LOCKDOWN, { action: "lockdown_unlock_max_attempts" }, req);
-          return res.status(429).json({ message: "Too many failed unlock attempts — unlock is temporarily cooled down." });
-        }
-        if (msg === "LOCKDOWN_BAD_CODE") {
-          auditLog(SecurityEvents.SYSTEM_LOCKDOWN, { action: "lockdown_unlock_bad_code" }, req);
-          return res.status(401).json({ message: "Invalid emergency unlock code." });
-        }
-        throw e;
-      }
-
-      auditLog(SecurityEvents.SYSTEM_LOCKDOWN, {
-        action: "lockdown_disabled",
-        usedEmergencyCode: !!emergencyCode,
-        forcedBySuperadmin: bypass,
-      }, req);
-
-      const { emergencyUnlockCode, ...securityInfo } = systemSec;
-      res.json({
-        message: "System lockdown disabled successfully",
-        security: securityInfo
-      });
-    } catch (error: any) {
-      routeLog.error(`Error disabling system lockdown: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to disable system lockdown" });
-    }
-  });
-
-  // Single-item GET (API_GAPS backlog closure). system_security is one row per
-  // tenant, so this returns the caller's tenant record when :id matches it —
-  // mirroring the PATCH's non-superadmin cross-tenant guard (updateSystemSecurity
-  // filters by id alone, so the route must verify tenant ownership).
-  app.get("/api/system-security/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const own = await storage.getSystemSecurity((req as any).tenantId);
-      if (!own || own.id !== req.params.id) {
-        return res.status(404).json({ message: "System security record not found" });
-      }
-      res.json(own);
-    } catch (error: any) {
-      routeLog.error(`Error fetching system security record: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch system security record" });
-    }
-  });
-
-  app.patch("/api/system-security/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
-        return res.status(403).json({ message: "Admin access required" });
-      }
-
-      const { id } = req.params;
-      const updateData = req.body;
-
-      // Cross-tenant guard: updateSystemSecurity filters by id alone, so a tenant
-      // admin could otherwise patch another tenant's record by enumerating the id.
-      // Verify the row belongs to the caller's tenant (superadmin exempt).
-      if (!(req as any).isSuperAdmin) {
-        const own = await storage.getSystemSecurity((req as any).tenantId);
-        if (!own || own.id !== id) {
-          return res.status(404).json({ message: "System security record not found" });
-        }
-      }
-
-      // Prevent modification of certain sensitive fields via this endpoint
-      const allowedFields = ['maintenanceMode', 'maintenanceMessage', 'allowedOperations'];
-      const filteredData = Object.keys(updateData)
-        .filter((key: any) => allowedFields.includes(key))
-        .reduce((obj, key) => {
-          obj[key] = updateData[key];
-          return obj;
-        }, {} as any);
-
-      const systemSec = await storage.updateSystemSecurity(id, filteredData);
-
-      auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { 
-        securityId: id,
-        changes: Object.keys(filteredData)
-      }, req);
-
-      const { emergencyUnlockCode, ...securityInfo } = systemSec;
-      res.json(securityInfo);
-    } catch (error: any) {
-      routeLog.error(`Error updating system security: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to update system security" });
-    }
-  });
+  // Extracted to server/routes/systemSecurity.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerSystemSecurityRoutes(app);
 
   // Log Management API endpoints
   app.get("/api/logs/statistics", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
@@ -19405,275 +19115,16 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  // Report Templates Routes
-  app.get("/api/report-templates", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const templates = await storage.getReportTemplates(tenantId);
-      res.json(templates);
-    } catch (error: any) {
-      routeLog.error(`Error fetching report templates: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch report templates" });
-    }
-  });
-
-  app.post("/api/report-templates", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const userId = req.user?.claims?.sub || req.user?.id;
-      const _templateDataParsed = insertReportTemplateSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
-      if (!_templateDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _templateDataParsed.error.errors });
-      const templateData = _templateDataParsed.data;
-      const template = await storage.createReportTemplate(templateData);
-      res.json(template);
-    } catch (error: any) {
-      routeLog.error(`Error creating report template: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Failed to create report template" });
-    }
-  });
-
-  // Single-item GET (closes an API_GAPS backlog entry). Same tenant gate as the
-  // PATCH/DELETE — assertTenantAccess allows platform-wide (null tenant) templates.
-  app.get("/api/report-templates/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const template = await storage.getReportTemplate(req.params.id);
-      if (!template) return res.status(404).json({ message: "Report template not found" });
-      if (!assertTenantAccess(req, res, (template as any).tenantId, "Template")) return;
-      res.json(template);
-    } catch (error: any) {
-      routeLog.error(`Error fetching report template: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch report template" });
-    }
-  });
-
-  app.patch("/api/report-templates/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const template = await storage.getReportTemplate(req.params.id);
-
-      if (!template) return res.status(404).json({ message: "Report template not found" });
-      if (!assertTenantAccess(req, res, (template as any).tenantId, "Template")) return;
-
-      // Allow-list the update via the same schema the create path uses, instead of
-      // a blacklist that only stripped tenantId/createdBy and spread everything else
-      // straight into the DB .set(). The blacklist let a caller mass-assign the
-      // server-managed columns insertReportTemplateSchema deliberately omits —
-      // reassigning the primary key `id` (row collision / orphaned refs), forging the
-      // `generationCount`/`lastGenerated` usage counters, and flipping `isShared` —
-      // none of which the create path permits. .partial() keeps PATCH semantics;
-      // Zod strips id/generationCount/lastGenerated/createdAt/updatedAt (omitted) plus
-      // any unknown key, and .omit() also blocks tenantId/createdBy reassignment.
-      const _parsed = insertReportTemplateSchema.omit({ tenantId: true, createdBy: true }).partial().safeParse(req.body);
-      if (!_parsed.success) return res.status(400).json({ message: "Validation failed", details: _parsed.error.errors });
-      const updated = await storage.updateReportTemplate(req.params.id, _parsed.data);
-      res.json(updated);
-    } catch (error: any) {
-      routeLog.error(`Error updating report template: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to update report template" });
-    }
-  });
-
-  app.delete("/api/report-templates/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const template = await storage.getReportTemplate(req.params.id);
-      
-      if (!template) return res.status(404).json({ message: "Report template not found" });
-      if (!assertTenantAccess(req, res, (template as any).tenantId, "Template")) return;
-      
-      await storage.deleteReportTemplate(req.params.id);
-      res.json({ success: true });
-    } catch (error: any) {
-      routeLog.error(`Error deleting report template: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to delete report template" });
-    }
-  });
+  // Extracted to server/routes/reportTemplates.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerReportTemplateRoutes(app);
   // Extracted to server/routes/playbooks.ts. Registered HERE, at the exact
   // position the inline block occupied — Express matches in registration order.
   registerPlaybookRoutes(app);
 
-  // Integration Webhooks Routes
-  // Webhook rows carry a `secret` (HMAC signing secret) and an `authentication`
-  // JSONB (e.g. {type:"bearer", token:"..."}). Neither should reach the
-  // browser — they're operator credentials. Mask uniformly across GET/POST/
-  // PATCH responses. The DB still holds the real values so the dispatcher
-  // can sign outbound calls.
-  const WEBHOOK_MASK = "***hidden***";
-  // Fields inside `authentication` that describe the auth *shape* (not the
-  // credential) and are safe — and necessary — for the UI to see so it can
-  // render and round-trip the config. Everything else in the object is a
-  // credential and gets masked.
-  const AUTH_VISIBLE_KEYS = new Set(["type", "scheme", "in", "name", "header", "username", "location", "prefix"]);
-  const maskWebhook = (w: any) => {
-    if (!w) return w;
-    // Custom headers routinely carry outbound-auth credentials
-    // (Authorization, X-Api-Key, Cookie, bearer tokens) under
-    // operator-chosen names, so a key-name denylist can't be trusted to
-    // catch them — mask every header value. Benign header values are
-    // restored from the stored row on PATCH (see unmaskWebhookInto), so
-    // masking them here costs nothing but a hidden display value.
-    const maskHeaders = (h: any) =>
-      h && typeof h === "object" && !Array.isArray(h)
-        ? Object.fromEntries(Object.entries(h).map(([k, v]) =>
-            [k, v != null && v !== "" ? WEBHOOK_MASK : v]))
-        : h;
-    // authentication is credential config: mask every value except the
-    // non-secret shape descriptors above (previously only token/password
-    // were masked, leaking apiKey/value/secret/etc.).
-    const maskAuth = (a: any) =>
-      a && typeof a === "object" && !Array.isArray(a)
-        ? Object.fromEntries(Object.entries(a).map(([k, v]) =>
-            [k, !AUTH_VISIBLE_KEYS.has(k) && v != null && v !== "" ? WEBHOOK_MASK : v]))
-        : a;
-    return {
-      ...w,
-      secret: w.secret ? WEBHOOK_MASK : undefined,
-      headers: w.headers ? maskHeaders(w.headers) : undefined,
-      authentication: w.authentication ? maskAuth(w.authentication) : undefined,
-    };
-  };
-  // Reverse the mask on write: wherever a client posted back the placeholder
-  // (an untouched masked field from a prior GET), restore the real stored
-  // value so a PATCH that doesn't edit a credential doesn't overwrite it with
-  // the mask string — and doesn't drop a benign header we masked for display.
-  const unmaskWebhookInto = (incoming: any, stored: any) => {
-    if (incoming && typeof incoming === "object" && stored && typeof stored === "object") {
-      for (const k of Object.keys(incoming)) {
-        if (incoming[k] === WEBHOOK_MASK) incoming[k] = stored[k];
-      }
-    }
-    return incoming;
-  };
-
-  app.get("/api/webhooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const webhooks = await storage.getIntegrationWebhooks(tenantId);
-      res.json(webhooks.map(maskWebhook));
-    } catch (error: any) {
-      routeLog.error(`Error fetching webhooks: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch webhooks" });
-    }
-  });
-
-  app.post("/api/webhooks", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const userId = req.user?.claims?.sub || req.user?.id;
-      // Whitelist allowed fields — prevents tenantId/createdBy injection from req.body
-      const { name, description, url, method, headers, authentication, events, payloadTemplate, retryPolicy, isEnabled, secret } = req.body;
-      if (!name || !url) {
-        return res.status(400).json({ message: "name and url are required" });
-      }
-      // events maps to a Postgres text[] column; a non-array value (e.g. a bare
-      // string) fails the insert and surfaced as an opaque 500. Reject early.
-      if (events !== undefined && events !== null && !Array.isArray(events)) {
-        return res.status(400).json({ message: "events must be an array of event names" });
-      }
-      // SSRF guard — reject loopback / private ranges / link-local / file://
-      // / non-http(s) schemes. Without this, an admin could point a webhook
-      // at 169.254.169.254 (cloud metadata) or http://localhost:5432 and
-      // turn an outbound-only feature into an internal-network scanner.
-      // For on-prem deployments that legitimately webhook an internal SIEM,
-      // set WEBHOOK_ALLOW_PRIVATE=true to skip this check.
-      if (process.env.WEBHOOK_ALLOW_PRIVATE !== 'true' && !isAllowedWebhookUrl(String(url))) {
-        return res.status(400).json({
-          message: "Webhook URL must be http(s) and point at a public host. " +
-                   "Set WEBHOOK_ALLOW_PRIVATE=true on the server to allow private / loopback addresses.",
-        });
-      }
-      const webhook = await storage.createIntegrationWebhook({
-        name, description, url, method, headers, authentication, events, payloadTemplate, retryPolicy, isEnabled, secret,
-        tenantId, createdBy: userId,
-      });
-      res.json(maskWebhook(webhook));
-    } catch (error: any) {
-      routeLog.error(`Error creating webhook: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to create webhook" });
-    }
-  });
-
-  app.get("/api/webhooks/:id/logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const webhook = await storage.getIntegrationWebhook(req.params.id);
-      if (!webhook) return res.status(404).json({ message: "Webhook not found" });
-      if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
-      const logs = await storage.getWebhookLogs(req.params.id);
-      res.json(logs);
-    } catch (error: any) {
-      routeLog.error(`Error fetching webhook logs: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch webhook logs" });
-    }
-  });
-
-  // Single-item GET (API_GAPS backlog closure). Secrets masked with maskWebhook,
-  // exactly as the list route — the response never carries the plaintext secret.
-  app.get("/api/webhooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const webhook = await storage.getIntegrationWebhook(req.params.id);
-      if (!webhook) return res.status(404).json({ message: "Webhook not found" });
-      if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
-      res.json(maskWebhook(webhook));
-    } catch (error: any) {
-      routeLog.error(`Error fetching webhook: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch webhook" });
-    }
-  });
-
-  app.patch("/api/webhooks/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const webhook = await storage.getIntegrationWebhook(req.params.id);
-
-      if (!webhook) return res.status(404).json({ message: "Webhook not found" });
-      if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
-      
-      const { tenantId: _, createdBy: __, ...updateData } = req.body;
-      // Same text[] guard as create: a non-array events value would crash the
-      // update with a 500 instead of a clean validation error.
-      if (updateData.events !== undefined && updateData.events !== null && !Array.isArray(updateData.events)) {
-        return res.status(400).json({ message: "events must be an array of event names" });
-      }
-      // Reject placeholder-mask round-trip: if the client posts a masked
-      // value back, restore the real stored value so we don't overwrite the
-      // real secret/token (or drop a benign header we masked for display).
-      if (updateData.secret === WEBHOOK_MASK) delete updateData.secret;
-      if (updateData.headers) unmaskWebhookInto(updateData.headers, (webhook as any).headers);
-      if (updateData.authentication) unmaskWebhookInto(updateData.authentication, (webhook as any).authentication);
-      // Re-validate URL on PATCH so the SSRF guard can't be bypassed by
-      // creating with a public URL and then editing it to a private one.
-      if (updateData.url !== undefined
-          && process.env.WEBHOOK_ALLOW_PRIVATE !== 'true'
-          && !isAllowedWebhookUrl(String(updateData.url))) {
-        return res.status(400).json({
-          message: "Webhook URL must be http(s) and point at a public host. " +
-                   "Set WEBHOOK_ALLOW_PRIVATE=true on the server to allow private / loopback addresses.",
-        });
-      }
-      const updated = await storage.updateIntegrationWebhook(req.params.id, updateData);
-      res.json(maskWebhook(updated));
-    } catch (error: any) {
-      routeLog.error(`Error updating webhook: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to update webhook" });
-    }
-  });
-
-  app.delete("/api/webhooks/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const webhook = await storage.getIntegrationWebhook(req.params.id);
-      
-      if (!webhook) return res.status(404).json({ message: "Webhook not found" });
-      if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
-      
-      await storage.deleteIntegrationWebhook(req.params.id, (req as any).tenantId);
-      res.json({ success: true });
-    } catch (error: any) {
-      routeLog.error(`Error deleting webhook: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to delete webhook" });
-    }
-  });
+  // Extracted to server/routes/webhooks.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerWebhookRoutes(app);
 
   // Extracted to server/routes/retentionPolicies.ts. Registered HERE, at the exact
   // position the inline block occupied — Express matches in registration order.
@@ -23343,59 +22794,9 @@ ${briefCtx}
   // ── MaxMind GeoIP: link license + sync GeoLite2 into the DB ────────────────
   // Admin-gated. The license key is write-only from the UI's perspective —
   // reads return hasLicense, never the key itself.
-  app.get("/api/geoip/maxmind", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
-    try {
-      res.json(await maxmind.getConfig());
-    } catch (error: any) {
-      routeLog.error(`GET /api/geoip/maxmind failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to load MaxMind config" });
-    }
-  });
-
-  app.put("/api/geoip/maxmind", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
-    try {
-      const { accountId, licenseKey, editionId, enabled } = req.body ?? {};
-      const cfg = await maxmind.saveConfig({ accountId, licenseKey, editionId, enabled });
-      maxmind.invalidateAvailability();
-      auditLog(SecurityEvents.CONFIG_CHANGED, {
-        action: "maxmind_config_saved", editionId: cfg.editionId, enabled: cfg.enabled, hasLicense: cfg.hasLicense,
-      }, req);
-      res.json(cfg);
-    } catch (error: any) {
-      res.status(400).json({ message: error?.message ?? "Failed to save MaxMind config" });
-    }
-  });
-
-  app.post("/api/geoip/maxmind/test", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
-    try {
-      res.json(await maxmind.testLicense());
-    } catch (error: any) {
-      res.status(500).json({ ok: false, message: error?.message ?? "Test failed" });
-    }
-  });
-
-  app.post("/api/geoip/maxmind/sync", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
-    try {
-      // Optional local-file source for air-gapped installs / offline load.
-      const fromFile = typeof req.body?.fromFile === "string" ? req.body.fromFile : undefined;
-      const status = await maxmind.sync({ fromFile });
-      maxmind.invalidateAvailability();
-      auditLog(SecurityEvents.CONFIG_CHANGED, { action: "maxmind_sync", state: status.state, networkCount: status.networkCount }, req);
-      res.status(status.state === "error" ? 502 : 200).json(status);
-    } catch (error: any) {
-      res.status(409).json({ message: error?.message ?? "Sync failed" });
-    }
-  });
-
-  app.get("/api/geoip/maxmind/lookup/:ip", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
-    try {
-      const row = await maxmind.lookup(req.params.ip);
-      if (!row) return res.status(404).json({ message: "No GeoIP match in the local database for that IP" });
-      res.json(row);
-    } catch (error: any) {
-      res.status(400).json({ message: error?.message ?? "Lookup failed" });
-    }
-  });
+  // Extracted to server/routes/geoip.ts. Registered HERE, at the exact
+  // position the inline block occupied — Express matches in registration order.
+  registerGeoipRoutes(app);
 
     // extraConfig is a free-form bag the collectors read secrets out of — the AWS
     // secret access key (awsSecretAccessKey), Azure/GCP/Splunk credentials, etc. —
