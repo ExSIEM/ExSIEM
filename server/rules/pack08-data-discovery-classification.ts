@@ -546,10 +546,56 @@ export const RULES_PACK08: SeedRule[] = [
   },
   {
     name: "Network Device Admin Login Failure",
-    description: "Detects failed administrative login attempts to network devices or firewalls (Fortinet, Cisco, Juniper, etc.) via SSH, console, or web.",
+    description: "Repeated failed administrator logins to an appliance's management plane — a firewall, router, switch or NAS console. These devices should see no failed admin login from outside at all, which is why three from one source in five minutes is enough. Read as three separate facts: an ADMIN subject, a FAILED authentication, and a DEVICE or management-plane marker.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admin.*login.*(?:\\bfail|\\bdenied)|login.*(?:\\bfailed|\\bdenied).*(?:\\bssh|\\badmin)|authentication.*fail.*admin|admin.*auth.*fail|failed.*login.*from.*ssh|login.*fail.*from.*(?:\\bssh|\\bconsole|\\bweb|\\btelnet)|incorrect.*(?:\\busername|\\bpassword).*admin|Administrator.*login.*denied|auth_failure.*user=admin|Authentication.*failed.*Invalid)" },
+      // WHAT THIS REPLACED, and it was close to inverted. Eleven prose branches
+      // shared five of them verbatim with `Firewall Admin Login Failure`
+      // directly below — same severity, same technique, same category — and
+      // between them they FIRED on:
+      //
+      //   · a web application:  `Authentication failed: Invalid credentials for
+      //     user jdoe` — via `Authentication.*failed.*Invalid`, an ordinary
+      //     login typo raising a HIGH named for a firewall;
+      //   · a printer:  `login denied - incorrect username or password for user
+      //     guest` — via `incorrect.*username.*or.*password`;
+      //   · vCenter SSO — via `failed.*to.*auth.*admin`, which
+      //     `vSphere/ESXi Unauthorized Management API Access` already owns.
+      //
+      // and MISSED the two largest firewall vendors: Cisco ASA writes
+      // `AAA user authentication Rejected : … user = admin` and PAN-OS writes
+      // `auth-fail … failed authentication for user 'admin'`, neither of which
+      // says "login". A rule named for firewalls that fires on a printer and
+      // misses ASA is not a scoping problem, it is the wrong pattern.
+      //
+      // Condition 1: the subject is an ADMIN. This is what rejects the web app
+      // and the printer — `user jdoe` and `user guest` are not administrators,
+      // and no amount of failure vocabulary should make them one.
+      { field: "message", operator: "regex", value: "(?i)((admin\\w{0,10}|\\broot\\b|superuser|privilege\\s+1[0-5]|\\benable\\b)[^\\n]{0,60}(login[\\s_-]?fail|fail\\w{0,2}[^\\n]{0,12}(login|sign[\\s_-]?in|authenticat)|login[^\\n]{0,10}denied|auth\\w{0,10}[\\s_-]?(fail|reject|denied)|denied[^\\n]{0,20}credential)|(login[\\s_-]?fail|authentication[\\s_-]?(failed|rejected)|auth[\\s_-]?fail)[^\\n]{0,60}(admin\\w{0,10}|\\broot\\b|superuser))" },
+      // Condition 2: it happened on a DEVICE, named by the device. Vendor tokens
+      // plus the management planes an appliance exposes — FortiOS writes
+      // `ui="https(1.2.3.4)"`, Cisco writes `vty0`, Synology names `DSM`. This
+      // is the condition the old rule did not have at all.
+      //
+      // Hypervisor markers are deliberately absent: hostd, vpxd and vSphere
+      // belong to `vSphere/ESXi Unauthorized Management API Access`, and adding
+      // them here would raise two highs for one rejected login.
+      { field: "message", operator: "regex", value: "(?i)(devname=|logdesc=\"admin|%ASA-|%AAA-|%SEC_LOGIN|auth-fail|id=firewall|sonicwall|fortigate|fortios|pan-os|panorama|\\bmgd\\[|junos|pfsense|opnsense|mikrotik|routeros|unifi|\\bDSM\\b|\\bQTS\\b|truenas|\\bvty\\d|ui=\"?(https|ssh|telnet|console|jsconsole)|web[\\s_-]?ui|\\bconsole\\b|\\btelnet\\b)" },
+      // THERE IS DELIBERATELY NO NEGATION, and it was written before it was
+      // removed. `(?i)(\bsuccess|\blogged\s+in\b|\baccepted\b|status="?success)`
+      // sat here against the same device accepting the administrator —
+      // FortiOS writes the pair through one `status=` field, `success` against
+      // `failed` — and checking which condition actually held those lines
+      // showed all three were already rejected by condition 1: `Administrator
+      // admin logged in successfully` carries no failure verb beside the admin
+      // token, so nothing reached the negation. Eighth such guard this session,
+      // and the first caught before it shipped rather than by a mutation.
+      //
+      // Each positive is exercised by a line the OTHER one accepts, which is
+      // what makes both load-bearing: the web app and the printer are rejected
+      // by condition 1 (`user jdoe`, `user guest` — not administrators) while
+      // carrying failure vocabulary, and vCenter SSO is rejected by condition 2
+      // while carrying `administrator` and a failure.
     ],
     ruleLogic: { threshold: 3, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
@@ -559,21 +605,20 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1110.001"],
   },
-  {
-    name: "Firewall Admin Login Failure",
-    description: "Detects failed administrative login to a firewall or security appliance, which may indicate credential attack against critical infrastructure.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admin.*login.*(?:\\bfail|\\bdenied)|login.*(?:\\bfailed|\\bdenied).*admin|firewall.*auth.*fail|security.*device.*login.*fail|failed.*to.*auth.*admin|admin.*credential.*fail|login.*denied.*incorrect|Administrator.*login.*denied|incorrect.*username.*or.*password|auth_failure.*user=admin|Authentication.*failed.*Invalid)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Firewall Admin Login Failure Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.001"],
-  },
+  // NOT A RULE: "Firewall Admin Login Failure" was WITHDRAWN in 2.1302.0. It sat
+  // directly above this comment, immediately after
+  // `Network Device Admin Login Failure`, and shared FIVE of its eleven
+  // branches verbatim with it — same severity, same technique T1110.001, same
+  // category. The difference was that this one ran at threshold 1, so a single
+  // mistyped password raised a HIGH named for a firewall.
+  //
+  // Measured, it fired on a web application (`Authentication failed: Invalid
+  // credentials for user jdoe`), on a printer (`login denied - incorrect
+  // username or password for user guest`) and on vCenter SSO — and missed Cisco
+  // ASA and PAN-OS, the two vendors whose name it carried. The surviving rule
+  // was rewritten to require an ADMIN subject and a DEVICE marker, and now
+  // matches all four firewall vendors and none of those three.
+  // See RETIRED_RULE_NAMES.
   {
     name: "Windows Event 4663 - Sensitive File Access Audit",
     description: "Detects access to sensitive files where SACL auditing is enabled (EventID 4663).",

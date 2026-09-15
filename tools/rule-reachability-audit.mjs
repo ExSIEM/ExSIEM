@@ -240,6 +240,28 @@ for (const r of all) {
       if (ev[c.field] == null) ev[c.field] = /ip$/i.test(c.field) ? "203.0.113.9" : "present";
       continue;
     }
+    // `exists` is the SAME CLASS and was not handled, so the paragraph above
+    // fixed half the problem and left the other half reading identically.
+    //
+    // An `exists` condition carries no `value`, so the `!c.value` guard below
+    // skipped it, the field was never set, and the constructed record then
+    // failed the condition the audit had declined to satisfy — reported as
+    // "conditions could not be satisfied together". The two reported-phishing
+    // rules from the mailbox poller are exactly this: they ask for
+    // `threat.indicator.file.hash.sha256` and `url.full` to be PRESENT, which
+    // the poller populates on every message it ingests, and both were called
+    // unreachable while firing perfectly well.
+    //
+    // Dotted ECS paths are written as the nested shape as well as the flat key,
+    // because a rule field like `url.full` is resolved by walking the payload,
+    // not by an own-property lookup on the entry.
+    if (c.operator === "exists" || c.operator === "not_empty") {
+      const filler = /(\bip|ip)$/i.test(c.field) ? "203.0.113.9"
+        : /sha256$/i.test(c.field) ? "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        : /^url\./i.test(c.field) ? "https://example.invalid/a" : "present";
+      if (ev[c.field] == null) ev[c.field] = filler;
+      continue;
+    }
     if (String(c.operator).startsWith("not_") || !c.value) continue;
     if (c.operator === "regex") {
       const lit = (strip(c.value).match(/[A-Za-z0-9_.@/-]{3,}/) ?? [null])[0];
