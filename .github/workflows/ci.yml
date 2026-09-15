@@ -1851,6 +1851,14 @@ jobs:
         run: |
           psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
           npx drizzle-kit push --force
+      # Express matches in REGISTRATION ORDER, so moving a literal route below a
+      # :param sibling makes it silently unreachable — no error, no type failure,
+      # just the wrong handler answering 200. client-routes-resolve and
+      # api-surface prove a path is registered; neither can see it being eaten.
+      # This walks Express's own router stack and pins the ordered table, the
+      # guards on each route, and the absence of unexplained shadowing.
+      - name: Route table is unchanged in shape, order and guards
+        run: npx tsx tests/route-inventory-stable.test.ts
       - name: Detection engine end-to-end (grouped-spray → N alerts, single-event numeric, NULL-inclusive negation, reserved-word column)
         run: npx tsx tests/detection-e2e.test.ts
       # DROP PARTITION retention is the one purge path that is irreversible AND
