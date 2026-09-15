@@ -358,6 +358,9 @@ function encOrNull(value: string | null | undefined): string | null {
 /** Fields that are credentials and must never leave the process in cleartext. */
 export const AZURE_SECRET_FIELDS = ["connectionString", "sasToken", "accountKey"] as const;
 
+/** The placeholder a redacted secret is replaced with in every API response. */
+export const AZURE_SECRET_MASK = "***";
+
 /**
  * Mask secrets for API responses. Exported so the route layer and this module share
  * ONE definition — a field masked in responses but not encrypted at rest (or vice
@@ -366,8 +369,37 @@ export const AZURE_SECRET_FIELDS = ["connectionString", "sasToken", "accountKey"
 export function redactAzureCollector<T extends Record<string, any>>(c: T): T {
   const out: Record<string, any> = { ...c };
   for (const f of AZURE_SECRET_FIELDS) {
-    if (out[f]) out[f] = "***";
+    if (out[f]) out[f] = AZURE_SECRET_MASK;
     else out[f] = null;
+  }
+  return out as T;
+}
+
+/**
+ * Drop secret fields whose value is the MASK, so they read as "not supplied".
+ *
+ * Every read of a collector comes back redacted — that is the point — so a client
+ * that GETs one, changes the name and PUTs the whole object back is sending
+ * `sasToken: "***"`. Without this that string was encrypted and stored AS the SAS
+ * token: validation accepted it (it only asks that a token be present, not that it
+ * be a real one), Azure then answered 403 on every poll, and the operator was
+ * looking at a collector that appeared fully configured and silently collected
+ * nothing. Renaming a blob collector destroyed its credential.
+ *
+ * The eventhub side failed differently and just as unhelpfully: `"***"` is not a
+ * parseable connection string, so the same round-trip was REJECTED with
+ * "connectionString is not a valid Event Hubs connection string" — telling someone
+ * who only renamed the collector that their connection string is malformed.
+ *
+ * Same fix the integration-webhook routes already carry (`unmaskWebhookInto`):
+ * the mask means "unchanged", never a literal value. Applied ONLY on update —
+ * on create there is nothing to preserve, so the mask is refused outright by
+ * validateAzureCollector rather than silently stored.
+ */
+export function stripRedactedSecrets<T extends Record<string, any>>(patch: T): T {
+  const out: Record<string, any> = { ...patch };
+  for (const f of AZURE_SECRET_FIELDS) {
+    if (out[f] === AZURE_SECRET_MASK) delete out[f];
   }
   return out as T;
 }
@@ -410,6 +442,15 @@ function rowsOf(result: unknown): Record<string, unknown>[] {
  * operator sees it in the UI, believes Azure ingestion is on, and receives nothing.
  */
 export function validateAzureCollector(input: Partial<AzureCollectorInput>): string | null {
+  // The redaction placeholder is never a credential. On update it is stripped
+  // before we get here (it means "unchanged"); reaching validation with it set
+  // means a create, where there is no previous value to keep — so say so rather
+  // than storing "***" and letting Azure answer 403 forever.
+  for (const f of AZURE_SECRET_FIELDS) {
+    if ((input as any)[f] === AZURE_SECRET_MASK) {
+      return `${f} is the redaction placeholder, not a credential — supply the real value (on an update, omit the field to keep the stored one)`;
+    }
+  }
   if (!input.tenantId) return "tenantId is required";
   if (!input.name || !String(input.name).trim()) return "name is required";
   const mode = input.mode;
@@ -523,6 +564,11 @@ export async function updateAzureCollector(
   await ensureAzureSchema();
   const existing = await loadAzureCollectorById(id, tenantId);
   if (!existing) return null;
+
+  // A redacted secret means "leave it alone", not "set it to ***". Done BEFORE
+  // the merge below so `data.sasToken !== undefined` reads false for a masked
+  // field and the existing value survives untouched.
+  data = stripRedactedSecrets(data);
 
   // Validate the MERGED config, not the patch: a PUT that flips mode from blob to
   // eventhub without supplying a connection string must be rejected, and validating

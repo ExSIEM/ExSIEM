@@ -1868,6 +1868,12 @@ jobs:
       # leaks slots is a permanent outage of the endpoint, not a weaker cap.
       - name: ExQL searches are bounded by concurrency, not just rate
         run: npx tsx tests/exql-inflight-cap.test.ts
+      # server/azureEventHub.ts is 2,173 lines of ingest path that no test named.
+      # This covers the credential round-trip (a redacted read PUT back used to
+      # overwrite the SAS token with "***"), the host allowlists that decide what
+      # the collector dials, and the connection-string parse.
+      - name: Azure collector config — redaction round-trip, host allowlist, credential parse
+        run: npx tsx tests/azure-collector-config.test.ts
       - name: Detection engine end-to-end (grouped-spray → N alerts, single-event numeric, NULL-inclusive negation, reserved-word column)
         run: npx tsx tests/detection-e2e.test.ts
       # DROP PARTITION retention is the one purge path that is irreversible AND
