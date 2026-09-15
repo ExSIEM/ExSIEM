@@ -720,10 +720,33 @@ export const RULES_PACK05: SeedRule[] = [
   // ── Network Perimeter Defense ──────────────────────────────────────────────
   {
     name: "Firewall Policy Modified - Permissive Rule Added",
-    description: "Detects addition of overly permissive firewall rules (ANY-ANY, broad CIDR with any port) that could expose network resources.",
+    description: "An any-source, any-destination allow rule was added to a firewall, router ACL or host firewall. This is how a foothold is turned into a door: the rule survives reboots, it is invisible to anyone not reading the config diff, and everything that comes afterwards looks like ordinary permitted traffic. Five prose branches claimed this and matched none of the four vendor forms it was measured against.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(firewall.*rule.*any.*any|ACL.*permit.*any.*any|firewall.*added.*permit.*0\\.0\\.0\\.0|network.*policy.*allow.*all.*ports|iptables.*ACCEPT.*0\\.0\\.0\\.0/0)" },
+      // WHAT THIS REPLACED, and why each branch failed on a real line:
+      //
+      //   `ACL.*permit.*any.*any`        — Cisco ASA writes `%ASA-5-111008: User
+      //     'admin' executed the 'access-list outside_access_in extended permit
+      //     ip any any' command.` The word ACL is nowhere in it; the product
+      //     spells it `access-list`.
+      //   `firewall.*rule.*any.*any`     — FortiOS writes the policy as
+      //     `cfgpath="firewall.policy" cfgattr="srcintf[any]dstintf[any]
+      //     srcaddr[all]dstaddr[all]service[ALL]action[accept]"`. There is no
+      //     "any any" in it at all: the addresses are `all`, and `rule` is
+      //     `policy`.
+      //   `iptables.*ACCEPT.*0\.0\.0\.0/0` — ordering. A real invocation is
+      //     `iptables -A INPUT -s 0.0.0.0/0 -p tcp --dport 3389 -j ACCEPT`, with
+      //     the CIDR BEFORE the target, so the pattern's sequence is backwards.
+      //   `network.*policy.*allow.*all.*ports` and `firewall.*policy.*broadening`
+      //     — nothing logs either. They are conclusions, not records.
+      //
+      // Read as the product's own config syntax. Each branch is one vendor's
+      // spelling of "from anywhere, to anywhere, allow", verified against a real
+      // line rather than a guess at one.
+      { field: "message", operator: "regex", value: "(?i)(access-list[^\\n]{0,60}permit\\s+(ip|any|tcp|udp)\\s+any\\s+any|permit\\s+ip\\s+any\\s+any|srcaddr\\[all\\][^\\n]{0,40}dstaddr\\[all\\][^\\n]{0,40}action\\[accept\\]|source[\"'\\s:=]{1,3}any[^\\n]{0,40}destination[\"'\\s:=]{1,3}any[^\\n]{0,40}(allow|accept|permit)|iptables[^\\n]{0,80}0\\.0\\.0\\.0\\/0[^\\n]{0,60}(-j\\s+ACCEPT|--jump\\s+ACCEPT))" },
+      // A rule being REMOVED, a DENY rule, and a hit COUNTER on an existing
+      // permissive rule all carry this vocabulary and are not this event.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bno\\s+access-list|\\bdelete\\b|\\bremov\\w{0,3}|\\bdeny\\b|action\\[deny\\]|\\bflush\\w{0,2}|\\bhitcount\\b|-D\\s+INPUT)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

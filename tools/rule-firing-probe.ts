@@ -77,6 +77,37 @@ if (reseed) {
 await rp.ensureRulesLoaded(60_000);
 const snap: any[] = (rp as any)._compiledRulesSnapshot();
 
+// ── A MISS and an EMPTY LIBRARY are different answers, and this tool used to
+// print the same thing for both.
+//
+// `ensureRulesLoaded` returns false on timeout rather than throwing — that is
+// deliberate, so a server with a slow database still starts and reports
+// not-ready — but here it meant a probe run against a database that had stopped
+// printed "13 hit, 0 miss" inverted: THIRTEEN CONFIDENT MISSES on lines that in
+// fact matched nine rules. It read as the most serious finding of the session
+// (ransomware encrypting a file share raising nothing; `Failed password for
+// root` raising nothing) and every one of them was this tool's dead connection.
+//
+// Nothing downstream could have caught it. The whole point of the probe is that
+// it is the thing you check a rule against, so a wrong answer here is a wrong
+// answer everywhere, and the failure mode is silent and in the SAFE-looking
+// direction: it never invents a hit, it only ever hides one.
+//
+// So: refuse to report. The floor is deliberately generous — any real library
+// is four figures — because this is guarding against zero and near-zero, not
+// policing the count.
+const MIN_RULES = 200;
+if (snap.length < MIN_RULES) {
+  console.error(`\n✗ REFUSING TO PROBE: only ${snap.length} compiled rule(s) loaded (expected ≥ ${MIN_RULES}).`);
+  console.error(`  Every line would read MISS, and a MISS from this tool is what a rule gets rewritten on.`);
+  console.error(`  Check DATABASE_URL and that the database is up:`);
+  console.error(`    pg_ctlcluster 16 main start`);
+  console.error(`    psql "$DATABASE_URL" -tAc "select count(*) from correlation_rules"`);
+  console.error(`  Then re-run with --reseed if the table is empty.`);
+  process.exit(2);
+}
+console.log(`(${snap.length} compiled rules loaded)`);
+
 let hits = 0;
 let misses = 0;
 

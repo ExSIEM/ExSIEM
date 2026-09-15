@@ -21549,6 +21549,211 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 893. A MISS and an empty library are different answers ────────────────
+//
+// This gate exists because of a mistake made WITH this repo's own tooling, and
+// the tooling half is the important half.
+//
+// `tools/rule-firing-probe.ts` is what a rule gets rewritten on: you give it a
+// vendor line, it says which rules fire. Mid-session the local Postgres stopped,
+// `ensureRulesLoaded` timed out returning false rather than throwing — correct
+// for a server, which must still start and report not-ready — and the probe
+// went on to evaluate thirteen lines against ZERO compiled rules and print
+// "0 hit, 13 miss".
+//
+// Those thirteen misses read as the most serious finding of the session:
+// ransomware encrypting a file share raising nothing, `Failed password for root`
+// raising nothing. Re-run against a live database, the same lines raised nine
+// rules. Nothing downstream could have caught it — the probe IS the instrument —
+// and the failure is silent and in the safe-looking direction: it never invents
+// a hit, it only ever hides one.
+//
+// So the probe refuses to report below a floor, and the floor is asserted here.
+{
+  const probe = read("tools/rule-firing-probe.ts");
+  ok(/MIN_RULES/.test(probe) && /process\.exit\(2\)/.test(probe),
+    "893: the firing probe REFUSES to report when too few rules compiled, rather than calling every line a MISS");
+  const m = /const MIN_RULES = (\d+)/.exec(probe);
+  ok(m !== null && Number(m[1]) >= 100,
+    `893: …and the floor is high enough to catch a near-empty library, not just an empty one  [${m?.[1] ?? "absent"}]`);
+  ok(/snap\.length < MIN_RULES/.test(probe),
+    "893: …measured on the COMPILED rule count, which is what matching actually reads");
+  ok(/ensureRulesLoaded/.test(read("server/realtimePipeline.ts")) &&
+     /timed out/.test(read("server/realtimePipeline.ts")),
+    "893: …and ensureRulesLoaded still returns rather than throws, because a server must start and report not-ready");
+
+  // ── The two rewritten perimeter/hypervisor rules, and one remediation FP the
+  // rewrite's own probe run turned up next door.
+  const compile893 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `893: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const mm of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + mm[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `893: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+      (mm[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    ok(pos.length > 0, `893: "${name}" has at least one positive condition`);
+    return (line: string) => pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+  };
+
+  const firesFw = compile893("server/rules/pack05-saas-cloud-application-security.ts",
+    "Firewall Policy Modified - Permissive Rule Added");
+  const firesVs = compile893("server/rules/pack06-supply-chain-third-party-risk.ts",
+    "vSphere/ESXi Unauthorized Management API Access");
+  const firesAd = compile893("server/rules/pack10-industry-vertical-manufacturing.ts",
+    "Admin Interface Exposed to Internet");
+
+  // Four vendor spellings of "from anywhere, to anywhere, allow". The old
+  // pattern matched NONE of them: ASA says `access-list`, not ACL; FortiOS says
+  // `all`, not `any`; and the iptables branch had the CIDR after the target.
+  for (const [line, want, why] of [
+    ["%ASA-5-111008: User 'admin' executed the 'access-list outside_access_in extended permit ip any any' command.", true,
+      "a Cisco ASA any-any permit, which the old `ACL.*permit.*any.*any` branch could not see because ASA writes `access-list`"],
+    ["%SYS-5-CONFIG_I: Configured from console by admin on vty0: ip access-list extended OUTSIDE_IN permit ip any any", true,
+      "a Cisco IOS extended ACL written straight in"],
+    ['cfgpath="firewall.policy" cfgattr="srcintf[any]dstintf[any]srcaddr[all]dstaddr[all]service[ALL]action[accept]"', true,
+      "FortiOS, which spells the same policy with `all` and has no `any any` in it at all"],
+    ["iptables: -A INPUT -s 0.0.0.0/0 -p tcp --dport 3389 -j ACCEPT inserted by root", true,
+      "an iptables rule with the CIDR BEFORE the target, which is the order the command actually takes"],
+    ["source=any destination=any service=any action=allow rule added by admin", true,
+      "a vendor nobody listed, covered by the generic source/destination form"],
+
+    // THE LINES THE NEGATION GUARDS. Each satisfies a positive branch.
+    ["%ASA-5-111008: User 'admin' executed the 'no access-list outside_access_in extended permit ip any any' command.", false,
+      "the any-any rule being TAKEN OUT — Cisco spells removal by prefixing the same command with `no`"],
+    ["%SYS-5-CONFIG_I: Configured from console by admin on vty0: ip access-list extended OUTSIDE_IN deny ip any any log", false,
+      "the implicit-deny line every well-built ACL ends with"],
+    ['cfgpath="firewall.policy" cfgattr="srcintf[port1]dstintf[port2]srcaddr[all]dstaddr[all]service[ALL]action[deny]"', false,
+      "a FortiGate policy that matches everything and DENIES it"],
+    ["iptables: -D INPUT -s 0.0.0.0/0 -p tcp --dport 3389 -j ACCEPT removed by root", false,
+      "the iptables rule being deleted"],
+    ["%SEC-6-IPACCESSLOGP: list OUTSIDE_IN permitted tcp 10.0.0.5(51234) -> 10.0.0.5(443), 14 packets, hitcount 14", false,
+      "an existing permit rule's hit counter, which is traffic rather than a config change"],
+  ] as Array<[string, boolean, string]>) {
+    ok(firesFw(line) === want, `893: the permissive-rule rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // hostd's own wording for a rejected management login. `Cannot login user@ip`
+  // was measured MISS against the WHOLE library, not just this rule, because it
+  // never goes through sshd and so reaches none of the brute-force rules.
+  for (const [line, want, why] of [
+    ["Hostd: [Originator@6876 sub=Vimsvc.ha-eventmgr] Event 45 : Cannot login root@203.0.113.7", true,
+      "ESXi refusing a root login on the API path, in hostd's own words"],
+    ["Hostd: Rejected password for user root from 203.0.113.7", true, "the same refusal on the shell path"],
+    ["vpxd: [Originator@6876 sub=[SSO][SsoAdminServiceImpl]] Failed to authenticate user administrator@vsphere.local", true,
+      "vCenter SSO refusing the credential"],
+    ["hostd: vim.fault.InvalidLogin thrown for session request from 203.0.113.7", true,
+      "the SDK fault a scripted client gets back when the credential is refused"],
+
+    // A `not_regex` was written here against hostd's `User root@10.0.0.9 logged
+    // in`, and deleting it left the suite GREEN — the seventh non-discriminating
+    // negation this session. Every branch above requires a REFUSAL verb, so no
+    // success line can reach a negation; it was decoration and was removed
+    // rather than propped up with assertions that could not fail. These three
+    // are kept as POSITIVE-side checks: they are quiet because the positives
+    // reject them, which is the honest reason.
+    ["Hostd: [Originator@6876 sub=Vimsvc.ha-eventmgr] Event 46 : User root@10.0.0.9 logged in as VMware vSphere Client/8.0.2", false,
+      "a successful vSphere Client login — rejected by the positives, not by a negation"],
+    ["Hostd: [Originator@6876 sub=Vimsvc.ha-eventmgr] Event 47 : User vpxuser@127.0.0.1 logged in as VMware vim-java 1.0", false,
+      "vCenter's own service account, which logs in continuously on any managed cluster"],
+    ["vpxd: [Originator@6876 sub=[SSO][SsoAdminServiceImpl]] login success for user administrator@vsphere.local", false,
+      "vCenter SSO accepting a credential"],
+
+    // The branch that CAME OUT, and the reason it had to. vim.fault.NoPermission
+    // is an AUTHORIZATION fault: a read-only monitoring account polling a
+    // datastore it has no rights on raises it every cycle, and at threshold 3
+    // per source that account would be an incident every ten minutes forever.
+    ["hostd: vim.fault.NoPermission on datastore-12 for user CORP\\svc_monitor, privilege Datastore.Browse", false,
+      "an authorization fault a read-only monitoring account raises on every poll — not a rejected login"],
+  ] as Array<[string, boolean, string]>) {
+    ok(firesVs(line) === want, `893: the hypervisor-API rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // ── AND THE RULE STILL COULD NOT FIRE, because the parser never gave it the
+  // field it groups by. This is the half of the fix that mattered.
+  //
+  // `parseVMware` extracted the client address from ONE shape — `User
+  // CORP\\a@203.0.113.99 logged in` — the SUCCESSFUL login. Every rejection
+  // parsed with sourceIp EMPTY: `Cannot login root@203.0.113.7`, `Rejected
+  // password for user root from 203.0.113.7`, `NoPermission … from 10.0.0.42`.
+  // The address matters most when the login is refused, and the rule above
+  // groups by source IP at threshold 3 — so with nothing to group on, the count
+  // could never form and the rule could not alert however correct its pattern.
+  //
+  // Measured, not reasoned: with NoPermission restored to the pattern AND the
+  // parser fixed, the threshold bench raises exactly one benign alert on the
+  // monitoring-account template; with the parser unfixed it raised none, because
+  // the rule was unreachable rather than quiet.
+  {
+    const { parseLogLine } = await import("../server/logParsers");
+    const BS = String.fromCharCode(92);
+    for (const [line, want, why] of [
+      ["<134>Sep 24 09:21:01 esxi01 Hostd: [Originator@6876 sub=Vimsvc.ha-eventmgr] Event 45 : Cannot login root@203.0.113.7",
+        "203.0.113.7", "a rejected login, where the client address is the whole point"],
+      ["<134>Sep 24 09:21:03 esxi01 Hostd: Rejected password for user root from 203.0.113.7",
+        "203.0.113.7", "the shell-path rejection, which says `from <ip>` instead"],
+      ["<134>Sep 24 09:31:31 esxi01 Hostd: [Originator@6876 sub=Solo.Vmomi] vim.fault.NoPermission on datastore-11 for user CORP" + BS + "svc_monitor from 10.0.0.42, privilege Datastore.Browse",
+        "10.0.0.42", "an authorization fault, whose address the monitoring-account template depends on"],
+      ["<134>Sep 24 09:21:04 vcsa01 vpxd: [Originator@6876 sub=[SSO][SsoAdminServiceImpl]] Failed to authenticate user administrator@vsphere.local from 203.0.113.7",
+        "203.0.113.7", "an SSO failure whose principal carries an @domain — the address must win over the domain"],
+      ["<134>Sep 24 09:30:05 esxi01 Hostd: [Originator@6876 sub=Vimsvc.ha-eventmgr] Event 46 : User root@10.0.0.9 logged in as VMware vSphere Client/8.0.2",
+        "10.0.0.9", "the successful shape the parser already handled, unchanged"],
+    ] as Array<[string, string, string]>) {
+      const parsed: any = parseLogLine(line);
+      ok(parsed?.sourceIp === want,
+        `893: parseVMware reads the client address off ${why}  [got ${JSON.stringify(parsed?.sourceIp)}]`);
+    }
+    // The pairing the original branch existed for must survive.
+    const okPair: any = parseLogLine("<134>Sep 24 09:30:05 esxi01 Hostd: Event 46 : User CORP" + BS + "amcguire@203.0.113.99 logged in");
+    ok(okPair?.user === "CORP" + BS + "amcguire" && okPair?.sourceIp === "203.0.113.99",
+      "893: …and the user/IP split on a successful login still yields both halves separately");
+  }
+
+  // Volumetric by design: one rejected login is a typo.
+  {
+    const src = read("server/rules/pack06-supply-chain-third-party-risk.ts");
+    const at = src.indexOf('name: "vSphere/ESXi Unauthorized Management API Access"');
+    const thr = /threshold:\s*(\d+)/.exec(src.slice(at, at + 3000));
+    ok(thr !== null && Number(thr[1]) >= 2,
+      `893: …and it counts, because one rejected hypervisor login is a typo  [${thr?.[1] ?? "absent"}]`);
+  }
+
+  // `Admin Interface Exposed to Internet` had NO negation and fired on its own
+  // remediation. Found while probing the firewall rewrite, not by looking for it.
+  ok(firesAd("iptables: -A INPUT -s 0.0.0.0/0 -p tcp --dport 3389 -j ACCEPT inserted by root"),
+    "893: the exposed-interface rule still fires on RDP being opened to the world");
+  ok(!firesAd("iptables: -D INPUT -s 0.0.0.0/0 -p tcp --dport 3389 -j ACCEPT removed by root"),
+    "893: …and no longer fires on the same hole being CLOSED, which it did at critical");
+  ok(!firesAd("security group sg-0a1 0.0.0.0/0 ssh ingress revoked security group rule by admin"),
+    "893: …nor on a security-group rule being revoked");
+
+  // ── The two withdrawals. Both must be DECLARED, or the dead definitions run
+  // in every existing install forever.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    for (const name of ["NAS/File Server Ransomware Encryption", "Firewall Rule Change Increases Attack Surface"]) {
+      ok(new RegExp(`"${name.replace(/[/\\^$*+?.()|[\]{}]/g, "\\$&")}"\\s*:\\s*null`).test(oob),
+        `893: "${name}" is declared withdrawn in RETIRED_RULE_NAMES, so the row is deleted rather than orphaned`);
+      ok(!new RegExp(`name: "${name.replace(/[/\\^$*+?.()|[\]{}]/g, "\\$&")}"`).test(readRuleSource()),
+        `893: …and "${name}" is gone from the library, which is what makes the declaration load-bearing`);
+    }
+    // The NAS rule was withdrawn because the event is covered THREE times, and
+    // that claim is checked rather than asserted in prose: the ransomware rules
+    // that cover it must still be present and must still read these artefacts.
+    const lib = readRuleSource();
+    for (const [needle, why] of [
+      ["Ransomware Note File Dropped", "the ransom note a file server records being written"],
+      ["Ransomware File Extension Mass Rename", "the volume lane for a rename to a generic encrypted extension"],
+      ["Ransomware Indicator", "the generic indicator that caught the .lockbit target name"],
+    ] as Array<[string, string]>) {
+      ok(lib.includes(`name: "${needle}"`),
+        `893: …and "${needle}" still covers ${why} — the reason the NAS rule needed no replacement`);
+    }
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

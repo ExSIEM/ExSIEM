@@ -3,6 +3,243 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1300.0] - 2026-09-14
+
+### Fixed — the probe printed the same thing for "no rule matched" and "no rules loaded"
+
+This one goes first because it is the instrument, and because the mistake was
+made with it during this batch rather than found by reading it.
+
+`tools/rule-firing-probe.ts` is what a rule gets rewritten on: give it a vendor
+line, it names every rule that fires. Mid-session the local Postgres stopped.
+`ensureRulesLoaded` returned false on timeout rather than throwing — correct for
+a server, which must still start and report not-ready — and the probe went on to
+evaluate thirteen lines against **zero compiled rules** and print
+`0 hit, 13 miss`.
+
+Those thirteen misses read as the most serious finding of the session:
+ransomware encrypting a file share raising nothing, `Failed password for root`
+raising nothing. Against a live database the same lines raised **nine rules**.
+
+Nothing downstream could have caught it. The probe *is* the instrument, so a
+wrong answer here is a wrong answer everywhere, and the failure mode is silent
+and in the safe-looking direction: it never invents a hit, it only ever hides
+one. It now refuses to report below a floor of 200 compiled rules and says what
+to check. Gate 893 pins the refusal, the floor, and that it measures the
+COMPILED count.
+
+### Fixed — a hypervisor rule that was rewritten and still could not fire
+
+`vSphere/ESXi Unauthorized Management API Access` required the hypervisor to
+describe the access as unauthorised: `ESXi.*API.*unauthori[sz]ed`,
+`vSphere.*management.*unauth.*access`, `vCenter.*API.*access.*unusual`. No
+VMware component writes any of those words. What hostd writes is:
+
+```
+Hostd: [Originator@6876 sub=Vimsvc.ha-eventmgr] Event 45 : Cannot login root@203.0.113.7
+```
+
+and that line was measured MISS against the **whole library**, not just this
+rule — it never goes through sshd, so it reaches none of the brute-force rules
+that already catch `Failed password` and `Rejected password for user`. This is
+the front door of every ESXi ransomware campaign on record.
+
+**And rewriting the pattern was not enough.** The rule groups by source IP at
+threshold 3, and `parseVMware` extracted the client address from exactly one
+shape — `User CORP\a@203.0.113.99 logged in`, the SUCCESSFUL login. Every
+rejection parsed with `sourceIp` **empty**:
+
+- `Cannot login root@203.0.113.7`
+- `Rejected password for user root from 203.0.113.7`
+- `vim.fault.NoPermission … for user CORP\svc_monitor from 10.0.0.42`
+
+With nothing to group on, the window count could never form a group, so the rule
+could not alert however correct its conditions were. The address matters most
+when the login is refused.
+
+The parser reads `from <ip>` and a bare `<principal>@<ip>` now, ordered so
+`administrator@vsphere.local from 203.0.113.7` yields the address and not the
+domain, with the existing user/IP split unchanged.
+
+**The second half is what made the first measurable.** `vim.fault.NoPermission`
+was a branch of the rewritten pattern and came out, because it is an
+AUTHORIZATION fault rather than a rejected login: a read-only monitoring account
+polling a datastore it has no rights on raises it every cycle. Restored to the
+pattern with the parser fixed, the threshold bench raises **exactly one** benign
+alert on that template. With the parser unfixed it raised **none** — the rule was
+unreachable, not quiet. That is the difference between a bench that measures a
+rule and a bench that cannot see it.
+
+There is deliberately **no negation** on this rule. One was written against
+hostd's `User root@10.0.0.9 logged in`, and deleting it left the suite green:
+every branch already requires a refusal verb, so no success line can reach a
+negation at all. It was decoration, and narrowing the positive is what removed
+the false positive. Seventh non-discriminating negation this session.
+
+### Fixed — a firewall rule that matched none of four real vendor forms
+
+`Firewall Policy Modified - Permissive Rule Added` had five prose branches, and
+each failed on a real line for its own reason:
+
+- `ACL.*permit.*any.*any` — Cisco ASA writes `%ASA-5-111008: … 'access-list
+  outside_access_in extended permit ip any any'`. The word ACL is nowhere in it.
+- `firewall.*rule.*any.*any` — FortiOS writes `cfgpath="firewall.policy"
+  cfgattr="srcintf[any]dstintf[any]srcaddr[all]dstaddr[all]service[ALL]action[accept]"`.
+  There is no "any any" in it at all: the addresses are `all`.
+- `iptables.*ACCEPT.*0\.0\.0\.0/0` — ordering. The real command is
+  `iptables -A INPUT -s 0.0.0.0/0 … -j ACCEPT`, CIDR **before** target.
+- `network.*policy.*allow.*all.*ports`, `firewall.*policy.*broadening` — nothing
+  logs either. They are conclusions, not records.
+
+It reads each vendor's own config syntax now, with a negation for the three
+lines that share the vocabulary and are not the event: `no access-list …`
+(removal), `deny ip any any` (the implicit-deny every good ACL ends with), and
+`%SEC-6-IPACCESSLOGP … permitted … hitcount 14` (traffic, not a change).
+
+### Removed — two rules with one detection between them, and one covered three times
+
+**`Firewall Rule Change Increases Attack Surface`** made the same any-any claim
+as the rule above, in the same prose style, and both stood UNTESTED. Keeping it
+would mean two alerts per event from two rules with one detection between them.
+
+**`NAS/File Server Ransomware Encryption`** required the file server to narrate
+the conclusion (`CIFS.*share.*mass.*encrypt`, `NAS.*share.*ransomware`) and at
+threshold 500 in five minutes had never fired. It was withdrawn rather than
+rewritten because the event is already covered three times, measured on five
+real lines: a Windows 5145 naming `payroll.xlsx.lockbit`, a 4663 writing
+`HOW_TO_DECRYPT.txt`, an `smbd_audit renameat` to `.locked`, and a Synology
+rename event each raised `Ransomware Indicator`, `Ransomware Note File Dropped`
+or `Ransomware File Extension Mass Rename`. Gate 893 checks those three rules
+are still present rather than trusting this paragraph.
+
+Both withdrawals are declared in `RETIRED_RULE_NAMES` as `null`, so the rows are
+deleted instead of running the dead definitions forever in every install.
+
+### Fixed — a rule that fired on its own remediation
+
+`Admin Interface Exposed to Internet` had no negation, and
+`iptables: -D INPUT -s 0.0.0.0/0 -p tcp --dport 3389 -j ACCEPT removed by root`
+satisfies its second branch exactly as the `-A` form does. Closing an RDP hole
+raised a critical named for the hole. Found while probing the firewall rewrite
+next door, not by looking for it.
+
+### Proven — Windows 5145, which was UNTESTED but not broken
+
+`Windows EventID 5145 Network Share Access Anomaly` had no scenario, so the
+ledger could say nothing about it. Probed against a real 5145 record it matched,
+and it is PROVEN now with a scenario and a benign counterpart. It is flagged
+`+accumulates`, and that is the design rather than a defect: ordinary share
+access matches its pattern and the threshold of 100 per user per ten minutes is
+the whole discrimination. At 60 events an hour the benign template produces ten
+in the window, and the threshold bench confirms it does not fire.
+
+### Measured
+
+Detection efficacy 1306 → **1312/1312**. False positives **0.00%**.
+Threshold-bench false positives **0** (coverage 24/222 threshold rules
+exercised). Alert multiplicity **1.38** with coverage 1196 → **1200**. PROVEN
+727 → **731**; UNTESTED 612 → **608** of 1,342. `rules:verify`,
+`rules:reachable`, `rules:collide`, `rules:deadbranch`, `rules:healthy`,
+`parsers:claims`, `parser-universe` and `category-fidelity` clean.
+Security-regression gate 11,744 assertions. `tsc` clean.
+
+Twelve mutations were reintroduced and shown to turn the suite red, then
+restored. **Two of them were bad mutations and exposed that before they exposed
+anything about the code**, which is worth naming:
+
+- reverting the parser by replacing the first `safeIp(clientIp)` in the file hit
+  a DIFFERENT parser — `clientIp` is a common local name there, and there were
+  four occurrences. Re-anchored on the VMware return, it turns four assertions
+  red.
+- the first attempt to show the `NoPermission` branch on the threshold bench
+  measured nothing, because the corpus template carried no client address for
+  the rule to group by. That is the same class of mistake as a negation tested
+  with a line the positives reject, and it is what led to the parser finding.
+
+### Not acted on
+
+- **`Firewall Admin Login Failure` fires on a vCenter SSO failure.** Measured,
+  not guessed. The alert is not wrong about there being a failed admin login; it
+  is wrong about the device. Named here rather than widened or narrowed on one
+  observation.
+- **Three spellings of the source-IP group field** ship in the library —
+  `src_ip` (43 rules), `sourceIp` (25), `source_ip` (17). They are all aliased to
+  the real column by `normalizeGroupByField`, so this is not a live defect; it
+  was checked while chasing the grouping failure above and is recorded so the
+  next person does not chase it twice.
+
+## [2.1299.0] - 2026-09-14
+
+### Fixed
+
+- **ePO quoted values were cut at the first space.** `parseMcAfeeEPO` read its
+  fields with `["']?([^"'<\s;]+)` — a capture that accepts an opening quote and
+  then forbids whitespace, so it stops at the first space *inside* the quotes.
+  One instance of that was fixed earlier, for `ThreatName`. The fix stopped
+  there, and the neighbouring captures read fields where a quoted value with
+  spaces is the vendor's ordinary spelling, not an edge case:
+
+  - `AnalyzerName="Trellix Endpoint Security"` → `Trellix`
+  - `ThreatActionTaken="would be blocked"` → `would`
+  - `TargetFileName="C:\Program Files\…\x.exe"` → `C:\Program`
+
+  The product name is the one that did real damage, because it is not merely
+  displayed — it picks the `source` that every rule and dashboard groups by.
+  Before the fix, `AnalyzerName="Trellix Endpoint Security"` filed as
+  `mcafee-epo` while the same product written `AnalyzerName="ENS"` filed as
+  `mcafee-ens`: one product, two sources, decided by whether the vendor spelled
+  its name with a space — and the spaced spelling is the normal one. Reverting
+  this change alone breaks **seven** product classifications, which is the
+  measure of how many were wrong.
+
+  All five captures now use the same three-branch shape the `ThreatName` fix
+  introduced: prefer a complete quoted value, and leave unquoted KV-style
+  records matching byte-for-byte as before.
+
+- **A report-only verdict sat in the enforcement column.** `would be blocked`,
+  `would be cleaned` and `would be deleted` are ENS saying what it *would* have
+  done while running in observe mode. Nothing was blocked. Truncated they all
+  read `would`; read whole they would sit in the canonical action column looking
+  like enforcement that never happened. That column answers "was this stopped?",
+  so for these it now answers nothing, and the vendor's exact words stay in the
+  message where an analyst reads what the product actually said. A real
+  `blocked` is still `block`.
+
+- **The `mcafee-vse` branch was unreachable by one letter.** `/viruscan/` — one
+  `s` — cannot match `VirusScan`, which is how McAfee spells its own product,
+  and `vse\b` does not occur in the product name either, so every VirusScan
+  Enterprise record fell through to the generic `mcafee-epo`. The entry guard in
+  the same file spells it with both `s`s, which is what makes it a typo rather
+  than a decision. Found while checking whether the classifier had more of the
+  same defect; the other ten branches were tested and are correct.
+
+### Testing
+
+- `tests/epo-quoted-values-and-report-only-verdicts.test.ts` asserts each
+  product in **both** spellings the vendor uses — the pair is the point, since
+  before the fix the two spellings of one product produced two different
+  sources — pins the report-only family to no verdict while pinning a real block
+  to `block`, pins paths and display names containing spaces, and pins unquoted
+  KV records as unchanged, because the risk in a three-branch alternation is
+  that it disturbs the bare case.
+- Each of the three changes was reverted on its own and shown to turn the gate
+  red: the spelling fix (2 failures), the report-only handling (3), and the
+  quoted captures (7 product classifications).
+- Blast radius across the corpus against a control worktree on the same base
+  commit: **4 field differences in 3,213 records** — two ePO records moving from
+  `mcafee-epo` to `mcafee-ens`, which is the classification fix. Rule firings
+  with the three added fixtures held back are identical to control at 751/177
+  and 702/177.
+
+### Note on the build
+
+`npx tsc --noEmit` reports three errors in this container, all of the form
+`Cannot find module '@simplewebauthn/browser'` / `'@simplewebauthn/server'`.
+They are **not** from this change: the same three appear at the control commit
+with these changes absent. The passkeys work added those dependencies to
+`package.json` and this container's `node_modules` predates them; an install
+resolves it. No dependency or lockfile was touched here.
+
 ## [2.1298.0] - 2026-09-13
 
 ### Changed — the benign corpus decided the shape of a rule

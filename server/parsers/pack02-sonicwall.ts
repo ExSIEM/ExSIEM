@@ -3006,6 +3006,25 @@ export function parseVMware(line: string): NormalizedLog | null {
   // "User CORP\\amcguire@203.0.113.99 logged in ..." — the old parser never
   // split this, so the user field carried the IP glued on and sourceIp was empty.
   const userAt = line.match(/\bUser\s+(\S+?)@(\d{1,3}(?:\.\d{1,3}){3})/i);
+  // …and it only ever split the SUCCESSFUL shape, which is backwards. `User
+  // CORP\a@203.0.113.99 logged in` gave up its IP; hostd's rejections did not:
+  //
+  //   Cannot login root@203.0.113.7
+  //   Rejected password for user root from 203.0.113.7
+  //   vim.fault.NoPermission … for user CORP\svc_monitor from 10.0.0.42
+  //
+  // all parsed with sourceIp EMPTY. The address matters most when the login is
+  // refused, and the consequence was not cosmetic: `vSphere/ESXi Unauthorized
+  // Management API Access` groups by source IP at threshold 3, so with no
+  // sourceIp on any rejection the count could never form a group and the rule
+  // could not fire at all — measured, on a line its own conditions match.
+  //
+  // `from <ip>` and a bare `<principal>@<ip>` are both read now. The alternation
+  // is ordered so `administrator@vsphere.local from 203.0.113.7` yields the
+  // address and not the domain, and userAt still wins when it matched, so the
+  // user/IP pairing above is unchanged.
+  const clientIp = userAt?.[2]
+    ?? line.match(/(?:\bfrom|@)\s*(\d{1,3}(?:\.\d{1,3}){3})\b/i)?.[1];
   // vobd audit events: enabling SSH/shell on a host is a state change an
   // attacker makes — it filed at info with no action.
   const vobdAudit = line.match(/\[(esx\.audit\.[\w.]+)\]/)?.[1];
@@ -3049,7 +3068,7 @@ export function parseVMware(line: string): NormalizedLog | null {
          vimDesc ? `— ${vimDesc.slice(0, 300)}` : ""].filter(Boolean).join(" ")
       : line,
     hostname: syslogHost ?? line.match(/\b(esxi\S+|vcenter\S+)/i)?.[0],
-    sourceIp: safeIp(userAt?.[2]),
+    sourceIp: safeIp(clientIp),
     user: safeUser(userAt?.[1] ?? vimUser),
     action: userAt && /logged in/i.test(line) ? "login"
       : auditRisky || vimRisky ? "modify"
