@@ -2325,4 +2325,19 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Sep 24 09:31:2{i} vcsa0{i} vpxd: [Originator@6876 sub=[SSO][SsoAdminServiceImpl]] login success for user administrator@vsphere.local from 10.0.0.9` },
   { id: "windows-5145-share-read-routine", bucket: "clean", why: "One 5145 share access — somebody opening a spreadsheet. The rule that reads these counts 100 per user in ten minutes, so ordinary share use has to sit far below it.",
     line: `<13>Sep 24 09:32:0{i} FS0{i} Microsoft-Windows-Security-Auditing: 5145 A network share object was checked to see whether client can be granted desired access. Subject: Account Name: jdoe Network Information: Source Address: 10.0.0.5{i} Share Information: Share Name: \\\\*\\FINANCE Relative Target Name: budget.xlsx Access Request Information: Accesses: ReadData (or ListDirectory) ReadAttributes` },
+
+  // The routine counterparts of the appliance-admin rewrite. The first three are
+  // the SAME devices accepting the administrator; they are quiet because
+  // condition 1 finds no failure verb beside the admin token, NOT because of a
+  // negation — there isn't one, and the note on the rule says why.
+  { id: "fortigate-admin-login-success", bucket: "clean", why: "A FortiGate administrator logging in normally. FortiOS writes the failure and the success through one `status=` field, so the two lines differ by a word.",
+    line: `<189>date=2026-09-25 time=09:30:0{i} devname="FG100F" devid="FG100FTK2000123{i}" logid="0100032001" type="event" subtype="system" level="information" vd="root" logdesc="Admin login successful" user="admin" ui="https(10.0.0.9)" method="https" srcip=10.0.0.9 action="login" status="success" msg="Administrator admin logged in successfully from https(10.0.0.9)"` },
+  { id: "asa-admin-auth-success", bucket: "clean", why: "A Cisco ASA accepting the administrator, logged by the same AAA subsystem as the rejection.",
+    line: `<134>Sep 25 09:30:1{i} asa0{i} %ASA-6-113012: AAA user authentication Successful : local database : user = admin` },
+  { id: "synology-admin-signin-success", bucket: "clean", why: "A Synology administrator signing in to DSM. The failure form is `failed to sign in`, which nothing in the library read before.",
+    line: `<134>Sep 25 09:30:2{i} nas0{i} Synology: User [admin] from [10.0.0.9] signed in to DSM successfully via [password]` },
+  { id: "webapp-ordinary-login-typo", bucket: "clean", why: "An ordinary user mistyping a password in a web app. `Firewall Admin Login Failure` fired on exactly this at HIGH, via `Authentication.*failed.*Invalid`, and the rewrite rejects it because `jdoe` is not an administrator.",
+    line: `<86>Sep 25 09:30:3{i} web0{i} myapp: Authentication failed: Invalid credentials for user jdoe from 10.0.0.5{i}` },
+  { id: "printer-guest-login-denied", bucket: "clean", why: "A printer's web UI refusing a guest. The withdrawn rule fired on this too, via `incorrect.*username.*or.*password`.",
+    line: `<134>Sep 25 09:30:4{i} printer0{i} lexmark: login denied - incorrect username or password for user guest` },
 ];

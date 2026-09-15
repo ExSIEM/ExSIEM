@@ -21764,6 +21764,165 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 894. A rule named for firewalls that fired on a printer ───────────────
+//
+// `Firewall Admin Login Failure` and `Network Device Admin Login Failure` sat
+// ADJACENT in the same file, shared five of their eleven prose branches
+// verbatim, and carried the same severity, the same technique (T1110.001) and
+// the same category. The only real difference was the threshold: 1 against 3
+// from one source, so the first raised a HIGH on a single mistyped password.
+//
+// Measured against real vendor lines, the pair was close to inverted. They fired
+// on a web application (`Authentication failed: Invalid credentials for user
+// jdoe`), a printer (`login denied - incorrect username or password for user
+// guest`) and a vCenter SSO failure that another rule already owns — and MISSED
+// Cisco ASA's `AAA user authentication Rejected … user = admin` and PAN-OS's
+// `auth-fail`, the two vendors the name was about.
+//
+// The survivor reads three separate facts: an ADMIN subject, a FAILED
+// authentication, and a DEVICE or management-plane marker. The other is
+// withdrawn.
+{
+  const compile894 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `894: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `894: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const nd = compile894("server/rules/pack08-data-discovery-classification.ts",
+    "Network Device Admin Login Failure");
+
+  // BOTH positives must exist, because the whole fix is that there are two
+  // independent facts rather than one prose chain.
+  ok(nd.pos.length === 2,
+    `894: the rule asks for an ADMIN subject and a DEVICE marker as separate conditions  [${nd.pos.length} positives]`);
+
+  const FW: Array<[string, boolean, string]> = [
+    [`date=2026-09-25 devname="FG100F" logdesc="Admin login failed" user="admin" ui="https(203.0.113.7)" status="failed" msg="Administrator admin login failed from https(203.0.113.7) because of invalid user name"`, true,
+      "FortiGate refusing an administrator"],
+    [`1,2026/09/25 09:20:02,001801000000,SYSTEM,auth,2561,,auth-fail,,0,0,general,medium,"failed authentication for user 'admin'. Reason: Invalid username/password. From: 203.0.113.7.",1234,0x0`, true,
+      "PAN-OS, which says auth-fail and never says login — MISSED by the old pattern"],
+    [`%ASA-6-113015: AAA user authentication Rejected : reason = Invalid password : local database : user = admin : user IP = 203.0.113.7`, true,
+      "Cisco ASA, which says Rejected rather than failed — also MISSED by the old pattern"],
+    [`id=firewall sn=0018B9000000 fw=10.0.0.1 pri=2 c=32 m=31 msg="Administrator login denied due to bad credentials" src=203.0.113.7`, true,
+      "SonicWall refusing the administrator"],
+    [`nas01 Synology: User [admin] from [203.0.113.7] failed to sign in to DSM via [password]`, true,
+      "a Synology NAS admin console — `failed to sign in` raised NOTHING in the whole library before"],
+    [`rtr01 %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 203.0.113.7] [localport: 22] [Reason: Login Authentication failed]`, true,
+      "Cisco IOS refusing a login on vty"],
+
+    // Held by CONDITION 1 — failure vocabulary, but the subject is not an admin.
+    // These two are what the withdrawn rule fired on, at HIGH, on one event.
+    [`web01 myapp: Authentication failed: Invalid credentials for user jdoe from 10.0.0.55`, false,
+      "an ordinary user's login typo in a web app — rejected because `jdoe` is not an administrator"],
+    [`printer01 lexmark: login denied - incorrect username or password for user guest`, false,
+      "a printer refusing a guest — same reason"],
+
+    // Held by CONDITION 2 — an admin and a failure, but not on a device this
+    // rule owns. `vSphere/ESXi Unauthorized Management API Access` owns it.
+    [`vcsa01 vpxd: [SSO][SsoAdminServiceImpl] Failed to authenticate user administrator@vsphere.local from 203.0.113.7`, false,
+      "vCenter SSO — an administrator and a failure, on a device another rule owns"],
+
+    // Quiet because condition 1 finds no failure verb, NOT because of a
+    // negation. There is no negation, and that is asserted below.
+    [`date=2026-09-25 devname="FG100F" logdesc="Admin login successful" user="admin" ui="https(10.0.0.9)" status="success" msg="Administrator admin logged in successfully from https(10.0.0.9)"`, false,
+      "the SAME FortiGate accepting the administrator"],
+    [`%ASA-6-113012: AAA user authentication Successful : local database : user = admin`, false,
+      "an ASA accepting the administrator"],
+    [`nas01 Synology: User [admin] from [10.0.0.9] signed in to DSM successfully via [password]`, false,
+      "Synology accepting the administrator"],
+  ];
+  for (const [line, want, why] of FW) {
+    ok(nd.fires(line) === want, `894: the appliance-admin rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // Each positive must be the SOLE reason some line is quiet, or it is not
+  // load-bearing. Asserted per condition rather than trusting the set above.
+  //
+  // GUARDED on pos.length, and that guard is not defensive noise: the first
+  // draft indexed pos[1] directly, so the mutation that DELETES the device
+  // condition made this block throw `Cannot read properties of undefined` and
+  // aborted the whole suite — every assertion after gate 894 silently never
+  // ran. A gate must fail, not crash, or one regression hides the rest.
+  if (nd.pos.length === 2) {
+    const webApp = "web01 myapp: Authentication failed: Invalid credentials for user jdoe from 10.0.0.55";
+    ok(!nd.pos[0].test(webApp) && !nd.pos[1].test(webApp),
+      "894: …condition 1 is what rejects the web app, which carries failure vocabulary and no admin");
+    const vcenter = "vcsa01 vpxd: [SSO][SsoAdminServiceImpl] Failed to authenticate user administrator@vsphere.local from 203.0.113.7";
+    ok(nd.pos[0].test(vcenter) && !nd.pos[1].test(vcenter),
+      "894: …and condition 2 is what rejects vCenter, which passes condition 1 — so both are load-bearing");
+  }
+
+  // The negation was WRITTEN and then removed, because checking which condition
+  // held the success lines showed all three were already rejected by condition
+  // 1. An unexercisable guard reads as protection and is not.
+  ok(nd.neg.length === 0,
+    `894: …and it carries no negation, because every success line is already rejected by condition 1  [${nd.neg.length}]`);
+
+  // Volumetric: an appliance console should see no failed admin login from
+  // outside at all, so the count is low — but it is a count, and the withdrawn
+  // rule's threshold of 1 is the thing that made it a HIGH on a typo.
+  {
+    const src = read("server/rules/pack08-data-discovery-classification.ts");
+    const at = src.indexOf('name: "Network Device Admin Login Failure"');
+    const thr = /ruleLogic:\s*\{\s*threshold:\s*(\d+)\s*,\s*groupBy:\s*"sourceIp"\s*\}/.exec(src.slice(at, at + 6000));
+    ok(thr !== null && Number(thr[1]) >= 2,
+      `894: …and it counts per source rather than alerting on one typo  [${thr?.[1] ?? "absent"}]`);
+  }
+
+  // The withdrawal must be declared, or every existing install keeps running the
+  // rule that fired on the printer.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    ok(/"Firewall Admin Login Failure"\s*:\s*null/.test(oob),
+      "894: the withdrawal is declared in RETIRED_RULE_NAMES, so the row is deleted rather than orphaned");
+    ok(!/name: "Firewall Admin Login Failure"/.test(readRuleSource()),
+      "894: …and the rule is gone from the library, which is what makes the declaration load-bearing");
+  }
+
+  // ── AND THE RULES THAT WERE NOT BROKEN. `rules:reachable` reported two
+  // reported-phishing rules as "conditions could not be satisfied together",
+  // and both were fine — the instrument could not model what they ask for.
+  //
+  // They test `threat.indicator.file.hash.sha256 exists` and `url.full exists`,
+  // which `server/mailboxPoller.ts` populates on every message it ingests. An
+  // `exists` condition carries no `value`, so the audit's `!c.value` guard
+  // skipped it, never set the field, and then failed the very condition it had
+  // declined to satisfy. The same file already carried a paragraph fixing
+  // exactly this class for `not_equals ""` — it fixed half the problem and left
+  // the other half reading identically.
+  //
+  // This was shipped red in 2.1300.0: the sweep was run before merging the
+  // release that added these rules and not after.
+  {
+    const audit = read("tools/rule-reachability-audit.mjs");
+    ok(/c\.operator === "exists"/.test(audit),
+      "894: the reachability audit models a PRESENCE requirement instead of skipping it for having no value");
+    ok(/if \(ev\[c\.field\] == null\) ev\[c\.field\] = filler/.test(audit),
+      "894: …by SETTING the field, which is the one change that took UNKNOWN from 2 to 0");
+
+    // Two other changes were made in the same pass and REVERTED, because
+    // isolating each showed neither moved the number: writing the dotted path as
+    // a nested shape as well as the flat key (the evaluator resolves a dotted
+    // name as an own property), and harvesting the template-literal form of an
+    // emitted `source:` so the poller's `source: `mailbox:${…}`` became visible.
+    // Both are plausible and both are unexercised, which in this repo is the
+    // definition of decoration. Asserted as absent so they are not re-added on
+    // the same reasoning.
+    ok(!/matchAll\(new RegExp\(key \+ "[^"]*`/.test(audit),
+      "894: …and the template-literal harvest is NOT here, because isolated it changed no verdict");
+    ok(!/c\.field\.includes\("\."\)/.test(audit),
+      "894: …nor the nested dotted-path write, for the same measured reason");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

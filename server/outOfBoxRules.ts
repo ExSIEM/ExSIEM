@@ -136,6 +136,23 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1302.0 ─────────────────────────────────────────────────────────────
+  // "Firewall Admin Login Failure" — WITHDRAWN as the noisier of two adjacent
+  // rules making one claim. It sat immediately after
+  // `Network Device Admin Login Failure` in the same file and shared five of its
+  // eleven branches verbatim, with the same severity, the same technique
+  // (T1110.001) and the same category — but at threshold 1 rather than 3 from
+  // one source, so one mistyped password raised a HIGH.
+  //
+  // Withdrawn on measurement rather than on the duplication alone. It fired on a
+  // web application's `Authentication failed: Invalid credentials for user
+  // jdoe`, on a printer's `login denied - incorrect username or password for
+  // user guest`, and on a vCenter SSO failure that
+  // `vSphere/ESXi Unauthorized Management API Access` already owns — while
+  // MISSING Cisco ASA's `AAA user authentication Rejected … user = admin` and
+  // PAN-OS's `auth-fail`, the two vendors its name was about. The survivor was
+  // rewritten to require an admin subject AND a device marker.
+  "Firewall Admin Login Failure": null,
   // ── 2.1300.0 ─────────────────────────────────────────────────────────────
   // "NAS/File Server Ransomware Encryption" — WITHDRAWN, and withdrawn on
   // measurement rather than on taste. Its six branches each required the log to

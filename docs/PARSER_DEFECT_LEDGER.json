@@ -3100,6 +3100,24 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "quoted-principals-truncated-at-the-first-space-in-the-shared-path",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sophos-and-watchguard-generic-kv-scanners-forbade-spaces-in-quoted-values",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "second-sfos-parser-ignored-the-timezone-field",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

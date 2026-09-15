@@ -1,0 +1,30 @@
+[
+  {
+    "label": "sophos-sfos-quoted-display-name-and-stated-zone",
+    "line": "device=\"SFW\" date=2026-08-12 time=09:15:44 timezone=\"UTC\" device_name=\"XG230\" device_id=X230000000000 log_id=010101600001 log_type=\"Firewall\" log_component=\"Firewall Rule\" log_subtype=\"Denied\" status=\"Deny\" fw_rule_name=\"Block Guest To Internal\" user_name=\"John Doe\" application=\"Google Chrome\" srcip=198.51.100.77 dstip=10.20.30.40 protocol=\"TCP\" src_port=44122 dst_port=3389",
+    "wantFields": {
+      "parserUsed": "sophos",
+      "source": "sophos",
+      "user": "John Doe",
+      "hostname": "XG230"
+    }
+  },
+  {
+    "label": "watchguard-quoted-message-and-principal",
+    "line": "<134>Aug 25 08:30:00 wgfw Firebox: msg_id=\"3000-0148\" msg=\"ProxyDeny: HTTP Request categories\" policy=\"HTTPS-Outgoing-00\" user_name=\"CORP\\Jane Roe\" src_ip=10.1.1.5 dst_ip=203.0.113.9 src_port=51001 dst_port=443 action=\"Denied by policy\"",
+    "wantFields": {
+      "parserUsed": "watchguard",
+      "source": "watchguard",
+      "user": "CORP\\Jane Roe",
+      "hostname": "wgfw"
+    }
+  },
+  {
+    "label": "bare-principal-still-stops-at-whitespace",
+    "line": "Aug 25 08:31:00 app01 auditd-shim[4412]: user=jdoe action=login result=ok src_ip=10.0.0.5 dst_ip=10.0.0.9",
+    "wantFields": {
+      "user": "jdoe",
+      "sourceIp": "10.0.0.5"
+    }
+  }
+]
