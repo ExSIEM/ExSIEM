@@ -240,7 +240,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 {
   // OIDC/SSO sessions cache role/tenant and are not re-read per request; a
   // hard-deleted SSO user otherwise keeps full access until token expiry.
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/deleteUser\(id\);[\s\S]{0,600}DELETE FROM sessions/.test(rt),
     "routes.ts: DELETE /api/users/:id must revoke the deleted user's sessions");
 }
@@ -256,7 +256,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 15. bulk-import must validate the CSV URL before the ACL side-effect ────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // The isAllowedFetchUrl(csvUrl) check must precede trySetObjectEntityAclPolicy
   // so an internal /objects/<id> path or private address can't reach the
   // owner-stamping side-effect.
@@ -273,7 +273,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 17. Creating a tenant must be superadmin-only ─────────────────────────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // POST /api/tenants fans out heavy per-tenant seeding; a plain tenant admin
   // creating tenants is an authz asymmetry + resource-amplification DoS.
   ok(/post\("\/api\/tenants"[\s\S]{0,400}isSuperAdmin[\s\S]{0,120}Superadmin access required/.test(rt),
@@ -282,7 +282,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 18. Notification-channel webhook test must use the connect-time SSRF guard ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // The webhook *test* branch must deliver through safeFetchJson (connect-time IP
   // pinning), matching the real alert-delivery path. A pre-flight
   // isPublicFetchUrlSafe + global fetch() re-resolves the host at connect
@@ -528,7 +528,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const rb = stripComments(read("server/ruleBacktest.ts"));
   ok(/condRegex = isSafeRegex\(val\) \? new RegExp\(val, "i"\) : null/.test(rb) && /ruleLogic\?\.pattern && isSafeRegex\(ruleLogic\.pattern\)/.test(rb),
     "ruleBacktest.ts: condition and ruleLogic regexes must pass isSafeRegex before compiling");
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/backtestCorrelationRule\(tenantId, req\.params\.id, backtestDays\(req\.body\?\.days\)\)/.test(rt) && !/\~\* \$\{val\}/.test(rt),
     "routes.ts: the API backtest delegates to the shared implementation (no first-condition SQL approximation)");
 }
@@ -802,7 +802,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 33. Offense assignee must be validated to the caller's tenant ─────────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/user is not in this tenant/.test(rt),
     "routes.ts: offense PATCH must validate assignedTo is in the caller's tenant");
   const soc = stripComments(read("server/routes/socOperations.ts"));
@@ -838,7 +838,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 36. MISP import must coerce malformed feed dates (no import-tail drop) ─────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // safeDate now lives in ./lib/dates (shared across route files); routes.ts imports it.
   ok(/import \{ safeDate \} from "\.\/lib\/dates"/.test(rt) &&
      /safeDate\(iocData\.lastSeen\)/.test(rt) && !/new Date\(iocData\.lastSeen\)/.test(rt),
@@ -858,7 +858,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 38. Remote CSV import must be admin-only and byte-capped (no OOM / priv-esc)
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/app\.post\(\s*['"]\/api\/assets\/bulk-import['"][^)]*requireAdmin/.test(rt),
     "routes.ts: /api/assets/bulk-import must require admin (a viewer must not create assets via csvUrl)");
   ok(/MAX_CSV_BYTES\s*=\s*10\s*\*\s*1024\s*\*\s*1024/.test(rt) && /received > MAX_CSV_BYTES/.test(rt),
@@ -916,7 +916,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 44. TOTP secret must be encrypted at rest (dual-read + backfill) ────────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/mfaSecret:\s*encryptField\(base32Secret\)/.test(rt),
     "routes.ts: mfa-generate must store the TOTP seed encrypted at rest (encryptField)");
   ok(!/secret:\s*OTPAuth\.Secret\.fromBase32\(user\.mfaSecret\)/.test(rt),
@@ -1225,7 +1225,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 70. AI-model endpoint create/update must apply the DNS-resolving SSRF guard ──
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // Both the create and update handlers must resolve+re-check the endpoint (not just
   // the URL literal), so a hostname pointing at an internal/metadata IP can't be
   // stored as an SSRF endpoint. The resolving check must be gated on a loopback
@@ -1287,7 +1287,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 {
   // Read raw (not stripComments): stripComments' block-comment pass can swallow this
   // region of routes.ts via a false /* … */ span, so match against the raw source.
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // Both the /normalize-auto and /identify lines[] paths must reject an over-64KB line
   // before it reaches the normalizers (the single-line paths already cap; the array
   // path must too, or one huge line drives the quadratic key=value parser).
@@ -1566,7 +1566,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 103. POST /api/users must strip client-supplied roleId (privilege escalation) ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // roleId overrides `role` via COALESCE(roles.name, users.role) in getUser, so a
   // body roleId pointing at a superadmin/admin role would escalate past the role guard.
   ok(/delete bodyForSchema\.roleId;/.test(rt),
@@ -1594,14 +1594,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 106. MFA re-enroll must be refused while MFA is already enabled (no rebind) ──
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/MFA is already enabled\. Disable it first/.test(rt),
     "routes.ts: mfa-generate must refuse re-enrollment while MFA is enabled (no step-up-less second-factor rebind)");
 }
 
 // ── 107. Enterprise-MFA + AI-model test fetches must use the DNS-resolving SSRF guard ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // The Okta/Duo domain and the AI-model test endpoint are user-supplied; they must go
   // through isPublicFetchUrlSafe (DNS-resolving), not the literal-only isAllowedFetchUrl.
   ok(/isPublicFetchUrlSafe\(oktaUrl\)/.test(rt) && /isPublicFetchUrlSafe\(duoHost\)/.test(rt),
@@ -1626,7 +1626,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 110. SOAR execution approval must enforce separation of duties ──────────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/existing\.triggeredBy === userId/.test(rt) && /separation of duties/i.test(rt),
     "routes.ts: SOAR execution approval must reject self-approval (requester !== approver)");
 }
@@ -1725,14 +1725,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 118. Machine-ingest Bearer path must call the real storage method ───────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(!/getLogAgentConfigsByTokenHash/.test(rt) && /getAgentByTokenHash\?\.\(hash\)/.test(rt),
     "routes.ts: Bearer machine-ingest must resolve tenant via getAgentByTokenHash (getLogAgentConfigsByTokenHash does not exist → silent 401)");
 }
 
 // ── 119. Ingest API-key authorization must require the write:logs scope ─────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/keyHasScope\(key\.scopes, "write:logs"\)/.test(rt) &&
      !/if \(!keyAllowsWrite\(key\.scopes\)\)/.test(rt),
     "routes.ts: authorizeIngestApiKey must require write:logs (not any write-ish scope) for least-privilege ingest");
@@ -2228,7 +2228,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 732. Network-segment parent must be validated to the segment's tenant ────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // POST/PATCH /api/network-segments accept a parentSegmentId; without validating
   // it belongs to the caller's/segment's tenant, an admin could parent a segment
   // under another tenant's segment (cross-tenant reference). Require the guard.
@@ -2239,7 +2239,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 148. Storage-bucket PATCH must encrypt credentials at rest ───────────────────
 {
-  const r = stripComments(read("server/routes.ts"));
+  const r = stripComments(readRouteSource());
   // The create path encrypts every cloud secret via encryptField; the update path
   // previously stored them raw, so editing a bucket silently persisted plaintext
   // AWS/GCP/Azure/MinIO secrets to the DB. The PATCH handler must encrypt with parity.
@@ -2399,7 +2399,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 157. Object-store customEndpoint must be SSRF-validated at config time ─────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // customEndpoint becomes the S3/MinIO fetch host in the background tiering job.
   // Every route that persists or tests it must reject a private/loopback/metadata
   // endpoint via isPublicFetchUrlSafe so an admin can't point the object-store
@@ -2482,7 +2482,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 163. Offense-artifact GET/PATCH/DELETE tenant scope must be fail-closed ────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // A user-added artifact's own tenantId is null, so the linked offense is the
   // authoritative tenant scope. The check must REQUIRE a positive same-tenant
   // offense match (deny if offense missing/other-tenant), not merely allow access
@@ -2546,7 +2546,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 167. Offense severity is a 4-value enum; writes must reject other values ──────
 {
   const so = stripComments(read("server/routes/socOperations.ts"));
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // offenses.severity is a 4-value enum (critical/high/medium/low). "informational"
   // is alert-only. The bulk-update whitelist must not accept it, and the single
   // PATCH must validate severity against the enum before writing it straight through.
@@ -2796,7 +2796,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 186. mobile/enterprise mounts must not double-apply enforceTenantIsolation ──────
 {
-  const rt = read("server/routes.ts"); // raw: match the code mount lines, not stripped
+  const rt = readRouteSource(); // raw: match the code mount lines, not stripped
   // Both routers self-apply isAuthenticated + enforceTenantIsolation; applying them at
   // the mount too ran enforceTenantIsolation twice → tenantQuotaMiddleware bucket.count++
   // twice → every request burned 2 quota tokens. Mount with apiLimiter only.
@@ -3046,7 +3046,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 206. IOC list must filter type/threatLevel in SQL, not just client-side ─────────
 {
   const st = stripComments(read("server/storage.ts"));
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // The client sends ?type/?threatLevel and re-filters locally, but its re-filter can only
   // narrow the capped rows it received — matches beyond the 5000/2000 cap were dropped.
   // getIocEntries/searchIocEntries must accept and apply the filters in SQL, and the
@@ -3167,7 +3167,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "dashboard.tsx: Threat Radar + Attack Vectors sort attackPatterns by count desc before slicing (real top-N, not an arbitrary subset)");
   ok(!/Object\.entries\(dashboardStats\.attackPatterns\)\.slice\(0, [56]\)/.test(db),
     "…and neither takes a bare unsorted slice");
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/GROUP BY COALESCE\(category,'Unknown'\)\s*\n\s*ORDER BY n DESC/.test(rt),
     "routes.ts: the attackPatterns category rollup is ORDER BY n DESC, so every top-N consumer gets the real top N");
 }
@@ -3213,7 +3213,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 218. User-added offense artifacts must be stamped with tenantId at creation ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   const st = read("server/storage.ts");
   // POST /api/offense-artifacts omitted tenantId → NULL-tenant rows the tenant-scoped
   // delete/list queries never match: the artifact was undeletable (DELETE no-op'd but
@@ -3365,7 +3365,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 229. Agent telemetry ingest must honor enqueue()'s drop return, not report accepted ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // enqueue() returns false when the lane is saturated and the spool is off (default) —
   // the event is DROPPED. The agent-telemetry path counted `accepted++` unconditionally,
   // so dropped compliance/FIM/SCA evidence was reported as persisted (201) and the agent
@@ -4053,7 +4053,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 265. entityProfilingRoutes must not double-apply auth/isolation middleware ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   const ep = read("server/entityProfilingRoutes.ts");
   // The router applies isAuthenticated + enforceTenantIsolation via router.use. The /api
   // mount must NOT re-apply them, or enforceTenantIsolation runs twice per request
@@ -4164,7 +4164,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 273. PATCH /api/tenants/:id must accept apiQuotaPerMinute (settable at create) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // apiQuotaPerMinute was accepted at create + shown in the UI but dropped from the PATCH
   // whitelist, so editing a tenant's quota silently no-op'd behind a false 200. It must be
   // whitelisted + validated (non-negative int or null) and written to updateData.
@@ -4246,7 +4246,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 279. tenant-health + bulk-alert lifecycle must use the full active status vocab ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // /api/tenants/health counted only status='open', hiding a critical offense under
   // active `investigating` (tenant shows "healthy"). And bulkUpdateAlerts never cleared
   // resolvedAt on ack/escalate, so a re-opened alert stayed "resolved-within-SLA".
@@ -4299,7 +4299,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 283. Alert-report download must not query a nonexistent alerts.source_ip column ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // The /reports/:id/download alert branch selected `source_ip` from alerts, which has no
   // such column → Postgres error → HTTP 500 for every "alert"-type report. Source it from
   // metadata->>'sourceIp' (where alerts actually keep it).
@@ -4310,7 +4310,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 284. Tenant PATCH alertThreshold must validate the severity vocabulary, not coerce to a number ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // alertThreshold is a TEXT column (critical|high|medium|low). The old handler did
   // Number(alertThreshold) and rejected anything outside 0-100, so every severity string
   // (e.g. "high") became NaN → HTTP 400 and the setting could never be saved.
@@ -4555,7 +4555,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 304. Dashboard offense stats must bucket false_positive as resolved (total = open + resolved) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/r\.status === 'resolved' \|\| r\.status === 'closed' \|\| r\.status === 'false_positive'/.test(rt),
     "routes.ts dashboard offense stats: false_positive must count as resolved (matches the sibling metrics query) so total = open + resolved");
 }
@@ -4572,7 +4572,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 306. AI log search must honor the Category/Source dropdown filters ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/const \{ query, timeRange, startDate, endDate, logLevel, category, source, tenantId \} = req\.body;/.test(rt) &&
      /_prefix\.push\(`category:\$\{_cat\}`\)/.test(rt),
     "routes.ts /api/logs/ai-search: category/source must be read from the body and applied to the query (were silently ignored)");
@@ -4587,7 +4587,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 308. Alert investigate/enrich must be exempt from the /api/alerts→/api/siem/alerts rewrite ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/from === "\/api\/alerts" && \/\^\\\/api\\\/alerts\\\/\[\^\/\]\+\\\/\(investigate\|enrich\)\$\/\.test\(path\)/.test(rt),
     "routes.ts prefix rewriter: /api/alerts/:id/{investigate,enrich} must be exempted so they reach their handlers, not 404 in the siem router");
 }
@@ -4602,7 +4602,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 310. Offense AI-summary must not present a failed AI call as a "no threats" result ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // callAIForAnalysis returns success:false WITHOUT throwing (unsupported modelType,
   // SSRF-blocked endpoint); the route turned its empty threats into a reassuring
   // "no threats identified" summary on a real offense. Must fall back to the template.
@@ -4626,7 +4626,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 312. Tenant create must range-validate apiQuotaPerMinute (no negative lockout) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // A negative apiQuotaPerMinute makes `count > -1` true every request → the tenant
   // is 429-locked out of the whole API from creation. Mirror the PATCH validation.
   ok(/tenantData\.apiQuotaPerMinute != null && \(!Number\.isInteger\(tenantData\.apiQuotaPerMinute\) \|\| tenantData\.apiQuotaPerMinute < 0\)/.test(rt),
@@ -4635,7 +4635,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 313. Direct HTTP ingest must normalize malformed timestamps (no Invalid Date) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // new Date("bad") → Invalid Date → RangeError at the DB insert → 500 + poisoned
   // batch flush. Both the JSON and RFC3164 branches must route through safeDate.
   ok(/const safeDate = \(v\?: any\): Date =>/.test(rt) &&
@@ -4692,7 +4692,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/getAgentQueryStatusesByBatch\(tenantId: string, batchIds: string\[\]\)/.test(st) &&
      /inArray\(agentQueries\.queryBatchId, batchIds\)/.test(st),
     "storage.ts must expose getAgentQueryStatusesByBatch using a single inArray query");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/getAgentQueryStatusesByBatch\(tenantId, batches\.map/.test(rt) &&
      !/for \(const b of batches\)[\s\S]{0,400}getAgentQueries\(tenantId, \{ queryBatchId: b\.id/.test(rt),
     "routes.ts /api/agents/queries/batches must batch the status rollup, not call getAgentQueries per batch");
@@ -4860,7 +4860,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 326. ROI "Threats Blocked" must count only resolved offenses, never false positives ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // false_positive offenses were determined NOT to be threats; folding them into
   // threatsBlocked inflated the security-value card (they are already surfaced as
   // falsePositivesReduced). Every dollar figure in the handler excludes FPs.
@@ -4872,7 +4872,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 327. dashboard-stats DB-error fallback must count false_positive as resolved (parity with primary path) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // The primary aggregate path counts false_positive as resolved; the catch
   // fallback dropped it, so total != open+resolved when the aggregate query failed.
   ok(/if \(o\.status === 'open' \|\| o\.status === 'investigating'\) open\+\+;[\s\S]{0,400}else if \(o\.status === 'resolved' \|\| o\.status === 'closed' \|\| o\.status === 'false_positive'\) resolved\+\+;/.test(rt),
@@ -5034,7 +5034,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 342. Report download dispatch must materialize the 'compliance' type (UI default) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // 'compliance' is the scheduled-reports UI default type; omitting it from the
   // download dispatch regex dropped those reports to the metadata fallback (a
   // single row of report-table metadata instead of the tenant's data).
@@ -5090,7 +5090,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 347. Offense AI-summary must record token usage only on the real-model path ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // Recording usage before the `!result.success || result.isRuleBased` branch
   // charged the tenant's budget for a rule-based/SSRF-blocked fallback that never
   // reached a model. The aiRecordUsage call must sit inside the else (real-AI) path.
@@ -5176,7 +5176,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 355. SOAR playbook PATCH must clamp priority to 1-10 ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // CREATE already validates min(1)/max(10); the PATCH copied priority through
   // unchecked, so an out-of-range value skewed the priority-ordered trigger sweep.
   ok(/if \(updateData\.priority !== undefined\) \{[\s\S]{0,200}Math\.max\(1, Math\.min\(10, Math\.round\(p\)\)\)/.test(rt),
@@ -5185,7 +5185,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 356. Offense AI-summary cache key must use the real active model, not the client string ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // Keying on the ignored client aiModel served a stale prior-model answer for 24h
   // after a tenant switched its active model. Key on activeModel?.name instead.
   ok(/const cacheModelKey = activeModel\?\.name \?\? "template";/.test(rt),
@@ -5321,7 +5321,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 363. SOAR metrics must count completed_with_errors as a failure (match engine accounting) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // The engine routes a completed_with_errors run through failure_count++ (soarEngine
   // ~1207) and the cooldown throttle; the /api/soar/metrics tally must agree or a
   // tenant with silently-failing containment steps sees failedExecutions:0.
@@ -5378,7 +5378,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 366. Offense-note PATCH must persist the full editable field set, not just content/isPrivate ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/insertOffenseNoteSchema\.pick\(\{[\s\S]{0,160}noteType: true, priority: true, tags: true,[\s\S]{0,60}aiAccessible: true,[\s\S]{0,20}\}\)\.partial\(\)/.test(rt),
     "routes PATCH /api/offense-notes/:id: must partial-validate+apply title/noteType/priority/tags/aiAccessible, not silently drop them");
 }
@@ -5392,7 +5392,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 368. Agent/HTTP ingest must carry parsed hostname/application into rawPayload (syslog parity) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/hostname:[^\n]*gate\.parsedFields\.hostname[\s\S]{0,200}application:[^\n]*gate\.parsedFields\.application/.test(rt),
     "routes processIngestedLogs: parsed hostname/application must be stashed in rawPayload (no dedicated column), matching the syslog path");
 }
@@ -5431,7 +5431,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 371. AI model-registry writes must require manage:ai, not use:ai (canonical /api/ai-models) ─
 {
   const ak = read("server/apiKeyService.ts");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // The manage:ai write-floor rule must list the canonical top-level /api/ai-models
   // (and the sibling config paths), not only the /api/siem/* spellings — else
   // /api/ai-models falls through to the broad /api/ai rule that accepts use:ai, so an
@@ -5447,7 +5447,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 372. Analyst investigate routes must thread userId so the per-user model ACL is enforced ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // getAllowedModelIds(undefined) returns null → the modelUserOk gate passes
   // unconditionally. Both investigate routes must pass userId in the chat() options,
   // or a model-restricted analyst is served a model outside their grant.
@@ -5481,7 +5481,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 375. Threat-map SSE stream must enforce a per-tenant connection cap + rate limit ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // Each accepted stream runs a 3s interval doing a GROUP BY + up to 100 reputation
   // lookups; without a cap, N scripted EventSource connections amplify DB/CPU load.
   ok(/const threatMapSseByTenant = new Map<string, number>\(\);/.test(rt),
@@ -5594,7 +5594,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/export function rotationRetireAt/.test(ak) && /rotationRetireAt\(\s*row\.expiresAt/.test(ak) &&
      !/expiresAt:\s*new Date\(Date\.now\(\)\s*\+\s*graceHours/.test(ak),
     "apiKeyRoutes rotate must retire the old secret via rotationRetireAt (min of policy expiry and grace end), never an unconditional now+graceHours");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/updateData\.resolvedAt\s+= safeDate\(resolvedAt\)/.test(rt) &&
      /updateData\.firstSeen   = safeDate\(firstSeen\)/.test(rt) &&
      /updateData\.lastUpdated = safeDate\(lastUpdated\)/.test(rt),
@@ -5619,7 +5619,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 383. Offense PATCH must not let a body resolvedAt override the status-derived value ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // The status block sets/clears resolvedAt authoritatively (resolve stamps, reopen
   // clears — MTTR consistency). A full-object PATCH carries a stale resolvedAt; honoring
   // it unconditionally undid that. Gate the direct assignment on status being absent.
@@ -5639,7 +5639,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 385. IOC PATCH must persist the source field (honored on create, was dropped on edit) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/const \{ type, value, description, severity, threatLevel, confidence, tags, tlp, expiresAt, isActive, source \} = req\.body;/.test(rt),
     "routes PATCH /api/iocs/:id: source must be destructured from the body");
   ok(/if \(source\s+!== undefined\) updateData\.source\s+= source;/.test(rt),
@@ -5667,7 +5667,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 388. Branding must alias companyName ↔ platformName (client field has no column) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // The branding table column is platformName; the client reads/writes companyName.
   // POST must map companyName → platformName before the non-strict zod parse (else the
   // unknown key is silently stripped and nothing persists), and GET must echo it back.
@@ -5679,7 +5679,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 389. Credential-breach PATCH must validate/whitelist the body (no raw spread) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/insertCredentialBreachSchema\.partial\(\)\.omit\(\{ tenantId: true \}\)\.safeParse\(req\.body\)/.test(rt),
     "routes PATCH /api/credential-breaches/:id: must partial-validate the body, not spread req.body into the DB update");
 }
@@ -5739,7 +5739,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 394. Agent-origin logs must preserve the enrolled agent UUID (FIND-01) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // processIngestedLogs must carry a sourceAgentId onto the stored entry, and the
   // /api/agents/logs handler must supply agent.id on BOTH the gate-bypassed telemetry
   // enqueue and the gated processIngestedLogs call — else every agent event lands with
@@ -5868,7 +5868,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 403. Fleet live-query broadcast must bulk-insert queries (no per-item N+1 / partial fan-out) ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // The broadcast handler used to INSERT one agent_queries row + UPDATE one agent
   // per target in a serial loop (~2N round-trips); a failure mid-loop left a
   // PARTIAL fan-out (batch claimed totalTargets=N but only a prefix had queries).
@@ -5900,7 +5900,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 405. Agent-poll paths must batch (no per-row status flip / per-author N+1) + connectors index ─
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // The pending-actions/queries poll used to flip pending→sent one UPDATE per row
   // on every poll of every agent; offense-notes enrichment resolved authors one
   // getUser per id. Both must batch.
@@ -5954,7 +5954,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const sch = read("shared/schema.ts");
   ok(/mispConfigurations = pgTable\("misp_configurations"[\s\S]{0,400}description: text\("description"\)/.test(sch),
     "shared/schema misp_configurations must define a description column");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(!/description: _desc/.test(rt) && /if \(description  !== undefined\) updateData\.description  = description;/.test(rt),
     "routes.ts MISP create must not drop description, and PATCH must whitelist it");
   const opt = read("server/dbOptimize.ts");
@@ -6141,7 +6141,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 415. Storage bucket PATCH must honor storageBackend (re-provisioning an existing bucket) ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // The create path accepts provider/backend aliases for storageBackend, but PATCH dropped
   // the field, so switching a bucket's provider on edit silently no-op'd. PATCH must map it
   // (enum-validated) like the create path.
@@ -6153,7 +6153,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 416. MISP test-connection must expose the server version under `version` ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // testMispConnection returns the version under `mispVersion`, but the client toast reads
   // `version`, so it always showed "version Unknown". The route must alias it.
   ok(/res\.json\(\{ \.\.\.testResult, version: \(testResult as any\)\.version \?\? \(testResult as any\)\.mispVersion \}\)/.test(rt),
@@ -6167,7 +6167,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // origins — a natural-language query that fell back to "heuristic" gave no signal
   // that AI was unavailable. The server must flag natural-language input and the UI
   // must show an AI-unavailable note for a heuristic natural-language search.
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/naturalLanguage: !isExQL,/.test(rt),
     "performAiLogSearch must return naturalLanguage (so the UI can tell NL-fallback from raw-ExQL input)");
   const ls = read("client/src/pages/log-search.tsx");
@@ -6229,7 +6229,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 422. v13 F-002: agent pre-detection alert/offense must carry source-log evidence ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // IngestableLog carries an optional caller-assigned id, and processIngestedLogs honors it.
   ok(/const logId = log\.id \?\? randomUUID\(\);/.test(rt),
     "routes.ts: processIngestedLogs must honor a caller-assigned log id (log.id ?? randomUUID) — F-002");
@@ -6325,7 +6325,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const sw = stripComments(read("server/syslogWorker.ts"));
   ok(/export function normalizeRelayedSyslog\(/.test(sw),
     "syslogWorker.ts: must export normalizeRelayedSyslog for transport parity — F-007");
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/normalizeRelayedSyslog\(rawForParse,/.test(rt),
     "routes.ts: agent syslog entries must be routed through normalizeRelayedSyslog — F-007");
 }
@@ -6402,7 +6402,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const sw = stripComments(read("server/syslogWorker.ts"));
   ok(/export interface RelayedSyslogNorm/.test(sw) && /parserUsed:/.test(sw) && /facility:/.test(sw),
     "syslogWorker.ts normalizeRelayedSyslog must return the full canonical parse (parserUsed/facility/…) — F-003");
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/syslog\?: \{/.test(rt) && /sc\?\.category \?\? gate\.category/.test(rt),
     "routes.ts processIngestedLogs must prefer the canonical syslog fields over gate re-derivation — F-003");
   ok(/timestamp = canonical\.timestamp/.test(rt),
@@ -6548,14 +6548,14 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 446. v16 F-008: SOAR playbook create defaults step_order (NOT NULL) ────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/stepOrder: step\.stepOrder \?\? i \+ 1, playbookId: playbook\.id \}/.test(rt),
     "POST /api/soar/playbooks must default stepOrder on create (step_order is NOT NULL) — F-008");
 }
 
 // ── 447. v16 F-011: admin user creation enforces the password policy ──────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // The bare `password.length < 8` this used to pin was replaced by the shared
   // validatePasswordStrength() (server/passwordPolicy.ts), which still enforces
   // the 8-character minimum and additionally rejects the most-breached
@@ -6593,7 +6593,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const sc = read("shared/schema.ts");
   ok(/export const offenseDeletions = pgTable\("offense_deletions"/.test(sc),
     "shared/schema.ts must define the offense_deletions archive table — F-014");
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/app\.get\("\/api\/offenses\/deleted"/.test(rt) && /app\.post\("\/api\/offenses\/:id\/restore"/.test(rt),
     "routes must expose the recycle-bin list + restore endpoints (admin) — F-014");
   // The /deleted list route must be registered BEFORE the /:id route or ':id' captures it.
@@ -6649,7 +6649,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 454. Tenant create must issue valid agent IDs (UUID contract, B47-P2-03) ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // bindplane_agent_id / fluentbit_agent_id are the upload credentials for the
   // /api/bindplane|fluentbit/logs/:agentId routes, which require full UUID
   // syntax. POST /api/tenants must generate an opaque UUID for a blank/omitted
@@ -6706,7 +6706,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 459. Asset-discovery trigger is admin-gated + tenant-scoped (2.366.0) ───────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/app\.post\('\/api\/network-assets\/discover', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation/.test(rt),
     "POST /api/network-assets/discover must be requireAdmin (mutates asset inventory) — sweep R236");
   ok(/discoverFromLogs\(24 \* 60 \* 60 \* 1000, tenantId\)/.test(rt),
@@ -6819,7 +6819,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 467. Terminal offense (closed/false_positive) is frozen to ALL field mutations ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // The per-status transition guard only runs when `status` is supplied, so a severity-only
   // PATCH used to mutate a terminal offense AND spawn a fresh open, SLA-bound case via
   // autoCreateCaseForOffense (escalation to critical/high) for an already-closed incident.
@@ -6890,7 +6890,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 471. Tenant API quota (fair-share/DoS control) is superadmin-only to change ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // PATCH /api/tenants/:id is requireAdmin, which a regular per-tenant admin passes. The
   // apiQuotaPerMinute field is a cross-tenant fair-share control (0 = unlimited sentinel);
   // a tenant admin editing their own tenant must NOT be able to self-grant it (the sibling
@@ -6947,14 +6947,14 @@ function goCaseWords(src: string, probe: string): string[] {
   // The kill-chain endpoint's mappedLogs join must carry the SAME tenant guard —
   // a bare logId join would surface a foreign tenant's log (via a legacy/bad
   // mapping) in this tenant's kill-chain view. Mirrors getLogsByOffense.
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/\.innerJoin\(securityLogs, and\(\s*eq\(logOffenseMapping\.logId, securityLogs\.id\),\s*eq\(securityLogs\.tenantId, \(offense as any\)\.tenantId as string\),?\s*\)\)/.test(rt),
     "routes /offenses/:id/kill-chain: mappedLogs join scopes securityLogs to the offense's tenant (no cross-tenant log leak)");
 }
 
 // ── 710. Monthly threat chart label carries the year (no boundary-month collision) ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // GROUP BY date_trunc('month') buckets by (year, month); a 12-month window spans
   // ~13 calendar months, so a bare 'Mon' label rendered two identically-labeled
   // bars for the boundary month. The label — and the empty-state fallback — must
@@ -7008,7 +7008,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // bare .set(...). Several PATCH handlers validated on create but forwarded the raw
   // body on update, persisting off-enum values no dashboard/filter matches (and, for
   // IOC type, breaking the live matcher which keys on the canonical group).
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // detection-rules PATCH: validate against the same schema as POST.
   ok(/insertDetectionRuleSchema\.partial\(\)\.safeParse\(rawUpdate\)/.test(rt),
     "routes PATCH /api/detection-rules: validates the body against insertDetectionRuleSchema.partial() (no off-enum severity/category/ruleType)");
@@ -7083,7 +7083,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 482. SOAR checkAndTriggerPlaybooks must enforce the category contract, not always-true eventTypes ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // The seeded playbooks trigger on alertCategory/alertCategories/alertTitle (the engine's
   // checkPlaybookTriggers contract) — NOT `eventTypes`. Matching only on `!conditions.eventTypes`
   // was always true, so any critical event fired EVERY alert_based playbook (isolate_host/block_ip).
@@ -7107,7 +7107,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 484. /api/storage/usage must read the real fileSizeBytes column, not phantom size fields ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // log_object_references stores bytes in file_size_bytes (fileSizeBytes) — there is no
   // compressedSize/originalSize column, so the old `(ref as any).compressedSize || ...` always
   // resolved to 0 and the endpoint reported 0 bytes for every tenant. The endpoint now
@@ -7247,7 +7247,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 496. MSSP tenant-health activeUsers must count only is_active users ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // The field is surfaced as `activeUsers` but the sub-select had no is_active filter,
   // so deactivated accounts were counted as active.
   ok(/FROM users u WHERE u\.tenant_id = t\.id AND u\.is_active = true\)\s*AS active_users/.test(rt),
@@ -7291,7 +7291,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 500. Live-query dispatch must require an audit reason (parity with actions) ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // Action dispatch (POST /api/agents/:id/actions) requires a `reason` (min 3)
   // for the audit trail. Live query reads sensitive host state (process list,
   // connections, files, users) off endpoints — the same class of privileged
@@ -7353,7 +7353,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 503. SOAR create-with-steps coerces legacy `params` → actionConfig (no 500) ─
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   // action_config is NOT NULL; the create schema's actionConfig: z.any() accepted
   // undefined, so a legacy `params`-only step inserted NULL → 500. The schema must
   // accept `params` and the mapping must coerce actionConfig := actionConfig ?? params ?? {}.
@@ -7570,7 +7570,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const sw = read("server/syslogWorker.ts");
   ok(/normalizedPayload = normalizeParsedLine\(p as any, undefined, syslog\.raw\)/.test(sw),
     "syslogWorker: the parse-ok branch must build the ECS tree worker-side");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // Two shapes attach it, and both must keep the GATE's tree: the direct
   // assignment, and the merge processIngestedLogs uses so a structured
   // transport's own ECS fields (agent destination, process) survive alongside
@@ -7605,7 +7605,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const shm = read("server/sourceHealthMonitor.ts");
   ok(/sweepParserDrift\(\)/.test(shm) && /Parse Degraded|fallback-spike/.test(shm),
     "sourceHealthMonitor: the drift sweep must raise alerts through the normal alert pipeline");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/api\/system\/parser-health/.test(rt) && /getSourceRateStats\(\)/.test(rt),
     "routes: parser-health endpoint registered and the per-source EPS stats wired (was dead code)");
   ok(/gateStats\.aiPromoted\+\+/.test(lg),
@@ -7854,7 +7854,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const pc = read("server/puntConsumer.ts");
   ok(/PUNT_CONSUMER/.test(pc) && /kafka\.subscribeAndConsume\(PUNT_GROUP, PUNT_TOPIC/.test(pc),
     "puntConsumer: opt-in consumer on the punt topic exists");
-  ok(/startPuntConsumer\(processIngestedLogs as any\)/.test(read("server/routes.ts")),
+  ok(/startPuntConsumer\(processIngestedLogs as any\)/.test(readRouteSource()),
     "routes: punted lines flow through processIngestedLogs (same gate/UUID/dual-write path)");
   ok(/MIS-CLAIMS/.test(read("tools/parity-go-node.mjs")),
     "parity harness exists (Go may punt, never mis-claim vs the Node chain)");
@@ -8014,7 +8014,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "reparseEngine: never downgrades a real vendor parse to a generic one");
   ok(/eq\(securityLogs\.tenantId, tenantId\)/.test(re) && /Math\.min\(opts\.limit \?\? 1000, MAX_ROWS\)/.test(re),
     "reparseEngine: tenant-scoped and row-bounded");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/app\.post\("\/api\/logs\/reparse", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation/.test(rt),
     "routes: /api/logs/reparse is admin-gated + tenant-isolated");
   ok(/action: "logs_reparse_apply"/.test(rt),
@@ -8063,7 +8063,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const ch = read("server/clickhouseClient.ts");
   ok(/WHERE id = \{id:String\} AND tenant_id = \{tenantId:String\}/.test(ch),
     "clickhouseClient: reparse mutation is scoped to id AND tenant (in-place, tenant-safe)");
-  ok(/tier === "clickhouse"\s*\n?\s*\? await reparseClickHouse/.test(read("server/routes.ts")),
+  ok(/tier === "clickhouse"\s*\n?\s*\? await reparseClickHouse/.test(readRouteSource()),
     "routes: /api/logs/reparse dispatches tier=clickhouse to reparseClickHouse");
 }
 
@@ -8162,7 +8162,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // Storage-tier breakdown reads system.parts per disk (the $/PB observability).
   ok(/FROM system\.parts WHERE database = currentDatabase\(\) AND table = 'security_logs' AND active/.test(ch),
     "clickhouseClient: getStorageTierBreakdown reads active parts from system.parts per disk, SCOPED to this database — `table =` alone matches that table in every database on the server, so a shared ClickHouse summed unrelated installs into one operator-facing storage figure");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/app\.get\("\/api\/clickhouse\/storage-tiers", apiLimiter, isAuthenticated, requireAdmin/.test(rt),
     "routes: /api/clickhouse/storage-tiers is admin-gated");
   ok(/app\.post\("\/api\/clickhouse\/move-cold", apiLimiter, isAuthenticated, requireAdmin/.test(rt),
@@ -8889,7 +8889,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // capped subset as HTTP 200 with no signal, so an auditor read it as the complete
   // period. Surface truncation via X-Export-Truncated / X-Export-Row-Count + a JSON
   // `truncated` flag (mirrors backupRoutes).
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/res\.setHeader\("X-Export-Truncated", String\(truncated\)\)/.test(rt) &&
      /res\.setHeader\("X-Export-Row-Count", String\(rows\.length\)\)/.test(rt),
     "routes.ts: report download must surface truncation via X-Export-Truncated/X-Export-Row-Count headers");
@@ -9087,7 +9087,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // matched a real key — so the admin directory served stale rows for the full
   // 5-min TTL after any user add/remove/role-change. All mutation sites must use
   // deletePattern('^users:'). Runtime-proven against the real CacheService.
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(!/getInstance\(\)\.delete\('query', `users:/.test(rt),
     "routes.ts: no exact-key users-list cache delete (never matches the paged key)");
   ok((rt.match(/deletePattern\('query', '\^users:'\)/g) || []).length >= 3,
@@ -9126,7 +9126,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // ordering leaks all 50 slots.
   // Raw read (not stripComments): the ordering being asserted is code-only, and
   // stripComments collapses this span of routes.ts.
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   const s = rt.indexOf('"/api/stream/threat-map"');
   const slice = rt.slice(s, rt.indexOf("authUserHandler", s)); // code anchor after the route
   const attachIdx = slice.indexOf('req.on("close", cleanup)');
@@ -9162,7 +9162,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // preserved: single-item PATCH stamps `existingOffense.resolvedAt ?? new Date()`;
   // the bulk path uses `COALESCE(resolved_at, now())` per row. Runtime-proven
   // against live Postgres (7/7).
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/updateData\.resolvedAt = existingOffense\.resolvedAt \?\? new Date\(\)/.test(rt),
     "routes.ts: single-item resolve/close must preserve an existing resolvedAt (first resolution)");
   const soc = stripComments(read("server/routes/socOperations.ts"));
@@ -9178,7 +9178,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // offense-evidence export) — they emitted NO DATA_EXPORT audit event, so a full
   // log/report pull left no queryable accountability record. Both must audit.
   // Runtime-proven: both events persist to security_audit_events as `data_export`.
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/auditLog\(SecurityEvents\.DATA_EXPORT, \{\s*export: "logs_export"/.test(rt),
     "routes.ts: /api/logs/export must emit a DATA_EXPORT audit event");
   ok(/export: "report_download"/.test(rt) &&
@@ -9683,7 +9683,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const rt = stripComments(read("server/realtimePipeline.ts"));
   ok(/sendSlackNotification\(config\.webhookUrl \|\| config\.slackWebhook \|\|/.test(rt),
     "realtimePipeline.ts: the slack sender must accept the UI's config.slackWebhook key (else UI Slack channels never deliver)");
-  const rr = stripComments(read("server/routes.ts"));
+  const rr = stripComments(readRouteSource());
   ok(/sendSlackNotification\(config\.webhookUrl \|\| config\.slackWebhook \|\|/.test(rr),
     "routes.ts: the Slack test-send must accept config.slackWebhook");
   ok(/const SENSITIVE = \[[^\]]*"slackWebhook"[^\]]*\]/.test(rr),
@@ -9765,7 +9765,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // The three OTLP signal endpoints must exist and each must: reject protobuf with 415
   // (JSON-only for now), authenticate via resolveIngestTenant (agent token or X-API-Key,
   // never an open ingest), cap per-request work, and route through processIngestedLogs.
-  const r = stripComments(read("server/routes.ts"));
+  const r = stripComments(readRouteSource());
   ok(/\["\/v1\/metrics", "\/api\/v1\/metrics", "\/api\/otlp\/v1\/metrics"\]/.test(r),
     "routes.ts: OTLP metrics endpoint (/v1/metrics + aliases) must be registered");
   ok(/\["\/v1\/traces", "\/api\/v1\/traces", "\/api\/otlp\/v1\/traces"\]/.test(r),
@@ -9835,7 +9835,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // content-types BEFORE express.json, and branch on Buffer.isBuffer(body) to decode.
   // If the raw parser or the Buffer branch is dropped, protobuf bodies arrive as {} and
   // silently ingest nothing — the exact failure the JSON-only version had.
-  const r = stripComments(read("server/routes.ts"));
+  const r = stripComments(readRouteSource());
   ok(/OTLP_PROTOBUF_TYPES = \["application\/x-protobuf", "application\/protobuf", "application\/octet-stream"\]/.test(r),
     "routes.ts: OTLP protobuf content-types (x-protobuf/protobuf/octet-stream) must be captured as raw");
   ok((r.match(/express\.raw\(\{ type: OTLP_PROTOBUF_TYPES/g) || []).length >= 3,
@@ -9937,7 +9937,7 @@ function goCaseWords(src: string, probe: string): string[] {
      /req\.socket\?\.authorized === true/.test(ct),
     "clusterTls: enforceClusterTransport refuses plaintext (when required) and refuses a peer whose cert does not chain to the cluster CA (when mTLS)");
   // The server becomes HTTPS when a serving cert is configured.
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/getClusterServerTlsOptions\(\)/.test(rt) && /createHttpsServer\(tlsOptions, app\)/.test(rt),
     "routes.ts: the HTTP server is created as HTTPS when a cluster serving cert is configured");
   // Every cluster call site goes through clusterFetch — no bare fetch to a peer.
@@ -10223,7 +10223,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // the macrotask queue, so a large batch can't freeze the worker's event loop and
   // starve health/session/dashboard requests.
   {
-    const s = stripComments(read("server/routes.ts"));
+    const s = stripComments(readRouteSource());
     ok(/INGEST_PARSE_CHUNK/.test(s) && /setImmediate\(r\)/.test(s) && /logs\.slice\(_ci, _ci \+ INGEST_CHUNK\)/.test(s),
       "routes.ts: /api/logs/ingest chunks the batch and setImmediate-yields between chunks (event-loop fairness)");
   }
@@ -10301,7 +10301,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/AUTH_USER_CACHE_MAX/.test(a) && /export function invalidateAuthUserCache\(/.test(a),
     "auth.ts: the auth-user cache is size-bounded and exposes invalidateAuthUserCache");
   // Role/deactivation changes invalidate the cache so they can't be masked by TTL.
-  const r = stripComments(read("server/routes.ts"));
+  const r = stripComments(readRouteSource());
   ok(/invalidateAuthUserCache\(id\)/.test(r) && /storage\.updateUser\(id, updateData\)/.test(r),
     "routes.ts: the user-PATCH handler invalidates the auth-user cache on update (role/deactivation propagate immediately)");
 }
@@ -10404,7 +10404,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // other OTLP producer.
   ok(/export function detectCollectorDistro/.test(oi) && /telemetry\.distro\.name/.test(oi),
     "otlpIngest.ts: the producing collector is identified from the semconv distro attribute");
-  ok(/processIngestedLogs\(withIp, tenantId, batchId, distro \?\? "otlp"\)/.test(read("server/routes.ts")),
+  ok(/processIngestedLogs\(withIp, tenantId, batchId, distro \?\? "otlp"\)/.test(readRouteSource()),
     "routes.ts: the OTLP batch is labelled with the detected distro, falling back to 'otlp' rather than guessing");
 }
 
@@ -10530,7 +10530,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // 500) and reduce it client-side — wasteful app-wide and WRONG past the cap
   // (the tally under-reported). They now read `/api/offenses/counts`, which
   // aggregates in SQL. Same for the Threat-Intel IOC total (`/api/iocs/count`).
-  const routes = stripComments(read("server/routes.ts"));
+  const routes = stripComments(readRouteSource());
   ok(/app\.get\("\/api\/offenses\/counts"/.test(routes) && /GROUP BY 1, 2/.test(routes),
     "routes.ts: /api/offenses/counts aggregates offenses in SQL (single grouped query)");
   ok(/delete\('query', `offenses:counts:/.test(routes),
@@ -10557,7 +10557,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // page past it. /api/offenses now accepts status/severity/search filters +
   // limit/offset with a FILTERED X-Total-Count, and the page renders one page at
   // a time with Prev/Next driven by that total.
-  const routes = stripComments(read("server/routes.ts"));
+  const routes = stripComments(readRouteSource());
   ok(/const hasFilters =/.test(routes) && /ilike\(offensesTable\.title/.test(routes) && /inArray\(offensesTable\.status, \["open", "investigating"\]\)/.test(routes),
     "routes.ts: /api/offenses supports server-side status/severity/search filtering with a filtered total count");
   ok(/\$\{offensesTable\.id\}::text ILIKE/.test(routes),
@@ -10709,7 +10709,7 @@ function goCaseWords(src: string, probe: string): string[] {
 {
   console.log("\n[641e] Audit-trail tamper-evidence (AU-9 / PCI 10.5)");
   const a = stripComments(read("server/auditSeal.ts"));
-  const r = stripComments(read("server/routes.ts"));
+  const r = stripComments(readRouteSource());
   const i = stripComments(read("server/index.ts"));
 
   // security_audit_events is the record an auditor asks about — user/role/tenant
@@ -11010,7 +11010,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/or\(\s*lt\(agents\.lastHeartbeatAt, filters\.heartbeatCutoff\),\s*isNull\(agents\.lastHeartbeatAt\),\s*\)/.test(st),
     "…and an agent that has never reported counts as OFFLINE, not as missing");
 
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/app\.get\("\/api\/agents\/summary"/.test(rt),
     "/api/agents/summary exists, so the fleet tiles count the fleet and not one page");
 
@@ -11204,7 +11204,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // /api/offenses?status=a,b,c must validate every value against the real
   // vocabulary — an unvalidated split would let a junk value drop the predicate
   // and silently widen the filter to ALL offenses.
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
   ok(/statusParam\.includes\(","\)/.test(rt) &&
      /OFFENSE_STATUSES\.includes\(v\)/.test(rt) &&
      /if \(statuses\.length\) conds\.push\(inArray\(offensesTable\.status, statuses\)\)/.test(rt),
@@ -12566,7 +12566,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const engine = stripComments(read("server/retentionEngine.ts"));
   const tiering = stripComments(read("server/storageTieringEngine.ts"));
   const store = stripComments(read("server/storage.ts"));
-  const routes = stripComments(read("server/routes.ts"));
+  const routes = stripComments(readRouteSource());
   // retention_policies has no unique constraint on tenant_id or is_default, and
   // POST /api/retention-policies is a plain INSERT — so several rows per tenant
   // are legal and exactly one must govern. Heap order is not a selection rule.
@@ -12655,7 +12655,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 693. Every offered notification channel has a sender, or it says so ─────
 {
   const pipe = stripComments(read("server/realtimePipeline.ts"));
-  const routes = stripComments(read("server/routes.ts"));
+  const routes = stripComments(readRouteSource());
   const push = stripComments(read("server/webPushService.ts"));
   // The settings UI offers SMS and Mobile Push; the dispatch switch had no case
   // for either and no default, so those channels read "Enabled" and paged nobody
@@ -12800,7 +12800,7 @@ function goCaseWords(src: string, probe: string): string[] {
 {
   console.log("\n[681] No fabricated outcomes: containment, geolocation, threat intel");
 
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripComments(readRouteSource());
 
   // A response action that does nothing but records success is the most
   // dangerous lie a SIEM can tell: the analyst believes the host is isolated.
@@ -12819,7 +12819,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // A guessed map coordinate is indistinguishable from a real one once plotted.
   ok(!/lat: 37\.1 \+ \(Math\.random/.test(rt),
     "routes threat-map: un-geolocatable sources no longer get an invented US-scatter position");
-  ok(/lat: null,\s*\n\s*lng: null,\s*\n\s*located: false/.test(read("server/routes.ts")),
+  ok(/lat: null,\s*\n\s*lng: null,\s*\n\s*located: false/.test(readRouteSource()),
     "…they report no position at all, and the client skips them");
 
   // Synthetic threat intelligence must be OPT-IN. Defaulting it on meant every
@@ -13186,7 +13186,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 703. A scheduled report's period comes from its CADENCE, and its URL resolves ─
 {
   const sched = stripComments(read("server/reportScheduler.ts"));
-  const routes = stripComments(read("server/routes.ts"));
+  const routes = stripComments(readRouteSource());
   const gen = stripComments(read("server/reportGenerator.ts"));
   // `report_type` is the KIND of report (compliance/executive/threat in the UI) —
   // never "weekly" — so `report_type === "weekly" ? 7 : 30` was dead code and
@@ -15877,7 +15877,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 773. Structured ExQL must not be metered out of the AI search budget ─────
 {
   const sec = stripComments(read("server/security.ts"));
-  const rt  = stripComments(read("server/routes.ts"));
+  const rt  = stripComments(readRouteSource());
   // /api/logs/search 307s into /api/logs/ai-search, which was gated by
   // aiSearchLimiter (10 per 5 minutes). But performAiLogSearch only calls the LLM
   // when looksLikeExQL(query) is FALSE — structured ExQL runs straight against the
@@ -16022,7 +16022,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 779. A rule the engine cannot evaluate must not be accepted as created ───
 {
   const sch = read("shared/schema.ts");
-  const rt  = stripComments(read("server/routes.ts"));
+  const rt  = stripComments(readRouteSource());
   const rp  = read("server/realtimePipeline.ts");
   // evaluateCondition's `default:` returns false, deliberately — an operator the
   // engine does not know can never match. Correct at runtime, wrong at the API:
@@ -16426,7 +16426,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // (create canonicalizes ip→IP), so `?type=ip` — the documented value — matched zero
 // rows. All three keyed on the same normalize-both-sides discipline.
 {
-  const r = stripComments(read("server/routes.ts"));
+  const r = stripComments(readRouteSource());
   ok(/const aliasedThreatLevel = req\.body\.threatLevel \?\? req\.body\.severity;/.test(r),
     "routes iocs POST: severity is folded into threatLevel on create");
   ok(/aliasedThreatLevel !== undefined \? \{ threatLevel: aliasedThreatLevel \}/.test(r),
@@ -16445,7 +16445,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // paths must reject out-of-range values, exactly as the case priority/severity
 // guards do for their enum columns.
 {
-  const r = stripComments(read("server/routes.ts"));
+  const r = stripComments(readRouteSource());
   ok(/const isValidIocConfidence = \(c: any\): boolean =>/.test(r),
     "routes iocs: a shared confidence-bound helper exists");
   ok(/return Number\.isFinite\(n\) && n >= 0 && n <= 100;/.test(r),
@@ -16465,7 +16465,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // validateDetectionRule checks), NOT threatScan's wider set — else a
 // severity-only PATCH would accept values a definition-bearing PATCH rejects.
 {
-  const r = stripComments(read("server/routes.ts"));
+  const r = stripComments(readRouteSource());
   ok(/VALID_SEVERITIES as AGENT_DETECTION_SEVERITIES.*from '\.\/predetect'/.test(r),
     "routes agent-detection-rules: the PATCH severity guard sources predetect's severity set");
   ok(/if \(!AGENT_DETECTION_SEVERITIES\.has\(sev\)\) \{\s*return res\.status\(400\)/.test(r),
@@ -16479,7 +16479,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // silently no-ops every sync. syncInterval reached the integer column as a raw
 // DB error. Both are now guarded on the update path.
 {
-  const r = stripComments(read("server/routes.ts"));
+  const r = stripComments(readRouteSource());
   ok(/const MISP_SYNC_DIRECTIONS = \["pull", "push", "bidirectional"\];/.test(r),
     "routes misp-configs PATCH: the syncDirection enum is defined for the update guard");
   ok(/if \(!MISP_SYNC_DIRECTIONS\.includes\(syncDirection\)\) \{\s*return res\.status\(400\)/.test(r),
@@ -16495,7 +16495,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // between knowing and not knowing the total for identical requests. The cache
 // now stores {items,total} and the hit path sets the header.
 {
-  const r = stripComments(read("server/routes.ts"));
+  const r = stripComments(readRouteSource());
   ok(/userCache\.get<\{ items: any\[\]; total: number \}>\('query', userCacheKey\)/.test(r),
     "routes users: the list cache stores the page AND its total");
   ok(/if \(cached\) \{\s*res\.setHeader\("X-Total-Count", String\(cached\.total\)\);\s*return res\.json\(cached\.items\);/.test(r),
@@ -17153,7 +17153,7 @@ function goCaseWords(src: string, probe: string): string[] {
 {
   const installer = read("server/aiModelInstaller.ts");
   const catalog = read("server/aiModelCatalog.ts");
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   const recommender = read("server/aiModelRecommender.ts");
   const bandwidth = read("server/aiHardwareBandwidth.ts");
 
