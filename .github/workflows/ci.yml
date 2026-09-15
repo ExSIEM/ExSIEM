@@ -1280,6 +1280,8 @@ jobs:
         run: npx tsx tests/stated-event-times-are-not-ingest-stamped.test.ts
       - name: ePO quoted values keep their spaces, and a report-only verdict is not an enforcement (product name decided the source)
         run: npx tsx tests/epo-quoted-values-and-report-only-verdicts.test.ts
+      - name: A quoted value keeps its spaces in the shared path (display names filed as just the first name)
+        run: npx tsx tests/quoted-values-survive-their-own-spaces.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)
