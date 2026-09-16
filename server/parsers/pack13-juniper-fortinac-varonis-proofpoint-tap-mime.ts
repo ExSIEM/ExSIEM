@@ -2548,7 +2548,16 @@ export function parseNmapText(line: string): NormalizedLog | null {
   const port = line.match(/^(\d+)\/(tcp|udp)\s+(open|filtered|closed)/i)?.[1];
   const portState = line.match(/^(\d+)\/(tcp|udp)\s+(open|filtered|closed)/i)?.[3];
   const service = line.match(/^(\d+)\/(tcp|udp)\s+\w+\s+(\S+)/i)?.[3];
-  const ip = extractIPs(line)[0];
+  // `extractIPs(line)[0]` is the first address in the text, and it was written
+  // straight into `destinationIp`. On real nmap output that is right, because a
+  // scan report names exactly one host. On a line that carries explicit
+  // direction keys, it is the document's OWN label that says which address is
+  // which — and taking the first one regardless asserted "destination" about a
+  // value the line called `src`. Prefer a labelled destination when the record
+  // states one; fall back to the first address otherwise, which leaves real
+  // nmap output parsing exactly as before.
+  const labelledDst = line.match(/\b(?:dst_ip|dstip|dst|dest_ip|destination_ip|target_ip)\s*[=:]\s*"?(\d{1,3}(?:\.\d{1,3}){3})\b/i)?.[1];
+  const ip = labelledDst ?? extractIPs(line)[0];
   if (!host && !port && !ip) return null;
   return {
     timestamp: new Date(),

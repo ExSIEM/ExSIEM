@@ -3041,9 +3041,14 @@ export function parseCensysHost(obj: any): NormalizedLog | null {
       ...(services.length ? { services: services.slice(0, 32).join(",") } : {}),
       ...(obj.location?.country_code ? { country: String(obj.location.country_code) } : {}),
     } : undefined,
-    // The scanned host's address. An exposure record with no address cannot be
-    // correlated to the asset it is about.
-    sourceIp: safeIp(obj.ip ?? obj.host_ip),
+    // NO sourceIp. The scanned host's address is already in `destinationIp`
+    // above, and it was ALSO being written here, so every Censys exposure
+    // record claimed the host had connected to itself. An exposure record names
+    // one host — the asset it is about — and the only other address in the
+    // document is Censys's own scanner (`services[].source_ip`), which is not a
+    // party to anything in the tenant. Same reasoning as the absent `action`
+    // and `port` above: a column that cannot be answered truthfully is left
+    // empty rather than filled with the nearest available value.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "censys",
   };
