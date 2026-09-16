@@ -865,12 +865,31 @@ registerGateStats(getGateStats);
 
 // ── Main gate function ────────────────────────────────────────────────────────
 
+/**
+ * Per-call gate options.
+ *
+ * `curated` — the line comes from an input the operator selected BY HAND (today:
+ * a `file_watch` source pointing at a specific file). The Layer-3 security score
+ * exists to decide, for firehose sources, which of a million lines are worth
+ * keeping; an operator who configured "tail /var/log/nginx/access.log" has
+ * already made that decision, and applying the heuristic anyway dropped roughly
+ * half of ordinary application-log content (measured: nginx 3/6, JSON app log
+ * 3/5, plain app log 3/5 — every one `low-score:0`) while the source reported
+ * itself healthy. Curated input skips the two SCORE-based drops (`low-score`
+ * and `rate-tighten`) and nothing else: built-in noise patterns, tenant
+ * keep/drop rules, dedup and the hard EPS block all still apply.
+ */
+export interface GateOptions {
+  curated?: boolean;
+}
+
 export async function gateLog(
   raw: string,
   source: string,
   level: 'error' | 'warn' | 'info' | 'debug',
   category: string,
   tenantId?: string,
+  opts?: GateOptions,
 ): Promise<GateResult> {
   gateStats.total++;
 
@@ -962,7 +981,11 @@ export async function gateLog(
     // on them. Omitting it here left iocs NULL on every non-FAST_LANE ingest.
     const parsedFields = { sourceIp: parsed.sourceIp, destinationIp: parsed.destinationIp, user: parsed.user, action: parsed.action, application: parsed.application, hostname: parsed.hostname, protocol: parsed.protocol, port: parsed.port, iocs: parsed.iocs };
 
-    if (score < MIN_SCORE) {
+    // Operator-curated input (see GateOptions) is exempt from the score
+    // heuristic; the operator chose the file, so every line in it is wanted
+    // unless an EXPLICIT policy above (noise pattern, tenant rule) says otherwise.
+    const curated = opts?.curated === true;
+    if (score < MIN_SCORE && !curated) {
       gateStats.droppedLowScore++;
       return {
         action: 'drop', reason: `low-score:${score}`,
@@ -987,14 +1010,18 @@ export async function gateLog(
       gateStats.droppedRateLimit++;
       return { action: 'drop', reason: `rate-blocked:${rateResult.currentEps}eps`, level: effectiveLevel, category: effectiveCategory, message: parsed.message, parsedFields, isDuplicate: false };
     }
-    if (score < rateResult.minScore) {
+    // `rate-blocked` (the hard EPS cap) applies to curated input too — a runaway
+    // file is still a runaway source. `rate-tighten` is score-based, so it would
+    // silently reinstate the exemption's opposite the moment a backfill or a
+    // rotation recovery bursts; curated input skips it.
+    if (score < rateResult.minScore && !curated) {
       gateStats.droppedRateLimit++;
       return { action: 'drop', reason: `rate-tighten:${rateResult.verdict}:score=${score}<${rateResult.minScore}`, level: effectiveLevel, category: effectiveCategory, message: parsed.message, parsedFields, isDuplicate: false };
     }
 
     gateStats.stored++;
     return {
-      action: 'store', reason: `parsed:score=${score}`,
+      action: 'store', reason: curated && score < MIN_SCORE ? `curated:score=${score}` : `parsed:score=${score}`,
       level: effectiveLevel, category: effectiveCategory, message: parsed.message,
       parsedFields, parserUsed: parsed.parserUsed, isDuplicate: false,
       // Built only for stored rows (drops never pay for it). Reuses the parser's

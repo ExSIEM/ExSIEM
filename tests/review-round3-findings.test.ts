@@ -9,7 +9,7 @@
  *
  * Usage: npx tsx tests/review-round3-findings.test.ts
  */
-import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "fs";
+import { readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { pbkdf2Sync, hkdfSync, createHmac, randomBytes, createHash } from "crypto";
@@ -17,6 +17,15 @@ import { pbkdf2Sync, hkdfSync, createHmac, randomBytes, createHash } from "crypt
 let passed = 0, failed = 0;
 function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; console.log("  ❌ " + msg); } }
 const read = (p: string) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
+// Route handlers are being extracted from server/routes.ts into server/routes/*.ts
+// a domain at a time. A pin that reads routes.ts alone goes silently red the
+// moment its handler moves (five did: ai-models, ai-agent, misp-configs), so
+// route-level assertions read the whole corpus — the same reader
+// security-regression uses.
+let _routeSrc: string | null = null;
+const readRouteSource = () => (_routeSrc ??= ["server/routes.ts",
+  ...readdirSync(new URL("../server/routes/", import.meta.url)).filter((f) => f.endsWith(".ts")).sort()
+    .map((f) => "server/routes/" + f)].map(read).join("\n"));
 const strip = (s: string) => s.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
 const between = (s: string, from: string, to: string) => { const i = s.indexOf(from); return i < 0 ? "" : s.slice(i, s.indexOf(to, i + 1) < 0 ? undefined : s.indexOf(to, i + 1)); };
 
@@ -38,8 +47,8 @@ async function main() {
     const ps = strip(read("server/routes/productionSiem.ts"));
     const list = between(ps, 'router.get("/ai-models"', 'router.post("/ai-models/:id/test"');
     ok(/\.map\(maskModel\)/.test(list) && !/apiKey: m\.apiKey \? "\*\*\*hidden\*\*\*"/.test(list), "/api/siem/ai-models uses the shared maskModel (headers were returned verbatim)");
-    const routes = strip(read("server/routes.ts"));
-    ok(/from "\.\/lib\/aiModelMask"/.test(routes) && !/const maskModel = \(m: any\)/.test(routes), "routes.ts imports the shared helper instead of an inline copy");
+    const routes = strip(readRouteSource());
+    ok(/from "\.\.?\/lib\/aiModelMask"/.test(routes) && !/const maskModel = \(m: any\)/.test(routes), "the AI-model routes import the shared helper instead of an inline copy");
     const test = between(ps, 'router.post("/ai-models/:id/test"', "router.");
     ok(/storage\.getAiModel\(id\)/.test(test) && /aiModelProvider\.testModel\(model\)/.test(test) && !/taskType: 'log_search'/.test(test),
       "/api/siem/ai-models/:id/test tests the model in the URL (it tested the log_search assignment's model)");
@@ -58,7 +67,7 @@ async function main() {
 
   console.log("\n── AI agent policy and revocation are platform-scoped ──");
   {
-    const routes = strip(read("server/routes.ts"));
+    const routes = strip(readRouteSource());
     const policy = between(routes, 'app.put("/api/ai-agent/policy"', 'app.');
     ok(/effectiveRoleFor\(req\) !== "superadmin"[\s\S]{0,80}403/.test(policy), "PUT /api/ai-agent/policy (process-wide rule set) is superadmin on the effective role");
     const revoke = between(routes, 'app.post("/api/ai-agent/revocations"', 'app.delete("/api/ai-agent/revocations/:id"');
@@ -80,7 +89,7 @@ async function main() {
     const up = between(st, "async upsertUser(", "async getUserByEmail(");
     ok(/\.\.\.\(\(userData as any\)\.tenantId \? \{ tenantId: resolvedTenant \} : \{\}\)/.test(up) && !/set: \{\s*\.\.\.userData,\s*tenantId: resolvedTenant,/.test(up),
       "upsertUser's by-id conflict branch moves a user's tenant only when the caller named one (OIDC re-login re-homed admin-provisioned users)");
-    const routes = strip(read("server/routes.ts"));
+    const routes = strip(readRouteSource());
     ok(/const requireInteractiveSession = \(req: any, res: any, next: any\) => \{\s*if \(req\.authMethod === "api_key"\)/.test(routes), "requireInteractiveSession refuses API-key auth");
     for (const r of ["mfa-generate", "mfa-enable", "mfa-disable", "mfa-backup-codes"]) {
       ok(new RegExp(`app\\.post\\('/api/auth/${r}', authLimiter, isAuthenticated, requireInteractiveSession,`).test(routes), `/api/auth/${r} cannot be driven by a bearer key`);
@@ -136,7 +145,7 @@ async function main() {
 
   console.log("\n── Outbound credentials stay with the host they were entered for ──");
   {
-    const routes = strip(read("server/routes.ts"));
+    const routes = strip(readRouteSource());
     const misp = between(routes, 'app.patch("/api/misp-configs/:id"', 'app.delete("/api/misp-configs/:id"');
     ok(/urlChanged = String\(url\) !== String\(\(existingConfig as any\)\.url \?\? ""\)/.test(misp) && /if \(urlChanged && !newKeySupplied && \(existingConfig as any\)\.apiKey\) \{\s*updateData\.apiKey = null;/.test(misp),
       "repointing a MISP config without a new key clears the stored key (content_dev + /test read it off their own host)");
@@ -153,7 +162,7 @@ async function main() {
     const ft = strip(read("server/fileTailer.ts"));
     ok(/const OWN_LOG_DIRS = Array\.from\(new Set\(\[\s*"\/var\/log\/exsiem",/.test(ft) && /if \(OWN_LOG_DIRS\.some\(\(d\) => norm === d \|\| norm\.startsWith\(d \+ path\.sep\)\)\) return false;\s*if \(ALLOW_ANY_PATH\) return true;/.test(ft),
       "the SIEM's own log directory is excluded from file-watch roots BEFORE the allow-any check (tenant admin ingested every tenant's audit log)");
-    const routes = strip(read("server/routes.ts"));
+    const routes = strip(readRouteSource());
     const arch = between(routes, 'app.post("/api/logs/archive"', "app.");
     ok(/effectiveRoleFor\(req\) !== "superadmin"/.test(arch) && /ALLOWED_PREFIXES = \['\/var\/log', '\/app\/logs', '\/var\/backups'\]/.test(arch), "/api/logs/archive is superadmin and /tmp is not an archive root");
     const lm = strip(read("server/lib/log-management.ts"));

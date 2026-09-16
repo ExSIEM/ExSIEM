@@ -417,6 +417,8 @@ GET|POST /api/file-watch-sources              — server-side file/directory tai
 GET      /api/file-watch-stats                — file-watch runtime stats (admin only — node-wide, see Platform-scope telemetry)
 ```
 
+**File-watch sources and the ingest gate.** A tailed file is operator-curated input, so its lines skip the gate's *security-score* heuristic (which exists to thin firehose sources) — an nginx `200`, a JSON app event or a plain `INFO` line lands instead of being discarded as `low-score:0`. Everything explicit still applies: built-in noise patterns (health-check chatter), tenant keep/drop rules, dedup and the hard per-source EPS block. Each source row reports **`eventsRead`** (stored) *and* **`eventsDropped`** (read from disk, then discarded by one of those policies), so "enabled, 1 file tracked, 0 events, no error" can no longer mean "the gate ate everything". Changing `startAt` forgets the source's saved offsets, so switching `end` → `beginning` really backfills; truncation is detected by content as well as by size, so a `copytruncate` that regrows the file past the old offset before the next poll no longer resumes mid-line inside new content.
+
 ---
 
 ## Search & ExQL
