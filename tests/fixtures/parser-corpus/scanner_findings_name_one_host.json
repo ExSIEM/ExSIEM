@@ -1,0 +1,9 @@
+[
+  { "label": "censys-exposure-names-the-asset-not-a-conversation",
+    "line": "{\"ip\":\"203.0.113.42\",\"services\":[{\"port\":22,\"service_name\":\"SSH\",\"transport_protocol\":\"TCP\",\"source_ip\":\"167.248.133.42\",\"observed_at\":\"2026-08-06T14:22:31.118Z\"},{\"port\":443,\"service_name\":\"HTTP\",\"transport_protocol\":\"TCP\"}],\"location\":{\"country_code\":\"US\"},\"last_updated_at\":\"2026-08-06T14:30:00Z\"}",
+    "wantFields": { "parserUsed": "censys", "source": "censys", "destinationIp": "203.0.113.42", "category": "vulnerability" } },
+
+  { "label": "nuclei-finding-names-the-scanned-host-only",
+    "line": "{\"template-id\":\"CVE-2021-44228\",\"info\":{\"name\":\"Log4j RCE\",\"severity\":\"critical\"},\"host\":\"web-01.corp.example\",\"matched-at\":\"https://10.30.4.11:8443/api\",\"ip\":\"10.30.4.11\",\"port\":\"8443\",\"timestamp\":\"2026-08-06T14:22:31Z\"}",
+    "wantFields": { "parserUsed": "parseNucleiJson", "destinationIp": "10.30.4.11", "hostname": "web-01.corp.example" } }
+]

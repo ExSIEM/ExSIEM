@@ -2417,9 +2417,14 @@ export function parseNucleiJson(obj: any): NormalizedLog | null {
     hostname: host,
     destinationIp: safeIp(obj?.ip),
     port: safePort(obj?.port),
-    // The scanned host's address sits in `ip`; without it a finding cannot be
-    // correlated to the asset it is about.
-    sourceIp: safeIp(obj.ip ?? obj.host_ip),
+    // NO sourceIp. The scanned host's address is already in `destinationIp`
+    // three lines above, and it was ALSO being written here — so every Nuclei
+    // finding claimed the host had connected to itself. A scan finding names
+    // one host: the asset the finding is about. There is no second party, and
+    // inventing one gives every rule that groups by source->destination a pair
+    // that never existed and every "internal talking to external" view a
+    // self-loop. `nmap-text`, the sibling scanner parser, has always set only
+    // `destinationIp`; this now matches it.
     rawLine: JSON.stringify(obj),
     parserUsed: "parseNucleiJson",
   };
