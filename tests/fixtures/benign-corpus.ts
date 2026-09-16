@@ -2356,4 +2356,22 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Sep 26 09:30:4{i} nginx0{i} web: 10.0.0.5{i} - - [26/Sep/2026:09:30:40 +0000] "GET /index.php?page=about HTTP/1.1" 200 8412 "-" "Mozilla/5.0"` },
   { id: "web-drupal-register-page", bucket: "clean", why: "A real Drupal registration page. Drupalgeddon2 is the same path with element_parents=account/mail/%23value on it, and nothing else.",
     line: `<134>Sep 26 09:30:5{i} nginx0{i} web: 10.0.0.5{i} - - [26/Sep/2026:09:30:50 +0000] "GET /user/register HTTP/1.1" 200 5120 "-" "Mozilla/5.0"` },
+
+  // The admin-share ACCESS that is not a write, which is what keeps the
+  // propagation rule's second condition load-bearing. `SMB Lateral Movement /
+  // Admin Share Access` reads these and should; the fan-out rule must not.
+  //
+  // BUCKETED `policy`, NOT `clean`, and that was decided by measurement. As
+  // clean lines they turned both benches red: `SMB Lateral Movement with Admin
+  // Shares` fired 100/100 on the `net use` form at threshold 1 and HIGH, and
+  // `SMB Lateral Movement / Admin Share Access` filled its 3-per-source window
+  // at 60 events an hour. Neither is a defect in those rules — an administrator
+  // mounting `\\host\ADMIN$` IS lateral-movement tradecraft, and whether it
+  // should alert in a given estate is exactly the tuning choice this bucket
+  // exists for. Calling it clean would have demanded that two correct rules go
+  // quiet on the technique they are named for.
+  { id: "smb-adminshare-read-attributes", bucket: "policy", why: "An administrator enumerating an admin share. It names ADMIN$ and is not a write, so the propagation rule's second condition rejects it while the access rule next door still reads it.",
+    line: `<13>Sep 27 09:31:0{i} FS0{i} Microsoft-Windows-Security-Auditing: 5145 A network share object was checked to see whether client can be granted desired access. Subject: Account Name: admin Network Information: Source Address: 10.0.0.9 Share Information: Share Name: \\\\*\\ADMIN$ Relative Target Name: . Access Request Information: Accesses: ReadAttributes` },
+  { id: "smb-net-use-adminshare", bucket: "policy", why: "`net use \\\\host\\ADMIN$` — mounting the share, which is a connection and not a payload being dropped.",
+    line: `<13>Sep 27 09:31:1{i} WS0{i} Sysmon: Process Create: CommandLine: net use \\\\FS0{i}\\ADMIN$ /user:CORP\\admin` },
 ];

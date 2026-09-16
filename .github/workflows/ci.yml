@@ -598,6 +598,8 @@ jobs:
         run: npx tsx tests/verdict-fidelity.test.ts
       - name: 'Category fidelity (a per-event identifier is not a grouping dimension; the values shipped rules key on are left alone)'
         run: npx tsx tests/category-fidelity.test.ts
+      - name: 'Ransomware fan-out counts distinct hosts (drives the real fire path: 4 servers alerts, 4 writes to one server does not)'
+        run: npx tsx tests/ransomware-fanout-counts-distinct-hosts.test.ts
       - name: Parser affinity (per-source sticky parser cache — hit/miss/verify contract)
         run: npx tsx tests/parser-affinity.test.ts
       - name: Universal normalization (ECS tree on every ingest path + OCSF bridge)

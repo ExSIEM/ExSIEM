@@ -1961,4 +1961,13 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1190", desc: "…PHPUnit eval-stdin (CVE-2017-9841), which raised nothing anywhere", line: "<134>Sep 26 09:20:12 nginx01 web: 203.0.113.7 - - [26/Sep/2026:09:20:12 +0000] \"GET /vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php HTTP/1.1\" 404 162 \"-\" \"Go-http-client/1.1\"" },
   { technique: "T1190", desc: "…Drupalgeddon2 via element_parents", line: "<134>Sep 26 09:21:01 nginx01 web: 203.0.113.7 - - [26/Sep/2026:09:21:01 +0000] \"POST /user/register?element_parents=account/mail/%23value&ajax_form=1 HTTP/1.1\" 200 512 \"-\" \"python-requests/2.31.0\"" },
   { technique: "T1190", desc: "…and Shellshock in the user agent", line: "<134>Sep 26 09:21:03 apache01 web: 203.0.113.7 - - [26/Sep/2026:09:21:03 +0000] \"GET /cgi-bin/test.cgi HTTP/1.1\" 200 12 \"-\" \"() { :; }; /bin/bash -c 'id'\"" },
+
+  // The spread, which nothing read. `Ransomware Network Propagation` wanted the
+  // log to say `wannacry.*spread` or `notpetya.*propagat`; Windows writes an
+  // admin-share write and nothing else. Its distinct-host counting is proven
+  // separately in tests/ransomware-fanout-counts-distinct-hosts.test.ts, which
+  // drives the real fire path — this corpus only proves the conditions match.
+  { technique: "T1021.002", desc: "Ransomware payload written to a second server's ADMIN$ share", line: "<13>Sep 27 09:30:01 FS01 Microsoft-Windows-Security-Auditing: 5145 A network share object was checked to see whether client can be granted desired access. Subject: Account Name: attacker Network Information: Source Address: 10.0.0.55 Share Information: Share Name: \\\\*\\ADMIN$ Relative Target Name: locker.exe Access Request Information: Accesses: WriteData (or AddFile)" },
+  { technique: "T1021.002", desc: "\u2026and the PsExec service binary dropped the same way", line: "<13>Sep 27 09:30:02 FS02 Microsoft-Windows-Security-Auditing: 5145 A network share object was checked to see whether client can be granted desired access. Subject: Account Name: attacker Network Information: Source Address: 10.0.0.55 Share Information: Share Name: \\\\*\\ADMIN$ Relative Target Name: PSEXESVC.exe Access Request Information: Accesses: WriteData (or AddFile)" },
+  { technique: "T1021.002", desc: "\u2026copied across by hand from the beachhead", line: "<13>Sep 27 09:30:03 WS01 Sysmon: Process Create: CommandLine: copy C:\\Users\\Public\\locker.exe \\\\FS03\\ADMIN$\\locker.exe" },
 ];

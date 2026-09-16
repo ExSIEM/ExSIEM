@@ -22047,6 +22047,107 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 896. The spread, and a uniqueField that can fail silently ─────────────
+//
+// `Ransomware Network Propagation` wanted the log to name the campaign:
+// `ransomware.*smb.*spread`, `wannacry.*spread`, `notpetya.*propagat`,
+// `smb.*mass.*encrypt`. Windows writes none of those words. It stood UNTESTED
+// at CRITICAL with threshold 1.
+//
+// It is a FAN-OUT rule now, and that shape was chosen by measurement rather than
+// ambition: the single events were already covered — an SMB write to `ADMIN$`
+// raised `SMB Lateral Movement / Admin Share Access` and a 7045 service install
+// raised `Windows Service Installed`, both on real lines. What nothing read was
+// the SPREAD, one source reaching many hosts, so that is the whole claim.
+//
+// THE CLAIM LIVES IN `uniqueField`, which is the one piece of rule logic that
+// fails completely silently. `hostname` is not in SECURITY_LOG_COLUMN_MAP, so it
+// resolves only through PAYLOAD_FIELD_PATHS' `host.name`; a uniqueField that
+// resolves to "" counts zero forever, and a uniqueField that is DROPPED degrades
+// the rule to a plain event count — four writes to the SAME server would alert
+// as "propagation". Neither failure is visible to the probe, the efficacy suite
+// or the threshold bench, all of which stop at conditions or at benign traffic.
+//
+// So the behaviour is proven by driving the real fire path in
+// tests/ransomware-fanout-counts-distinct-hosts.test.ts (4 servers → alert;
+// 4 writes to one server → no alert; 3 servers → no alert). What is asserted
+// HERE is the shape that test depends on, plus the conditions.
+{
+  const src = read("server/rules/pack13-kubernetes-container-advanced.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const at = src.indexOf('name: "Ransomware Network Propagation"');
+  ok(at >= 0, "896: the propagation rule is in the library");
+  const blk = src.slice(at, src.indexOf("ruleLogic", at));
+  const pos: RegExp[] = [];
+  for (const m of blk.matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+    const cleaned = (JSON.parse('"' + m[1] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+    ok(cleaned.length <= 500, `896: the propagation rule stays inside the 500-char cap  [${cleaned.length}]`);
+    pos.push(new RegExp(cleaned, "i"));
+  }
+  const fires = (l: string) => pos.length === 2 && pos.every((r) => r.test(l));
+  ok(pos.length === 2,
+    `896: it asks for an ADMIN SHARE and a WRITE as separate conditions  [${pos.length}]`);
+
+  // The fan-out shape, which the behavioural test depends on.
+  const logic = /ruleLogic:\s*\{\s*threshold:\s*(\d+)\s*,\s*groupBy:\s*"sourceIp"\s*,\s*uniqueField:\s*"hostname"\s*\}/
+    .exec(src.slice(at, at + 6000));
+  ok(logic !== null,
+    "896: …and counts DISTINCT hostnames per source IP, which is what makes it a spread and not a volume");
+  ok(logic !== null && Number(logic[1]) >= 3,
+    `896: …with a threshold high enough that routine administration does not reach it  [${logic?.[1] ?? "absent"}]`);
+  // `hostname` resolves only through the payload tier. Pinned so a future
+  // narrowing of that table cannot silently zero the count.
+  ok(/hostname: \["host\.hostname", "host\.name"\]/.test(read("server/realtimePipeline.ts")),
+    "896: …and `hostname` is still in PAYLOAD_FIELD_PATHS, which is the ONLY way this pivot resolves");
+  ok(/normalizedPayload: row\.normalized_payload/.test(read("server/realtimePipeline.ts")),
+    "896: …and hydrateThresholdRow still restores the payload from the column, or every fetched candidate resolves to \"\"");
+  // The behavioural proof must exist and must be wired in, or the shape above
+  // is all that is left.
+  ok(read(".github/workflows/ci.yml").includes("tests/ransomware-fanout-counts-distinct-hosts.test.ts"),
+    "896: …and the fire-path test that proves the counting runs in CI");
+
+  for (const [line, want, why] of [
+    ["5145 … Source Address: 10.0.0.55 Share Name: \\\\*\\ADMIN$ Relative Target Name: locker.exe Accesses: WriteData (or AddFile)", true,
+      "a payload written to a server's ADMIN$ share"],
+    ["5145 … Share Name: \\\\*\\ADMIN$ Relative Target Name: PSEXESVC.exe Accesses: WriteData (or AddFile)", true,
+      "the PsExec service binary dropped the same way"],
+    ["Process Create: CommandLine: copy C:\\Users\\Public\\locker.exe \\\\FS03\\ADMIN$\\locker.exe", true,
+      "the payload copied across by hand from the beachhead"],
+    ["Sysmon: FileCreate: TargetFilename: \\\\FS04\\C$\\Windows\\locker.exe", true, "a file created on C$"],
+
+    // Held by CONDITION 2 — the admin share is named and nothing is written.
+    // This is what keeps the fan-out distinct from the access rule next door.
+    ["5145 … Share Name: \\\\*\\ADMIN$ Relative Target Name: . Accesses: ReadAttributes", false,
+      "an administrator enumerating an admin share — named, and not a write"],
+    ["Process Create: CommandLine: net use \\\\FS01\\ADMIN$ /user:CORP\\admin", false,
+      "mounting the share, which is a connection and not a payload"],
+
+    // Held by CONDITION 1 — a write to an ordinary share is not propagation.
+    ["5145 … Share Name: \\\\*\\FINANCE Relative Target Name: budget.xlsx Accesses: WriteData (or AddFile)", false,
+      "somebody saving a spreadsheet to the finance share"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires(line) === want, `896: the propagation rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  if (pos.length === 2) {
+    const enumerate = "5145 … Share Name: \\\\*\\ADMIN$ Relative Target Name: . Accesses: ReadAttributes";
+    ok(pos[0].test(enumerate) && !pos[1].test(enumerate),
+      "896: …condition 2 is what rejects admin-share enumeration, which passes condition 1");
+    const finance = "5145 … Share Name: \\\\*\\FINANCE Relative Target Name: budget.xlsx Accesses: WriteData (or AddFile)";
+    ok(!pos[0].test(finance) && pos[1].test(finance),
+      "896: …and condition 1 is what rejects a write to an ordinary share — so both are load-bearing");
+  }
+
+  // The single-event rules this one deliberately does NOT duplicate must still
+  // be there, or the fan-out is the only thing left reading admin shares.
+  {
+    const lib = readRuleSource();
+    ok(lib.includes('name: "SMB Lateral Movement / Admin Share Access"'),
+      "896: …and the admin-share ACCESS rule still exists, which is why this one requires a write");
+    ok(lib.includes('name: "Windows Service Installed"'),
+      "896: …and the service-install rule still exists, which is the other half of the propagation step");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
