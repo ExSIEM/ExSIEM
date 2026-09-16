@@ -1949,4 +1949,16 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1110.001", desc: "…SonicWall refusing the administrator", line: "<134>Sep 25 09:20:03 sonicwall01 id=firewall sn=0018B9000000 time=\"2026-09-25 09:20:03\" fw=10.0.0.1 pri=2 c=32 m=31 msg=\"Administrator login denied due to bad credentials\" n=7 src=203.0.113.7 dst=10.0.0.1" },
   { technique: "T1110.001", desc: "…and a Synology NAS admin console, which raised nothing at all before", line: "<134>Sep 25 09:20:10 nas01 Synology: User [admin] from [203.0.113.7] failed to sign in to DSM via [password]" },
   { technique: "T1110.001", desc: "…Cisco IOS refusing a login on vty", line: "<134>Sep 25 09:20:12 rtr-core01 %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 203.0.113.7] [localport: 22] [Reason: Login Authentication failed] at 09:20:12 UTC Fri Sep 25 2026" },
+
+  // The feed integration that names its list, and the RCE request that names
+  // nothing. `Threat Intel - Known C2 IP Communication` and `Web Server RCE
+  // Attempt` were both UNTESTED at CRITICAL and both wanted the log to state
+  // the conclusion.
+  { technique: "T1071.001", desc: "pfBlockerNG blocking a Feodo Tracker IP on pfSense", line: "<134>Sep 26 09:20:02 pfsense01 pfBlockerNG: block,em0,203.0.113.9,443,10.0.0.55,51234,TCP-S,Feodo_Tracker_IPBL,DNSBL,1" },
+  { technique: "T1071.001", desc: "…a Zeek intel-framework address match", line: "<134>Sep 26 09:20:04 zeek01 zeek: Intel::ADDR 203.0.113.9 seen.indicator=203.0.113.9 seen.where=Conn::IN_RESP sources=CIF-Feodo matched=Intel::ADDR uid=CHhAvVGS1DHFjwGM9" },
+  { technique: "T1071.001", desc: "…and a PAN-OS external dynamic list blocking the destination", line: "<134>Sep 26 09:20:03 pa-fw01 1,2026/09/26 09:20:03,001801000000,THREAT,url,2561,2026/09/26 09:20:03,10.0.0.55,203.0.113.9,0.0.0.0,0.0.0.0,edl-block,,,ssl,vsys1,trust,untrust,ethernet1/2,ethernet1/1,fwd,,,,\"malicious-ip-edl\",,,block-ip,,0,0,0,0,,pa-fw01,critical" },
+  { technique: "T1190", desc: "ThinkPHP invokefunction RCE, one of the most-scanned requests on the internet", line: "<134>Sep 26 09:20:10 nginx01 web: 203.0.113.7 - - [26/Sep/2026:09:20:10 +0000] \"GET /index.php?s=/Index/think\\app/invokefunction&function=call_user_func_array&vars[0]=system&vars[1][]=id HTTP/1.1\" 200 45 \"-\" \"python-requests/2.31.0\"" },
+  { technique: "T1190", desc: "…PHPUnit eval-stdin (CVE-2017-9841), which raised nothing anywhere", line: "<134>Sep 26 09:20:12 nginx01 web: 203.0.113.7 - - [26/Sep/2026:09:20:12 +0000] \"GET /vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php HTTP/1.1\" 404 162 \"-\" \"Go-http-client/1.1\"" },
+  { technique: "T1190", desc: "…Drupalgeddon2 via element_parents", line: "<134>Sep 26 09:21:01 nginx01 web: 203.0.113.7 - - [26/Sep/2026:09:21:01 +0000] \"POST /user/register?element_parents=account/mail/%23value&ajax_form=1 HTTP/1.1\" 200 512 \"-\" \"python-requests/2.31.0\"" },
+  { technique: "T1190", desc: "…and Shellshock in the user agent", line: "<134>Sep 26 09:21:03 apache01 web: 203.0.113.7 - - [26/Sep/2026:09:21:03 +0000] \"GET /cgi-bin/test.cgi HTTP/1.1\" 200 12 \"-\" \"() { :; }; /bin/bash -c 'id'\"" },
 ];

@@ -21923,6 +21923,130 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 895. Two CRITICAL rules that wanted the log to state the conclusion ───
+//
+// `Threat Intel - Known C2 IP Communication` and `Web Server RCE Attempt` were
+// both UNTESTED at CRITICAL, and both for the same reason: every branch waited
+// for a product to narrate the finding in English — `known…C2…IP…connect`,
+// `web.*server.*RCE.*attempt`, `tomcat.*RCE`.
+//
+// THE FEED RULE CANNOT READ ExSIEM'S OWN IOC MATCHER, which is the obvious idea
+// and a dead end worth recording: `correlateIOCsWithLogs` writes an alert row
+// directly and emits no log event, so nothing in the correlation path ever sees
+// it. The only readable evidence is a device that did the lookup itself.
+//
+// Both rules were SCOPED BY MEASUREMENT rather than by ambition. Probed against
+// six real feed-block lines, `Connection to Known Malware C2 Infrastructure`
+// already raised Firepower, Umbrella and a squid deny — and raised nothing on
+// pfBlockerNG, Zeek's intel framework or a PAN-OS EDL, which name a LIST rather
+// than a signature. Four branches of the RCE rule were dropped before shipping
+// because another rule owns them.
+{
+  const compile895 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `895: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `895: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const ti = compile895("server/rules/pack11-cryptocurrency-blockchain-security.ts",
+    "Threat Intel - Known C2 IP Communication");
+  const rce = compile895("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts",
+    "Web Server RCE Attempt");
+
+  ok(ti.pos.length === 2,
+    `895: the feed rule asks for the INTEGRATION and a VERDICT as separate conditions  [${ti.pos.length}]`);
+
+  for (const [line, want, why] of [
+    ["pfsense01 pfBlockerNG: block,em0,203.0.113.9,443,10.0.0.55,51234,TCP-S,Feodo_Tracker_IPBL,DNSBL,1", true,
+      "pfBlockerNG blocking a Feodo Tracker IP — pfSense is the firewall a small business runs"],
+    ["zeek: Intel::ADDR 203.0.113.9 seen.indicator=203.0.113.9 seen.where=Conn::IN_RESP sources=CIF-Feodo matched=Intel::ADDR", true,
+      "a Zeek intel-framework address match"],
+    ['THREAT,url,10.0.0.55,203.0.113.9,edl-block,,,ssl,vsys1,"malicious-ip-edl",,,block-ip,,0,critical', true,
+      "a PAN-OS external dynamic list blocking the destination"],
+    ['THREAT,url,10.0.0.55,203.0.113.9,"malicious-ip-edl",alert,critical', true,
+      "the same EDL configured to alert rather than block, which is still a match"],
+
+    // Held by CONDITION 2 — the integration is named and there is no verdict.
+    ["pfsense01 pfBlockerNG: pass,em0,10.0.0.5,443,203.0.113.9,51234,TCP-S,Corp_Allowlist,Permit,1", false,
+      "pfBlockerNG PASSING traffic on an allow list — same product, same shape, opposite verdict"],
+    ["zeek: Intel::read_entry sources=CIF-Feodo loaded 5000 indicators from /opt/zeek/intel.dat", false,
+      "the Zeek intel file being LOADED rather than matched"],
+
+    // Held by CONDITION 1 — a verdict with no feed integration behind it, and
+    // the two products another rule already owns.
+    ["iptables: BLOCK IN=em0 OUT= SRC=203.0.113.9 DST=10.0.0.55 PROTO=TCP DPT=445", false,
+      "an ordinary firewall block with no threat feed behind it"],
+    ["Umbrella: 10.0.0.55,203.0.113.9,Blocked,Command and Control Callback,Malware", false,
+      "Umbrella — already owned by Connection to Known Malware C2 Infrastructure"],
+    ["%FTD-4-430002: SFIMS: SrcIP: 10.0.0.55, DstIP: 203.0.113.9, Security Intelligence Event, IPReputationCategory: CnC, Action: Block", false,
+      "Cisco Firepower — also already owned by that rule"],
+  ] as Array<[string, boolean, string]>) {
+    ok(ti.fires(line) === want, `895: the feed-match rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // Each of the feed rule's two conditions must be the SOLE reason some line is
+  // quiet, or it is not load-bearing.
+  if (ti.pos.length === 2) {
+    const iptables = "iptables: BLOCK IN=em0 OUT= SRC=203.0.113.9 DST=10.0.0.55 PROTO=TCP DPT=445";
+    ok(!ti.pos[0].test(iptables) && ti.pos[1].test(iptables),
+      "895: …condition 1 is what rejects a plain firewall block, which passes condition 2");
+    const allow = "pfBlockerNG: pass,em0,10.0.0.5,443,203.0.113.9,51234,TCP-S,Corp_Allowlist,Permit,1";
+    ok(ti.pos[0].test(allow) && !ti.pos[1].test(allow),
+      "895: …and condition 2 is what rejects the allow-list pass, which passes condition 1 — so both are load-bearing");
+  }
+
+  for (const [line, want, why] of [
+    ['GET /index.php?s=/Index/think\\app/invokefunction&function=call_user_func_array&vars[0]=system&vars[1][]=id HTTP/1.1', true,
+      "ThinkPHP invokefunction RCE, which raised nothing anywhere in the library"],
+    ["GET /vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php HTTP/1.1", true,
+      "PHPUnit eval-stdin (CVE-2017-9841) — also nothing, anywhere"],
+    ["POST /user/register?element_parents=account/mail/%23value&ajax_form=1 HTTP/1.1", true, "Drupalgeddon2"],
+    ["GET /invoker/JMXInvokerServlet HTTP/1.1", true, "the JBoss invoker servlet the old pattern named and could reach"],
+    ["GET /cgi-bin/test.cgi HTTP/1.1\" 200 \"-\" \"() { :; }; /bin/bash -c 'id'\"", true, "Shellshock in the user agent"],
+    ["ids01 snort: CVE-2019-0232 Tomcat CGI Servlet RCE attempt from 203.0.113.7", true,
+      "a product that genuinely names the CVE — the branch worth keeping from the old pattern"],
+
+    ["GET /vendor/autoload.php HTTP/1.1", false, "an ordinary composer autoloader under /vendor/"],
+    ["GET /index.php?page=about HTTP/1.1", false, "an ordinary PHP page with a page parameter"],
+    ["GET /user/register HTTP/1.1", false, "a real Drupal registration page — Drupalgeddon2 is this path plus one parameter"],
+    ["GET /assets/js/app.js?v=data-table HTTP/1.1", false, "a static asset whose query mentions data"],
+    ["POST /wp-login.php HTTP/1.1", false, "a WordPress login"],
+  ] as Array<[string, boolean, string]>) {
+    ok(rce.fires(line) === want, `895: the web-RCE rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE FOUR BRANCHES THAT WERE DROPPED, asserted absent with the rule that
+  // owns each — so the next person does not re-add them and double the alert.
+  {
+    const rceSrc = read("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts");
+    const at = rceSrc.indexOf('name: "Web Server RCE Attempt"');
+    const pat = /operator: "regex", value: "((?:[^"\\]|\\.)*)"/.exec(rceSrc.slice(at, rceSrc.indexOf("ruleLogic", at)));
+    const body = JSON.parse('"' + (pat?.[1] ?? "") + '"') as string;
+    for (const [needle, owner] of [
+      ["php://", "Local File Inclusion (LFI) Attempt, which matches (php|data|expect|zip|phar|glob):// generically"],
+      ["data://", "the same LFI rule"],
+      ["jndi", "the Log4Shell rule in pack01, which also reads the obfuscated ${lower:j} forms"],
+    ] as Array<[string, string]>) {
+      ok(!body.includes(needle),
+        `895: …\`${needle}\` is NOT a branch of the web-RCE rule — ${owner} owns it`);
+    }
+    // And the owners must still be there, or the assertions above hand the
+    // ground to nobody.
+    const lib = readRuleSource();
+    ok(/\(php\|data\|expect\|zip\|phar\|glob\)/.test(lib),
+      "895: …and the LFI rule still reads the stream wrappers, which is why this rule need not");
+    ok(/log4shell/i.test(lib) && /jndi\[/.test(lib) && lib.includes("jndi:"),
+      "895: …and the Log4Shell rule still reads the JNDI family");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

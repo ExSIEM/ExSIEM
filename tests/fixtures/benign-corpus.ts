@@ -2340,4 +2340,20 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<86>Sep 25 09:30:3{i} web0{i} myapp: Authentication failed: Invalid credentials for user jdoe from 10.0.0.5{i}` },
   { id: "printer-guest-login-denied", bucket: "clean", why: "A printer's web UI refusing a guest. The withdrawn rule fired on this too, via `incorrect.*username.*or.*password`.",
     line: `<134>Sep 25 09:30:4{i} printer0{i} lexmark: login denied - incorrect username or password for user guest` },
+
+  // The routine counterparts of the threat-feed and web-RCE rewrites. The first
+  // two are what makes the feed rule's SECOND condition load-bearing: same
+  // product, same list names, no verdict.
+  { id: "pfblockerng-allowlist-pass", bucket: "clean", why: "pfBlockerNG PASSING traffic on an allow list. Same product and the same line shape as the block; only the verdict differs, which is the whole discrimination.",
+    line: `<134>Sep 26 09:30:0{i} pfsense0{i} pfBlockerNG: pass,em0,10.0.0.{i},443,203.0.113.9,51234,TCP-S,Corp_Allowlist,Permit,1` },
+  { id: "zeek-intel-file-loaded", bucket: "clean", why: "Zeek LOADING its intel file rather than matching against it. It names the same feed and the same framework.",
+    line: `<134>Sep 26 09:30:1{i} zeek0{i} zeek: Intel::read_entry sources=CIF-Feodo loaded 500{i} indicators from /opt/zeek/intel.dat` },
+  { id: "pfblockerng-feed-update", bucket: "clean", why: "pfBlockerNG downloading a feed update — routine maintenance that names the blocklist.",
+    line: `<134>Sep 26 09:30:2{i} pfsense0{i} pfBlockerNG: [ Feodo_Tracker_IPBL ] Downloading update .. 200 OK` },
+  { id: "web-composer-autoload", bucket: "clean", why: "An ordinary composer autoloader under /vendor/. The RCE rule reads the PHPUnit eval-stdin path specifically, not the vendor directory.",
+    line: `<134>Sep 26 09:30:3{i} nginx0{i} web: 10.0.0.5{i} - - [26/Sep/2026:09:30:30 +0000] "GET /vendor/autoload.php HTTP/1.1" 200 412 "-" "Mozilla/5.0"` },
+  { id: "web-plain-php-page", bucket: "clean", why: "An ordinary PHP page request with a page parameter — the shape every LFI and RCE pattern has to sit beside.",
+    line: `<134>Sep 26 09:30:4{i} nginx0{i} web: 10.0.0.5{i} - - [26/Sep/2026:09:30:40 +0000] "GET /index.php?page=about HTTP/1.1" 200 8412 "-" "Mozilla/5.0"` },
+  { id: "web-drupal-register-page", bucket: "clean", why: "A real Drupal registration page. Drupalgeddon2 is the same path with element_parents=account/mail/%23value on it, and nothing else.",
+    line: `<134>Sep 26 09:30:5{i} nginx0{i} web: 10.0.0.5{i} - - [26/Sep/2026:09:30:50 +0000] "GET /user/register HTTP/1.1" 200 5120 "-" "Mozilla/5.0"` },
 ];

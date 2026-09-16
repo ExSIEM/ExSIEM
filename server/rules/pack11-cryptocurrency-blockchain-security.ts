@@ -388,10 +388,44 @@ export const RULES_PACK11: SeedRule[] = [
   },
   {
     name: "Threat Intel - Known C2 IP Communication",
-    description: "Detects network connections to IP addresses identified as active C2 infrastructure in threat intelligence.",
+    description: "A threat-feed integration on the network path matched a destination against an IP blocklist and said so — pfBlockerNG on pfSense, Zeek's intel framework, or a PAN-OS external dynamic list. This is the IP leg of the same trio as `Threat Intel - IOC Hash Match` and `Threat Intel - Malicious Domain Resolution`: the device supplies the verdict, because a firewall record on its own cannot know an address is bad.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(known[^\\n]{0,100}C2[^\\n]{0,100}IP[^\\n]{0,100}connect|threat[^\\n]{0,100}intel[^\\n]{0,100}C2[^\\n]{0,100}IP[^\\n]{0,100}match|IOC[^\\n]{0,100}IP[^\\n]{0,100}C2[^\\n]{0,100}connection|C2[^\\n]{0,100}infrastructure[^\\n]{0,100}IP[^\\n]{0,100}threat[^\\n]{0,100}feed|command[^\\n]{0,100}control[^\\n]{0,100}IP[^\\n]{0,100}blacklist[^\\n]{0,100}match|threat[^\\n]{0,100}feed[^\\n]{0,100}C2[^\\n]{0,100}IP[^\\n]{0,100}traffic)" },
+      // WHAT THIS REPLACED. Six chains that each required the log to narrate
+      // the whole finding in English — `known…C2…IP…connect`,
+      // `threat…intel…C2…IP…match`, `command…control…IP…blacklist…match`. No
+      // product writes a sentence like that, and the rule stood UNTESTED at
+      // CRITICAL.
+      //
+      // IT CANNOT READ ExSIEM'S OWN IOC MATCHER, and that is worth recording
+      // because it is the obvious idea. `correlateIOCsWithLogs` in
+      // server/threatIntelHub.ts writes an alert row DIRECTLY —
+      // `Threat Intel Match: <ip>` — and emits no log event, so nothing in the
+      // correlation path ever sees it. The only thing a rule can read here is a
+      // device that carried out the lookup itself.
+      //
+      // SCOPED TO THE INTEGRATIONS NOTHING ELSE CATCHES, deliberately. Probed
+      // against six real feed-block lines, `Connection to Known Malware C2
+      // Infrastructure` already raised Cisco Firepower's Security Intelligence
+      // event, Umbrella's "Command and Control Callback" and a squid deny that
+      // names its feed — and raised nothing on these three, which name a LIST
+      // rather than a signature or a category:
+      //
+      //   pfBlockerNG: block,em0,203.0.113.9,443,…,Feodo_Tracker_IPBL,DNSBL,1
+      //   zeek: Intel::ADDR … seen.indicator=203.0.113.9 matched=Intel::ADDR
+      //   PAN-OS THREAT … "malicious-ip-edl" … block-ip
+      //
+      // pfSense is the firewall a small business actually runs and pfBlockerNG
+      // is how it gets threat feeds at all, so this was a hole in the middle of
+      // the product's own market.
+      { field: "message", operator: "regex", value: "(?i)(pfblockerng|Intel::(ADDR|SUBNET)|seen\\.indicator|external-dynamic-list|[\"'\\s,=-]edl\\b|\\bEDL[\\s_-]?(block|match|list))" },
+      // A VERDICT, not merely the integration's name. This is what separates a
+      // match from the same product PASSING traffic on an allow list
+      // (`pass,…,Corp_Allowlist,Permit`) and from the Zeek intel file being
+      // LOADED rather than matched (`Intel::read_entry … loaded 5000
+      // indicators`) — both real lines, both quiet, and both rejected here
+      // rather than by a negation.
+      { field: "message", operator: "regex", value: "(?i)(\\bblock(ed|ing)?\\b|block-ip|\\bmatch(ed|es)?\\b|\\bdeny\\b|\\bdenied\\b|\\bdrop(ped)?\\b|\\bDNSBL\\b|\\balert\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

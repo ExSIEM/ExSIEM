@@ -1153,10 +1153,48 @@ export const RULES_PACK14: SeedRule[] = [
   },
   {
     name: "Web Server RCE Attempt",
-    description: "Detects remote code execution attempts against web servers via known CVEs.",
+    description: "A request whose own shape is a remote-code-execution attempt against a web application — the ThinkPHP invoker, PHPUnit's eval-stdin, Drupalgeddon's element_parents, a PHP stream wrapper used to post code, a JNDI lookup, Shellshock. An access log records a URL and a user agent; it never records the word RCE or the CVE number, which is what six of this rule's eight branches used to want.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2019-0232|CVE-2017-12149|jboss.*deserialization.*RCE|jboss.*exploit.*detect|tomcat.*RCE|web.*server.*RCE.*attempt|jboss.*\\/invoker\\/readonly|deserialization.*RCE.*java)" },
+      // WHAT THIS REPLACED, and the shape of the mistake. Six of the eight
+      // branches required the LOG to reach the conclusion —
+      // `web.*server.*RCE.*attempt`, `tomcat.*RCE`,
+      // `jboss.*deserialization.*RCE`, `jboss.*exploit.*detect` — and the other
+      // two were CVE numbers. An Apache or nginx access log of a real attempt
+      // contains a request line and nothing else. The rule stood UNTESTED at
+      // CRITICAL, and it was scoped to JBoss and Tomcat, which a small business
+      // does not run; what it runs is PHP.
+      //
+      // Measured before rewriting: two of the most-scanned RCE requests on the
+      // internet raised NOTHING anywhere in the library —
+      //
+      //   GET /index.php?s=/Index/think\app/invokefunction&function=
+      //       call_user_func_array&vars[0]=system&vars[1][]=id
+      //   GET /vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php
+      //
+      // The CVE branches STAY. A product that genuinely names one is real
+      // evidence, and dropping them would lose it.
+      //
+      // `Path Traversal Attack` and `Apache Struts RCE Exploitation Attempt`
+      // both fired in the same probe run and keep their ground: the cgi-bin
+      // `.%2e/%2e%2e` form and the OGNL `%{(#_='multipart/form-data')` payload
+      // are deliberately NOT branches here.
+      //
+      // FOUR BRANCHES WERE DROPPED before shipping, each because another rule
+      // already owns it — measured in the same probe run rather than assumed:
+      //
+      //   php://input, php://filter…, data://text/plain;base64 →
+      //     `Local File Inclusion (LFI) Attempt` matches
+      //     `(php|data|expect|zip|phar|glob)://` generically, at HIGH, and its
+      //     own note records being widened for exactly that. `php://input`
+      //     co-fired with it in testing.
+      //   ${jndi:… → `Log4Shell` in pack01 owns the whole JNDI family
+      //     including the obfuscated `${lower:j}` forms this could not read.
+      //
+      // A `/cgi-bin/…||` command-chaining branch was also written and dropped:
+      // no real line was found for it, and an unexercised branch is the thing
+      // `rules:deadbranch` exists to catch.
+      { field: "message", operator: "regex", value: "(?i)(invokefunction[^\\n]{0,60}call_user_func_array|think\\\\?app[\\\\/]invokefunction|eval-stdin\\.php|/vendor/phpunit/[^\\n]{0,40}eval|element_parents=account/mail/%23value|/invoker/(readonly|JMXInvokerServlet)|CVE-2019-0232|CVE-2017-12149|\\(\\)\\s*\\{\\s*:;\\s*\\}\\s*;)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
