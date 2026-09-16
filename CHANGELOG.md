@@ -3,6 +3,79 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1303.0] - 2026-09-16
+
+### Fixed
+
+- **Scan findings claimed the host had connected to itself.** `parseCensysHost`
+  and `parseNucleiJson` each set `destinationIp` from the scanned host's
+  address, and then set `sourceIp` from the same expression — nineteen lines
+  later in one, three in the other, under a comment explaining that a finding
+  needs an address to be correlated by. That need was already met by the line
+  above it.
+
+  `sourceIp` and `destinationIp` name the two ends of an observed interaction,
+  and a scan finding has one end. Every rule grouping by source→destination got
+  a pair that never existed, every "internal talking to external" view got a
+  self-loop, and an analyst filtering `sourceIp = 10.30.4.11` got findings
+  implying that host had initiated something. `nmap-text`, the sibling scanner
+  parser, has always set only `destinationIp`, which is what settled which of
+  the two columns is the right one. The address is unchanged and still present;
+  only the invented second end is gone. In the Censys case the document's one
+  other address is Censys's own scanner, which is not a party to anything in the
+  tenant, so it is not substituted in.
+
+- **nmap took the first address in the text as the destination.**
+  `extractIPs(line)[0]` is correct for real nmap output, which names exactly one
+  host. On a line carrying explicit direction keys it asserted "destination"
+  about a value the document itself labelled `src`. A labelled destination now
+  wins; with no label, the first address is used exactly as before, so real nmap
+  output parses unchanged.
+
+### Testing
+
+- `tests/a-record-that-names-one-host-does-not-invent-a-second.test.ts` sweeps
+  the corpus and fails any parser that files one address as both ends **of an
+  interaction the document names once** — the line is drawn at whether the raw
+  record mentioned the address more than once, because a document that states
+  both ends and gives the same value for each is reporting a fact, not
+  inventing one. A separate assertion pins that case as untouched, so "never let
+  src equal dst" cannot masquerade as the fix. 1,620 records carry both
+  addresses and are probed; a vacuity guard fails if that count collapses.
+- Each of the three changes was reverted on its own and shown red: Nuclei (2
+  failures), Censys (2), nmap (3).
+- Blast radius against a control worktree on the same base commit: **3 field
+  differences in 3,219 records** — two invented sources removed, one
+  destination corrected to the address its own record labelled `dst`. Rule
+  firings are identical to control at 739/175 and 691/175, with the two added
+  fixtures held back.
+
+### Lenses that came back clean, and are recorded as clean
+
+- **Unreachable case-mismatched branches.** A sweep for patterns containing
+  uppercase, without `/i`, tested against a value assigned from `.toLowerCase()`
+  — the general form of the `viruscan`/`VirusScan` typo fixed last release.
+  Nine candidates, all nine false positives: two `.toUpperCase()` sites and an
+  AWS Security Hub `Severity.Label`, flagged only because the first sweep
+  matched variable names file-wide instead of per-scope. Re-run with
+  nearest-preceding-assignment scoping: **zero**.
+- **Canonical column hygiene.** Protocol left as a bare number: 0. `level`
+  outside `{error,warn,info,debug}`: 0. Port outside 1..65535: 0.
+
+### Known, recorded, not fixed
+
+- Real `Nmap scan report for host (10.20.30.41)` lines do not reach `nmap-text`
+  at all — they fall through to the generic `raw` path, which files the scanned
+  host as `sourceIp`. The parser is gated on markers real nmap output does not
+  carry, which is the same class as the two entries already standing as accepted
+  debt, and widening a parser gate on a guess is what those entries exist to
+  refuse.
+- Vulnerability findings disagree about which column the scanned host belongs
+  in: `censys`, `parseNucleiJson` and `nmap-text` use `destinationIp`, while
+  `crowdstrike-spotlight-json` uses `sourceIp`. Settling that means choosing one
+  convention across every scanner parser and measuring it, which is a larger
+  change than this one and is not smuggled in here.
+
 ## [2.1302.0] - 2026-09-15
 
 ### Fixed — a rule named for firewalls that fired on a printer
