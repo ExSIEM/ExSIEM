@@ -1865,6 +1865,14 @@ jobs:
       # guards on each route, and the absence of unexplained shadowing.
       - name: Route table is unchanged in shape, order and guards
         run: npx tsx tests/route-inventory-stable.test.ts
+      # storage.updateTenant is an UPDATE … RETURNING destructured to its first
+      # row, so "matched nothing" comes back as `undefined` rather than an error.
+      # The handler's `res.json(tenant ?? { id, updated: true })` turned that into
+      # a 200 claiming success — for an unknown tenant id, and for `current` in
+      # the all-tenants view where the id was NULL. Drives the real registered
+      # route and checks the database afterwards, not the response alone.
+      - name: PATCH /api/tenants never reports an edit it did not make
+        run: npx tsx tests/tenant-patch-honest-result.test.ts
       # A rate limit bounds how OFTEN a search runs; this bounds how many run AT
       # ONCE. The assertions that matter are the release paths — a cap that
       # leaks slots is a permanent outage of the endpoint, not a weaker cap.

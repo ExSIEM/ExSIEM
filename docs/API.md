@@ -1813,6 +1813,8 @@ POST  /api/tenants        — create a tenant (superadmin)
 PATCH /api/tenants/:id    — update (":id" or "current" for the caller's own tenant)
 ```
 
+**Update request:** the same fields, plus `retentionDays` (1–3650), which rewrites the retention policy governing the tenant. `apiQuotaPerMinute` is **superadmin-only** even on your own tenant. A `PATCH` only ever answers `200` for a row that actually changed: an unknown tenant id is `404`, and `PATCH /api/tenants/current` is `400` when no single tenant is in scope — a superadmin viewing **all tenants** has no "current" one, so the edit would have no target.
+
 **Create request:** `{ "name" (required), "contactEmail" (required), "alertThreshold"?: "critical|high|medium|low", "emailEnabled"?, "mfaRequired"?, "allowBackupCodes"?, "apiQuotaPerMinute"?: >= 0, "bindplaneAgentId"?, "fluentbitAgentId"? }`. Creating a tenant is **superadmin-only** (it fans out heavy per-tenant seeding — roles, detection rules, cloud rules) and seeds the built-in Administrator/Analyst/Viewer roles automatically. Unknown fields are ignored. `bindplaneAgentId`/`fluentbitAgentId` are unique (blank is stored as null); `apiQuotaPerMinute` must be a non-negative integer.
 
 All data is tenant-scoped; see [Conventions](#conventions). Per-tenant AI budgets live at `GET|POST /api/enterprise/budget/:tenantId`.

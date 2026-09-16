@@ -100,7 +100,15 @@ function main(): void {
   const setupLine = src.split("\n").findIndex((l) => /^\s*setupSecurity\(app\);/.test(l)) + 1;
 
   console.log("\n=== the manifest is real, so what follows is a real check ===");
-  ok(routes.length > 400, `routes.ts registers a large direct surface  [${routes.length} registrations]`);
+  // A FLOOR ON THE PARSER, not a target for the file. Every check below reads
+  // `routes`, so a manifest() that silently matched nothing would make all of
+  // them pass vacuously — that, and only that, is what this number guards.
+  // It was `> 400`, which is a ceiling in disguise: routes.ts is being split
+  // into server/routes/*.ts a domain at a time, and the count crossed 400 going
+  // DOWN (removing one unreachable route took it 401 -> 400), so the suite went
+  // red for the reduction working. Keep this well below the current count and
+  // high enough that a broken parser — which yields zero or a handful — fails.
+  ok(routes.length > 100, `routes.ts registers a large direct surface  [${routes.length} registrations]`);
   ok(setupLine > 0, `setupSecurity(app) is called  [line ${setupLine}]`);
 
   console.log("\n=== every route passes through the security middleware ===");
