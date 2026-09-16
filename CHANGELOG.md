@@ -3,6 +3,133 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1304.0] - 2026-09-16
+
+### Fixed — the threat-feed rule that could not read a threat feed
+
+`Threat Intel - Known C2 IP Communication` had six branches and each wanted the
+log to narrate the whole finding in English: `known…C2…IP…connect`,
+`threat…intel…C2…IP…match`, `command…control…IP…blacklist…match`. No product
+writes a sentence like that. The rule stood UNTESTED at **critical**.
+
+**It cannot read ExSIEM's own IOC matcher**, and that is worth recording because
+it is the first idea anyone will have. `correlateIOCsWithLogs` in
+`server/threatIntelHub.ts` writes an alert row **directly** — `Threat Intel
+Match: <ip>` — and emits no log event, so nothing in the correlation path ever
+sees it. The only evidence a rule can read here is a device that carried out the
+lookup itself.
+
+So the rule was **scoped by measurement**. Probed against six real feed-block
+lines, `Connection to Known Malware C2 Infrastructure` already raised:
+
+- Cisco Firepower's `Security Intelligence Event … IPReputationCategory: CnC`
+- Umbrella's `Command and Control Callback`
+- a squid deny that names its feed
+
+and raised **nothing** on the three that name a *list* rather than a signature
+or a category:
+
+```
+pfBlockerNG: block,em0,203.0.113.9,443,…,Feodo_Tracker_IPBL,DNSBL,1
+zeek: Intel::ADDR … seen.indicator=203.0.113.9 matched=Intel::ADDR
+PAN-OS THREAT … "malicious-ip-edl" … block-ip
+```
+
+**pfSense is the firewall a small business actually runs, and pfBlockerNG is how
+it gets threat feeds at all**, so this was a hole in the middle of the product's
+own market.
+
+It reads two independent facts now: the **integration** (pfBlockerNG, Zeek's
+`Intel::ADDR`, a PAN-OS EDL) and a **verdict**. The second condition is what
+separates a match from the same product *passing* traffic on an allow list
+(`pass,…,Corp_Allowlist,Permit`) and from the Zeek intel file being **loaded**
+rather than matched (`Intel::read_entry … loaded 5000 indicators`) — both real
+lines, both quiet, and both rejected by a positive condition rather than by a
+negation. Each condition is asserted as the sole reason some line is quiet, so
+neither is decoration.
+
+Firepower and Umbrella are deliberately **not** branches: the probe showed the
+other rule already owns them, and duplicating them would buy multiplicity and no
+detection.
+
+### Fixed — a web RCE rule scoped to software a small business does not run
+
+`Web Server RCE Attempt` had eight branches. Six required the log to reach the
+conclusion — `web.*server.*RCE.*attempt`, `tomcat.*RCE`,
+`jboss.*deserialization.*RCE`, `jboss.*exploit.*detect` — and the other two were
+CVE numbers. An Apache or nginx access log of a real attempt contains a request
+line and a user agent. The rule was UNTESTED at **critical**, and what it did
+cover was JBoss and Tomcat; what a small business runs is PHP.
+
+Measured before rewriting, two of the most-scanned RCE requests on the internet
+raised **nothing anywhere in the library**:
+
+```
+GET /index.php?s=/Index/think\app/invokefunction&function=call_user_func_array&vars[0]=system&vars[1][]=id
+GET /vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php
+```
+
+It reads the request shape now — ThinkPHP's invoker, PHPUnit's eval-stdin,
+Drupalgeddon2's `element_parents=account/mail/%23value`, the JBoss invoker
+servlet, and Shellshock's `() { :; };` — and the **CVE branches stay**, because a
+product that genuinely names one is real evidence.
+
+`Path Traversal Attack` and `Apache Struts RCE Exploitation Attempt` both fired
+in the same probe run and keep their ground: the cgi-bin `.%2e/%2e%2e` form and
+the OGNL `%{(#_='multipart/form-data')` payload are deliberately not branches
+here.
+
+### Removed — four branches that belonged to another rule
+
+Written, measured, and dropped **before shipping** rather than found later:
+
+- **`php://input`, `php://filter…`, `data://text/plain;base64`** →
+  `Local File Inclusion (LFI) Attempt` matches
+  `(php|data|expect|zip|phar|glob)://` generically at HIGH, and its own note
+  records being widened for exactly that. `php://input` **co-fired with both
+  rules** in testing; after the trim it goes to LFI alone.
+- **`${jndi:`** → the Log4Shell rule in pack01 owns the whole JNDI family,
+  including the obfuscated `${lower:j}` and `%24%7bjndi` forms this branch could
+  not have read.
+- A **`/cgi-bin/…||`** command-chaining branch was dropped as well: no real line
+  was found for it, and an unexercised branch is precisely what
+  `rules:deadbranch` exists to catch.
+
+Gate 895 asserts all four are absent **and** that the rules owning them are
+still present — so the ground this rule ceded can never end up unowned by a
+later edit to the other side.
+
+### Measured
+
+Detection efficacy 1318 → **1325/1325**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity **1.38** with coverage
+1199 → **1206** — flat despite seven new attack lines, which is the point of the
+four dropped branches. PROVEN 731 → **733**; UNTESTED 607 → **605** of 1,342.
+`rules:verify`, `rules:reachable`, `rules:collide`, `rules:deadbranch`,
+`rules:healthy`, `parsers:claims`, `parser-universe`, `category-fidelity`,
+`log-category-canonical` and `repo-integrity` clean. Security-regression gate
+11,797 assertions. `tsc` clean.
+
+Ten mutations were reintroduced and shown to turn the suite red, then restored:
+dropping the verdict condition, dropping pfBlockerNG, dropping the Zeek branch,
+restoring each rule's prose pattern, dropping the ThinkPHP and PHPUnit branches,
+re-adding `php://` and `${jndi:` to double-alert with their owners, and removing
+the LFI rule's stream wrappers so the ceded ground went unowned.
+
+### Not acted on
+
+- **`Ransomware Network Propagation`** wants the log to say `wannacry`,
+  `notpetya` or `ransomware.*smb.*spread`. Its two real components already fire:
+  an SMB write to `ADMIN$` raised `SMB Lateral Movement / Admin Share Access`
+  and a 7045 service install raised `Windows Service Installed`. What is
+  genuinely uncovered is the **fan-out** — one source writing to many distinct
+  hosts' admin shares in a window — which needs a volumetric form and its own
+  batch. Measured, named, not guessed at.
+- **25 critical rules remain UNTESTED**, and most of the remainder are verticals
+  a small business does not have: ATM jackpotting, aviation ground systems,
+  nuclear facilities, NERC CIP, clinical trials, SWIFT. Worth saying plainly
+  that the untested count is not uniformly valuable to shrink.
+
 ## [2.1303.0] - 2026-09-16
 
 ### Fixed
