@@ -10,6 +10,7 @@
  * provider error into something an operator can act on.
  */
 import type { Express } from "express";
+import { maskedFieldError, maskedConfigKey } from "../lib/secretMask";
 import { invalidateAiModelCache } from "../aiLoadBalancer";
 import { requireScope } from "../apiKeyService";
 import { isAuthenticated } from "../auth";
@@ -433,6 +434,17 @@ app.post("/api/ai-models", isAuthenticated, apiLimiter, requireAdmin, requireSco
     if (req.body.endpoint && !isLoopbackEndpoint(req.body.endpoint) &&
         !(await isPublicFetchUrlSafe(req.body.endpoint))) {
       return res.status(400).json({ message: "Endpoint URL is not allowed (resolves to a non-public address)." });
+    }
+    // The PUT below drops a round-tripped placeholder so the stored key survives.
+    // A create has nothing stored, so the placeholder would be encrypted and kept
+    // AS the key: the model then 401s against the provider on every call while
+    // the console lists it as configured. Refuse it where the operator can see.
+    {
+      const maskedCreate = maskedFieldError(req.body, ["apiKey"])
+        ?? (maskedConfigKey(req.body?.headers, () => true)
+            ? `headers.${maskedConfigKey(req.body?.headers, () => true)} is the redaction placeholder shown in API responses, not a credential — supply the real value`
+            : null);
+      if (maskedCreate) return res.status(400).json({ message: maskedCreate });
     }
     // Redact BOTH apiKey and headers before logging. Custom headers routinely carry
     // outbound-auth credentials (Authorization / X-Api-Key / bearer tokens) under

@@ -407,6 +407,8 @@ Authenticate the Splunk way: `Authorization: Splunk <token>` (Bearer also accept
 
 Server-side pollers/connectors that pull logs from external platforms. Reads need analyst+, writes need **admin**; connector URLs are SSRF-guarded and credentials are encrypted at rest and masked on read.
 
+**Working with masked credentials.** Every read returns stored secrets as a placeholder (`***`, or `***hidden***` on some surfaces) — never the value. On an **update** the placeholder means *unchanged*: post it back, or omit the field, and the stored credential survives. On a **create** it is refused with a `400` naming the field, because there is nothing stored to keep and the placeholder would otherwise be saved as the credential — leaving a collector that reads as configured and fails every call. So cloning a connector means supplying its secret again; the same applies to secret-shaped keys inside `extraConfig`, `headers` and `authentication`.
+
 ```
 GET|POST /api/azure-collectors                — Azure Monitor/Entra log collectors (GET|PATCH|DELETE /:id, POST /:id/test)
 GET|POST /api/cloudtrail-collectors           — AWS CloudTrail collectors (GET|PUT|DELETE /:id, POST /:id/test, POST /:id/poll, POST /test)

@@ -66,6 +66,8 @@ import { db, pool } from "./db";
 import { createChildLogger } from "./logger";
 import { encryptField, decryptField, isEncrypted } from "./security";
 import { safeFetchJson, isPrivateHost, isMetadataHost, clusterCidrAllows } from "./lib/ssrfGuard";
+import { maskedFieldError, maskedConfigKey } from "./lib/secretMask";
+import { ValidationError } from "./lib/validationError";
 import { encryptExtraConfig, decryptExtraConfig, EXTRA_CONFIG_SECRET_KEY_RE } from "./edrCollectors";
 
 const log = createChildLogger("firewall-connectors");
@@ -2083,15 +2085,35 @@ function validateInput(data: Partial<FirewallConnectorInput>): void {
   }
 }
 
+/** Credential fields a firewall-connector response masks. */
+const FIREWALL_SECRET_FIELDS = ["apiKey", "apiSecret", "password"] as const;
+
 export async function createFirewallConnector(data: FirewallConnectorInput): Promise<FirewallConnector> {
   await ensureSchema();
+  // unmaskFirewallSecrets covers the PUT round-trip by restoring the STORED
+  // value. A create has no stored value, so the same placeholder would be
+  // encrypted and saved as the credential — a connector that looks configured
+  // and fails every vendor call. Refuse it here, where the operator can act.
+  const maskedField = maskedFieldError(data as any, FIREWALL_SECRET_FIELDS);
+  if (maskedField) throw new ValidationError(maskedField);
+  const maskedCfg = maskedConfigKey(data.extraConfig as any, () => true);
+  if (maskedCfg) {
+    throw new ValidationError(`extraConfig.${maskedCfg} is the redaction placeholder shown in API responses, not a credential — supply the real value`);
+  }
   // On CREATE these are mandatory, not merely "valid if present" — an INSERT
   // with a missing vendor otherwise reached the database and came back as a
   // NOT NULL constraint error, which the route surfaces as an opaque failure
   // instead of "vendor is required".
-  if (!data.name || String(data.name).trim() === "") throw new Error("connector name is required");
-  if (!data.vendor) throw new Error(`vendor is required (one of: ${FIREWALL_VENDORS.join(", ")})`);
-  validateInput(data);
+  // Everything in this block is the operator's input being judged, so mark it as
+  // such once rather than hoping each message happens to contain a word the
+  // route's status-code regex looks for.
+  try {
+    if (!data.name || String(data.name).trim() === "") throw new Error("connector name is required");
+    if (!data.vendor) throw new Error(`vendor is required (one of: ${FIREWALL_VENDORS.join(", ")})`);
+    validateInput(data);
+  } catch (e: any) {
+    throw new ValidationError(e?.message ?? String(e));
+  }
   const rows = await db.execute(sql`
     INSERT INTO firewall_connectors
       (tenant_id, name, vendor, base_url, api_key, api_secret, username, password,

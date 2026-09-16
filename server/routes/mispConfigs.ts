@@ -9,6 +9,7 @@
  * callers, and a sync helper stranded from its endpoint helps nobody.
  */
 import type { Express } from "express";
+import { maskedFieldError } from "../lib/secretMask";
 import { isAuthenticated } from "../auth";
 import { db } from "../db";
 import { safeDate } from "../lib/dates";
@@ -133,6 +134,11 @@ app.post("/api/misp-configs", apiLimiter, isAuthenticated, requireContentDev, en
     // dropped here while the UI both wrote and rendered it, so the field always
     // round-tripped empty). isActive is the client's alias for isEnabled.
     const { isActive, ...bodyRest } = req.body;
+    // The PUT below treats "***hidden***" as "key unchanged" (newKeySupplied).
+    // A create has no stored key, so the placeholder would be encrypted and kept
+    // AS the MISP API key: every sync and test then authenticates with the mask.
+    const maskedCreate = maskedFieldError(bodyRest, ["apiKey"]);
+    if (maskedCreate) return res.status(400).json({ message: maskedCreate });
     const configData = {
       ...bodyRest,
       // Accept `baseUrl` as alias for `url` (MISP web UI calls it base URL)

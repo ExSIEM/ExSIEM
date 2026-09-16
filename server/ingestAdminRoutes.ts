@@ -28,6 +28,7 @@
  */
 
 import { Router, type Request, type Response } from "express";
+import { isValidationError } from "./lib/validationError";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation, apiLimiter, auditLog, SecurityEvents } from "./security";
 import { requireAdmin, requireAnalyst } from "./rbac";
@@ -154,7 +155,10 @@ export function createIngestAdminRouter(): Router {
           { action: "firewall_connector_created", id: (row as any)?.id, vendor: (row as any)?.vendor, tenantId: tid(req) }, req);
         res.status(201).json(maskFirewallConnector(row));
       } catch (e: any) {
-        if (/valid|require|unsupported|unknown vendor/i.test(String(e?.message))) {
+        // Marked intent first; the wording match stays as a fallback for throws
+        // that have not been converted yet. It is the fallback, not the rule —
+        // a validation message is not required to contain a particular adjective.
+        if (isValidationError(e) || /valid|require|unsupported|unknown vendor/i.test(String(e?.message))) {
           return res.status(400).json({ error: e.message });
         }
         fail(res, "create firewall connector", e);

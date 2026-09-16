@@ -24,6 +24,7 @@ import { startPuntConsumer } from "./puntConsumer";
 import passport from "passport";
 import { storage, computeBatchRollupStatus } from "./storage";
 import { safeDate } from "./lib/dates";
+import { maskedFieldError, maskedConfigKey } from "./lib/secretMask";
 import { createChildLogger } from "./logger";
 import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
 import { recordAgentDecoyEvent } from "./deceptionEngine";
@@ -21182,6 +21183,8 @@ ${briefCtx}
     // cleartext. Mask secret-ish keys inside extraConfig on every response; PUT
     // restores placeholders from the stored row so a round-trip can't wipe a secret.
     const EDR_MASK = "***";
+    /** Credential fields redactCollector() masks, so a create can be handed one. */
+    const EDR_SECRET_FIELDS = ["clientSecret", "apiToken"] as const;
     // Same secret-key set as the at-rest encryption (edrCollectors.EXTRA_CONFIG_SECRET_KEY_RE).
     // Shared so masking and encryption can't drift — a key masked here but not encrypted
     // there would be stored in cleartext while the operator sees a mask.
@@ -21228,6 +21231,18 @@ ${briefCtx}
         // server/edrCollectors.ts already does at poll time. Metadata stays blocked.
         if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl), undefined, true)) {
           return res.status(400).json({ message: "baseUrl must be an http(s) URL. Private/loopback addresses are blocked unless EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true; cloud metadata addresses are always blocked." });
+        }
+        // The PUT below restores a round-tripped placeholder from the stored row.
+        // A create has no stored row, so the placeholder would be encrypted and
+        // saved AS the credential — a collector that reads as configured and
+        // fails every poll. The realistic path here is cloning an existing
+        // collector: GET returns "***", the operator saves it as a new one.
+        {
+          const maskedCreate = maskedFieldError(body, EDR_SECRET_FIELDS)
+            ?? (maskedConfigKey(body.extraConfig as any, (k) => EXTRA_CONFIG_SECRET_KEY_RE.test(k))
+                ? `extraConfig.${maskedConfigKey(body.extraConfig as any, (k) => EXTRA_CONFIG_SECRET_KEY_RE.test(k))} is the redaction placeholder shown in API responses, not a credential — supply the real value`
+                : null);
+          if (maskedCreate) return res.status(400).json({ message: maskedCreate });
         }
         const collector = await createCollector({
           tenantId,

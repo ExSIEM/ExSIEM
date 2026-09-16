@@ -57,6 +57,7 @@ import { encryptField, decryptField, isEncrypted, enforceTenantIsolation, apiLim
 import { isAuthenticated } from "./auth";
 import { requireAdmin } from "./rbac";
 import { guardedFetch, isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { maskedFieldError, maskedConfigKey } from "./lib/secretMask";
 import { nextPollCursor } from "./cloudPollerCursor";
 // Reuse the EXISTING single source of truth for "this extra-config key names a
 // secret" plus its encrypt/decrypt helpers, rather than re-deriving them here.
@@ -2215,8 +2216,20 @@ export interface CloudTrailCollectorInput {
   extraConfig?: Record<string, string>;
 }
 
+/** Credential fields a CloudTrail response masks, so a create can be handed one. */
+const CLOUDTRAIL_SECRET_FIELDS = ["secretAccessKey"] as const;
+
 export async function createCloudTrailCollector(input: CloudTrailCollectorInput): Promise<CloudTrailCollector> {
   await ensureSchema();
+  // A create has no stored secret to fall back on, so a placeholder posted here
+  // is encrypted and stored AS the credential — the collector then signs every
+  // AWS request with "***" while the API reports hasSecretAccessKey: true. The
+  // realistic path is cloning: GET an existing collector (masked), save as new.
+  const masked = maskedFieldError(input as any, CLOUDTRAIL_SECRET_FIELDS)
+    ?? (maskedConfigKey(input.extraConfig, (k) => EXTRA_CONFIG_SECRET_KEY_RE.test(k))
+        ? `extraConfig.${maskedConfigKey(input.extraConfig, (k) => EXTRA_CONFIG_SECRET_KEY_RE.test(k))} is the redaction placeholder shown in API responses, not a credential — supply the real value`
+        : null);
+  if (masked) throw new Error(masked);
   validateCollectorConfig({
     mode: input.mode,
     bucket: input.bucket ?? null,

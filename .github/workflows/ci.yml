@@ -1873,6 +1873,14 @@ jobs:
       # route and checks the database afterwards, not the response alone.
       - name: PATCH /api/tenants never reports an edit it did not make
         run: npx tsx tests/tenant-patch-honest-result.test.ts
+      # Every integration masks its secret on read. Eight modules handled the
+      # UPDATE round-trip ("*** means unchanged"); none handled CREATE, where
+      # there is no stored value to keep — so the placeholder was encrypted and
+      # saved AS the credential, and the collector read as configured while
+      # signing every request with "***". Drives each create route twice: the
+      # placeholder must be refused, a real secret must still be stored.
+      - name: A redaction placeholder is never stored as a credential
+        run: npx tsx tests/credential-mask-round-trip.test.ts
       # A rate limit bounds how OFTEN a search runs; this bounds how many run AT
       # ONCE. The assertions that matter are the release paths — a cap that
       # leaks slots is a permanent outage of the endpoint, not a weaker cap.

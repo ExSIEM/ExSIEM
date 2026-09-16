@@ -9,6 +9,7 @@
  * secret and an authentication object, and neither may reach the browser.
  */
 import type { Express } from "express";
+import { maskedFieldError, maskedConfigKey } from "../lib/secretMask";
 import { isAuthenticated } from "../auth";
 import { isAllowedWebhookUrl } from "../integrationService";
 import { requireAdmin } from "../rbac";
@@ -96,6 +97,21 @@ app.post("/api/webhooks", apiLimiter, isAuthenticated, requireAdmin, enforceTena
     // string) fails the insert and surfaced as an opaque 500. Reject early.
     if (events !== undefined && events !== null && !Array.isArray(events)) {
       return res.status(400).json({ message: "events must be an array of event names" });
+    }
+    // unmaskWebhookInto restores a round-tripped placeholder from the STORED
+    // webhook on a PATCH. A create has no stored webhook, so the placeholder
+    // would become the signing secret (and the auth header value) verbatim —
+    // every delivery would then be signed with "***hidden***" and rejected by
+    // the receiver, with nothing in the UI to distinguish it from a real secret.
+    {
+      const maskedCreate = maskedFieldError({ secret }, ["secret"])
+        ?? (maskedConfigKey(headers, () => true)
+            ? `headers.${maskedConfigKey(headers, () => true)} is the redaction placeholder shown in API responses, not a credential — supply the real value`
+            : null)
+        ?? (maskedConfigKey(authentication, () => true)
+            ? `authentication.${maskedConfigKey(authentication, () => true)} is the redaction placeholder shown in API responses, not a credential — supply the real value`
+            : null);
+      if (maskedCreate) return res.status(400).json({ message: maskedCreate });
     }
     // SSRF guard — reject loopback / private ranges / link-local / file://
     // / non-http(s) schemes. Without this, an admin could point a webhook
