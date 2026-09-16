@@ -3,6 +3,120 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1305.0] - 2026-09-16
+
+### Fixed — the spread, which nothing in the library read
+
+`Ransomware Network Propagation` had eight branches and every one wanted the log
+to name the campaign or the conclusion: `ransomware.*smb.*spread`,
+`wannacry.*spread`, `notpetya.*propagat`, `smb.*mass.*encrypt`. Windows writes
+none of those words. It stood UNTESTED at **critical** with threshold 1.
+
+The shape was chosen by measurement rather than ambition. Probed on real lines,
+the single events were already covered:
+
+- an SMB write to `ADMIN$` raised `SMB Lateral Movement / Admin Share Access`
+- a 7045 service install raised `Windows Service Installed`
+
+What nothing read was the **spread** — one source reaching many hosts — so that
+is the whole claim now:
+
+```
+threshold: 4, groupBy: "sourceIp", uniqueField: "hostname"
+```
+
+One machine writing to the administrative share of four or more different
+servers inside ten minutes. Two conditions: an **admin share** and a **write**.
+The write requirement is what keeps this distinct from the rule next door, which
+reads admin-share *access* at three events from one source, at high. This one
+reads the payload being **put** there, counted across distinct targets, at
+critical.
+
+### Added — a test for the one rule-logic field that fails with no symptom
+
+The claim lives entirely in `uniqueField`, and it can fail three ways, all
+silent:
+
+- `hostname` is **not** in `SECURITY_LOG_COLUMN_MAP`, so it resolves only
+  through `PAYLOAD_FIELD_PATHS`' `host.name` / `host.hostname`;
+- a uniqueField that resolves to `""` counts **zero forever** — the rule never
+  fires however wide the spread;
+- a uniqueField that is **dropped** degrades the rule to a plain event count, so
+  four writes to the *same* server would alert as "propagation" — the opposite
+  of what the rule says.
+
+None of that is visible to any existing gate: the probe matches conditions only,
+the efficacy suite matches conditions only, and the threshold false-positive
+bench measures benign traffic. So `tests/ransomware-fanout-counts-distinct-hosts.test.ts`
+drives the **real fire path** — insert rows, call `fireIfThresholdMet`, look for
+an alert row — in three directions:
+
+- four different servers → **alerts**
+- four writes to one server → **does not**
+- three servers → **does not**
+
+Wired into CI, and gate 896 asserts the CI wiring, the rule logic shape,
+`hostname`'s presence in `PAYLOAD_FIELD_PATHS`, and that
+`hydrateThresholdRow` still restores `normalized_payload` — because without that
+last line every candidate fetched back from the database resolves to `""`.
+
+### Fixed — two mistakes of my own, found by the test before it found anything else
+
+Worth naming, because both are the same class this session keeps hitting: an
+assertion that passes for the wrong reason.
+
+- The first version of the test built a bare event with no `normalizedPayload`
+  and inserted no `normalized_payload` column. The pivot was therefore `""`,
+  **nothing fired at all**, and the "four writes to one server does not fire"
+  assertion passed — not because the distinct count worked, but because the rule
+  was inert. Only the positive case failing exposed it. The test now builds the
+  event the way ingest does and persists the column.
+- The second compared `resolveGroupKey(ev, "hostname")` against `"FS09"`.
+  `resolveGroupKey` lowercases — correctly, because `FS09` and `fs09` are one
+  host and must count once — so a working pivot read as broken.
+
+### Changed — two benign templates moved from `clean` to `policy`
+
+My own new corpus templates turned both benches red, and the right fix was the
+classification rather than the rules.
+
+- `net use \\host\ADMIN$ /user:` fired `SMB Lateral Movement with Admin Shares`
+  **100/100** at threshold 1 and HIGH (false-positive rate 0.00% → 0.12%);
+- the same pair filled the 3-per-source window of
+  `SMB Lateral Movement / Admin Share Access` at 60 events an hour.
+
+Neither is a defect. An administrator mounting `\\host\ADMIN$` **is**
+lateral-movement tradecraft, and whether it should alert in a given estate is
+exactly the tuning choice the `policy` bucket exists for. Calling those lines
+clean would have demanded that two correct rules go quiet on the technique they
+are named for. Bucketed `policy`, so the alerts stay **visible** in the policy
+section rather than hidden — the bench now reports two policy alerts and zero
+false positives.
+
+### Measured
+
+Detection efficacy 1325 → **1328/1328**. False positives **0.00%**.
+Threshold-bench false positives **0** (two policy alerts, reported separately).
+Alert multiplicity **1.38** with coverage 1206 → **1207**. PROVEN 733 →
+**734**; UNTESTED 605 → **604** of 1,341. `rules:verify`, `rules:reachable`,
+`rules:collide`, `rules:deadbranch`, `rules:healthy`, `parsers:claims`,
+`rules:pivots` (0 uncovered pivots), `parser-universe`, `category-fidelity`,
+`log-category-canonical` and `repo-integrity` clean. Security-regression gate
+11,817 assertions. Fan-out fire-path test 10 assertions. `tsc` clean.
+
+Eight mutations were reintroduced and shown to turn the suite red, then
+restored. **Four were the silent-degradation modes, and each was caught
+behaviourally rather than structurally** — the fire-path test went red, not just
+a source assertion:
+
+- dropping the `uniqueField` (rule becomes a plain event count)
+- misspelling it as `host_name` (resolves to `""`, counts zero forever)
+- removing `hostname` from `PAYLOAD_FIELD_PATHS`
+- stopping `hydrateThresholdRow` restoring the payload from the column
+
+plus dropping each condition, restoring the prose pattern, and unwiring the
+fire-path test from CI.
+
 ## [2.1304.0] - 2026-09-16
 
 ### Fixed — the threat-feed rule that could not read a threat feed
