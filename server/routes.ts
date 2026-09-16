@@ -4343,8 +4343,16 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     try {
       const currentUser = await storage.getUser((req as any).user?.claims?.sub || (req as any).user?.id);
       const isSuper = currentUser?.role === 'superadmin';
-      // `current` is a convenience alias for the caller's own tenant.
+      // `current` is a convenience alias for the caller's tenant IN SCOPE.
       const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
+      // `current` has no answer in the aggregate ("all tenants") superadmin view:
+      // enforceTenantIsolation sets req.tenantId = null there, and every write
+      // below then silently no-ops against `WHERE id = NULL` while the handler
+      // still answered 200 {"id":null,"updated":true}. Refuse the request instead
+      // of accepting an edit that lands nowhere.
+      if (!id) {
+        return res.status(400).json({ message: "No tenant in scope — /api/tenants/current needs a single selected tenant, not the all-tenants view" });
+      }
       // Regular admins may only modify their own tenant. Superadmins manage every
       // tenant from the Tenants page (which PATCHes /api/tenants/:id), so they may
       // edit any — without this they got a 403 editing other tenants.
@@ -4402,6 +4410,30 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         }
       }
 
+      // Apply the tenant-field update FIRST, because its result IS the proof the
+      // tenant exists. `storage.updateTenant` is `UPDATE … WHERE id = $1
+      // RETURNING *` destructured to its first row, so it yields `undefined`
+      // when it matched nothing — without throwing. This handler used to end in
+      // `res.json(tenant ?? { id, updated: true })`, which reported that as a
+      // 200 claiming success: for a stale or mistyped tenant id, and for
+      // `current` in the all-tenants view where `id` was NULL. Deciding it here,
+      // rather than after the retention write below, also means a request that
+      // is about to be refused writes nothing at all.
+      let tenant: any = null;
+      if (Object.keys(updateData).length > 0) {
+        tenant = await storage.updateTenant(id, updateData);
+        if (!tenant) {
+          return res.status(404).json({ message: "Tenant not found" });
+        }
+      } else if (!(await storage.getTenantById(id))) {
+        // retentionDays-only: nothing above touched the tenants table, so the
+        // tenant is still unproven. The branch below would go on to INSERT a
+        // policy row for it, and its foreign key would reject that — into the
+        // `catch` that logs "retentionDays update skipped" and carries on, so
+        // the request still answered 200 for a change that never happened.
+        return res.status(404).json({ message: "Tenant not found" });
+      }
+
       // Convenience: a single `retentionDays` field on the request body
       // updates the matching retention_policies row for this tenant.
       // Previously the field was silently dropped because PATCH /tenants
@@ -4445,19 +4477,15 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         }
       }
 
-      // When the only thing in the request was retentionDays, updateData is
-      // empty and storage.updateTenant() throws "No fields to update". Skip
-      // the call in that case and return a minimal success response — the
-      // retention-policy update above already handled the actual change.
-      let tenant: any = null;
-      if (Object.keys(updateData).length > 0) {
-        tenant = await storage.updateTenant(id, updateData);
-      }
       try {
         const tenantCache = CacheService.getInstance();
         tenantCache.delete('query', 'tenants:all');
         tenantCache.delete('query', `tenant:${id}`);
       } catch {/* cache delete is best-effort */}
+      // `tenant` is null only on the retentionDays-only path, where updateData is
+      // empty and storage.updateTenant() would throw "No fields to update": the
+      // retention-policy write above was the actual change, and the tenant was
+      // proven to exist before it ran. Every other 200 carries the updated row.
       res.json(tenant ?? { id, updated: true });
     } catch (error: any) {
       routeLog.error(`Error updating tenant: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -4711,14 +4739,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
-  // Same convenience pattern for PATCH — accepts the same body shape as the
-  // generic PATCH /api/tenants/:id route. Forwards to the canonical handler
-  // via a URL rewrite so the validation + cache invalidation stay in one place.
-  app.patch("/api/tenants/current", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, (req, _res, next) => {
-    const tid = (req as any).tenantId;
-    if (tid) req.url = `/api/tenants/${tid}`;
-    next();
-  });
+  // There is deliberately no literal PATCH /api/tenants/current. One used to be
+  // registered here — a URL rewriter — but PATCH /api/tenants/:id is registered
+  // far EARLIER in this file, so Express matched that first and the rewriter
+  // never ran a single time. PATCH /api/tenants/current is served by the :id
+  // handler, which resolves the `current` alias itself (and now refuses it when
+  // no single tenant is in scope). Re-adding a literal route here would be dead
+  // on arrival unless it is moved above the :id registration.
 
   app.get("/api/tenants/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
