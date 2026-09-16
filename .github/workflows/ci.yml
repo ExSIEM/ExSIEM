@@ -1881,6 +1881,14 @@ jobs:
       # placeholder must be refused, a real secret must still be stored.
       - name: A redaction placeholder is never stored as a credential
         run: npx tsx tests/credential-mask-round-trip.test.ts
+      # The file tailer had never been executed by a test. Driving it against
+      # real files and real ingestion found four silent losses: the gate's score
+      # heuristic dropped ordinary app-log lines (nginx 3/6, JSON 3/5), a
+      # start_at change was ignored, copytruncate+regrow resumed mid-line inside
+      # new content, and the persist floor could pin an old inode's offset onto
+      # a new file. Rotation, truncation, restart and the row's drop counter.
+      - name: File tailer keeps every line exactly once and reports what the gate discarded
+        run: npx tsx tests/file-tailer-live.test.ts
       # A rate limit bounds how OFTEN a search runs; this bounds how many run AT
       # ONCE. The assertions that matter are the release paths — a cap that
       # leaks slots is a permanent outage of the endpoint, not a weaker cap.

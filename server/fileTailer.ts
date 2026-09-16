@@ -81,7 +81,7 @@
 import { promises as fsp, watch as fsWatch, type FSWatcher } from "fs";
 import path from "path";
 import os from "os";
-import { randomUUID } from "crypto";
+import { randomUUID, createHash } from "crypto";
 import { constants as fsConstants } from "fs";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
@@ -135,6 +135,17 @@ const MULTILINE_DEFAULT_MAX_BYTES = 64 * 1024;
 /** Debounce for fs.watch storms (an active log file fires per write). */
 const WATCH_DEBOUNCE_MS = 120;
 const STATE_PERSIST_MS = 5_000;
+/**
+ * Bytes of the file HEAD kept as a content fingerprint. `size < offset` only
+ * catches a truncation the poll happens to observe while the file is still
+ * short; an app that writes more than the old size between two polls regrows
+ * it PAST the offset, the inode is unchanged, and the tailer resumes at the old
+ * position inside brand-new content. Measured with copytruncate + a 600-byte
+ * rewrite of a 20-byte file: the first line's opening 20 bytes were never
+ * ingested and its tail landed as a bare "xxxxxxxx…" event — 0 drops, 0 errors.
+ * Comparing the first bytes to what was there at the last reset catches it.
+ */
+const HEAD_FINGERPRINT_BYTES = 256;
 
 const ALLOWED_ROOTS_RAW = process.env.FILE_WATCH_ALLOWED_ROOTS ?? "/var/log";
 /** Directories the process writes its OWN logs to (see server/logger.ts); excluded unconditionally. */
@@ -267,6 +278,7 @@ export function ensureFileWatchSchema(): Promise<void> {
         "last_read_at TIMESTAMPTZ",
         "events_read BIGINT DEFAULT 0",
         "files_tracked INT DEFAULT 0",
+        "events_dropped BIGINT DEFAULT 0",
       ]) {
         await db.execute(sql.raw(`ALTER TABLE file_watch_sources ADD COLUMN IF NOT EXISTS ${col}`));
       }
@@ -296,6 +308,10 @@ export interface FileWatchSource {
   lastError: string | null;
   lastReadAt: Date | null;
   eventsRead: number;
+  /** Lines read from disk that the ingest gate then discarded (noise pattern,
+   *  tenant drop rule, duplicate, EPS block). The offset moved past them, so
+   *  they are gone; this is the only place that says so. */
+  eventsDropped: number;
   filesTracked: number;
   createdAt: Date | null;
 }
@@ -323,6 +339,7 @@ function rowToSource(row: Record<string, unknown>): FileWatchSource {
     lastError: (row.last_error as string | null) ?? null,
     lastReadAt: row.last_read_at ? new Date(row.last_read_at as string) : null,
     eventsRead: Number(row.events_read ?? 0),
+    eventsDropped: Number(row.events_dropped ?? 0),
     filesTracked: Number(row.files_tracked ?? 0),
     createdAt: row.created_at ? new Date(row.created_at as string) : null,
   };
@@ -497,8 +514,28 @@ export async function updateFileWatchSource(
   `);
   const list = rows(r);
   if (!list.length) return null;
+  // `start_at` only ever applies at a file's FIRST sighting (tailFile seeds the
+  // offset then and never looks at it again). So an operator who saved a source
+  // with 'end', saw nothing arrive, and switched it to 'beginning' expecting a
+  // backfill got nothing — the offset was already at EOF. Measured: the change
+  // was written to the row and collected 0 lines. A changed start_at means
+  // "start over under the new rule", so forget the offsets exactly as delete does.
+  if (patch.startAt !== undefined && patch.startAt !== existing.startAt) {
+    forgetSourceOffsets(id);
+  }
   if (_running) void reloadSources();
   return rowToSource(list[0]);
+}
+
+/** Drop every offset (and its in-memory state) recorded for a source. */
+function forgetSourceOffsets(sourceId: string): void {
+  for (const key of Array.from(_registry.keys())) {
+    if (_registry.get(key)?.sourceId !== sourceId) continue;
+    _registry.delete(key);
+    _live.delete(key);
+    _inFlightAnchors.delete(key);
+  }
+  _registryDirty = true;
 }
 
 export async function deleteFileWatchSource(id: string, tenantId: string): Promise<boolean> {
@@ -510,10 +547,7 @@ export async function deleteFileWatchSource(id: string, tenantId: string): Promi
   if (deleted) {
     // Drop this source's offset entries so re-creating it later starts clean
     // instead of resuming from a stale offset into an unrelated file.
-    for (const key of Array.from(_registry.keys())) {
-      if (_registry.get(key)?.sourceId === id) _registry.delete(key);
-    }
-    _registryDirty = true;
+    forgetSourceOffsets(id);
     if (_running) void reloadSources();
   }
   return deleted;
@@ -750,6 +784,10 @@ interface RegistryEntry {
   offset: number;
   size: number;
   lastSeenMs: number;
+  /** sha1 of the first `headLen` bytes as of the last offset reset; see
+   *  HEAD_FINGERPRINT_BYTES. Absent for entries persisted before this existed. */
+  head?: string;
+  headLen?: number;
 }
 
 /** In-memory-only per-file state; deliberately NOT persisted (a remainder is by
@@ -804,7 +842,7 @@ interface FlushAnchor {
  * A key present here has a provisional offset; the value is the last one actually
  * backed by a completed flush, and that is what goes to disk.
  */
-const _inFlightAnchors = new Map<string, number>();
+const _inFlightAnchors = new Map<string, { offset: number; dev: number; ino: number }>();
 
 /** Record a file's pre-read state once per flush window (first touch wins — a
  *  file read twice before a flush must rewind to where the window began, not to
@@ -821,7 +859,7 @@ function anchorFile(anchors: Map<string, FlushAnchor>, key: string, entry: Regis
     mlLines: live.mlLines.slice(),
     mlBytes: live.mlBytes,
   });
-  _inFlightAnchors.set(key, offset);
+  _inFlightAnchors.set(key, { offset, dev: entry.dev, ino: entry.ino });
 }
 
 /** Release a flush window's anchors after the events they cover are in the
@@ -916,6 +954,7 @@ async function loadRegistry(): Promise<void> {
           offset: Math.max(0, Number(v.offset ?? 0)),
           size: Math.max(0, Number(v.size ?? 0)),
           lastSeenMs: Number(v.lastSeenMs ?? now),
+          ...(typeof v.head === "string" && Number(v.headLen) > 0 ? { head: v.head, headLen: Number(v.headLen) } : {}),
         });
       }
     }
@@ -952,8 +991,19 @@ async function persistRegistry(): Promise<void> {
     // true. _inFlightAnchors holds the last offset that IS true (see its doc);
     // taking the minimum means a crash mid-flush re-reads rather than skips.
     const provisional = Math.max(0, e.offset - held);
-    const floor = _inFlightAnchors.get(key);
-    files[key] = { ...e, offset: floor === undefined ? provisional : Math.min(provisional, floor) };
+    const anchor = _inFlightAnchors.get(key);
+    let persisted = provisional;
+    if (anchor) {
+      // The anchor is only a floor for the SAME file. After a rotation the entry
+      // already points at the new inode while the anchor still holds the old
+      // inode's offset; taking min() then wrote e.g. 900 against a file whose
+      // first 900 bytes were never flushed, and a crash resumed past them. In
+      // the new inode nothing has been confirmed flushed yet, so its floor is 0
+      // — re-reading on restart is the acceptable half of at-least-once.
+      const sameFile = anchor.dev === e.dev && anchor.ino === e.ino;
+      persisted = sameFile ? Math.min(provisional, anchor.offset) : 0;
+    }
+    files[key] = { ...e, offset: persisted };
   }
   fileTailerStats.registryEntries = Object.keys(files).length;
   const payload = JSON.stringify({ version: 1, updatedAt: new Date(now).toISOString(), files });
@@ -1219,6 +1269,48 @@ async function readRange(
   return total;
 }
 
+/** sha1 of up to `n` leading bytes of a file, opened the same guarded way as readRange. */
+async function readHeadFingerprint(filePath: string, n: number): Promise<{ head: string; headLen: number } | null> {
+  let fh;
+  try {
+    fh = await fsp.open(filePath, READ_OPEN_FLAGS);
+  } catch {
+    return null;
+  }
+  try {
+    const buf = Buffer.allocUnsafe(n);
+    const { bytesRead } = await fh.read(buf, 0, n, 0);
+    if (bytesRead <= 0) return { head: "", headLen: 0 };
+    return { head: createHash("sha1").update(buf.subarray(0, bytesRead)).digest("hex"), headLen: bytesRead };
+  } catch {
+    return null;
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+/** Record the file's current head as the fingerprint the next cycles compare against. */
+async function stampHead(entry: RegistryEntry, filePath: string): Promise<void> {
+  const fp = await readHeadFingerprint(filePath, HEAD_FINGERPRINT_BYTES);
+  if (!fp) return;
+  entry.head = fp.head;
+  entry.headLen = fp.headLen;
+}
+
+/**
+ * Has the content under our offset been replaced while the inode stayed the
+ * same? Only meaningful when a fingerprint exists AND covers bytes we have
+ * already consumed (headLen ≤ offset): those bytes cannot legitimately change
+ * under append-only writing, so a different head means the file was rewritten
+ * (copytruncate, `> file`, an editor save) and regrown past our position.
+ */
+async function headChanged(entry: RegistryEntry, filePath: string): Promise<boolean> {
+  if (!entry.head || !entry.headLen || entry.headLen > entry.offset) return false;
+  const fp = await readHeadFingerprint(filePath, entry.headLen);
+  if (!fp) return false;
+  return fp.headLen === entry.headLen && fp.head !== entry.head;
+}
+
 /**
  * Locate a rotated file by the inode we were tracking.
  *
@@ -1345,6 +1437,7 @@ async function tailFile(
     // and honest about what it does.
     const startOffset = src.startAt === "beginning" ? 0 : st.size;
     entry = { sourceId: src.id, path: safe, dev: st.dev, ino: st.ino, offset: startOffset, size: st.size, lastSeenMs: Date.now() };
+    await stampHead(entry, safe);
     _registry.set(key, entry);
     _registryDirty = true;
     log.info(
@@ -1405,11 +1498,18 @@ async function tailFile(
     live.remainder = Buffer.alloc(0);
     live.mlLines = [];
     live.mlBytes = 0;
+    await stampHead(entry, safe);
     _registryDirty = true;
-  } else if (st.size < entry.offset) {
+  } else if (st.size < entry.offset || (st.size > entry.offset && await headChanged(entry, safe))) {
     // ── TRUNCATION (logrotate copytruncate, or `> file`) ─────────────────
+    // Two ways to see it: the file is shorter than our offset (caught the
+    // truncation itself), or it is the same inode, at or past our offset, but
+    // the bytes we already consumed at its head are no longer what they were
+    // (caught the REWRITE after a truncation we missed — see HEAD_FINGERPRINT_BYTES).
     fileTailerStats.truncationsDetected++;
-    log.info(`[FileWatch] ${safe} truncated (size ${st.size} < offset ${entry.offset}) — resuming from 0`);
+    log.info(
+      `[FileWatch] ${safe} truncated (${st.size < entry.offset ? `size ${st.size} < offset ${entry.offset}` : `head rewritten under offset ${entry.offset}`}) — resuming from 0`,
+    );
     anchorFile(anchors, key, entry, live);
     // Same reasoning as rotation: these bytes were really read from the file and
     // the file no longer holds them. Dropping them here is unrecoverable loss.
@@ -1418,6 +1518,7 @@ async function tailFile(
     live.remainder = Buffer.alloc(0);
     live.mlLines = [];
     live.mlBytes = 0;
+    await stampHead(entry, safe);
     _registryDirty = true;
   }
 
@@ -1429,6 +1530,12 @@ async function tailFile(
     anchorFile(anchors, key, entry, live);
     const budget = Math.min(st.size, entry.offset + MAX_BYTES_PER_CYCLE);
     await readRange(src, entry, live, safe, entry.offset, budget, emit, startRe);
+    // A file first seen at 20 bytes has a 20-byte fingerprint. Now that more of
+    // its head has been consumed, widen the fingerprint to the full window —
+    // consumed bytes are exactly the ones a legitimate append can never change.
+    if ((entry.headLen ?? 0) < HEAD_FINGERPRINT_BYTES && entry.offset > (entry.headLen ?? 0)) {
+      await stampHead(entry, safe);
+    }
     _registryDirty = true;
   }
 
@@ -1456,6 +1563,7 @@ interface RuntimeSource {
   lastDiscovery: number;
   inCycle: boolean;
   eventsSinceReport: number;
+  droppedSinceReport: number;
 }
 
 const _sources = new Map<string, RuntimeSource>();
@@ -1468,17 +1576,19 @@ let _persistTimer: NodeJS.Timeout | null = null;
 /** Hand buffered lines to the pipeline. Returns how many were accepted (gate
  *  drops are policy, not loss, and are counted separately). Throws on a pipeline
  *  failure so the caller reports it instead of a cycle that looks healthy. */
-async function flushEvents(src: FileWatchSource, emit: EmitBuffer): Promise<number> {
-  if (emit.logs.length === 0) return 0;
+async function flushEvents(src: FileWatchSource, emit: EmitBuffer): Promise<{ accepted: number; dropped: number }> {
+  if (emit.logs.length === 0) return { accepted: 0, dropped: 0 };
   const all = emit.logs;
   emit.logs = [];
   let accepted = 0;
+  let dropped = 0;
   for (let i = 0; i < all.length; i += FLUSH_BATCH) {
     const chunk = all.slice(i, i + FLUSH_BATCH);
     const before = writerLossCounter();
     const r = await processIngestedLogs(chunk, src.tenantId, randomUUID(), "file_watch");
     const writerLost = writerLossCounter() - before;
     accepted += r.accepted;
+    dropped += r.policyDropped;
     fileTailerStats.eventsAccepted += r.accepted;
     fileTailerStats.eventsDropped += r.dropped;
     // Our chunk reported drops AND the writer's irrecoverable-loss counter moved:
@@ -1496,7 +1606,13 @@ async function flushEvents(src: FileWatchSource, emit: EmitBuffer): Promise<numb
     }
     if (i + FLUSH_BATCH < all.length) await new Promise<void>((resolve) => setImmediate(resolve));
   }
-  return accepted;
+  return { accepted, dropped };
+}
+
+/** Fold a flush's outcome into the per-source counters the row reports. */
+function recordFlush(rt: RuntimeSource, r: { accepted: number; dropped: number }): void {
+  rt.eventsSinceReport += r.accepted;
+  rt.droppedSinceReport += r.dropped;
 }
 
 async function runCycle(rt: RuntimeSource): Promise<void> {
@@ -1534,14 +1650,14 @@ async function runCycle(rt: RuntimeSource): Promise<void> {
       // Flush incrementally so a directory of many active files doesn't build a
       // single unbounded array before anything reaches the pipeline.
       if (emit.logs.length >= FLUSH_BATCH) {
-        rt.eventsSinceReport += await flushEvents(src, emit);
+        recordFlush(rt, await flushEvents(src, emit));
         // Those events are in the pipeline: this is a new durability boundary,
         // so nothing before it may be rewound. (Keeping the old anchors would
         // re-read — and re-ingest — data that landed successfully.)
         releaseAnchors(anchors);
       }
     }
-    rt.eventsSinceReport += await flushEvents(src, emit);
+    recordFlush(rt, await flushEvents(src, emit));
     releaseAnchors(anchors);
 
     fileTailerStats.cyclesRun++;
@@ -1590,18 +1706,25 @@ async function reportSourceProgress(): Promise<void> {
   for (const rt of _sources.values()) {
     const tracked = Array.from(_registry.values()).filter((e) => e.sourceId === rt.cfg.id).length;
     const delta = rt.eventsSinceReport;
-    if (delta === 0 && tracked === rt.cfg.filesTracked) continue;
+    const droppedDelta = rt.droppedSinceReport;
+    if (delta === 0 && droppedDelta === 0 && tracked === rt.cfg.filesTracked) continue;
     try {
+      // events_dropped is reported alongside events_read on purpose: a source
+      // whose lines are all discarded by the gate used to show "0 events, no
+      // error" — indistinguishable from an empty file or a glob matching
+      // nothing. Now it shows what was read AND what was thrown away.
       await db.execute(
         sql`UPDATE file_watch_sources
-            SET files_tracked = ${tracked},
-                events_read   = COALESCE(events_read, 0) + ${delta},
-                last_read_at  = CASE WHEN ${delta} > 0 THEN now() ELSE last_read_at END,
-                updated_at    = now()
+            SET files_tracked  = ${tracked},
+                events_read    = COALESCE(events_read, 0) + ${delta},
+                events_dropped = COALESCE(events_dropped, 0) + ${droppedDelta},
+                last_read_at   = CASE WHEN ${delta + droppedDelta} > 0 THEN now() ELSE last_read_at END,
+                updated_at     = now()
             WHERE id = ${rt.cfg.id} AND tenant_id = ${rt.cfg.tenantId}`,
       );
       rt.cfg.filesTracked = tracked;
       rt.eventsSinceReport -= delta;
+      rt.droppedSinceReport -= droppedDelta;
     } catch { /* non-fatal telemetry */ }
   }
 }
@@ -1748,6 +1871,7 @@ async function reloadSources(): Promise<void> {
       lastDiscovery: 0,
       inCycle: false,
       eventsSinceReport: 0,
+      droppedSinceReport: 0,
     };
     rt.timer = setInterval(() => void runCycle(rt), interval);
     rt.timer.unref?.();
@@ -1879,11 +2003,24 @@ export async function stopFileTailer(): Promise<void> {
   _registryDirty = true;
   await persistRegistry();
 
+  // Make the IN-MEMORY registry agree with what was just written. The disk copy
+  // holds `offset - remainder` (the byte after the last complete line); the
+  // entry still holds the raw read position, past the held partial line. On a
+  // stop/start in the same process (leader demotion → re-promotion) the entry
+  // survives, loadRegistry() rightly refuses to clobber a live entry with the
+  // disk copy, and _live is cleared below — so the next read started AFTER the
+  // partial line's prefix with nothing holding it. Measured: "PART" + "IAL-x\n"
+  // came back as a bare "IAL-x"; the line was lost, not doubled. Rewinding here
+  // means both copies say the same thing and the partial line is re-read whole.
+  for (const [key, e] of _registry) {
+    const held = _live.get(key)?.remainder.length ?? 0;
+    if (held > 0) e.offset = Math.max(0, e.offset - held);
+  }
+
   // Drop in-memory per-file state LAST. Keeping stale remainders across a
-  // stop/start in the same process (leader demotion → re-promotion) would
-  // double-count the partial line: the persisted offset was rewound past those
-  // bytes, so on restart they are read from the file again AND still sitting in
-  // the remainder buffer, producing a line with its prefix duplicated.
+  // stop/start in the same process would double-count the partial line: its
+  // bytes are now before the offset, so they are read from the file again AND
+  // would still be sitting in the remainder buffer.
   _live.clear();
   // Anchors are per-cycle; any still present belong to a cycle that lost its race
   // with shutdown. Clearing them AFTER persistRegistry (which used them as the
@@ -1913,4 +2050,35 @@ export function _resetRegistryForTest(): void {
   _live.clear();
   _inFlightAnchors.clear();
   _registryDirty = false;
+}
+
+/** The row update normally rides the discovery timer; a test needs it now. */
+export function _reportSourceProgressForTest(): Promise<void> {
+  return reportSourceProgress();
+}
+
+/**
+ * Stage one file's state exactly as a cycle would leave it mid-flush, then
+ * persist. Lets a test pin persistRegistry()'s floor rule without racing the
+ * 5-second timer: the registry entry (current inode + read position), the held
+ * remainder, and the in-flight anchor (offset + the inode it was taken on).
+ */
+export async function _persistScenarioForTest(scenario: {
+  key: string;
+  entry: { sourceId: string; path: string; dev: number; ino: number; offset: number; size: number };
+  remainderBytes?: number;
+  anchor?: { offset: number; dev: number; ino: number };
+}): Promise<{ offset: number } | undefined> {
+  _registry.set(scenario.key, { ...scenario.entry, lastSeenMs: Date.now() });
+  _live.set(scenario.key, {
+    remainder: Buffer.alloc(scenario.remainderBytes ?? 0),
+    mlLines: [], mlBytes: 0, mlUpdatedAt: 0,
+  });
+  if (scenario.anchor) _inFlightAnchors.set(scenario.key, { ...scenario.anchor });
+  else _inFlightAnchors.delete(scenario.key);
+  _registryDirty = true;
+  await persistRegistry();
+  const raw = JSON.parse(await fsp.readFile(STATE_PATH, "utf8"));
+  const e = raw?.files?.[scenario.key];
+  return e ? { offset: Number(e.offset) } : undefined;
 }

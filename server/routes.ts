@@ -1908,7 +1908,12 @@ export async function processIngestedLogs(
   const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
   const queueRows: any[] = [];
   await Promise.all(logs.map(async (log) => {
-    const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId);
+    // A file_watch line comes from a file the operator picked by hand; the gate's
+    // security-score heuristic is for firehose sources deciding what to keep. See
+    // GateOptions.curated — noise patterns, tenant rules, dedup and the hard EPS
+    // block still apply; only the score-based drops are skipped.
+    const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId,
+      ingestSource === "file_watch" ? { curated: true } : undefined);
     if (gate.action === 'drop') { dropped++; policyDropped++; return; }
     accepted++;
     // F-003: for an agent-relayed syslog line, prefer the canonical syslog parse
