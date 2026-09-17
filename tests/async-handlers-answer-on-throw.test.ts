@@ -18,6 +18,12 @@
  * Synchronous-only bodies (`res.json(CONST)`, a redirect) cannot reject and
  * are not counted. The list must be empty.
  *
+ * A second section applies the same walk to async event listeners
+ * (`emitter.on("end", async …)`) and timer callbacks (`setInterval(async …)`):
+ * nobody holds their promise, so a bare await that rejects is an unhandled
+ * rejection, and when the listener is the only path to a resolve() the
+ * caller hangs (ldapSync's search "end" was exactly that).
+ *
  * Usage: npx tsx tests/async-handlers-answer-on-throw.test.ts
  */
 import ts from "typescript";
@@ -188,6 +194,47 @@ for (const rel of FILES) {
   };
   visit(sf);
 }
+
+// ── Async event listeners and timer callbacks ─────────────────────────────
+// `emitter.on("end", async () => { await … })` and `setInterval(async …)`:
+// nobody holds the returned promise, so a bare await that rejects is an
+// unhandled rejection (logged at process level, invisible to the caller). When
+// the listener is the only path to a resolve() — ldapSync's search "end" was —
+// the promise the caller awaits never settles and the request hangs.
+const LISTENER = /^(on|once|addListener|prependListener)$/;
+const TIMERS = new Set(["setInterval", "setTimeout", "setImmediate"]);
+let listeners = 0; const listenerEscapes: string[] = [];
+for (const rel of FILES) {
+  const sf = sourceFile(rel); if (!sf) continue;
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      let kind: string | null = null;
+      if (ts.isPropertyAccessExpression(node.expression) && LISTENER.test(node.expression.name.text) && node.arguments.length >= 2 && ts.isStringLiteralLike(node.arguments[0])) kind = `.${node.expression.name.text}(${node.arguments[0].getText(sf)})`;
+      else if (ts.isIdentifier(node.expression) && TIMERS.has(node.expression.text)) kind = node.expression.text;
+      if (kind) {
+        for (const a of node.arguments) {
+          if (!(ts.isArrowFunction(a) || ts.isFunctionExpression(a))) continue;
+          if (!a.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) continue;
+          listeners++;
+          const reasons: string[] = [];
+          const walk = (n: ts.Node) => {
+            if (n !== a && ts.isFunctionLike(n)) return;
+            const settled = (e: ts.Expression) => ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "catch";
+            if (ts.isAwaitExpression(n) && !settled(n.expression) && !inTryBlock(n, a)) reasons.push(`await outside try at line ${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`);
+            if (ts.isForOfStatement(n) && n.awaitModifier && !inTryBlock(n, a)) reasons.push(`for await outside try at line ${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`);
+            ts.forEachChild(n, walk);
+          };
+          walk(a.body);
+          if (reasons.length) listenerEscapes.push(`${rel}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}  ${kind}\n        ${[...new Set(reasons)].join("\n        ")}`);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+}
+ok(listeners >= 5, `the walk found the async listeners and timer callbacks (${listeners})`);
+ok(listenerEscapes.length === 0, `every async listener/timer callback settles its own awaits — ${listenerEscapes.length} can reject unhandled${listenerEscapes.length ? ":\n    " + listenerEscapes.join("\n    ") : ""}`);
 
 // The allowlist's reasons, checked: every callee an entry rests on still opens
 // with `try { … } catch`, so a refactor that drops the try turns the entry red.

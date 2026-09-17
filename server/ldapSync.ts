@@ -272,10 +272,21 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
               return;
             }
 
-            // Single query to find all existing users for this tenant
+            // Single query to find all existing users for this tenant. This
+            // listener is the only path to resolve(): a rejection here left the
+            // sync promise unsettled forever, so the route that awaited it
+            // hung and the operator saw neither a result nor an error.
             const allEmails = parsed.map((p) => p.email);
-            const existingRows = await db.select().from(users)
-              .where(and(inArray(users.email, allEmails), eq(users.tenantId, config.tenantId)));
+            let existingRows: Array<typeof users.$inferSelect>;
+            try {
+              existingRows = await db.select().from(users)
+                .where(and(inArray(users.email, allEmails), eq(users.tenantId, config.tenantId)));
+            } catch (e: any) {
+              log.warn(`LDAP sync could not read existing users for ${config.tenantId}: ${e?.message ?? String(e)}`);
+              result.errors.push("Could not read existing users from the database");
+              resolve(result);
+              return;
+            }
             const existingByEmail = new Map(existingRows.map((u: any) => [u.email, u] as [string, any]));
 
             const toInsert = parsed.filter((p) => !existingByEmail.has(p.email));

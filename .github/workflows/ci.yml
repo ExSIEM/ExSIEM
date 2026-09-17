@@ -452,10 +452,12 @@ jobs:
       - name: Lint ratchet (no rule and no file above its baseline; red-proof that no-floating-promises is live)
         run: npx tsx tests/lint-ratchet.test.ts
       # Express 4 does not catch a rejected async handler: the request stays
-      # open until the client gives up. This walks every async handler in the
-      # route corpus and fails on an `await` outside a try, a `for await`, or a
-      # throw inside a catch with nothing above it — the shapes that hang.
-      - name: Async route handlers answer when they throw (every registration under server/; no await/for-await/throw that Express 4 would leave hanging)
+      # open until the client gives up. This walks every async handler under
+      # server/ (inline, named, middleware, app.use) and fails on an `await`
+      # outside a try, a `for await`, or a throw inside a catch with nothing
+      # above it — the shapes that hang. The same walk covers async event
+      # listeners and timer callbacks, whose bare awaits reject unhandled.
+      - name: Async route handlers answer when they throw; async listeners and timers settle their awaits (every registration under server/)
         run: npx tsx tests/async-handlers-answer-on-throw.test.ts
       - name: Smoke tests
         run: npx tsx tests/smoke.test.ts
