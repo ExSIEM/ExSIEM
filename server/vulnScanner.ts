@@ -23,6 +23,7 @@
  */
 
 import { createChildLogger } from "./logger";
+import { lookupKbs, type MsrcFetchLike } from "./msrcFeed";
 import type { VulnerabilityFinding, InsertVulnerabilityFinding } from "@shared/schema";
 
 const vulnLog = createChildLogger("vuln-scanner");
@@ -703,25 +704,32 @@ const WINDOWS_UPDATE_SOURCE = "windows-update";
 /**
  * Surface *missing security updates* for a Windows host as findings.
  *
- * This is deliberately NOT CVE matching: OSV has no Windows-OS ecosystem, so
- * we don't pretend to. We take the Windows Update Agent's list of pending
- * (not-yet-installed) updates and record one finding per named update, so the
- * UI can show patch gaps alongside — but clearly distinct from — OSV CVE
- * findings (source "windows-update").
+ * OSV has no Windows-OS ecosystem, so this takes the Windows Update Agent's
+ * list of pending (not-yet-installed) updates and records one finding per
+ * named update (source "windows-update"). Each KB is then mapped to the CVEs
+ * it fixes through Microsoft's own security-release feed (server/msrcFeed.ts):
+ * the finding carries the CVE ids, the highest CVSS base score among them,
+ * and the update as its fix — the same shape as an OSV finding, so the
+ * vulnerability report treats a Windows host like any other.
  *
  * Honest guardrails:
  *   - Only runs for Windows hosts whose agent actually completed a WUA scan
  *     (patches.pendingAvailable === true). If the scan couldn't run, we touch
  *     nothing — no findings created, none resolved (a failed scan is not a
  *     clean bill of health).
- *   - Severity comes from the update's MsrcSeverity when present, else
- *     "unknown". No CVSS is fabricated.
+ *   - Severity comes from the update's MsrcSeverity label; when the agent
+ *     did not supply one, from MSRC's rating for the CVEs it fixes; else from
+ *     the CVSS score; else "unknown". No CVSS is fabricated: a KB the feed
+ *     does not know (older than MSRC_LOOKBACK_MONTHS, offline, feed down)
+ *     keeps `cveIds: []` and no score, and a refresh never erases ids a
+ *     previous scan attached.
  *
  * Returns the active missing-update count. Never throws.
  */
 export async function runWindowsUpdateScan(
   input: WindowsUpdateScanInput,
   storage: VulnFindingStore,
+  opts: { msrcFetch?: MsrcFetchLike; now?: Date } = {},
 ): Promise<number> {
   const os = input.operatingSystem ?? "";
   // No trailing \b: the agent emits Node's os.type() string "Windows_NT 10.0.19045"
@@ -758,13 +766,18 @@ export async function runWindowsUpdateScan(
     });
   }
 
+  // KB → CVE through MSRC. Only KB-shaped ids can be mapped; a titled update
+  // with no KB stays a named patch gap. Never throws, empty when unavailable.
+  const kbIds = updates.map((u) => u.vulnId).filter((id) => /^KB\d{5,8}$/.test(id));
+  const msrc = kbIds.length ? await lookupKbs(kbIds, opts.msrcFetch, opts.now ?? new Date()) : new Map();
+
   const existing = await storage.getVulnerabilityFindings(input.tenantId, {
     hostname: input.hostname,
     status: "active",
     source: WINDOWS_UPDATE_SOURCE,
   });
 
-  const now = new Date();
+  const now = opts.now ?? new Date();
   const PKG = "windows-update";
   const existingByKey = new Map(existing.map((f) => [f.vulnId, f]));
   const matchedKeys = new Set<string>();
@@ -772,15 +785,37 @@ export async function runWindowsUpdateScan(
   for (const u of updates) {
     if (matchedKeys.has(u.vulnId)) continue;
     matchedKeys.add(u.vulnId);
-    const summary = u.classification ? `${u.title} (${u.classification})` : u.title;
+    const info = msrc.get(u.vulnId);
     const prior = existingByKey.get(u.vulnId);
+    const isKb = /^KB\d{5,8}$/.test(u.vulnId);
+    const cveIds = info?.cveIds ?? [];
+    const cvssScore = info?.maxCvss ?? null;
+    // Severity: the agent's MsrcSeverity label, else MSRC's rating for the
+    // CVEs the update fixes, else the CVSS score, else what the finding
+    // already had (a lookup that fails today must not demote yesterday's).
+    const severity: VulnMatch["severity"] =
+      u.severity !== "unknown" ? u.severity
+      : info && info.severity !== "unknown" ? info.severity
+      : cvssScore !== null ? severityFromScore(cvssScore)
+      : (prior?.severity ?? "unknown");
+    let summary = u.classification ? `${u.title} (${u.classification})` : u.title;
+    if (cveIds.length) {
+      const shown = cveIds.slice(0, 5).join(", ");
+      summary += ` — fixes ${shown}${cveIds.length > 5 ? ` and ${cveIds.length - 5} more` : ""}`;
+    }
     if (prior) {
       await storage.updateVulnerabilityFinding(prior.id, {
         lastSeen: now,
-        severity: u.severity,
-        summary,
+        severity,
         assetId: input.assetId ?? prior.assetId,
         agentId: input.agentId ?? prior.agentId,
+        // The fix for a missing update is the update itself.
+        ...(isKb ? { fixedIn: u.vulnId } : {}),
+        // Enrichment only ever adds: a lookup that finds nothing this time
+        // (offline, feed down) must not erase what an earlier scan attached,
+        // so the ids, score and the CVE-bearing summary are kept as they were.
+        ...(cveIds.length || !(Array.isArray(prior.cveIds) && prior.cveIds.length) ? { summary } : {}),
+        ...(cveIds.length ? { cveIds, cvssScore } : {}),
       });
     } else {
       await storage.createVulnerabilityFinding({
@@ -790,14 +825,14 @@ export async function runWindowsUpdateScan(
         agentId: input.agentId ?? null,
         source: WINDOWS_UPDATE_SOURCE,
         vulnId: u.vulnId,
-        cveIds: [],
+        cveIds,
         packageName: PKG,
         packageVersion: null,
         packageEcosystem: WINDOWS_UPDATE_SOURCE,
-        severity: u.severity,
-        cvssScore: null,
+        severity,
+        cvssScore,
         summary,
-        fixedIn: null,
+        fixedIn: isKb ? u.vulnId : null,
         status: "active",
       });
     }
@@ -809,6 +844,6 @@ export async function runWindowsUpdateScan(
     }
   }
 
-  vulnLog.info(`Missing-update scan for ${input.hostname}: ${matchedKeys.size} pending update finding(s)`);
+  vulnLog.info(`Missing-update scan for ${input.hostname}: ${matchedKeys.size} pending update finding(s), ${msrc.size} mapped to CVEs via MSRC`);
   return matchedKeys.size;
 }

@@ -651,6 +651,8 @@ jobs:
         run: npx tsx tests/vuln-scanner.test.ts
       - name: Vulnerability report (model, CSV/JSON/PDF renderers, analyst-gated routes, download-route and scheduler wiring, console offers it)
         run: npx tsx tests/vulnerability-report.test.ts
+      - name: Windows missing updates carry CVEs (MSRC CVRF parsing, month walk and cache, offline, findings enriched, tests inject the feed)
+        run: npx tsx tests/msrc-kb-cve-enrichment.test.ts
       - name: Dependency + Windows-update scanning (SCA lockfiles, ecosystem grouping)
         run: npx tsx tests/dep-scan.test.ts
       - name: Microsoft parsers

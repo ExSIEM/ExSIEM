@@ -1266,6 +1266,25 @@ For end-to-end authenticity — not just integrity — set
 `UPDATE_VERIFY_TOKEN`. Without it the agent refuses unsigned delivery unless the
 operator has locally set `allowUnsignedUpgrade`.
 
+## Windows missing updates → CVEs (MSRC)
+
+A Windows host's vulnerability findings start as the security updates the
+Windows Update Agent says are missing: a KB number and Microsoft's severity
+label. The scanner maps each KB to the CVEs that update fixes, and the highest
+CVSS base score among them, from Microsoft's monthly security-release
+documents (the MSRC CVRF API — public, no key), so a Windows row in the
+vulnerability report reads like a Linux one: CVE ids, a score, and the update
+as its fix. The mapping only ever adds: a KB the feed does not know keeps its
+label and an empty CVE list, and a later scan whose lookup fails keeps what an
+earlier one attached.
+
+| Variable | Default | Description |
+|---|---|---|
+| `MSRC_LOOKBACK_MONTHS` | `6` | How many monthly release documents to index, newest first (1–24). Each is fetched once a day and cached; a month MSRC has not published yet (the current one before Patch Tuesday) is skipped. A KB older than the window keeps its Microsoft severity label but no CVE ids or CVSS score. |
+| `MSRC_CVRF_BASE_URL` | `https://api.msrc.microsoft.com/cvrf/v3.0` | Where the documents come from (`<base>/cvrf/<YYYY-Mon>`). Point it at an internal mirror on a network that cannot reach Microsoft. `EXSIEM_OFFLINE=true` skips the lookup entirely. |
+
+The report's *Coverage and method* section states the window in force.
+
 ## Windows Agent Executable
 
 The Windows option the Agents page leads with is `ExSIEMAgent.exe`: one

@@ -407,6 +407,9 @@ async function main() {
   }
 
   // ==================== runWindowsUpdateScan =================================
+  // The Windows scan maps KBs to CVEs through MSRC (tests/msrc-kb-cve-enrichment.test.ts
+  // covers that); here the feed is a 404 so this file never touches the network.
+  const noMsrc = async () => ({ ok: false, status: 404, json: async () => ({}) });
   section("runWindowsUpdateScan: missing-update findings + honest skip");
   {
     const { store, rows } = makeMockStorage();
@@ -417,7 +420,7 @@ async function main() {
         { kb: "5001234", title: "2024-01 Cumulative Update", severity: "Critical", classification: "Security Updates" },
         { kb: null, title: "Malicious Software Removal Tool", severity: null, classification: "Update Rollups" },
       ] },
-    }, store);
+    }, store, { msrcFetch: noMsrc });
 
     eq(count, 2, "two missing-update findings emitted");
     const kbFinding = rows.find((r) => r.vulnId === "KB5001234");
@@ -446,14 +449,14 @@ async function main() {
     const skip = await runWindowsUpdateScan({
       tenantId: "t1", hostname: "win-01", operatingSystem: "Microsoft Windows Server 2022",
       patches: { packageManager: "windows-update", pendingAvailable: false },
-    }, store);
+    }, store, { msrcFetch: noMsrc });
     eq(skip, 0, "pendingAvailable:false → no scan, returns 0");
     eq(rows.find((r) => r.id === "wu-1")!.status, "active", "existing finding untouched when scan did not run");
 
     const nonWin = await runWindowsUpdateScan({
       tenantId: "t1", hostname: "web-01", operatingSystem: "Ubuntu 22.04.3 LTS",
       patches: { pendingAvailable: true, pending: [{ kb: "5001234", title: "x" }] },
-    }, store);
+    }, store, { msrcFetch: noMsrc });
     eq(nonWin, 0, "non-Windows OS is ignored by the missing-update scan");
   }
 
