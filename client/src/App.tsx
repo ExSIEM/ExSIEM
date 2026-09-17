@@ -110,6 +110,7 @@ const ScheduledReports    = lazyWithReload(() => import("@/pages/scheduled-repor
 const CustomDashboards    = lazyWithReload(() => import("@/pages/custom-dashboards"));
 const DataExport          = lazyWithReload(() => import("@/pages/data-export"));
 const EdrIntegrations     = lazyWithReload(() => import("@/pages/edr-integrations"));
+const FileWatchSources    = lazyWithReload(() => import("@/pages/file-watch-sources"));
 const BrandingPage        = lazyWithReload(() => import("@/pages/branding"));
 const HuntWorkbench       = lazyWithReload(() => import("@/pages/hunt-workbench"));
 
@@ -283,6 +284,7 @@ function Router() {
       <Route path="/dashboards" component={CustomDashboards} />
       <Route path="/data-export" component={DataExport} />
       <Route path="/edr-integrations" component={EdrIntegrations} />
+      <Route path="/file-watch-sources" component={FileWatchSources} />
       <Route path="/branding" component={BrandingPage} />
       <Route path="/update-center" component={UpdateCenter} />
       <Route path="/license" component={LicensePage} />

@@ -76,7 +76,7 @@ recover their real identity) ·
 OTLP over HTTP **and** gRPC · NetFlow
 v5/v9 + IPFIX · Kafka/Redpanda · a zero-dependency endpoint agent (Windows/Linux/
 macOS/AIX, with eBPF and ETW add-ons) · **Splunk HEC receiver** · **Elastic Beats /
-Lumberjack v2** · **server-side file tailing** · 18 EDR/SaaS pull integrations
+Lumberjack v2** · **server-side file tailing** (configured from the console under Admin → File Watch, with a dry-run that shows which files a pattern matches) · 18 EDR/SaaS pull integrations
 (CrowdStrike, SentinelOne, Defender, Okta, Entra, GCP, M365, …) · a
 **reported-phishing mailbox** (Microsoft Graph or Gmail, no IMAP — every message a
 user forwards to `phishing@` becomes one `email_reported` event with the sender,

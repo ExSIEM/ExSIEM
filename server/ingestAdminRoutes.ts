@@ -253,6 +253,25 @@ export function createIngestAdminRouter(): Router {
       } catch (e) { fail(res, "get file-watch source", e); }
     });
 
+  // Dry-run a watch config: which files the glob resolves to right now, and
+  // whether the multiline pattern / encoding are accepted — BEFORE anything is
+  // saved. validateFileWatchConfig() was exported for exactly this and no route
+  // exposed it, so the UI could only learn about a typo'd glob by saving an
+  // "enabled" source that watched nothing.
+  r.post("/file-watch-sources/validate", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation,
+    async (req, res) => {
+      try {
+        const b = req.body ?? {};
+        const v = await validateFileWatchConfig({
+          pathGlob: String(b.pathGlob ?? ""),
+          excludeGlob: b.excludeGlob ?? null,
+          multilinePattern: b.multilinePattern ?? null,
+          encoding: b.encoding ?? null,
+        });
+        res.json(v);
+      } catch (e) { fail(res, "validate file watch source", e); }
+    });
+
   r.post("/file-watch-sources", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation,
     async (req, res) => {
       try {

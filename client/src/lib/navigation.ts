@@ -39,8 +39,7 @@ import {
   SlidersHorizontal, ShieldHalf, Telescope, BarChart3, Waypoints, ShieldAlert,
   Route as RouteIcon, Terminal, UserSearch, FileBox, Calculator, Handshake,
   FileSearch, Bookmark, FileStack, Table2, Laptop, BellRing, BookOpen,
-  LifeBuoy, DownloadCloud, Smartphone, ShieldCheck, Rocket, ListChecks,
-} from "lucide-react";
+  LifeBuoy, DownloadCloud, Smartphone, ShieldCheck, Rocket, ListChecks, FileText } from "lucide-react";
 import type { Role } from "@/hooks/useRole";
 
 export interface NavItem {
@@ -466,6 +465,11 @@ export const NAV_SECTIONS: NavSection[] = [
         icon: Plug, label: "EDR Integrations", href: "/edr-integrations", minRole: "admin", requires: "admin",
         description: "CrowdStrike, Defender, SentinelOne and friends",
         keywords: ["edr", "xdr", "crowdstrike", "defender", "sentinelone", "carbon black", "integration", "connect"],
+      },
+      {
+        icon: FileText, label: "File Watch", href: "/file-watch-sources", minRole: "admin", requires: "admin",
+        description: "Tail log files on this host — nginx, app logs, drop directories",
+        keywords: ["file", "tail", "file watch", "log file", "nginx", "access log", "rotation", "glob"],
       },
     ],
   },

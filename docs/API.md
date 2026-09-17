@@ -414,6 +414,7 @@ GET|POST /api/azure-collectors                — Azure Monitor/Entra log collec
 GET|POST /api/cloudtrail-collectors           — AWS CloudTrail collectors (GET|PUT|DELETE /:id, POST /:id/test, POST /:id/poll, POST /test)
 GET|POST /api/firewall-connectors             — firewall integrations for log pull + IP blocking (GET|PATCH|DELETE /:id, POST /test, POST /block)
 GET|POST /api/file-watch-sources              — server-side file/directory tail sources (GET|PATCH|DELETE /:id)
+POST     /api/file-watch-sources/validate     — dry-run a config: which files the glob resolves to now, plus errors/warnings — nothing is saved (admin)
 GET      /api/file-watch-stats                — file-watch runtime stats (admin only — node-wide, see Platform-scope telemetry)
 ```
 

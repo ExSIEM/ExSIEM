@@ -1903,6 +1903,12 @@ jobs:
       # saved. Drives the real POST/PUT/DELETE and the next gateLog() call.
       - name: A saved gate rule applies to the very next line, not after the cache TTL
         run: npx tsx tests/gate-rule-applies-immediately.test.ts
+      # The file-watch page's "Check pattern" button is a dry run inside the
+      # ingest-admin router, which mounts as ONE layer — the route inventory
+      # cannot see it. Drives the real route: gated, saves nothing, and reports
+      # the empty-match and outside-allowed-roots cases as the reasons they are.
+      - name: File-watch validate route is mounted, gated and a dry run
+        run: npx tsx tests/file-watch-validate-route.test.ts
       # migrations/0030 removes the rows the old PATCH /api/tenants/current
       # defect wrote (tenant_id NULL, is_default FALSE). The one legitimate
       # NULL-tenant row is the global default; deleting it would leave every
