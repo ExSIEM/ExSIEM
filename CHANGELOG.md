@@ -3,6 +3,129 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1307.0] - 2026-09-17
+
+### Added — `rules:prose`, which counts the shape instead of finding it by hand
+
+Every rule rewritten in this repo over the last several releases had the same
+shape:
+
+```
+browser.*cookie.*steal
+wannacry.*spread
+known…C2…IP…connect
+web.*server.*RCE.*attempt
+```
+
+A multi-wildcard chain assumes three things at once: that all the words appear,
+that they appear **in that order**, and that the product chose those words at
+all. Real records satisfy roughly none of it — Sysmon writes an image path and a
+filename, a firewall writes `action="block"`, hostd writes `Cannot login
+root@1.2.3.4`.
+
+Each was found one vendor line at a time. That works for one rule and is
+hopeless as a strategy, so the question is now asked directly:
+
+```
+npm run rules:prose
+```
+
+**354 rules — 26.4% of the library — have this shape, and 336 of them are
+UNTESTED.** That is 56% of the entire untested debt explained by one structural
+mistake.
+
+The audit deliberately does **not** fail the build on the count. Failing on it
+would mean a red build until all 354 are rewritten, and a gate nobody can
+satisfy is a gate somebody disables.
+
+Two exclusions matter and are asserted:
+
+- **Rules with several conditions are skipped.** Two ANDed facts are exactly
+  what a rewrite produces, so counting them would report the fixes as the
+  defect and the instrument would fight the work it exists to encourage.
+- **Single-branch patterns are skipped.** An alternation of one is not a chain.
+
+It also refuses to report below 200 compiled rules, the same floor
+`tools/rule-firing-probe.ts` now carries, rather than printing a clean zero it
+has not earned.
+
+### Added — a ratchet, so the number can only shrink
+
+`tests/prose-chain-ratchet.test.ts` fails only when the count **goes up**.
+Shrinking is work; not growing is a rule. When a rule leaves the class, lower
+`BASELINE` in that file in the same commit — the only edit it should ever need,
+and a commit that raises it is the one worth arguing about. Wired into CI.
+
+The mutation pass included **adding** a prose rule to the library to prove the
+ratchet catches it. It did. It also orphaned itself into the database on the
+restore — four tenant rows surviving a source revert, exactly as
+`RETIRED_RULE_NAMES` documents — which was a useful reminder that the mechanic
+is real and not a story told in a comment.
+
+### Fixed — `Browser Cookie Theft`, the first rule out of the class
+
+Worth having on its own terms: a stolen session cookie is the modern way past
+multi-factor authentication **entirely** — the attacker never sees the password
+and never answers a prompt.
+
+Its six branches were `browser.*cookie.*steal`, `firefox.*cookie.*theft`,
+`chromium.*cookie.*copy.*unauthorised`, `cookie.*hijack.*chrome.*file`. Sysmon
+does not write the word "theft". It stood UNTESTED.
+
+It reads the **files** now, because the files are the whole technique and they
+are the same across every commodity stealer: the cookie store, `Local State`
+(which holds the DPAPI key that decrypts it, and is useless to take without),
+the saved-password store, Firefox's `key4.db` and `logins.json`.
+
+**The whole discrimination is the second condition: the image is not the
+browser.** A browser writes its own cookie store every session — Sysmon logs a
+FileCreate for it — so the path alone would alert on Chrome being Chrome, all
+day. A command line that copies the file (`esentutl /y … Cookies`,
+`Compress-Archive … key4.db`) carries no `Image:` at all and passes, which is
+correct: neither is anybody's browser. Three real browser-writes-its-own-store
+lines are in the benign corpus, and the gate asserts the negation is what holds
+them rather than assuming it.
+
+### Fixed — a false positive the neighbouring rule was already shipping
+
+Found by probing the rewrite, not by looking for it. `Browser Credential Theft`
+matched `(\bfirefox)[^\n]{0,120}(cookies\.sqlite)` — the image path and the
+target filename in one line — so **Firefox writing its own cookie database
+raised a HIGH at threshold 1**. Same negation, same fix. Its tool-name branches
+(SharpChromium, HackBrowserData, LaZagne) are untouched: none carries an
+`Image:` naming a browser, and the gate asserts they still fire.
+
+### Checked and NOT changed
+
+Recorded rather than quietly "fixed", because both looked like findings and
+neither was:
+
+- **`Recursive Directory Encryption Pattern` matches every file-write event.**
+  That is its design — the discrimination is `threshold: 200` over distinct
+  `file_path` per `process_name`, and a probe HIT on a single event means the
+  pattern matched, not that an alert fired. The probe's own header says so.
+- **Both its pivots resolve.** `process_name` → `process.name` and `file_path` →
+  `file.path` are in `PAYLOAD_FIELD_PATHS`, and `rules:pivots` reports zero
+  uncovered pivots. It is not the silent-uniqueField failure it resembled.
+
+### Measured
+
+Detection efficacy 1328 → **1332/1332**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity **1.38** with coverage
+1207 → **1211**. PROVEN 734 → **735**; UNTESTED 604 → **603** of 1,341. Prose
+chains 355 → **354**. `rules:verify`, `rules:reachable`, `rules:collide`,
+`rules:deadbranch`, `rules:healthy`, `parsers:claims`, `parser-universe`,
+`category-fidelity`, `log-category-canonical`, `repo-integrity` and
+`npm-install-contract` clean. Security-regression gate 11,842 assertions.
+Fan-out fire-path test 10. Prose ratchet 4. `tsc` clean.
+
+Nine mutations were reintroduced and shown to turn the suite red, then restored:
+dropping the not-the-browser negation, restoring the prose pattern, dropping
+`Local State`, removing the neighbour's negation, widening the audit to count
+multi-condition rules, removing the audit's empty-library floor, inverting the
+ratchet, unwiring it from CI, and adding a prose rule to prove the ratchet
+catches one.
+
 ## [2.1306.0] - 2026-09-17
 
 ### Fixed
