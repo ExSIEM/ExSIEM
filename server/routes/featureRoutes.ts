@@ -720,44 +720,14 @@ function enrichExQLQuery(query: string, timeRange?: string, limit?: number): str
 // while performing zero inference and analysts hit 429 after ~20 queries.
 // The structured limiter (300/min) is the one sized — and documented in
 // security.ts — for exactly this deterministic query traffic.
-// In-flight caps for ExQL. The rate limiter bounds queries per MINUTE; nothing
-// bounded how many ran at ONCE. A pooled query (eventstats, multistats, dedup,
-// a where on a computed field) materialises up to 50 000 full rows — both
-// JSONB payloads — in this worker's heap, and any authenticated role may
-// submit 300 a minute, so twenty in parallel from one viewer account was a
-// multi-GB allocation and an OOM kill of the worker serving every tenant. The
-// cap is per user AND per worker; an over-cap query is refused with 429 and a
-// Retry-After rather than queued, so a client cannot pile up latent work.
-const EXQL_MAX_INFLIGHT_PER_USER = Math.max(1, parseInt(process.env.EXQL_MAX_INFLIGHT_PER_USER ?? "3", 10) || 3);
-const EXQL_MAX_INFLIGHT = Math.max(EXQL_MAX_INFLIGHT_PER_USER, parseInt(process.env.EXQL_MAX_INFLIGHT ?? "12", 10) || 12);
-const _exqlInflightByUser = new Map<string, number>();
-let _exqlInflight = 0;
-/** Exported for the gate test. Returns a release function, or null when at capacity. */
-export function acquireExqlSlot(userKey: string): (() => void) | null {
-  const mine = _exqlInflightByUser.get(userKey) ?? 0;
-  if (_exqlInflight >= EXQL_MAX_INFLIGHT || mine >= EXQL_MAX_INFLIGHT_PER_USER) return null;
-  _exqlInflight++;
-  _exqlInflightByUser.set(userKey, mine + 1);
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    _exqlInflight = Math.max(0, _exqlInflight - 1);
-    const left = (_exqlInflightByUser.get(userKey) ?? 1) - 1;
-    if (left <= 0) _exqlInflightByUser.delete(userKey); else _exqlInflightByUser.set(userKey, left);
-  };
-}
-export function exqlInflightStats() {
-  return { inflight: _exqlInflight, max: EXQL_MAX_INFLIGHT, maxPerUser: EXQL_MAX_INFLIGHT_PER_USER, users: _exqlInflightByUser.size };
-}
-
+// In-flight concurrency for ExQL is bounded by exqlInFlightCap in the route
+// chain (server/exqlInFlight.ts: EXQL_MAX_INFLIGHT_PER_USER / _PER_WORKER, the
+// settings the reference documents). A second, private counter used to sit
+// inside /exql/execute as well — 3 per user, 12 per worker read from an
+// undocumented EXQL_MAX_INFLIGHT, and never disabled — so the documented knobs
+// were partly inert on this route: raising the worker cap past 12 changed
+// nothing, and `0` did not disable anything. One cap, one setting.
 router.post("/exql/execute", exqlSearchLimiter, isAuthenticated, exqlInFlightCap, enforceTenantIsolation, async (req: Request, res: Response) => {
-  const userKey = String((req as any).user?.id ?? (req as any).user?.claims?.sub ?? req.ip ?? "anon");
-  const release = acquireExqlSlot(userKey);
-  if (!release) {
-    res.set("Retry-After", "2");
-    return res.status(429).json({ error: "Too many queries in flight — wait for a running query to finish and retry" });
-  }
   try {
     // tenantId is null for superadmins (cross-tenant) and a string for regular users
     const tenantId: string | null = (req as any).tenantId ?? null;
@@ -779,8 +749,6 @@ router.post("/exql/execute", exqlSearchLimiter, isAuthenticated, exqlInFlightCap
   } catch (error: any) {
     featureLog.error(`ExQL execute error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Query execution failed" });
-  } finally {
-    release();
   }
 });
 

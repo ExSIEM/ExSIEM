@@ -37,7 +37,7 @@
  *
  * #StumpIndustriesLLC;)
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
@@ -197,6 +197,27 @@ console.log(`\n=== 6. it is wired where the engine actually runs ===`);
   ok(/router\.post\("\/logs\/exql",[^)]*exqlInFlightCap/.test(feature), "POST /logs/exql is capped");
   ok(/app\.post\("\/api\/hunts\/:id\/run",[^)]*exqlInFlightCap/.test(hunts), "POST /api/hunts/:id/run is capped");
   ok(/app\.post\("\/api\/logs\/ai-search",[^)]*exqlInFlightCap/.test(routes), "POST /api/logs/ai-search is capped");
+
+  // ── One cap, one pair of settings ────────────────────────────────────────
+  // /exql/execute used to run a second, private counter after this middleware
+  // (3 per user, 12 per worker from an undocumented EXQL_MAX_INFLIGHT, never
+  // disabled), so the documented settings were partly inert there. Nothing
+  // outside this module may read the settings, and the defaults the reference
+  // states must be the ones the code uses.
+  const walk = (dir: string, out: string[] = []): string[] => {
+    for (const name of readdirSync(join(ROOT, dir)).sort()) {
+      const rel = `${dir}/${name}`;
+      if (statSync(join(ROOT, rel)).isDirectory()) { if (name !== "node_modules") walk(rel, out); continue; }
+      if (name.endsWith(".ts") && !name.endsWith(".test.ts") && rel !== "server/exqlInFlight.ts" && /EXQL_MAX_INFLIGHT/.test(readFileSync(join(ROOT, rel), "utf8").replace(/\/\/[^\n]*/g, ""))) out.push(rel);
+    }
+    return out;
+  };
+  const otherReaders = walk("server");
+  ok(otherReaders.length === 0, `only server/exqlInFlight.ts reads the in-flight settings${otherReaders.length ? " — also: " + otherReaders.join(", ") : ""}`);
+  const reference = readFileSync(join(ROOT, "docs/CONFIGURATION.md"), "utf8");
+  const documented = (name: string) => { const m = reference.match(new RegExp("\\| `" + name + "` \\| `(\\d+)` \\|")); return m ? Number(m[1]) : NaN; };
+  ok(documented("EXQL_MAX_INFLIGHT_PER_USER") === EXQL_MAX_INFLIGHT_PER_USER, `the reference's per-user default (${documented("EXQL_MAX_INFLIGHT_PER_USER")}) is the code's (${EXQL_MAX_INFLIGHT_PER_USER})`);
+  ok(documented("EXQL_MAX_INFLIGHT_PER_WORKER") === EXQL_MAX_INFLIGHT_PER_WORKER, `the reference's per-worker default (${documented("EXQL_MAX_INFLIGHT_PER_WORKER")}) is the code's (${EXQL_MAX_INFLIGHT_PER_WORKER})`);
 
   // Same principal as the rate limiter, or the cheaper identity wins.
   const sec = read("server/security.ts");

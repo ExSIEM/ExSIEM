@@ -16,23 +16,17 @@ const strip = (s: string) => s.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\
 async function main() {
   console.log("\n── D-03: ExQL in-flight cap (per user + per worker) ──");
   {
-    process.env.EXQL_MAX_INFLIGHT_PER_USER = "2";
-    process.env.EXQL_MAX_INFLIGHT = "3";
-    const { acquireExqlSlot, exqlInflightStats } = await import("../server/routes/featureRoutes");
-    const a1 = acquireExqlSlot("alice"), a2 = acquireExqlSlot("alice");
-    ok(!!a1 && !!a2, "a user gets up to EXQL_MAX_INFLIGHT_PER_USER concurrent queries");
-    ok(acquireExqlSlot("alice") === null, "the next one for the same user is refused");
-    const b1 = acquireExqlSlot("bob");
-    ok(!!b1, "another user still gets a slot");
-    ok(acquireExqlSlot("carol") === null, "…until the per-worker cap (EXQL_MAX_INFLIGHT) is reached");
-    a1!(); a1!();
-    ok(exqlInflightStats().inflight === 2, "release is idempotent (double release does not free two slots)");
-    ok(!!acquireExqlSlot("carol"), "a freed slot is reusable");
-    a2!(); b1!();
+    // The cap that answered this finding first lived inside /exql/execute as a
+    // private counter. The review's own D-03 middleware (server/exqlInFlight.ts)
+    // then took over every ExQL route, and for a while both ran in series on
+    // this one — the older, undocumented counter winning. The behavioural
+    // contract (per-user and per-worker bounds, 429 + Retry-After, idempotent
+    // release wired to finish/close/error) is exercised by
+    // tests/exql-inflight-cap.test.ts; here: the route is capped by that
+    // middleware and by nothing else.
     const fr = strip(read("server/routes/featureRoutes.ts"));
-    const route = fr.slice(fr.indexOf('router.post("/exql/execute"'), fr.indexOf("async function attachZeroResultConsistency"));
-    ok(/const release = acquireExqlSlot\(userKey\)/.test(route) && /res\.status\(429\)/.test(route), "/exql/execute acquires a slot and answers 429 when none is free");
-    ok(/finally \{\s*release\(\);\s*\}/.test(route), "…and releases it in a finally");
+    ok(/router\.post\("\/exql\/execute",[^)]*exqlInFlightCap/.test(fr), "/exql/execute is capped by exqlInFlightCap");
+    ok(!/acquireExqlSlot|exqlInflightStats|EXQL_MAX_INFLIGHT\b/.test(fr), "…and carries no private second counter (acquireExqlSlot / EXQL_MAX_INFLIGHT are gone)");
   }
 
   console.log("\n── D-04: retention purges the secondary tables in id batches ──");
