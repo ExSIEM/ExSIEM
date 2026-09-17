@@ -426,4 +426,4 @@ docker exec exsiem curl -s http://localhost:5000/api/health
 | `POST` | `/api/logs/ingest` | Ingest a log via REST |
 | `POST` | `/api/exql/execute` | Run ExQL query |
 
-Full API docs: see [API_DOCUMENTATION.md](API_DOCUMENTATION.md)
+Full API docs: see [docs/API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md)

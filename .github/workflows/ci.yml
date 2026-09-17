@@ -467,6 +467,8 @@ jobs:
         run: npx tsx tests/env-example-documented.test.ts
       - name: Reference defaults match the code (every integer Default in docs/CONFIGURATION.md equals the literal default server/ reads)
         run: npx tsx tests/config-reference-defaults.test.ts
+      - name: Guide references exist (every npm script, tool path and Markdown link the README, install guides and docs/ name resolves)
+        run: npx tsx tests/docs-references-exist.test.ts
       - name: Smoke tests
         run: npx tsx tests/smoke.test.ts
       - name: Chunk-reload self-heal (stale-chunk import recovery, no reload loop)
