@@ -1824,21 +1824,19 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.001"],
   },
-  {
-    name: "Audit Log Configuration Changed",
-    description: "Detects changes to audit logging configuration that would reduce visibility.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(auditpol.*subcategory.*disabled|Group.*Policy.*audit.*modified|audit.*policy.*change.*success.*failure|logging.*configuration.*reduced|EventLog.*size.*decreased)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Audit Log Configuration Changed to Reduce Visibility",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.002"],
-  },
+  // NOT A RULE: "Audit Log Configuration Changed" was WITHDRAWN in 2.1309.0 as a
+  // pure duplicate, and measured as one rather than assumed. Probed against six
+  // real Windows audit-tampering lines it fired on exactly ONE — a 4719 — which
+  // `Windows Audit Policy Disabled or Weakened` already raised, along with the
+  // auditpol, wevtutil and Linux auditd forms this rule missed entirely. Its
+  // other four branches (`logging.*configuration.*reduced`,
+  // `EventLog.*size.*decreased`, `Group.*Policy.*audit.*modified`) matched
+  // nothing any product writes.
+  //
+  // It also fired on audit policy being STRENGTHENED — `Changes: Success added`
+  // — at HIGH. That same defect was found in the surviving rule and fixed
+  // there; the `MaxSize` shrink this rule gestured at is a real branch of it
+  // now. See RETIRED_RULE_NAMES.
   {
     name: "Security Log Maximum Size Reduced",
     description: "Detects reduction of Windows Security Event Log maximum size to cause log overwrites.",

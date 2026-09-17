@@ -1156,21 +1156,24 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.006"],
   },
-  {
-    name: "Audit Log Sequence Gap Detected",
-    description: "Detects gaps in audit log sequences indicating log deletion, tampering, or collection failure.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(audit.*log.*sequence.*gap|log.*sequence.*missing|event.*sequence.*gap.*detect|audit.*record.*missing.*gap|log.*continuity.*break|sequence.*number.*gap.*audit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Log Integrity",
-    alertTitle: "Audit Log Sequence Gap - Possible Tampering",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.006"],
-  },
+  // NOT A RULE: "Audit Log Sequence Gap Detected" was WITHDRAWN in 2.1309.0
+  // because its premise cannot be served by a pattern rule at all, which is a
+  // different finding from a badly written one.
+  //
+  // A sequence GAP is not an event. It is an absence, computed by whatever is
+  // collecting the logs when it notices a number missing — so no device emits
+  // `audit log sequence gap`, and all six branches waited for one to
+  // (`log.*continuity.*break`, `sequence.*number.*gap.*audit`). It stood
+  // UNTESTED at HIGH.
+  //
+  // The adjacent things that ARE events are already covered: the log being
+  // CLEARED by `Log Clearing Detected` (Windows 1102), the collector stopping by
+  // `Linux Auditd Stopped or Disabled`, and the log being shrunk so it rolls
+  // over by `Windows Audit Policy Disabled or Weakened`, which gained that
+  // branch in the same release. Detecting a genuine gap would mean the ingest
+  // pipeline tracking per-source sequence numbers and emitting its own event —
+  // real work, and not something a regex over a message can stand in for.
+  // See RETIRED_RULE_NAMES.
 
   // ── Zero Trust Architecture Violations ───────────────────────────────────────
   {

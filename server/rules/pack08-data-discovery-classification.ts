@@ -105,10 +105,31 @@ export const RULES_PACK08: SeedRule[] = [
   // ── Application Logging & Audit ───────────────────────────────────────────
   {
     name: "Application Audit Log Tampering",
-    description: "Detects modifications or deletions of application-level audit logs.",
+    description: "Microsoft 365's audit logging was switched off — the unified audit log for the whole tenant, a single mailbox's auditing, or the retention that keeps either. An intruder who turns this off first has no history to hide afterwards, and on a small business running M365 it is the only record of what happened.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(application.*audit.*log.*delete|app.*log.*tamper|application.*audit.*trail.*modify|business.*app.*log.*clear|app.*audit.*record.*delete)" },
+      // WHAT THIS REPLACED: five prose chains about "application-level audit
+      // logs" in the abstract — `app.*log.*tamper`,
+      // `business.*app.*log.*clear`, `application.*audit.*trail.*modify`. No
+      // application writes any of it, and the rule stood UNTESTED.
+      //
+      // RETARGETED to the application whose audit log a small business actually
+      // has. Probed against real M365 audit records, all three of these were
+      // MISS against the whole library:
+      //
+      //   Set-AdminAuditLogConfig  UnifiedAuditLogIngestionEnabled=False
+      //   Set-Mailbox  Identity=ceo@corp.com  AuditEnabled=False
+      //   Set-OrganizationConfig  AuditDisabled=$true
+      //
+      // The database and cloud audit surfaces are deliberately absent: they
+      // belong to `Database Audit Log Disabled`, `Cloud Logging Disabled or
+      // Deleted`, `AWS CloudTrail StopLogging`, `GCP Audit Log Disabled` and
+      // `Azure Audit Log Cleared`, all of which already read them.
+      { field: "message", operator: "regex", value: "(?i)(Set-AdminAuditLogConfig|UnifiedAuditLogIngestionEnabled|Set-OrganizationConfig[^\\n]{0,80}AuditDisabled|AuditEnabled[\"'\\s:=]{1,4}(False|\\$false)|AuditLogAgeLimit[\"'\\s:=]{1,4}0\\b|Remove-MailboxAuditLog)" },
+      // Every one of those settings is also how it gets turned back ON, and the
+      // remediation record names the setting it is fixing. Without this, fixing
+      // the problem raises the alert for the problem.
+      { field: "message", operator: "not_regex", value: "(?i)(UnifiedAuditLogIngestionEnabled[\"'\\s:=]{1,4}True|AuditDisabled[\"'\\s:=]{1,4}(False|\\$false)|AuditEnabled[\"'\\s:=]{1,4}(True|\\$true))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -123,7 +144,15 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects disabling of database-level audit logging (SQL Audit, Oracle Audit).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SQL.*Server.*audit.*disable|Oracle.*audit.*trail.*stop|db.*audit.*log.*off|database.*logging.*disable.*suspicious|pg_audit.*disable.*postgres)" },
+      // WHAT THIS REPLACED: five prose chains, one of which
+      // (`database.*logging.*disable.*suspicious`) required the database to call
+      // its own configuration change suspicious. Probed against the real
+      // statements for MySQL, Oracle and PostgreSQL, it matched NONE of them.
+      //
+      // Read the STATEMENTS. Each is the product's own syntax for switching its
+      // audit off, and every one was measured MISS against the whole library
+      // before this rewrite.
+      { field: "message", operator: "regex", value: "(?i)(general_log\\s*=\\s*['\"]?\\s*(OFF|0)\\b|audit_log_policy\\s*=\\s*['\"]?\\s*NONE|audit_trail\\s*=\\s*['\"]?\\s*(NONE|FALSE)\\b|\\bNOAUDIT\\s+\\w|ALTER\\s+SERVER\\s+AUDIT[^\\n]{0,60}STATE\\s*=\\s*OFF|pgaudit\\.log\\s*=\\s*['\"]?\\s*none|log_statement\\s*=\\s*['\"]?\\s*none|(TRUNCATE|DROP)\\s+TABLE\\s+[\\w.\"]{0,30}audit)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

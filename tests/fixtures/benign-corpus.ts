@@ -2387,4 +2387,21 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Sep 28 09:30:2{i} WS0{i} Sysmon: File created: RuleName: - Image: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe TargetFilename: C:\\Users\\jdoe\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Network\\Cookies CreationUtcTime: 2026-09-28 09:30:20` },
   { id: "web-cookie-policy-page", bucket: "clean", why: "A cookie-policy page — the word and none of the meaning.",
     line: `<134>Sep 28 09:30:3{i} nginx0{i} web: 10.0.0.5{i} - - [28/Sep/2026:09:30:30 +0000] "GET /assets/cookies-policy.html HTTP/1.1" 200 4120 "-" "Mozilla/5.0"` },
+
+  // Audit logging being turned ON, which is the same setting and the opposite
+  // event. The first is the line `Windows Audit Policy Disabled or Weakened`
+  // fired on at HIGH before it was given a direction — a rule named "Disabled
+  // or Weakened" alerting on somebody strengthening the policy.
+  { id: "windows-audit-policy-strengthened", bucket: "clean", why: "Audit policy being STRENGTHENED. A bare 4719 satisfied the rule, so turning logging on raised a HIGH named for turning it off.",
+    line: `<13>Sep 29 09:30:0{i} DC0{i} Microsoft-Windows-Security-Auditing: 4719 System audit policy was changed. Subject: Account Name: SYSTEM Audit Policy Change: Category: Logon/Logoff Subcategory: Logon Changes: Success added, Failure added` },
+  { id: "windows-auditpol-read-only", bucket: "clean", why: "Reading the audit policy, which changes nothing. `auditpol /get` shares the binary with `auditpol /set`.",
+    line: `<13>Sep 29 09:30:1{i} WS0{i} Sysmon: Process Create: CommandLine: auditpol.exe /get /category:*` },
+  { id: "m365-unified-audit-enabled", bucket: "clean", why: "The M365 unified audit log being turned ON — remediation, and the record names the setting it is fixing.",
+    line: `{"CreationTime": "2026-09-29T09:30:2{i}", "Operation": "Set-AdminAuditLogConfig", "UserId": "admin@corp.com", "Workload": "Exchange", "Parameters": [{"Name": "UnifiedAuditLogIngestionEnabled", "Value": "True"}], "ClientIP": "10.0.0.9"}` },
+  { id: "m365-mailbox-audit-enabled", bucket: "clean", why: "Per-mailbox auditing being enabled, the same parameter with the opposite value.",
+    line: `{"CreationTime": "2026-09-29T09:30:3{i}", "Operation": "Set-Mailbox", "UserId": "admin@corp.com", "Workload": "Exchange", "Parameters": [{"Name": "Identity", "Value": "ceo@corp.com"}, {"Name": "AuditEnabled", "Value": "True"}], "ClientIP": "10.0.0.9"}` },
+  { id: "mysql-general-log-enabled", bucket: "clean", why: "MySQL's general log being switched ON by a DBA.",
+    line: `<86>Sep 29 09:30:4{i} db0{i} mysqld: [Note] Query: SET GLOBAL general_log = 'ON' by user 'root'@'10.0.0.9'` },
+  { id: "postgres-reads-audit-table", bucket: "clean", why: "Somebody READING the audit table — a report, not a truncation.",
+    line: `<86>Sep 29 09:30:5{i} db0{i} postgres[441{i}]: LOG: statement: SELECT count(*) FROM audit_log WHERE ts > now() - interval '1 day'` },
 ];

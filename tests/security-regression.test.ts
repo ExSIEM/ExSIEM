@@ -22243,6 +22243,129 @@ function goCaseWords(src: string, probe: string): string[] {
     "897: …while its tool-name branches still fire, because those carry no Image: naming a browser");
 }
 
+// ── 898. Turning the logging off first ────────────────────────────────────
+//
+// Three audit-tampering rules came out of `rules:prose` together — the
+// instrument's first real use — and probing six genuine Windows, M365 and
+// database lines against the WHOLE library decided what happened to each. That
+// order matters: the measurement chose the outcomes, not the other way round.
+//
+//   · `Audit Log Configuration Changed` fired on exactly ONE of the six, a
+//     4719, which `Windows Audit Policy Disabled or Weakened` already raised
+//     along with the auditpol, wevtutil and auditd forms this rule missed.
+//     WITHDRAWN as a pure duplicate.
+//   · `Audit Log Sequence Gap Detected` cannot be served by a pattern rule at
+//     all: a sequence gap is an ABSENCE computed by the collector, not an event
+//     any device emits. WITHDRAWN, with the adjacent real events named.
+//   · `Application Audit Log Tampering` was prose about "application-level
+//     audit logs" in the abstract. RETARGETED to the application whose audit
+//     log a small business actually has: Microsoft 365.
+//
+// And the survivor had a defect of its own — see below.
+{
+  const compile898 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `898: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `898: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const win = compile898("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts",
+    "Windows Audit Policy Disabled or Weakened");
+  const app = compile898("server/rules/pack08-data-discovery-classification.ts",
+    "Application Audit Log Tampering");
+  const dbr = compile898("server/rules/pack08-data-discovery-classification.ts",
+    "Database Audit Log Disabled");
+
+  // ── THE RULE NAMED "Disabled or Weakened" FIRED ON STRENGTHENING. A bare
+  // 4719 satisfied it, so `Changes: Success added, Failure added` — somebody
+  // turning logging ON — raised a HIGH. Found while measuring the duplicate.
+  const STRENGTHENED = "4719 System audit policy was changed. Subject: Account Name: SYSTEM Subcategory: Logon Changes: Success added, Failure added";
+  for (const [line, want, why] of [
+    ["4719 System audit policy was changed. Subject: Account Name: attacker Subcategory: Logon Changes: Success removal, Failure removal", true,
+      "audit subcategories being REMOVED, which is the technique"],
+    ["4719 System audit policy was changed. Changes: Success removal, Failure added", true,
+      "a MIXED change that still removes something — why the direction is a lookahead and not a second condition"],
+    ['auditpol.exe /set /subcategory:"Process Creation" /success:disable /failure:disable', true, "auditpol turning a subcategory off"],
+    ["wevtutil.exe sl Security /e:false", true, "the Security log switched off"],
+    [String.raw`Registry value set: TargetObject: HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Security\MaxSize Details: DWORD (0x00005000)`, true,
+      "the Security log shrunk so it rolls over before anyone reads it — measured MISS against the whole library"],
+    [STRENGTHENED, false,
+      "audit policy being STRENGTHENED, which this rule raised at HIGH until it was given a direction"],
+    ["auditpol.exe /get /category:*", false, "reading the policy, which changes nothing"],
+  ] as Array<[string, boolean, string]>) {
+    ok(win.fires(line) === want, `898: the Windows audit-policy rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // The direction must be the SOLE reason the strengthening line is quiet.
+  ok(win.pos.length >= 1 && win.pos.every((r) => r.test(STRENGTHENED)) && win.neg.some((r) => r.test(STRENGTHENED)),
+    "898: …and that line passes every positive, so the direction check is what holds it rather than an accident of wording");
+
+  // ── The M365 audit surfaces, which raised nothing at all before.
+  for (const [line, want, why] of [
+    ["Set-AdminAuditLogConfig by attacker@corp.com UnifiedAuditLogIngestionEnabled=False", true,
+      "the unified audit log switched off for the whole tenant"],
+    ["Set-Mailbox by attacker@corp.com Identity=ceo@corp.com AuditEnabled=False", true,
+      "auditing switched off on one mailbox"],
+    ["Set-OrganizationConfig by attacker@corp.com AuditDisabled=$true", true, "the org-level audit switch"],
+    ["Set-Mailbox by attacker@corp.com Identity=ceo@corp.com AuditLogAgeLimit=0", true,
+      "audit retention wound to zero, which deletes what is already there"],
+    ["Set-AdminAuditLogConfig by admin@corp.com UnifiedAuditLogIngestionEnabled=True", false,
+      "the same switch turned back ON — remediation, naming the setting it fixes"],
+    ["Set-Mailbox by admin@corp.com Identity=ceo@corp.com AuditEnabled=True", false, "per-mailbox auditing enabled"],
+    ["Set-OrganizationConfig by admin@corp.com AuditDisabled=$false", false, "the org switch turned back on"],
+  ] as Array<[string, boolean, string]>) {
+    ok(app.fires(line) === want, `898: the M365 audit rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // ── The database statements, all three of which it missed.
+  for (const [line, want, why] of [
+    ["mysqld: [Note] Query: SET GLOBAL general_log = 'OFF' by user 'root'@'10.0.0.55'", true, "MySQL's general log switched off"],
+    ["oracle: ALTER SYSTEM SET audit_trail=NONE SCOPE=SPFILE issued by SYS", true, "Oracle's audit trail set to NONE"],
+    ["oracle: NOAUDIT ALL BY SYS", true, "Oracle auditing revoked outright"],
+    ["mssql: ALTER SERVER AUDIT [CorpAudit] WITH (STATE = OFF)", true, "a SQL Server audit switched off"],
+    ["postgres: LOG: statement: SET pgaudit.log = 'none'", true, "pgaudit silenced"],
+    ["postgres: LOG: statement: TRUNCATE TABLE audit_log", true, "the audit table emptied"],
+    ["mysqld: [Note] Query: SET GLOBAL general_log = 'ON' by user 'root'@'10.0.0.9'", false, "the same log switched ON"],
+    ["oracle: ALTER SYSTEM SET audit_trail=DB SCOPE=SPFILE issued by SYS", false, "Oracle auditing being ENABLED"],
+    ["postgres: LOG: statement: SELECT count(*) FROM audit_log WHERE ts > now() - interval '1 day'", false,
+      "somebody READING the audit table"],
+  ] as Array<[string, boolean, string]>) {
+    ok(dbr.fires(line) === want, `898: the database audit rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // ── Both withdrawals declared, and the rules that inherit the ground present.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const lib = readRuleSource();
+    for (const name of ["Audit Log Configuration Changed", "Audit Log Sequence Gap Detected"]) {
+      ok(new RegExp(`"${name}"\\s*:\\s*null`).test(oob),
+        `898: "${name}" is declared withdrawn, so the row is deleted rather than orphaned`);
+      ok(!lib.includes(`name: "${name}"`),
+        `898: …and "${name}" is gone from the library`);
+    }
+    for (const owner of ["Log Clearing Detected", "Linux Auditd Stopped or Disabled",
+                         "Windows Audit Policy Disabled or Weakened", "Cloud Logging Disabled or Deleted"]) {
+      ok(lib.includes(`name: "${owner}"`),
+        `898: …and "${owner}" still holds its share of the ground the two withdrawals gave up`);
+    }
+  }
+
+  // The prose ratchet must have come DOWN, or this batch bought nothing
+  // structural. Four rules left the class: two rewritten, two withdrawn.
+  {
+    const rat = read("tests/prose-chain-ratchet.test.ts");
+    const m = /const BASELINE = (\d+);/.exec(rat);
+    ok(m !== null && Number(m[1]) <= 350,
+      `898: the prose-chain baseline came down with this batch  [${m?.[1] ?? "absent"}]`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -24,7 +24,21 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // is quieter and strictly better for the attacker: nothing is deleted, the
       // events simply stop being written, so a "no alerts" console looks healthy.
       // auditpol /get is read-only and deliberately excluded.
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4719|4739|4713)\\b|system audit policy was changed|auditpol[^\\n]{0,40}/(\\bset|\\bclear|\\bremove)|Set-AuditPolic|wevtutil[^\\n]{0,20}(\\bsl|\\bcl)[^\\n]{0,30}/e:false|Disable-WinEventLog)" },
+      // `Services\EventLog\<log>\MaxSize` is the quiet version of the same
+      // technique and was uncovered: shrink the Security log to 20KB and it
+      // rolls over before anyone reads it, with no event saying anything was
+      // turned off. Measured MISS against the whole library.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4719|4739|4713)\\b|system audit policy was changed|auditpol[^\\n]{0,40}/(\\bset|\\bclear|\\bremove)|Set-AuditPolic|wevtutil[^\\n]{0,20}(\\bsl|\\bcl)[^\\n]{0,30}/e:false|Disable-WinEventLog|Services[\\\\/]EventLog[\\\\/][^\\n]{0,20}[\\\\/](MaxSize|Retention)\\b)" },
+      // AND IT HAD NO DIRECTION. The rule is named "Disabled or Weakened" and a
+      // bare 4719 satisfied it, so audit policy being STRENGTHENED raised a
+      // HIGH — `Changes: Success added, Failure added`, which is somebody
+      // turning logging ON. Measured while withdrawing the duplicate rule
+      // beside it.
+      //
+      // The lookahead is why this is one condition rather than two: a single
+      // 4719 can say `Success removal, Failure added`, and that still removes
+      // something. Only a change that is PURELY additive is rejected.
+      { field: "message", operator: "not_regex", value: "(?i)Changes:(?![^\\n]{0,80}remov)[^\\n]{0,60}\\badded\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
