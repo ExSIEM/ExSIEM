@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Slider } from "@/components/ui/slider";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
+import { copyText } from "@/lib/copyText";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { apiJson, apiRequest, apiUpload } from "@/lib/queryClient";
 import { coalesce } from "@/lib/coalesce";
@@ -1285,7 +1286,12 @@ export default function OffensesPage() {
                             <span
                               className="font-mono text-xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground"
                               title={`Offense ID: ${offense.id}`}
-                              onClick={(e) => { e.stopPropagation(); navigator.clipboard?.writeText(offense.id); }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void copyText(String(offense.id)).then((copied) => toast(copied
+                                  ? { title: "Offense ID copied" }
+                                  : { title: "Copy failed", description: "Clipboard unavailable on this origin — copy the ID manually.", variant: "destructive" }));
+                              }}
                             >
                               #{String(offense.id).slice(0, 8)}
                             </span>

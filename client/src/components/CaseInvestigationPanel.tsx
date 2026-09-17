@@ -23,6 +23,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
+import { copyText } from "@/lib/copyText";
 import { apiJson } from "@/lib/queryClient";
 import {
   Loader2, Ban, ServerCrash, UserX,
@@ -128,10 +129,13 @@ export function CaseInvestigationPanel({
   });
 
   const copy = (v: string) => {
-    navigator.clipboard?.writeText(v).then(
-      () => toast({ title: "Copied", description: v.slice(0, 60) }),
-      () => {},
-    );
+    // `navigator.clipboard?.writeText(v).then(…)` threw on a plain-HTTP
+    // origin: the optional chain yields undefined there, and `.then` on
+    // undefined is a TypeError inside the click handler. copyText never
+    // throws and says whether the copy happened.
+    void copyText(v).then((copied) => toast(copied
+      ? { title: "Copied", description: v.slice(0, 60) }
+      : { title: "Copy failed", description: "Clipboard unavailable on this origin — copy the value manually.", variant: "destructive" }));
   };
 
   return (

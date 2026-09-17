@@ -3,6 +3,7 @@ import { useState } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useRole } from "@/hooks/useRole";
 import { useToast } from "@/hooks/use-toast";
+import { copyText } from "@/lib/copyText";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -461,12 +462,14 @@ function EnrollNodePanel() {
 
   const copy = () => {
     if (!token) return;
-    try {
-      navigator.clipboard?.writeText(token);
-      toast({ title: "Copied", description: "Enrollment token copied to clipboard." });
-    } catch {
-      /* clipboard unavailable — the value is still shown for manual copy */
-    }
+    // On a plain-HTTP deployment navigator.clipboard does not exist, so
+    // `navigator.clipboard?.writeText(token)` copied nothing and the toast
+    // still said "Copied" — for the enrollment token, on exactly the LAN
+    // install that has no TLS yet. copyText falls back to execCommand and
+    // reports what actually happened.
+    void copyText(token).then((copied) => toast(copied
+      ? { title: "Copied", description: "Enrollment token copied to clipboard." }
+      : { title: "Copy failed", description: "Clipboard unavailable on this origin — select the token and copy it manually.", variant: "destructive" }));
   };
 
   return (

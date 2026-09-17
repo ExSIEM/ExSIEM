@@ -461,6 +461,8 @@ jobs:
         run: npx tsx tests/async-handlers-answer-on-throw.test.ts
       - name: Parser guards can decline (no `!x === undefined` shape; FMC/InsightVM guards live; message-trace CSV names the sender, not the Message-ID)
         run: npx tsx tests/parser-guard-shapes.test.ts
+      - name: Clipboard copies go through copyText (no direct navigator.clipboard; the four repaired pages toast on the helper's answer)
+        run: npx tsx tests/clipboard-through-helper.test.ts
       - name: Smoke tests
         run: npx tsx tests/smoke.test.ts
       - name: Chunk-reload self-heal (stale-chunk import recovery, no reload loop)

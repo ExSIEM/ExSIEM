@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { copyText } from "@/lib/copyText";
 import { useRole } from "@/hooks/useRole";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -1751,8 +1752,9 @@ export default function LogSearchPage() {
                             size="sm"
                             className="h-6 px-2 text-xs"
                             onClick={() => {
-                              navigator.clipboard?.writeText(String(selectedLog.rawPayload?.raw ?? ""));
-                              toast({ title: "Raw log copied" });
+                              void copyText(String(selectedLog.rawPayload?.raw ?? "")).then((copied) => toast(copied
+                                ? { title: "Raw log copied" }
+                                : { title: "Copy failed", description: "Clipboard unavailable on this origin — select the text and copy it manually.", variant: "destructive" }));
                             }}
                             data-testid="button-copy-raw-log"
                           >

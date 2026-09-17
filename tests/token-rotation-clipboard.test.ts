@@ -212,8 +212,10 @@ console.log("── client-wide call-site sweep ──");
       if (trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
       if (!/\bcopyText\(/.test(line) || /import\b/.test(line)) continue;
       callSites++;
-      // A used result: awaited, chained, assigned, or tested.
-      const used = /await\s+copyText\(|copyText\([^)]*\)\s*\.then|=\s*(await\s+)?copyText\(|if\s*\(\s*await\s+copyText\(/.test(line);
+      // A used result: awaited, chained, assigned, or tested. The chained form
+      // allows one level of nested parentheses in the argument
+      // (`copyText(String(x)).then(…)`), which `[^)]*` could not see past.
+      const used = /await\s+copyText\(|copyText\((?:[^()]|\([^()]*\))*\)\s*\.then|=\s*(await\s+)?copyText\(|if\s*\(\s*await\s+copyText\(/.test(line);
       if (used) continue;
       // Discarded result: only a defect if the surrounding handler then claims
       // success. Five lines is wider than any observed toast call sits from

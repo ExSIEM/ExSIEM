@@ -188,12 +188,12 @@ async function endToEnd() {
   const routes = ["/good", "/slow", "/stalled", "/skeleton-forever", "/thin", "/blank", "/boom",
     ...Array.from({ length: 8 }, (_, i) => `/filler-${i + 1}`)];
 
-  const out = await new Promise<{ stdout: string; code: number }>((resolve) => {
+  const out = await new Promise<{ stdout: string; stderr: string; code: number }>((resolve) => {
     execFile(process.execPath, [path.join(ROOT, "tools/page-crash-scan.mjs"), "a@b.c", "pw"], {
       encoding: "utf8", maxBuffer: 1 << 26,
       env: { ...process.env, ROUTES: routes.join(","), EXSIEM_BASE: app.url,
              SETTLE_MS: "6000", SAMPLE_MS: "300", PUPPETEER_EXECUTABLE_PATH: chrome },
-    }, (err, stdout) => resolve({ stdout: stdout ?? "", code: (err as any)?.code ?? 0 }));
+    }, (err, stdout, stderr) => resolve({ stdout: stdout ?? "", stderr: stderr ?? "", code: (err as any)?.code ?? 0 }));
   });
   await app.close();
 
@@ -201,6 +201,14 @@ async function endToEnd() {
     const m = new RegExp(`\\[(\\w+\\s*)\\] ${route.replace("/", "\\/")}\\s`, "").exec(out.stdout);
     return m ? m[1].trim() : "(missing)";
   };
+  // Every route "(missing)" means the scanner never got as far as a page —
+  // a browser that would not launch on this runner, most likely. Say so with
+  // the scanner's own words, or the failure below is nine identical mysteries.
+  if (routes.every((r) => tagOf(r) === "(missing)")) {
+    console.log(`\n[scanner produced no route results] exit=${out.code} chromium=${chrome}`);
+    console.log("  stdout tail: " + JSON.stringify(out.stdout.slice(-800)));
+    console.log("  stderr tail: " + JSON.stringify(out.stderr.slice(-2000)));
+  }
 
   check("6a a page that renders passes", tagOf("/good") === "ok", tagOf("/good"));
   check("6b a spinner that resolves passes", tagOf("/slow") === "ok", tagOf("/slow"));
