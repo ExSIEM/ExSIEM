@@ -16,7 +16,7 @@
  *
  * Usage: npx tsx tests/env-example-documented.test.ts
  */
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -124,6 +124,32 @@ const shared = [...readers.entries()].filter(([n, files]) => files.size >= 2 && 
 ok(shared.length >= 40, `a plausible number of settings are read by two or more server files (${shared.length})`);
 const sharedUndocumented = shared.filter((n) => !new RegExp(`\\b${n}\\b`).test(reference)).sort();
 ok(sharedUndocumented.length === 0, `every setting read by two or more server files has an entry in docs/CONFIGURATION.md${sharedUndocumented.length ? " — missing: " + sharedUndocumented.join(", ") : ""}`);
+
+// ── 7. The deployables set nothing that nothing reads ───────────────────────
+// deploy/docker-compose.yml set MODEL_ENDPOINT on the AI microservice (from an
+// AI_MODEL_ENDPOINT the production env template offered); the service reads
+// neither. Every name a compose file or the production env template sets on a
+// service built from this repository must be read by something that runs.
+// Third-party images (Postgres, ClickHouse, Redis, Kafka, …) own their own
+// names and are skipped by prefix.
+const THIRD_PARTY = /^(POSTGRES_|PG|CLICKHOUSE_|REDIS_|KAFKA_|REDPANDA_|MINIO_|GRAFANA_|PROMETHEUS_|NGINX_|OTEL_|CERTBOT_|GOMAXPROCS$|GOGC$)/;
+const RUNNERS = (() => { try { return readdirSync(join(ROOT, "art-runner")).filter((f) => f.endsWith(".sh")).map((f) => readFileSync(join(ROOT, "art-runner", f), "utf8")).join("\n"); } catch { return ""; } })();
+const deployCorpus = corpusMinusEnvWrites + "\n" + RUNNERS;
+const deployFiles = ["deploy/docker-compose.yml", "docker-compose.yml", "docker-compose.art-test.yml", "deploy/.env.production"].filter((f) => existsSync(join(ROOT, f)));
+ok(deployFiles.length >= 3, `the deployables were found (${deployFiles.join(", ")})`);
+const deployUnread: string[] = [];
+for (const f of deployFiles) {
+  const text = readFileSync(join(ROOT, f), "utf8");
+  const names = new Set<string>();
+  for (const m of text.matchAll(/^\s*-\s*([A-Z][A-Z0-9_]{2,})\s*=/gm)) names.add(m[1]);
+  for (const m of text.matchAll(/^\s+([A-Z][A-Z0-9_]{2,}):\s/gm)) names.add(m[1]);
+  if (f.endsWith(".env.production")) for (const m of text.matchAll(/^#?\s*([A-Z][A-Z0-9_]{2,})=/gm)) names.add(m[1]);
+  for (const n of names) {
+    if (THIRD_PARTY.test(n) || INTERNAL.has(n) || n === "PORT") continue;
+    if (!new RegExp(`\\b${n}\\b`).test(deployCorpus)) deployUnread.push(`${f}: ${n}`);
+  }
+}
+ok(deployUnread.length === 0, `every name the deployables set is read by something that runs${deployUnread.length ? " — " + deployUnread.join(", ") : ""}`);
 
 console.log(`\n  .env.example documented and consumed: ${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFAILURES:\n  - " + fails.join("\n  - ")); process.exit(1); }

@@ -244,7 +244,6 @@ services:
     restart: unless-stopped
     environment:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - MODEL_ENDPOINT=${AI_MODEL_ENDPOINT:-http://localhost:8000}
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
       # This service applies none of the application's trust boundary — no
       # session, no API-key scope, no tenant authorization, no RBAC — so it

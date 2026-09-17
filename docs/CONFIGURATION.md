@@ -116,7 +116,8 @@ INGEST_FAST_COMMIT=true   # ~7.6% faster ingest; loses up to ~0.5s of logs on an
 | `AUTH_USER_CACHE_TTL_MS` | `5000` | How long (ms) an authenticated request may reuse the user row read for the previous one instead of re-reading it, so `isAuthenticated` does not hit the database on every request. A deactivation or role change takes effect within this window; the primary deactivation control (the user PATCH handler destroys the user's sessions) stays immediate. `0` disables the cache. |
 | `WORKER_INDEX` | *(set by the cluster primary)* | The slot a forked worker was given; it suffixes that worker's log files and spool lanes so workers never share a file. Not an operator setting — a process without it (the primary, or a single-process server) keeps the plain filenames. |
 | `INSTALL_DIR` | *(set by the installer)* | Where the installer placed ExSIEM. The update service reads `VERSION` from there first. |
-| `SSL_CERT_PATH` | *(unset)* | Path to the TLS certificate when Node terminates TLS itself. The maintenance monitor watches it for expiry, and its presence counts as "HTTPS configured" for the production plain-HTTP warning. |
+| `SSL_CERT_PATH` | `/etc/exsiem/tls/server.crt` | The TLS certificate (PEM) when Node terminates TLS itself; the installer's TLS flow writes it there. The maintenance monitor watches it for expiry, and its presence counts as "HTTPS configured" for the production plain-HTTP warning. |
+| `SSL_KEY_PATH` | `/etc/exsiem/tls/server.key` | The matching private key. |
 | `BEHIND_PROXY_HTTPS` | `false` | `true` states that a reverse proxy terminates TLS in front of the app, which silences the production plain-HTTP warning when neither `SSL_CERT_PATH` nor `COOKIE_SECURE=true` says so. |
 | `HTTPS_ENABLED` | *(unset)* | Any value counts as "HTTPS configured" for the same warning. |
 
