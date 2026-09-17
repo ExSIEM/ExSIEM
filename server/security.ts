@@ -551,10 +551,15 @@ export const enforceTenantIsolation = async (req: Request, res: Response, next: 
   // leaving tenantId null made every `WHERE tenant_id = $1` read match zero
   // rows — dashboards, lists and every feature page came up empty for the
   // operator (and would do the same for real ingested data). Resolve to a
-  // CONCRETE tenant instead: an explicit ?tenantId / body.tenantId target when
-  // provided, otherwise the superadmin's own tenant — which is where their
-  // demo data and their API-key-ingested logs land. isSuperAdmin stays true so
-  // per-resource access checks (assertTenantAccess) still permit any tenant.
+  // CONCRETE tenant instead: an explicit X-Selected-Tenant / ?tenantId /
+  // body.tenantId target when provided, otherwise the shared DEFAULT tenant
+  // (DEFAULT_TENANT_ID — where the demo seed and all ungated data live; NOT the
+  // superadmin's own tenant row, which is deliberately ignored here so that a
+  // plain single-admin install sees everything with zero configuration). A
+  // consequence worth knowing: for a superadmin, "current" in a tenant-scoped
+  // route means the default tenant unless a selector says otherwise.
+  // isSuperAdmin stays true so per-resource access checks (assertTenantAccess)
+  // still permit any tenant.
   // Authorization role must come from the server-controlled session field
   // (populated from the DB at login for both native and OIDC/SAML users), NOT
   // from user.claims.role — the raw IdP id_token, which a user-influenceable

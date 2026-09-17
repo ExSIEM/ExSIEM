@@ -177,6 +177,8 @@ async function routeChecks(): Promise<void> {
       label: string; path: string; masked: any; real: any; field: string;
       /** Where the stored secret lands, so the control can prove it was kept. */
       check?: (created: any) => Promise<string | null>;
+      /** After the real create: an UPDATE that must also refuse a placeholder. */
+      update?: { method: string; path: (created: any) => string; body: any; names: string };
     }> = [
       {
         label: "CloudTrail collector", path: "/api/cloudtrail-collectors", field: "secretAccessKey",
@@ -186,6 +188,9 @@ async function routeChecks(): Promise<void> {
                   accessKeyId: "AKIAGATEGATEGATEGATE", secretAccessKey: "a-genuine-aws-secret-key" },
         check: async (c) => (await pool.query(
           `SELECT secret_access_key FROM cloudtrail_collectors WHERE id=$1`, [c.id])).rows[0]?.secret_access_key ?? null,
+        // A key that is NOT yet stored has nothing to restore behind the mask, so
+        // PUT must refuse it exactly as create does — it used to store the mask.
+        update: { method: "PUT", path: (c) => `/api/cloudtrail-collectors/${c.id}`, body: { extraConfig: { externalToken: "***" } }, names: "extraConfig.externalToken" },
       },
       {
         label: "EDR collector", path: "/api/edr-collectors", field: "clientSecret",
@@ -221,6 +226,11 @@ async function routeChecks(): Promise<void> {
                   sasToken: "sv=2021-06-08&ss=b&srt=sco&sp=rl&sig=Z2F0ZXNpZ25hdHVyZQ%3D%3D" },
       },
       {
+        label: "SOAR playbook step", path: "/api/soar/playbooks", field: "apiToken",
+        masked: { name: `soar-mask-${SUFFIX}`, steps: [{ name: "notify", actionType: "webhook", actionConfig: { url: "https://hooks.example.test/x", apiToken: "••••••••" } }] },
+        real:   { name: `soar-real-${SUFFIX}`, steps: [{ name: "notify", actionType: "webhook", actionConfig: { url: "https://hooks.example.test/x", apiToken: "a-genuine-soar-token" } }] },
+      },
+      {
         label: "webhook", path: "/api/webhooks", field: "secret",
         masked: { name: `wh-mask-${SUFFIX}`, url: "https://hooks.example.test/a", secret: "***hidden***" },
         real:   { name: `wh-real-${SUFFIX}`, url: "https://hooks.example.test/a", secret: "a-genuine-signing-secret" },
@@ -254,9 +264,18 @@ async function routeChecks(): Promise<void> {
       }
       ok(typeof r.body?.[s.field] !== "string" || isSecretMask(r.body[s.field]),
         `${s.label}: the response masks ${s.field} rather than echoing it back in cleartext`);
+      if (s.update && (r.status === 200 || r.status === 201)) {
+        const u = await fetch(`http://127.0.0.1:${port}${s.update.path(r.body)}`, {
+          method: s.update.method, headers: { "content-type": "application/json", "x-selected-tenant": tenantId }, body: JSON.stringify(s.update.body),
+        });
+        let ub: any = null; try { ub = await u.json(); } catch { /* none */ }
+        const said = String(ub?.message ?? ub?.error ?? "");
+        ok(u.status === 400 && said.includes(s.update.names),
+          `${s.label}: ${s.update.method} with a placeholder for a NEW secret key is refused and named (got ${u.status} ${JSON.stringify(said).slice(0, 80)})`);
+      }
     }
   } finally {
-    for (const t of ["cloudtrail_collectors", "edr_collectors", "ai_models", "misp_configurations", "integration_webhooks", "firewall_connectors", "azure_collectors"]) {
+    for (const t of ["cloudtrail_collectors", "edr_collectors", "ai_models", "misp_configurations", "integration_webhooks", "firewall_connectors", "azure_collectors", "soar_playbooks"]) {
       await pool.query(`DELETE FROM ${t} WHERE tenant_id = $1`, [tenantId]).catch(() => {});
     }
     await pool.query(`DELETE FROM users WHERE id = $1`, [superUser]).catch(() => {});

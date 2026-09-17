@@ -13712,7 +13712,102 @@ const _GENERIC_PARSER = /^(?:raw|kv-generic|kv|json|unknown|generic|fallback|sys
 const _RFC3164_FRAME =
   /^<\d{1,3}>(?:\w{3}\s+\d{1,2}\s+\d{1,2}:\d{2}:\d{2}\s+\S+\s+)(?:[\w.\/-]{1,64}(?:\[\d+\])?:\s+)?/;
 
+// ── Per-evaluation cost ceiling (review D-13) ────────────────────────────────
+// A JS worker cannot interrupt a synchronous parse mid-flight, so the ceiling is
+// enforced the only way it can be: MEASURE every evaluation, and when one
+// source's lines keep blowing the budget, stop handing that source to the
+// 4,000-parser chain at all for a cooldown — it gets the linear raw shape
+// instead (level heuristics + IP extraction, same as the oversized-token guard)
+// and a counter says so. One pathological source then costs at most
+// PARSE_BUDGET_TRIPS slow evaluations per cooldown instead of pinning the
+// worker for every line it sends. Without this, nothing bounded parser CPU per
+// line; the correlation engine's regex budget is a different guard.
+const PARSE_BUDGET_MS = Math.max(1, parseInt(process.env.PARSER_BUDGET_MS ?? "", 10) || 25);
+const PARSE_BUDGET_TRIPS = 3;            // over-budget evaluations that open the breaker
+const PARSE_BUDGET_WINDOW_MS = 60_000;   // …within this window
+const PARSE_BUDGET_COOLDOWN_MS = 60_000; // how long a tripped source stays on the raw path
+const PARSE_BUDGET_MAX_SOURCES = 5_000;  // bounded: sourceKey is tenant+source, attacker-influenced
+
+interface ParseBudgetState { slow: number[]; openUntil: number; trips: number }
+const _parseBudget = new Map<string, ParseBudgetState>();
+export const parseBudgetStats = { evaluations: 0, overBudget: 0, breakerOpens: 0, shortCircuited: 0, slowestMs: 0 };
+
+function budgetStateFor(key: string): ParseBudgetState {
+  let st = _parseBudget.get(key);
+  if (!st) {
+    if (_parseBudget.size >= PARSE_BUDGET_MAX_SOURCES) {
+      const oldest = _parseBudget.keys().next();
+      if (!oldest.done) _parseBudget.delete(oldest.value);
+    }
+    st = { slow: [], openUntil: 0, trips: 0 };
+    _parseBudget.set(key, st);
+  }
+  return st;
+}
+
+/** Record one evaluation's cost; opens the breaker after repeated over-budget parses. */
+function recordParseCost(sourceKey: string | undefined, ms: number, now = Date.now()): void {
+  parseBudgetStats.evaluations++;
+  if (ms > parseBudgetStats.slowestMs) parseBudgetStats.slowestMs = ms;
+  if (ms <= PARSE_BUDGET_MS || !sourceKey) return;
+  parseBudgetStats.overBudget++;
+  const st = budgetStateFor(sourceKey);
+  st.slow = st.slow.filter((t) => now - t < PARSE_BUDGET_WINDOW_MS);
+  st.slow.push(now);
+  if (st.slow.length >= PARSE_BUDGET_TRIPS && st.openUntil <= now) {
+    st.openUntil = now + PARSE_BUDGET_COOLDOWN_MS;
+    st.trips++;
+    st.slow = [];
+    parseBudgetStats.breakerOpens++;
+  }
+}
+
+function parseBreakerOpen(sourceKey: string | undefined, now = Date.now()): boolean {
+  if (!sourceKey) return false;
+  const st = _parseBudget.get(sourceKey);
+  return !!st && st.openUntil > now;
+}
+
+/** Label for the breaker's raw fallback. Kept in a constant rather than written
+ *  inline at the parserUsed field, because README's parser count is derived from
+ *  the inline literals and this path is a guard, not a parser — it must not
+ *  inflate the headline. */
+const RAW_BUDGET_BREAKER_LABEL = "raw-budget-breaker";
+
+/** The linear fallback a tripped source gets: never touches the parser chain. */
+function rawBudgetFallback(line: string): NormalizedLog {
+  const trimmed = line.length > _MAX_PARSE_BYTES ? line.slice(0, _MAX_PARSE_BYTES) : line.trim();
+  const head = trimmed.slice(0, 2048);
+  return {
+    timestamp: new Date(),
+    source: "unknown",
+    level: /\b(?:error|fail|crit|emerg|alert|fatal|panic)\b/i.test(head) ? "error"
+         : /\b(?:warn|denied|blocked|reject|drop|unauthorized)\b/i.test(head) ? "warn"
+         : /\b(?:debug|trace|verbose)\b/i.test(head) ? "debug" : "info",
+    category: "raw",
+    message: trimmed,
+    sourceIp: safeIp(extractIPs(head)[0]),
+    rawLine: line,
+    parserUsed: RAW_BUDGET_BREAKER_LABEL,
+  } as NormalizedLog;
+}
+
+/** Test hooks: drive the breaker without needing a genuinely slow line. */
+export function _recordParseCostForTest(sourceKey: string, ms: number, now?: number): void { recordParseCost(sourceKey, ms, now); }
+export function _parseBreakerOpenForTest(sourceKey: string, now?: number): boolean { return parseBreakerOpen(sourceKey, now); }
+export function _resetParseBudgetForTest(): void {
+  _parseBudget.clear();
+  parseBudgetStats.evaluations = 0; parseBudgetStats.overBudget = 0; parseBudgetStats.breakerOpens = 0;
+  parseBudgetStats.shortCircuited = 0; parseBudgetStats.slowestMs = 0;
+}
+export const _PARSE_BUDGET_FOR_TEST = { budgetMs: PARSE_BUDGET_MS, trips: PARSE_BUDGET_TRIPS, cooldownMs: PARSE_BUDGET_COOLDOWN_MS, windowMs: PARSE_BUDGET_WINDOW_MS };
+
 export function parseLogLine(line: string, tenantId?: string, sourceKey?: string): NormalizedLog {
+  if (parseBreakerOpen(sourceKey)) {
+    parseBudgetStats.shortCircuited++;
+    return rawBudgetFallback(line);
+  }
+  const _t0 = performance.now();
   let result = parseLogLineInternal(line, tenantId, sourceKey);
   // A file-based log — an Apache error_log, a Postgres csvlog, an Exchange
   // message-tracking CSV, a containerd logfmt line — reaches a SIEM wrapped by
@@ -13736,6 +13831,7 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       }
     }
   }
+  recordParseCost(sourceKey, performance.now() - _t0);
   if (result.action != null) result.action = normalizeAction(result.action);
   // ── Identity hygiene ──────────────────────────────────────────────────────
   // Vendors wrap the principal in punctuation — "(user=svc_backup)",

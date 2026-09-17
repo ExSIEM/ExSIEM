@@ -191,6 +191,13 @@ jobs:
         run: npx tsx tests/soar-scheduler.test.ts
       - name: README claims match the source (parser, rule, cloud and playbook counts)
         run: npx tsx tests/readme-claims-match-source.test.ts
+      # A JS worker cannot interrupt a synchronous parse, so the only honest
+      # per-source CPU ceiling is a breaker: time every parseLogLine(), and a
+      # source whose lines keep exceeding PARSER_BUDGET_MS stops going through
+      # the 4,000-parser chain for a cooldown (raw fallback, counted). Drives
+      # the breaker through its hooks; no genuinely slow line is required.
+      - name: Parser evaluation cost is bounded per source (budget breaker)
+        run: npx tsx tests/parser-budget-breaker.test.ts
       # The built-in data-field catalog (594 ECS-aligned fields) has four
       # surfaces that can drift apart: the catalog module, the seed route, the
       # client page's category rendering, and ExQL's dotted-path routing.
@@ -1889,6 +1896,20 @@ jobs:
       # a new file. Rotation, truncation, restart and the row's drop counter.
       - name: File tailer keeps every line exactly once and reports what the gate discarded
         run: npx tsx tests/file-tailer-live.test.ts
+      # getTenantRules() caches compiled gate rules for five minutes and relies
+      # on the CRUD routes calling invalidateTenantRuleCache(). Drop that call
+      # and an operator who saves a DROP rule to stop a flood watches it
+      # continue on the node that took the write, with the rule showing as
+      # saved. Drives the real POST/PUT/DELETE and the next gateLog() call.
+      - name: A saved gate rule applies to the very next line, not after the cache TTL
+        run: npx tsx tests/gate-rule-applies-immediately.test.ts
+      # migrations/0030 removes the rows the old PATCH /api/tenants/current
+      # defect wrote (tenant_id NULL, is_default FALSE). The one legitimate
+      # NULL-tenant row is the global default; deleting it would leave every
+      # tenant without its own policy under no retention rule at all. Runs the
+      # migration's SQL in a rolled-back transaction against three rows.
+      - name: The orphan retention-policy migration removes only the orphans
+        run: npx tsx tests/orphan-retention-policy-migration.test.ts
       # A rate limit bounds how OFTEN a search runs; this bounds how many run AT
       # ONCE. The assertions that matter are the release paths — a cap that
       # leaks slots is a permanent outage of the endpoint, not a weaker cap.

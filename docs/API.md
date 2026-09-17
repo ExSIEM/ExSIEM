@@ -417,7 +417,7 @@ GET|POST /api/file-watch-sources              — server-side file/directory tai
 GET      /api/file-watch-stats                — file-watch runtime stats (admin only — node-wide, see Platform-scope telemetry)
 ```
 
-**File-watch sources and the ingest gate.** A tailed file is operator-curated input, so its lines skip the gate's *security-score* heuristic (which exists to thin firehose sources) — an nginx `200`, a JSON app event or a plain `INFO` line lands instead of being discarded as `low-score:0`. Everything explicit still applies: built-in noise patterns (health-check chatter), tenant keep/drop rules, dedup and the hard per-source EPS block. Each source row reports **`eventsRead`** (stored) *and* **`eventsDropped`** (read from disk, then discarded by one of those policies), so "enabled, 1 file tracked, 0 events, no error" can no longer mean "the gate ate everything". Changing `startAt` forgets the source's saved offsets, so switching `end` → `beginning` really backfills; truncation is detected by content as well as by size, so a `copytruncate` that regrows the file past the old offset before the next poll no longer resumes mid-line inside new content.
+**File-watch sources and the ingest gate.** A tailed file is operator-curated input, so its lines skip the gate's *security-score* heuristic (which exists to thin firehose sources) — an nginx `200`, a JSON app event or a plain `INFO` line lands instead of being discarded as `low-score:0`. Everything explicit still applies: built-in noise patterns (health-check chatter), tenant keep/drop rules, dedup and the hard per-source EPS block. Each source row reports **`eventsRead`** (stored) *and* **`eventsDropped`** (read from disk, then discarded by one of those policies), so "enabled, 1 file tracked, 0 events, no error" can no longer mean "the gate ate everything". Changing `startAt` forgets the source's saved offsets, so switching `end` → `beginning` really backfills; truncation is detected by content as well as by size, so a `copytruncate` that regrows the file past the old offset before the next poll no longer resumes mid-line inside new content. The content check compares the file's first 256 bytes to what they were at the last reset, so a rewrite that begins with the *same* 256 bytes (a fixed banner line, identical leading records) is still invisible to it — prefer logrotate's default rename/`create` mode over `copytruncate` where you can.
 
 ---
 
@@ -1239,6 +1239,8 @@ GET    /api/gate-rules/:id    — get one
 POST   /api/gate-rules        — create
 PUT    /api/gate-rules/:id    — update the supplied fields (validated; omitted fields are left unchanged)
 DELETE /api/gate-rules/:id    — delete
+
+A saved, updated or deleted rule takes effect on the **next line** the node that handled the request gates — the compiled-rule cache is invalidated on every write (verified by `tests/gate-rule-applies-immediately.test.ts`). Other workers in a cluster hold their own cache and pick the change up within its 5-minute TTL; an in-process invalidation cannot reach them.
 ```
 
 **Create/update request:** `{ "name", "type": "drop" | "keep", "pattern": "<regex>", "source"?, "category"?, "isEnabled"?: true, "priority"?: 100 }` — lower priority evaluates first. `pattern`, `source`, and `category` are all compiled as regexes on the ingest hot path, so each is ReDoS-checked; an unsafe pattern is rejected with `400`.

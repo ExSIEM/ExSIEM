@@ -158,6 +158,32 @@ export function redactActionConfigSecrets(cfg: any): any {
   return out;
 }
 const SOAR_TARGET_KEYS = ["apiUrl", "url", "webhookUrl", "endpoint", "baseUrl"];
+/**
+ * CREATE-time check: name the first secret field (or sensitive header) whose
+ * value is the display placeholder, or null when clean.
+ *
+ * mergeActionConfigSecrets() handles the UPDATE round-trip by restoring the
+ * stored value behind a placeholder. On a CREATE there is nothing stored, and
+ * encryptActionConfigSecrets() deliberately leaves the placeholder alone (it
+ * must never be encrypted as if it were a secret) — so the literal "••••••••"
+ * was saved as the step's token/password and every execution authenticated
+ * with it. Same defect class as the collector create paths; same answer:
+ * refuse, and say which field.
+ */
+export function maskedActionConfigField(cfg: any): string | null {
+  if (!cfg || typeof cfg !== "object") return null;
+  for (const k of SOAR_SECRET_KEYS) {
+    if (cfg[k] === SOAR_MASK) return k;
+  }
+  const h = cfg.headers;
+  if (h && typeof h === "object" && !Array.isArray(h)) {
+    for (const [hk, hv] of Object.entries(h)) {
+      if (hv === SOAR_MASK && isSensitiveHeaderName(hk)) return `headers.${hk}`;
+    }
+  }
+  return null;
+}
+
 export function mergeActionConfigSecrets(incoming: any, existingDecrypted: any): any {
   if (!incoming || typeof incoming !== "object") return incoming;
   if (!existingDecrypted || typeof existingDecrypted !== "object") return incoming;

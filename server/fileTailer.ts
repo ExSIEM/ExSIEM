@@ -144,6 +144,13 @@ const STATE_PERSIST_MS = 5_000;
  * rewrite of a 20-byte file: the first line's opening 20 bytes were never
  * ingested and its tail landed as a bare "xxxxxxxx…" event — 0 drops, 0 errors.
  * Comparing the first bytes to what was there at the last reset catches it.
+ *
+ * WHAT IT CANNOT CATCH, stated so nobody assumes otherwise: a rewrite whose
+ * first 256 bytes are byte-identical to the previous content — a log that
+ * always opens with the same banner line, or a file rewritten with the same
+ * leading records. No prefix fingerprint can see that; only hashing the entire
+ * consumed region would, at a cost that scales with every active file's size on
+ * every poll. Filebeat's file-identity fingerprint has the same blind spot.
  */
 const HEAD_FINGERPRINT_BYTES = 256;
 

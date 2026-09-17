@@ -184,7 +184,7 @@ import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, o
 import { TACTIC_META, tacticMeta, tacticsForTechniques, tacticForCategory } from './lib/killChain';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { selectOffenseSummary } from './offenseSummarySelection';
-import { executePlaybook, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets, playbookStepsBudgetProblem, playbookStepsHash } from "./soarEngine";
+import { executePlaybook, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets, maskedActionConfigField, playbookStepsBudgetProblem, playbookStepsHash } from "./soarEngine";
 import { snapshotPlaybookVersion, listPlaybookVersions, revertPlaybookToVersion } from './soarPlaybookVersions';
 // Redact each step's action_config secrets for a GET response so a webhook/API
 // token in a playbook step is never returned in cleartext to a tenant user.
@@ -17841,6 +17841,14 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       // Step count and secret-encryption budget BEFORE the schema parse and any scrypt.
       { const problem = playbookStepsBudgetProblem(req.body?.steps); if (problem) return res.status(400).json({ message: problem }); }
+      // A placeholder posted on CREATE has no stored secret behind it and would be
+      // saved verbatim as the credential (see maskedActionConfigField).
+      if (Array.isArray(req.body?.steps)) {
+        for (let i = 0; i < req.body.steps.length; i++) {
+          const masked = maskedActionConfigField(req.body.steps[i]?.actionConfig ?? req.body.steps[i]?.params);
+          if (masked) return res.status(400).json({ message: `steps[${i}].actionConfig.${masked} is the redaction placeholder shown in API responses, not a credential — supply the real value (on an update, omit the field to keep the stored one)` });
+        }
+      }
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
       const userRole = req.user?.role;
@@ -18066,6 +18074,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic, positionX, positionY } = req.body ?? {};
       if (!name || !actionType) return res.status(400).json({ message: "name and actionType are required" });
+      { const masked = maskedActionConfigField(actionConfig); if (masked) return res.status(400).json({ message: `actionConfig.${masked} is the redaction placeholder shown in API responses, not a credential — supply the real value (on an update, omit the field to keep the stored one)` }); }
       // run_script executes host scripts — same admin gate as the create-playbook
       // route. Without this, a content_dev could add a run_script step via this
       // sub-route to sidestep the gate enforced only at playbook creation.

@@ -2598,7 +2598,15 @@ router.put("/:id", requireAdmin, async (req: Request, res: Response) => {
     if (data.extraConfig) {
       const stored = (await getCloudTrailCollector(req.params.id, tenantId))?.extraConfig ?? {};
       for (const k of Object.keys(data.extraConfig)) {
-        if (data.extraConfig[k] === SECRET_MASK && stored[k] !== undefined) data.extraConfig[k] = stored[k];
+        if (data.extraConfig[k] !== SECRET_MASK) continue;
+        // A placeholder for a key that IS stored means "unchanged". For a key
+        // that is NOT stored there is nothing to restore, and letting it through
+        // would save the literal mask as that secret — the create-time defect,
+        // reachable from an update. Refuse it the same way create does.
+        if (stored[k] === undefined) {
+          return res.status(400).json({ message: `extraConfig.${k} is the redaction placeholder shown in API responses, not a credential — supply the real value` });
+        }
+        data.extraConfig[k] = stored[k];
       }
     }
 
