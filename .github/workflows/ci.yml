@@ -2053,7 +2053,17 @@ jobs:
           # API worker's event loop for ~2 minutes at a time — the page-walk
           # recorded 24 routes as 45s NAV timeouts in a repeating stall
           # pattern while the identical single-worker boot walks 93/93.
-          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5210 node dist/index.js > firstrun-server.log 2>&1 &
+          # A VIRGIN database, not this job's. isFirstInstall() is "no user
+          # other than the seeded system actor", and by this step thirty-odd
+          # gates and three server boots have left users behind — the first
+          # time the step ever executed on main it stopped at "NOT A VIRGIN
+          # INSTALL — firstInstall=false". The journey is about the first
+          # boot against an empty schema, so it gets exactly that.
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE exsiem_it_firstrun OWNER exsiem_it;"
+          FIRSTRUN_DB="postgresql://exsiem_it:exsiem_it_pw@localhost:5432/exsiem_it_firstrun"
+          psql "$FIRSTRUN_DB" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+          DATABASE_URL="$FIRSTRUN_DB" npx drizzle-kit push --force
+          DATABASE_URL="$FIRSTRUN_DB" NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5210 node dist/index.js > firstrun-server.log 2>&1 &
           SRV=$!
           for i in $(seq 1 60); do
             curl -sf -o /dev/null http://127.0.0.1:5210/api/health && break

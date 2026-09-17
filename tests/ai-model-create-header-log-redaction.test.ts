@@ -1,5 +1,5 @@
 /**
- * POST /api/ai-models must not log custom auth headers in cleartext (server/routes.ts).
+ * POST /api/ai-models must not log custom auth headers in cleartext (server/routes/aiModels.ts).
  *
  * The handler logged the request body (minus apiKey) as winston metadata, which the
  * logger serializes verbatim into the persisted log line. `headers` is the model's
@@ -11,8 +11,7 @@
  *
  * Pure - no DB. Run: npx tsx tests/ai-model-create-header-log-redaction.test.ts
  */
-import { readFileSync } from "fs";
-import { join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -34,7 +33,9 @@ function main() {
   ok(JSON.stringify(masked).indexOf("LEAKTOKEN123") === -1, "the raw secret does not survive masking");
 
   // ── source invariant (revert-gate): the create log line redacts headers ──
-  const src = readFileSync(join(process.cwd(), "server/routes.ts"), "utf8");
+  // The route corpus: POST /api/ai-models moved to server/routes/aiModels.ts in
+  // the split, and a read of routes.ts alone found no "Creating AI model" call.
+  const src = readRouteSource();
   const anchor = src.indexOf('routeLog.info("Creating AI model"');
   ok(anchor > 0, "found the 'Creating AI model' log call");
   const around = src.slice(Math.max(0, anchor - 300), anchor + 200);

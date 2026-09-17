@@ -1,6 +1,6 @@
 /**
  * Upload fileFilters must require BOTH an allowed MIME AND an allowed extension
- * (server/routes.ts note-attachment + primary upload multer configs).
+ * (routes.ts note-attachment + server/routes/shared.ts primary upload multer configs).
  *
  * The note-attachment upload fileFilter combined its MIME allowlist and extension
  * allowlist with `||` (OR), while the primary `upload` config uses `&&` (AND). Both
@@ -14,8 +14,7 @@
  * and the property under test is the boolean combinator.
  * Run: npx tsx tests/attachment-filefilter-and.test.ts
  */
-import { readFileSync } from "fs";
-import { join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -25,7 +24,11 @@ const ok = (c: any, m: string) => { if (c) { passed++; console.log("  ✅", m); 
 const strip = (s: string) => s.replace(/(^|[^:])\/\/[^\n]*/g, "$1").replace(/\/\*[\s\S]*?\*\//g, "");
 
 function main() {
-  const rt = strip(readFileSync(join(process.cwd(), "server/routes.ts"), "utf8"));
+  // The route corpus: the primary `upload` multer config (hasValidExtension &&
+  // hasAcceptableMime) moved to server/routes/shared.ts in the split; the
+  // note-attachment one is still in routes.ts. A read of routes.ts alone
+  // reported the primary AND as "found 0" while it was intact.
+  const rt = strip(readRouteSource());
 
   // No fileFilter may OR the two allowlist checks (that defeats the allowlist).
   // The primary upload filter was reworked in 2.751.0 to accept real-world CSV

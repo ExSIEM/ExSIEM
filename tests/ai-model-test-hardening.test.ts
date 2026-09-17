@@ -8,12 +8,13 @@
  * was POSTed verbatim), custom headers were forwarded as-is, and the whole
  * upstream JSON body came back to the caller in `data`.
  */
-import { readFileSync } from "fs";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; console.log("  ❌ " + msg); } }
 
-const src = readFileSync(new URL("../server/routes.ts", import.meta.url), "utf8");
+// The route corpus: testAiModel lives in server/routes/aiModels.ts since the split.
+const src = readRouteSource();
 const start = src.indexOf("async function testAiModel(");
 const fn = src.slice(start, src.indexOf("\n}\n", start)).replace(/\/\/[^\n]*/g, "");
 ok(start > 0, "testAiModel found");

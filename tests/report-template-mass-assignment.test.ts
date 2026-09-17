@@ -1,6 +1,6 @@
 /**
  * PATCH /api/report-templates/:id must allow-list its update fields, not blacklist
- * (server/routes.ts).
+ * (server/routes/reportTemplates.ts).
  *
  * The handler previously did `const { tenantId, createdBy, ...updateData } = req.body`
  * and spread updateData straight into `db.update(reportTemplates).set(...)`. That
@@ -13,8 +13,7 @@
  *
  * Pure - no DB. Run: npx tsx tests/report-template-mass-assignment.test.ts
  */
-import { readFileSync } from "fs";
-import { join } from "path";
+import { readRouteSource } from "./_route-source";
 import { insertReportTemplateSchema } from "../shared/schema";
 
 let passed = 0, failed = 0;
@@ -55,7 +54,8 @@ function main() {
 
   // ── Source invariant (revert-gate): the handler validates via the schema ──
   {
-    const src = readFileSync(join(process.cwd(), "server/routes.ts"), "utf8");
+    // The route corpus: the handler moved to server/routes/reportTemplates.ts in the split.
+    const src = readRouteSource();
     const anchor = src.indexOf('app.patch("/api/report-templates/:id"');
     ok(anchor > 0, "found the PATCH /api/report-templates/:id handler");
     const handler = src.slice(anchor, anchor + 2200);

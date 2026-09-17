@@ -1,6 +1,6 @@
 /**
  * UEBA user-profiles list endpoint must not let a non-numeric ?limit poison the
- * SQL LIMIT binding (server/routes.ts GET /api/ueba/user-profiles | /api/ueba/profiles).
+ * SQL LIMIT binding (server/routes/ueba.ts GET /api/ueba/user-profiles | /api/ueba/profiles).
  *
  * The limit computation was:
  *   Math.min(Math.max(parseInt(req.query.limit || "500", 10), 1), 2000)
@@ -17,15 +17,15 @@
  *
  * Pure - no DB, no import of the server. Run: npx tsx tests/ueba-profiles-limit-nan.test.ts
  */
-import { readFileSync } from "fs";
-import { join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
 function ok(c: any, m: string) { if (c) { passed++; console.log("  PASS", m); } else { failed++; failures.push(m); console.log("  FAIL", m); } }
 
 function main() {
-  const src = readFileSync(join(process.cwd(), "server/routes.ts"), "utf8");
+  // The route corpus: the handler moved to server/routes/ueba.ts in the split.
+  const src = readRouteSource();
 
   // Locate the ueba user-profiles handler and pull the `const limit = ...;` line
   // that sits just above the storage.getUebaUserProfiles(...) call.
