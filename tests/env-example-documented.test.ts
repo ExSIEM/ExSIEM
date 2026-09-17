@@ -90,5 +90,16 @@ ok(authReads.size >= 25, `the auth modules read a plausible number of settings (
 const authUndocumented = [...authReads].filter((n) => !new RegExp(`\\b${n}\\b`).test(reference)).sort();
 ok(authUndocumented.length === 0, `every setting the auth modules read has an entry in docs/CONFIGURATION.md${authUndocumented.length ? " — missing: " + authUndocumented.join(", ") : ""}`);
 
+// ── 5. The reference documents nothing that is read by nothing ─────────────
+// The inverse of section 2. Its Notifications table listed six variables no
+// code read, and its Security Headers table five more (rate-limit "knobs"
+// that were fixed literals, a CSP nonce that is per-response, a CORS list
+// under the wrong name). An operator who sets one of those waits for an
+// effect that never comes.
+const documentedNames = [...new Set([...reference.matchAll(/^\| `([A-Z][A-Z0-9_]{2,})`/gm)].map((m) => m[1]))];
+ok(documentedNames.length >= 150, `the reference documents a plausible number of settings (${documentedNames.length})`);
+const phantom = documentedNames.filter((n) => !new RegExp(`\\b${n}\\b`).test(corpusMinusEnvWrites)).sort();
+ok(phantom.length === 0, `every documented setting is read by something that runs${phantom.length ? " — read nowhere: " + phantom.join(", ") : ""}`);
+
 console.log(`\n  .env.example documented and consumed: ${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFAILURES:\n  - " + fails.join("\n  - ")); process.exit(1); }

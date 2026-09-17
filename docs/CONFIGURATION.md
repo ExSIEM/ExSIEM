@@ -315,7 +315,7 @@ parses + MITRE-matches each line, and batch-writes to ClickHouse. It reads:
 |---|---|---|
 | `OPENAI_API_KEY` | — | OpenAI API key for GPT models |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key for Claude models |
-| `GOOGLE_API_KEY` | — | Google API key for Gemini models |
+| `GOOGLE_AI_API_KEY` | — | Google AI API key for Gemini models (a key stored on the model in the console takes precedence) |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Base URL for local Ollama instance |
 | `VLLM_BASE_URL` | — | Base URL for vLLM inference server |
 | `AI_ENDPOINTS` | *(unset)* | Comma-separated OpenAI-compatible base URLs (`http://ai1:11434/v1,http://ai2:11434/v1`) pooled for load balancing, together with `OLLAMA_BASE_URL` and `OPENAI_BASE_URL` when set; duplicates collapse to one entry. |
@@ -764,13 +764,17 @@ never failed.
 
 ## Security Headers
 
+The per-IP request limits are fixed, not settings: authentication routes allow
+5 attempts per 15 minutes per address, the general API 500 requests per 15
+minutes per address-and-user (loopback addresses and the passive
+`GET /api/auth/user` probe are exempt). The Content-Security-Policy nonce is
+generated per response. Earlier versions of this table listed
+`RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS`, `AUTH_RATE_LIMIT_MAX`,
+`CSP_NONCE` and `CORS_ORIGINS`; nothing ever read them.
+
 | Variable | Default | Description |
 |---|---|---|
-| `CORS_ORIGINS` | same-origin | Comma-separated list of allowed CORS origins |
-| `CSP_NONCE` | auto-generated | Content Security Policy nonce |
-| `RATE_LIMIT_WINDOW_MS` | `900000` | Rate limit window in ms (15 minutes) |
-| `RATE_LIMIT_MAX_REQUESTS` | `100` | Max requests per window per IP |
-| `AUTH_RATE_LIMIT_MAX` | `10` | Max auth attempts per 15-minute window |
+| `ALLOWED_ORIGINS` | *(unset)* | Comma-separated browser origins allowed to call the API cross-origin, with credentials. Unset in production, cross-origin requests are refused: the console and the API share one origin, and that is the safe posture. In development the local origins (`localhost:5000` and equivalents) are allowed instead. |
 | `AGENT_RATE_LIMIT_MAX` | `3000` | Requests per 15-minute window per **agent credential** on the endpoint-agent machine routes (config pull, heartbeat, log upload, action and query polls, registration, certificate enrolment). These authenticate with a Bearer agent key rather than a session, so the browser limiter keyed `ip:user` collapsed to `ip:anonymous` and merged an entire NAT'd fleet into one bucket: at the shipped cadences roughly a dozen idle agents behind one egress address exhausted it, the server answered 429, heartbeats stopped advancing and the health sweeper raised a high-severity "Agent silent" alert per agent. The bucket is now the agent's own credential, so agents cannot starve each other; the floor is 60. Operator routes in the same namespace (`/api/agents/summary`, `queries/broadcast`, `queries/batches`, `manifest-key`) are session-authenticated and keep the browser limits. |
 | `HSTS_PRELOAD` | `false` | Append `preload` to the `Strict-Transport-Security` header (sent on TLS responses only, 1 year, `includeSubDomains`). `preload` is consent to permanent inclusion of the **whole registrable domain** in the browser preload lists, so it is no longer implied: opt in once every subdomain serves HTTPS. |
 | `MAX_SSE_PER_USER` | `5` | Concurrent live-log SSE streams one user may hold, alongside the per-tenant cap `MAX_SSE_PER_TENANT` (`50`). Without it one analyst with 50 open streams locked every tenant-mate out of the live tail. |
