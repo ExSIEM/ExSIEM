@@ -76,5 +76,19 @@ const installerOnly = [...installerDecls].filter((n) => !declared.includes(n) &&
 const installerUnread = installerOnly.filter((n) => !new RegExp(`\\b${n}\\b`).test(corpusMinusEnvWrites));
 ok(installerUnread.length === 0, `the installer's .env template offers no setting nothing reads${installerUnread.length ? " — " + installerUnread.join(", ") : ""}`);
 
+// ── 4. The environment the auth modules read is documented too ─────────────
+// .env.example does not offer the SSO settings (per-tenant SSO on the console
+// is the usual path), yet the environment-sourced provider is supported and its
+// twelve SAML_* names plus the OIDC ones were documented nowhere. Every
+// process.env read in these modules must have a reference entry.
+const AUTH_MODULES = ["server/auth.ts", "server/samlAuth.ts", "server/ssoConfig.ts", "server/ssoLogin.ts"];
+const authReads = new Set<string>();
+for (const rel of AUTH_MODULES) {
+  for (const m of readFileSync(join(ROOT, rel), "utf8").matchAll(/process\.env\.([A-Z][A-Z0-9_]{2,})/g)) authReads.add(m[1]);
+}
+ok(authReads.size >= 25, `the auth modules read a plausible number of settings (${authReads.size})`);
+const authUndocumented = [...authReads].filter((n) => !new RegExp(`\\b${n}\\b`).test(reference)).sort();
+ok(authUndocumented.length === 0, `every setting the auth modules read has an entry in docs/CONFIGURATION.md${authUndocumented.length ? " — missing: " + authUndocumented.join(", ") : ""}`);
+
 console.log(`\n  .env.example documented and consumed: ${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFAILURES:\n  - " + fails.join("\n  - ")); process.exit(1); }

@@ -113,6 +113,53 @@ INGEST_FAST_COMMIT=true   # ~7.6% faster ingest; loses up to ~0.5s of logs on an
 | `CLUSTER_WORKERS` | `auto` | Worker processes. `auto` (or unset) sizes from CPU cores, capped at 8 in production: each worker holds its own database pools, and an unbounded count on a high-core host exhausted PostgreSQL's `max_connections` at boot. A number sets it explicitly — bounded by what PostgreSQL can hold, not by cores. |
 | `TRUSTED_PROXY_HOPS` | `1` | Trusted reverse-proxy hops in front of the app. Decides how `req.ip` is derived, which drives per-IP rate limiting and the first-admin registration "must come from the local network" gate. Behind the documented nginx install leave `1`; behind N chained proxies or a cloud load balancer set N; exposed directly with no proxy set `0` — with a non-zero value and no real proxy, a client can forge `req.ip` through `X-Forwarded-For`. |
 | `COOKIE_SECURE` | *(unset)* | Leave unset for a normal HTTPS deployment: in production the session cookie is automatically marked `Secure`. Set `false` only on a plain-HTTP install with no TLS terminator, and never ship a copied `.env` that still says so. |
+| `AUTH_USER_CACHE_TTL_MS` | `5000` | How long (ms) an authenticated request may reuse the user row read for the previous one instead of re-reading it, so `isAuthenticated` does not hit the database on every request. A deactivation or role change takes effect within this window; the primary deactivation control (the user PATCH handler destroys the user's sessions) stays immediate. `0` disables the cache. |
+
+### Single sign-on from the environment
+
+Per-tenant SSO — an OIDC or SAML provider per tenant, with its own
+provisioning policy — is configured on the console's SSO page and stored in the
+database; that is the usual path, and a stored configuration wins for its
+tenant. The settings below configure one global, environment-sourced provider
+instead, reached at `/api/login` (OIDC) or `/api/auth/saml` (SAML).
+
+**OIDC** (enabled by `OIDC_DOMAINS` above):
+
+| Variable | Default | Description |
+|---|---|---|
+| `ISSUER_URL` | `https://accounts.google.com` | The OIDC issuer; its discovery document is fetched from here. |
+| `OIDC_CLIENT_ID` | *(unset)* | The client id registered at the issuer. Required once `OIDC_DOMAINS` is set. |
+| `OIDC_CLIENT_SECRET` | *(unset)* | The client secret, when the issuer requires one. |
+| `OIDC_ALLOWED_EMAIL_DOMAINS` | *(unset)* | Comma-separated email domains. When set, an authenticated identity whose email domain is not listed is refused — closes open self-provisioning by any account the issuer will authenticate (with the default issuer, any Google account). |
+| `OIDC_DEFAULT_ROLE` | `viewer` | Role for a user created at first OIDC login. Clamped to `viewer`, `analyst` or `content_developer`; anything else becomes `viewer`, so an env typo cannot mass-provision admins. |
+
+**SAML 2.0** (Okta, Entra ID, ADFS, Google Workspace):
+
+| Variable | Default | Description |
+|---|---|---|
+| `SAML_ENABLED` | `false` | `true` registers the environment SAML provider. It is live only when `SAML_ENTRY_POINT` and `SAML_CERT` are also set. |
+| `SAML_ENTRY_POINT` | *(unset)* | The IdP's SSO URL the AuthnRequest is sent to. |
+| `SAML_CERT` | *(unset)* | The IdP's signing certificate (PEM) that assertions are verified against. Assertions must be signed. |
+| `SAML_ISSUER` | `exsiem-sp` | This service provider's entity id, as registered at the IdP. |
+| `SAML_CALLBACK_URL` | `/api/auth/saml/callback` | The assertion consumer URL registered at the IdP. |
+| `SAML_PRIVATE_KEY` | *(unset)* | Service-provider private key (PEM). When set, AuthnRequests are signed. |
+| `SAML_NAME_ID_FORMAT` | *(unset)* | NameID format requested from the IdP; unset leaves the library default. |
+| `SAML_EMAIL_CLAIM` | `email` | Assertion attribute read for the user's email. |
+| `SAML_FIRSTNAME_CLAIM` | `firstName` | Assertion attribute read for the given name. |
+| `SAML_LASTNAME_CLAIM` | `lastName` | Assertion attribute read for the family name. |
+| `SAML_ROLE_CLAIM` | `role` | Assertion attribute read for a new user's role. Only `analyst` is honoured from the assertion; anything else, or none, provisions `analyst` — an admin elevates after first login. |
+| `SAML_DEFAULT_TENANT_ID` | *(unset)* | Tenant a user created by the environment provider is placed in. Unset, the user is created with no tenant. |
+| `SAML_SESSION_SECONDS` | `28800` | Lifetime of a session established by the environment SAML provider (floor 300). |
+
+**Stored (per-tenant) SSO** — settings that apply to configurations created on the console:
+
+| Variable | Default | Description |
+|---|---|---|
+| `SSO_DEFAULT_TENANT_ID` | *(unset)* | The tenant whose stored configuration answers a login when neither a tenant hint nor the request's Host resolves one; falls back to `SAML_DEFAULT_TENANT_ID`, then to the built-in default tenant. |
+| `SSO_SESSION_SECONDS` | `28800` | Lifetime of a session established through a stored configuration (floor 300); falls back to `SAML_SESSION_SECONDS`. |
+| `SSO_CONFIG_CACHE_TTL_MS` | `30000` | How long a stored configuration is cached per worker before it is re-read. |
+| `EXSIEM_ALLOW_INSECURE_SSO_URLS` | `false` | `true` permits `http://` IdP URLs in a stored configuration — lab only: an AuthnRequest or authorization code over plain HTTP is trivially interceptable. |
+| `EXSIEM_ALLOW_UNSIGNED_SAML_ASSERTIONS` | `false` | `true` permits `wantAssertionsSigned=false` in a stored configuration, which accepts unsigned assertions: anyone who can POST to the ACS URL can log in as anyone. Lab only; the configuration validator warns while it is set. |
 
 ### Agent certificate pinning (mTLS)
 
