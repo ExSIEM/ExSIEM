@@ -3348,7 +3348,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     // Send immediately, then every 3 seconds. If the client already went away
     // during the first frame, cleanup has already run — don't start a zombie
     // interval that would re-leak the slot.
-    await sendEvents();
+    try {
+      await sendEvents();
+    } catch (e: any) {
+      // A throw here rejected the handler promise: the stream stayed open with
+      // no frames and the per-tenant slot stayed taken. Ending the response
+      // fires the close handler, which releases it.
+      routeLog.error(`threat-map stream: first frame failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+      res.end();
+      return;
+    }
     if (!cleaned) interval = setInterval(tick, 3000);
   });
 
@@ -6423,20 +6432,28 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     try {
       serverAddress = await resolveInstallerBaseUrl(req);
     } catch (e: any) {
-      if (!(e instanceof InstallerBaseUrlError)) throw e;
+      if (!(e instanceof InstallerBaseUrlError)) {
+        routeLog.error(`installer address resolution failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+        return res.status(500).json({ error: "Failed to resolve the installer address" });
+      }
       serverAddress = { error: e.message, guidance: e.guidance, candidates: e.candidates };
     }
     // windowsExe is the one the page leads with, so report it first. It needs
     // only what ships with ExSIEM plus the official node.exe (public,
     // checksum-verified, cached after the first build) — no release asset, no
     // msitools, no Windows machine.
-    const { exeToolingAvailable } = await import("./agentExe");
-    const exe = exeToolingAvailable();
-    res.json({
-      windowsExe: { available: exe.ok, ...(exe.reason ? { reason: exe.reason } : {}) },
-      windowsMsi: windowsMsiCapability(),
-      serverAddress,
-    });
+    try {
+      const { exeToolingAvailable } = await import("./agentExe");
+      const exe = exeToolingAvailable();
+      res.json({
+        windowsExe: { available: exe.ok, ...(exe.reason ? { reason: exe.reason } : {}) },
+        windowsMsi: windowsMsiCapability(),
+        serverAddress,
+      });
+    } catch (e: any) {
+      routeLog.error(`installer capabilities failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+      res.status(500).json({ error: "Failed to determine installer capabilities" });
+    }
   });
 
   app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res, next) => {
@@ -15400,7 +15417,13 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // GET /api/auth/saml — redirect to IdP
   app.get("/api/auth/saml", authLimiter, async (req, res, next) => {
-    const r = await resolveSamlStrategy(req);
+    // Resolution reads the stored SSO configuration: a database error here
+    // used to reject the handler promise with no response — a hung sign-in.
+    let r: Awaited<ReturnType<typeof resolveSamlStrategy>>;
+    try { r = await resolveSamlStrategy(req); } catch (e: any) {
+      routeLog.error(`SAML strategy resolution failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+      return res.status(500).json({ message: "SAML sign-in is temporarily unavailable" });
+    }
     if ("error" in r) return res.status(r.error.status).json({ message: r.error.message });
     passport.authenticate(r.name)(req, res, next);
   });
@@ -15408,7 +15431,11 @@ Be specific, actionable, and concise. Use security terminology.`;
   // POST /api/auth/saml/callback — handle IdP assertion (env-configured strategy only;
   // a stored config's assertions arrive at its own /api/auth/sso/<id>/callback)
   app.post("/api/auth/saml/callback", authLimiter, async (req: any, res, next) => {
-    const resolved = await resolveSamlStrategy(req, { legacyCallback: true });
+    let resolved: Awaited<ReturnType<typeof resolveSamlStrategy>>;
+    try { resolved = await resolveSamlStrategy(req, { legacyCallback: true }); } catch (e: any) {
+      routeLog.error(`SAML callback strategy resolution failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+      return res.status(500).json({ message: "SAML sign-in is temporarily unavailable" });
+    }
     if ("error" in resolved) return res.status(resolved.error.status).json({ message: resolved.error.message });
     passport.authenticate(resolved.name, (err: any, user: any) => {
       if (err || !user) {
@@ -16354,12 +16381,19 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error generating AI dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
       
-      await auditLog({
-        event: SecurityEvents.AI_DASHBOARD_GENERATED,
-        success: false,
-        details: `AI dashboard generation failed: ${error instanceof Error ? error.message : String(error)}`,
-        userId: req.user?.claims?.sub
-      }, req);
+      // auditLog is synchronous (its durable write is fire-and-forget inside),
+      // so there is nothing to await here — but a throw from it must not escape
+      // the catch it sits in, or the client never gets the 500 below.
+      try {
+        auditLog({
+          event: SecurityEvents.AI_DASHBOARD_GENERATED,
+          success: false,
+          details: `AI dashboard generation failed: ${error instanceof Error ? error.message : String(error)}`,
+          userId: req.user?.claims?.sub
+        }, req);
+      } catch (e2: any) {
+        routeLog.warn(`AI dashboard failure audit write failed: ${e2?.message ?? String(e2)}`);
+      }
       
       res.status(500).json({
         message: "Failed to generate dashboard",
@@ -19945,7 +19979,12 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       res.json(await resolveInstallerBaseUrl(req));
     } catch (e: any) {
-      if (!(e instanceof InstallerBaseUrlError)) throw e;
+      if (!(e instanceof InstallerBaseUrlError)) {
+        // Re-throwing out of an async handler answers nobody: Express 4 does
+        // not catch it, and the request hung until the client gave up.
+        routeLog.error(`public-address resolution failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+        return res.status(500).json({ error: "Failed to resolve the public address" });
+      }
       res.status(200).json({ error: e.message, guidance: e.guidance, candidates: e.candidates });
     }
   });

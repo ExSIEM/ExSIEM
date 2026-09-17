@@ -451,6 +451,12 @@ jobs:
       # Fix what you touch; `npm run lint:baseline` only ever tightens.
       - name: Lint ratchet (no rule and no file above its baseline; red-proof that no-floating-promises is live)
         run: npx tsx tests/lint-ratchet.test.ts
+      # Express 4 does not catch a rejected async handler: the request stays
+      # open until the client gives up. This walks every async handler in the
+      # route corpus and fails on an `await` outside a try, a `for await`, or a
+      # throw inside a catch with nothing above it — the shapes that hang.
+      - name: Async route handlers answer when they throw (no await/for-await/throw that Express 4 would leave hanging)
+        run: npx tsx tests/async-handlers-answer-on-throw.test.ts
       - name: Smoke tests
         run: npx tsx tests/smoke.test.ts
       - name: Chunk-reload self-heal (stale-chunk import recovery, no reload loop)
