@@ -1,8 +1,8 @@
 {
-  "total": 3455,
+  "total": 3454,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 421,
-    "@typescript-eslint/no-misused-promises": 1947,
+    "@typescript-eslint/no-misused-promises": 1946,
     "@typescript-eslint/no-unused-vars": 885,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
@@ -174,7 +174,7 @@
     "server/backupService.ts": 6,
     "server/batchLogWriter.ts": 2,
     "server/beatsReceiver.ts": 1,
-    "server/breachCalculator.ts": 15,
+    "server/breachCalculator.ts": 14,
     "server/breachLikelihoodEngine.ts": 8,
     "server/cacheService.ts": 1,
     "server/capacityMonitor.ts": 1,

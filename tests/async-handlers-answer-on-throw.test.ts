@@ -47,7 +47,55 @@ function serverSourceFiles(): string[] {
   return out;
 }
 const FILES = serverSourceFiles();
-const VERBS = new Set(["get", "post", "put", "patch", "delete", "all"]);
+
+const sfCache = new Map<string, ts.SourceFile>();
+function sourceFile(rel: string): ts.SourceFile | null {
+  if (sfCache.has(rel)) return sfCache.get(rel)!;
+  let sf: ts.SourceFile | null;
+  try { sf = ts.createSourceFile(rel, readFileSync(join(ROOT, rel), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS); } catch { sf = null; }
+  sfCache.set(rel, sf);
+  return sf;
+}
+type Fn = ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration;
+/**
+ * A handler passed by name (`app.get(path, isAuthenticated, handler)`): the
+ * function it names, found in this file or, through a relative import, in
+ * the file that exports it. Middlewares in front of a route are handlers too:
+ * a rejection in isAuthenticated hangs every route behind it.
+ */
+function resolveIdentifier(name: string, sf: ts.SourceFile, depth = 0): { fn: Fn; rel: string } | null {
+  if (depth > 3) return null;
+  let found: { fn: Fn; rel: string } | null = null;
+  let importFrom: string | null = null;
+  let importedAs: string = name;
+  const visit = (n: ts.Node) => {
+    if (found) return;
+    if (ts.isFunctionDeclaration(n) && n.name?.text === name) { found = { fn: n, rel: sf.fileName }; return; }
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === name && n.initializer) {
+      let init: ts.Expression = n.initializer;
+      while (ts.isParenthesizedExpression(init) || ts.isAsExpression(init)) init = init.expression;
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) { found = { fn: init, rel: sf.fileName }; return; }
+    }
+    if (ts.isImportDeclaration(n) && n.importClause?.namedBindings && ts.isNamedImports(n.importClause.namedBindings) && ts.isStringLiteral(n.moduleSpecifier)) {
+      for (const el of n.importClause.namedBindings.elements) {
+        if (el.name.text === name) { importFrom = n.moduleSpecifier.text; importedAs = (el.propertyName ?? el.name).text; }
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  if (found) return found;
+  if (importFrom && (importFrom as string).startsWith(".")) {
+    const base = join(dirname(sf.fileName), importFrom as string);
+    for (const cand of [`${base}.ts`, `${base}/index.ts`]) {
+      const target = sourceFile(cand);
+      if (target) return resolveIdentifier(importedAs, target, depth + 1);
+    }
+  }
+  return null;
+}
+const seenNamed = new Set<string>();
+const VERBS = new Set(["get", "post", "put", "patch", "delete", "all", "use"]);
 const RECEIVERS = new Set(["app", "router", "r"]);
 
 let passed = 0, failed = 0; const fails: string[] = [];
@@ -72,9 +120,18 @@ function inCoveredCatch(node: ts.Node, fn: ts.Node): boolean {
 
 // Delegates whose callee opens with a try and answers on both paths: the await
 // here cannot reject. Named, with the reason, rather than pattern-matched.
-const ALLOWED: Record<string, string> = {
-  'server/routes.ts POST "/api/offenses/:id/export-forensic"':
-    "handleForensicExportRequest (server/forensicExporter.ts) wraps its whole body in try and writes the response on both paths",
+// Each entry also names the callee(s) the reason rests on; the gate checks
+// below that each still opens with a try that has a catch, so an allowlist
+// entry cannot outlive the fact that justified it.
+const ALLOWED: Record<string, { reason: string; opensWithTry: Array<[rel: string, fn: string]> }> = {
+  'server/routes.ts POST "/api/offenses/:id/export-forensic"': {
+    reason: "handleForensicExportRequest (server/forensicExporter.ts) wraps its whole body in try and writes the response on both paths",
+    opensWithTry: [["server/forensicExporter.ts", "handleForensicExportRequest"]],
+  },
+  "server/security.ts enforceTenantIsolation": {
+    reason: "userMayViewTenant (server/tenantGrants.ts) and passesIpAccessGate (server/security.ts) wrap their whole bodies in try and return a boolean (fail-closed / documented fail-open); the dynamic import of tenantGrants resolves from the module cache",
+    opensWithTry: [["server/tenantGrants.ts", "userMayViewTenant"], ["server/security.ts", "passesIpAccessGate"]],
+  },
 };
 let handlers = 0; const escapes: string[] = [];
 for (const rel of FILES) {
@@ -84,29 +141,45 @@ for (const rel of FILES) {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
         && VERBS.has(node.expression.name.text) && RECEIVERS.has(node.expression.expression.getText(sf))) {
       const first = node.arguments[0];
-      if (first && (ts.isStringLiteralLike(first) || ts.isArrayLiteralExpression(first))) {
-        for (const a of node.arguments.slice(1)) {
-          if (!(ts.isArrowFunction(a) || ts.isFunctionExpression(a))) continue;
+      const hasPath = !!first && (ts.isStringLiteralLike(first) || ts.isArrayLiteralExpression(first) || ts.isIdentifier(first) && /^[A-Z_]+$/.test(first.text));
+      // A verb registration always names its path; app.use() may not (a
+      // middleware on every request — where a rejection hangs everything).
+      if (hasPath || node.expression.name.text === "use") {
+        const pathText = hasPath ? first.getText(sf) : "(every request)";
+        for (const arg of node.arguments.slice(hasPath ? 1 : 0)) {
+          let a: Fn; let fnRel = rel; let fnSf = sf;
+          if (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) a = arg;
+          else if (ts.isIdentifier(arg)) {
+            const r = resolveIdentifier(arg.text, sf);
+            if (!r) continue;
+            const key = `${r.rel}:${r.fn.pos}`;
+            if (seenNamed.has(key)) continue; // one middleware, many routes: examine it once
+            seenNamed.add(key);
+            a = r.fn; fnRel = r.rel; fnSf = r.fn.getSourceFile();
+          } else continue;
           if (!a.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) continue;
+          if (!a.body) continue;
           handlers++;
-          const where = `${rel}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}  ${node.expression.name.text.toUpperCase()} ${first.getText(sf).slice(0, 50)}`;
+          const where = ts.isIdentifier(arg)
+            ? `${fnRel}:${fnSf.getLineAndCharacterOfPosition(a.getStart(fnSf)).line + 1}  ${arg.text} (named handler, first used by ${rel}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1} ${node.expression.name.text.toUpperCase()} ${pathText.slice(0, 50)})`
+            : `${rel}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}  ${node.expression.name.text.toUpperCase()} ${pathText.slice(0, 50)}`;
           const reasons: string[] = [];
           const walk = (n: ts.Node) => {
             if (n !== a && ts.isFunctionLike(n)) return;                       // nested functions: their own concern
             // `await x.catch(...)` cannot reject: the operand settles itself.
             const settled = (e: ts.Expression) => ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "catch";
-            if (ts.isAwaitExpression(n) && !settled(n.expression) && !inTryBlock(n, a)) reasons.push(`await outside try at line ${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`);
-            if (ts.isForOfStatement(n) && n.awaitModifier && !inTryBlock(n, a)) reasons.push(`for await outside try at line ${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`);
+            if (ts.isAwaitExpression(n) && !settled(n.expression) && !inTryBlock(n, a)) reasons.push(`await outside try at line ${fnSf.getLineAndCharacterOfPosition(n.getStart(fnSf)).line + 1}`);
+            if (ts.isForOfStatement(n) && n.awaitModifier && !inTryBlock(n, a)) reasons.push(`for await outside try at line ${fnSf.getLineAndCharacterOfPosition(n.getStart(fnSf)).line + 1}`);
             if (ts.isThrowStatement(n)) {
               let inCatch = false;
               for (let p = n.parent; p && p !== a; p = p.parent) { if (ts.isCatchClause(p)) { inCatch = true; break; } if (ts.isFunctionLike(p)) break; }
-              if (inCatch && !inCoveredCatch(n, a)) reasons.push(`throw inside a catch with nothing above it at line ${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`);
+              if (inCatch && !inCoveredCatch(n, a)) reasons.push(`throw inside a catch with nothing above it at line ${fnSf.getLineAndCharacterOfPosition(n.getStart(fnSf)).line + 1}`);
             }
             ts.forEachChild(n, walk);
           };
           walk(a.body);
-          const key = `${rel} ${node.expression.name.text.toUpperCase()} ${first.getText(sf)}`;
-          if (reasons.length && ALLOWED[key]) { console.log(`  · allowed: ${key} — ${ALLOWED[key]}`); continue; }
+          const key = ts.isIdentifier(arg) ? `${fnRel} ${arg.text}` : `${rel} ${node.expression.name.text.toUpperCase()} ${pathText}`;
+          if (reasons.length && ALLOWED[key]) { console.log(`  · allowed: ${key} — ${ALLOWED[key].reason}`); continue; }
           if (reasons.length) escapes.push(`${where}\n        ${[...new Set(reasons)].join("\n        ")}`);
         }
       }
@@ -114,6 +187,18 @@ for (const rel of FILES) {
     ts.forEachChild(node, visit);
   };
   visit(sf);
+}
+
+// The allowlist's reasons, checked: every callee an entry rests on still opens
+// with `try { … } catch`, so a refactor that drops the try turns the entry red.
+for (const [key, { opensWithTry }] of Object.entries(ALLOWED)) {
+  for (const [rel, name] of opensWithTry) {
+    const sf = sourceFile(rel);
+    const r = sf ? resolveIdentifier(name, sf) : null;
+    const body = r?.fn.body;
+    const first = body && ts.isBlock(body) ? body.statements[0] : undefined;
+    ok(!!first && ts.isTryStatement(first) && !!first.catchClause, `allowlist reason holds: ${name} (${rel}) opens with try/catch — for ${key}`);
+  }
 }
 
 console.log(`\n── ${handlers} async handlers across ${FILES.length} server files ──`);

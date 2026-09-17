@@ -906,10 +906,6 @@ function dbRowToAssessment(row: any): BreachAssessment {
 
 export function registerBreachCalculatorRoutes(app: Express): void {
 
-  // Ensure table exists
-  app.use(async (req, res, next) => {
-    next();
-  });
 
   // GET /api/breach-assessments
   app.get("/api/breach-assessments", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
