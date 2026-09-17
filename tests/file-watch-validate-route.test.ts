@@ -36,6 +36,9 @@ const server = app.listen(0); await new Promise<void>((r) => server.once("listen
 const port = (server.address() as any).port;
 const uid = randomUUID(); const tenantId = "default";
 try {
+  // Every real install has the `default` tenant (boot creates it). A CI database
+  // that was only pushed does not, and users.tenant_id is a foreign key.
+  await pool.query(`INSERT INTO tenants (id, name, contact_email) VALUES ('default', 'Default', 'ci@example.com') ON CONFLICT (id) DO NOTHING`);
   await pool.query(`INSERT INTO users (id, email, tenant_id, role) VALUES ($1,$2,$3,'superadmin')`, [uid, `fwv-${uid}@example.test`, tenantId]);
   SESSION = { nativeUserId: uid, loginAt: Date.now() };
   writeFileSync(join(DIR, "app.log"), "hello\n");

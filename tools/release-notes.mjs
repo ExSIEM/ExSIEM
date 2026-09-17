@@ -198,9 +198,17 @@ out.set("README.md", readmeVersioned.slice(0, insertAt) + banner + "\n\n" + read
 // is exactly why they cannot be regenerated at cut time and why they were left
 // behind by every release that did not think to touch them. Same rule as the
 // other five: written atomically by this tool, not by hand.
+//
+// The Helm chart's appVersion is the same kind of literal: Helm cannot read
+// VERSION at template time, the image tag and the version label default to
+// appVersion, and tests/helm-chart.test.ts fails when it disagrees with
+// VERSION. It sat nine releases behind (2.1298.0 against 2.1307.0) because
+// this tool did not write it and the gate that would have said so had never
+// executed on main. Same rule again: written here, never by hand.
 for (const { file, pattern, what } of [
   { file: "docs/openapi-spec.yaml", pattern: /^(info:\n(?:[ \t]+.*\n)*?[ \t]{2}version:[ \t]+)(\d+\.\d+\.\d+)$/m, what: "openapi info.version" },
   { file: "docs/API_DOCUMENTATION.md", pattern: /^(> Version )(\d+\.\d+\.\d+)(?= ·)/m, what: "API reference header version" },
+  { file: "deploy/helm/exsiem/Chart.yaml", pattern: /^(appVersion:[ \t]+")(\d+\.\d+\.\d+)(?=")/m, what: "Helm chart appVersion" },
 ]) {
   const raw = readFileSync(file, "utf8");
   if (!pattern.test(raw)) { console.error(`${file}: no ${what} line to stamp — update tools/stamp-docs-version.mjs alongside the generator`); process.exit(1); }

@@ -34,6 +34,7 @@
  * Usage: npx tsx tests/control-plane-freshness-and-recovery.test.ts
  */
 import { readFileSync, readdirSync, statSync } from "fs";
+import { readRouteSource } from "./_route-source";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 
@@ -145,8 +146,11 @@ console.log("\n=== no read the client invalidates may be answered from the brows
       ? "no route is both invalidated-after-mutation and browser-cacheable — the refetch cannot be answered from a stale HTTP response"
       : `these reads are invalidated by the client AND browser-cacheable, so the refetch can return pre-mutation state:\n      ${offenders.join("\n      ")}`);
 
-  // The two the audit reported by name, checked directly.
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  // The two the audit reported by name, checked directly. The route corpus,
+  // not routes.ts alone: GET /api/ai-models moved to server/routes/aiModels.ts
+  // in the split, and a slice of routes.ts between two registrations that are
+  // no longer there is the empty string.
+  const routes = readRouteSource();
   const models = routes.slice(routes.indexOf('app.get("/api/ai-models"'), routes.indexOf('app.post("/api/ai-models"'));
   ok(/no-store/.test(models) && !/max-age/.test(models),
     "GET /api/ai-models is no-store — a deleted model cannot survive in the browser cache under a 'Model deleted' toast");
@@ -197,7 +201,7 @@ console.log("\n=== a live query is only offered where an endpoint will collect i
   ok(/resolveAgentConfig\(groupConfig, agentConfig\)/.test(cfg),
     "…from the GROUP template merged with the agent's overrides — the same merge the endpoint pulls, so a group that enables it counts");
 
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   const create = routes.slice(routes.indexOf('app.post("/api/agents/:id/queries"'), routes.indexOf('app.get("/api/agents/:id/queries"'));
   ok(/isLiveQueryEnabled/.test(create) && /status\(409\)/.test(create),
     "queueing a query for an agent whose worker is disabled is refused with 409, not accepted as PENDING forever");

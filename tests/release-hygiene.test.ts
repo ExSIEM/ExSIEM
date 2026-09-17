@@ -163,6 +163,11 @@ check("1a no interpreter caches or build-host artifacts in the tree",
       "info:\n  title: x\n  version: 9.0.0\n");
     fs.writeFileSync(path.join(sand, "docs", "API_DOCUMENTATION.md"),
       "> Version 9.0.0 · generated\n");
+    // The Helm chart's appVersion: a literal Helm cannot derive, which sat nine
+    // releases behind VERSION until the tool learned to write it.
+    fs.mkdirSync(path.join(sand, "deploy", "helm", "exsiem"), { recursive: true });
+    fs.writeFileSync(path.join(sand, "deploy", "helm", "exsiem", "Chart.yaml"),
+      "apiVersion: v2\nname: exsiem\nversion: 0.1.0\nappVersion: \"9.0.0\"\n");
     // The banner an author naturally writes — versioned, unlabelled.
     fs.writeFileSync(path.join(sand, "banner.md"),
       "> **9.1.0** — **the headline.** body text\n");
@@ -194,6 +199,10 @@ check("1a no interpreter caches or build-host artifacts in the tree",
         readme.includes("**the headline.** body text")
           && !readme.includes("****the headline"),
         readme.split("\n").find((l) => l.startsWith("> **Latest")) ?? "");
+      const chart = fs.readFileSync(path.join(sand, "deploy", "helm", "exsiem", "Chart.yaml"), "utf8");
+      check("4f the Helm chart appVersion is stamped with the version just cut",
+        /^appVersion: "9\.1\.0"$/m.test(chart) && !/9\.0\.0/.test(chart),
+        chart.split("\n").find((l) => l.startsWith("appVersion")) ?? "(no appVersion line)");
     }
   } finally {
     fs.rmSync(sand, { recursive: true, force: true });

@@ -67,6 +67,11 @@ async function main() {
   const { batchLogWriter } = await import("../server/batchLogWriter");
   const pg = (await import("pg")).default;
   const pool = new pg.Pool({ connectionString: DATABASE_URL });
+  // Every real install has the `default` tenant (boot creates it). A CI database
+  // that was only pushed does not, and security_logs.tenant_id is a foreign key:
+  // without it every line the tailer read was dead-lettered and this gate read
+  // as a tailer that collects nothing.
+  await pool.query(`INSERT INTO tenants (id, name, contact_email) VALUES ('default', 'Default', 'ci@example.com') ON CONFLICT (id) DO NOTHING`);
   const sources: string[] = [];
 
   async function stored(sourceId: string): Promise<string[]> {

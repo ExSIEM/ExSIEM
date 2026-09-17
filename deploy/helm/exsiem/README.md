@@ -164,10 +164,10 @@ per-worker pools are budgeted against it (§6).
 
 `Chart.yaml`'s `appVersion` tracks the repo `VERSION` file. Helm cannot read a
 file at template time, so it is a literal, and `tools/release-notes.mjs` — the
-only thing allowed to write `VERSION` — does not know about it. The gate
-`tests/helm-chart.test.ts` fails the suite when the two disagree; whoever
-moves `VERSION` moves `appVersion` in the same commit. `version` (the chart's
-own) is bumped by hand when the templates or values change.
+only thing allowed to write `VERSION` — writes it in the same pass. The gate
+`tests/helm-chart.test.ts` fails the suite when the two disagree (they sat nine
+releases apart before the tool learned the chart). `version` (the chart's own)
+is bumped by hand when the templates or values change.
 
 ## What the gate checks
 

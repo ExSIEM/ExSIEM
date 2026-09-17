@@ -97,8 +97,9 @@ console.log("\n=== Chart.yaml ===");
     `Chart.yaml is a v2 application chart named exsiem  [apiVersion ${chartYaml.apiVersion}, name ${chartYaml.name}]`);
   ok(/^\d+\.\d+\.\d+$/.test(String(chartYaml.version)), `chart version is semver  [${chartYaml.version}]`);
   // Helm has no way to read VERSION at template time, so appVersion is a
-  // literal — and tools/release-notes.mjs, the only writer of VERSION, does
-  // not know about it. This is the reminder.
+  // literal. tools/release-notes.mjs, the only writer of VERSION, stamps it in
+  // the same pass (tests/release-hygiene.test.ts proves that on a sandbox);
+  // this is the check that nothing bypassed the tool.
   ok(String(chartYaml.appVersion) === repoVersion,
     `Chart.yaml appVersion matches the repo VERSION file — the image tag and the version label default to it  [appVersion ${chartYaml.appVersion}, VERSION ${repoVersion}]`);
   ok(/appVersion/.test(chartReadme) && /VERSION/.test(chartReadme),

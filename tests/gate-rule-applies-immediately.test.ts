@@ -45,6 +45,9 @@ const marker = `GRGATE-${randomUUID().slice(0, 8)}`;
 const line = (n: number) => `Sep 16 12:00:0${n} host1 sshd[123]: Accepted publickey for user${n} from 10.0.0.${n + 1} port 22 ssh2 ${marker}-${n}`;
 let ruleId: string | null = null;
 try {
+  // Every real install has the `default` tenant (boot creates it). A CI database
+  // that was only pushed does not, and users.tenant_id is a foreign key.
+  await pool.query(`INSERT INTO tenants (id, name, contact_email) VALUES ('default', 'Default', 'ci@example.com') ON CONFLICT (id) DO NOTHING`);
   await pool.query(`INSERT INTO users (id, email, tenant_id, role) VALUES ($1,$2,$3,'superadmin')`, [uid, `grgate-${uid}@example.test`, tenantId]);
   SESSION = { nativeUserId: uid, loginAt: Date.now() };
   const call = async (method: string, path: string, body?: unknown) => {

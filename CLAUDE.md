@@ -52,8 +52,9 @@ three above drifted apart in the first place.
 ## Never hand-edit the release surfaces
 
 `tools/release-notes.mjs` writes `VERSION`, `package.json`, `package-lock.json`,
-`README.md`'s version line and "Latest" banner, and `CHANGELOG.md` — atomically, in one
-pass, validating each file before writing any of them. `tools/stamp-docs-version.mjs`
+`README.md`'s version line and "Latest" banner, `CHANGELOG.md`, the two API document
+version lines and the Helm chart's `appVersion` — atomically, in one pass, validating
+each file before writing any of them. `tools/stamp-docs-version.mjs`
 does the same for the published API artifacts.
 
 Cutting a release by hand broke `main` three times: `package.json` shipped with conflict

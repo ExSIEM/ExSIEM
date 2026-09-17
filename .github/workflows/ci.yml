@@ -1928,6 +1928,14 @@ jobs:
       # migration's SQL in a rolled-back transaction against three rows.
       - name: The orphan retention-policy migration removes only the orphans
         run: npx tsx tests/orphan-retention-policy-migration.test.ts
+      # migrations/0031 indexes a table caseRoutes.ts creates at boot, and both
+      # installer paths apply migrations/*.sql BEFORE the first boot: the first
+      # version stopped every fresh install on "relation does not exist", the
+      # second on the foreign key to cases (boot DDL too). It now guards on
+      # cases and does its work only on the upgrade path. This database is
+      # pushed and never booted, so both branches run here, rolled back.
+      - name: The case_ticket_links migration is a no-op before first boot and creates the table on upgrade
+        run: npx tsx tests/case-ticket-links-migration.test.ts
       # A rate limit bounds how OFTEN a search runs; this bounds how many run AT
       # ONCE. The assertions that matter are the release paths — a cap that
       # leaks slots is a permanent outage of the endpoint, not a weaker cap.
