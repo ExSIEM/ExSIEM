@@ -22148,6 +22148,101 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 897. The shape itself, counted — and a browser setting off two rules ──
+//
+// Every rule rewritten in this repo over the last several releases had ONE
+// shape: `browser.*cookie.*steal`, `wannacry.*spread`, `known…C2…IP…connect` —
+// a multi-wildcard chain assuming all the words appear, IN THAT ORDER, and that
+// the product chose those words at all. Each was found one vendor line at a
+// time, which is fine for one rule and hopeless as a strategy.
+//
+// `npm run rules:prose` counts them. The answer is 354 of 1,341 — 26% of the
+// library, and 336 of those are UNTESTED, which is 56% of the whole untested
+// debt explained by one structural mistake. That number is not failed on:
+// failing on it means a red build until all 354 are rewritten, and a gate
+// nobody can satisfy is a gate somebody disables.
+// tests/prose-chain-ratchet.test.ts fails only if it GOES UP.
+{
+  const audit = read("tools/rule-prose-chain-audit.mjs");
+  ok(/pos\.length !== 1\) continue/.test(audit),
+    "897: the prose audit skips rules with SEVERAL conditions, because two ANDed facts are what a rewrite produces");
+  ok(/bs\.length < 2\) continue/.test(audit),
+    "897: …and skips single-branch patterns, because an alternation of one is not a chain");
+  ok(/all\.length < 200/.test(audit) && /process\.exit\(2\)/.test(audit),
+    "897: …and refuses to report on a near-empty library rather than printing a zero it did not earn");
+  ok(/"rules:prose"\s*:/.test(read("package.json")),
+    "897: …and is exposed as `rules:prose`, so it is part of the release procedure");
+
+  const ratchet = read("tests/prose-chain-ratchet.test.ts");
+  ok(/report\.prose <= BASELINE/.test(ratchet),
+    "897: the ratchet fails on GROWTH only — shrinking is work, not growing is a rule");
+  ok(/report\.total >= 200/.test(ratchet),
+    "897: …and checks the library loaded, or it would pass on an empty one");
+  ok(read(".github/workflows/ci.yml").includes("tests/prose-chain-ratchet.test.ts"),
+    "897: …and runs in CI, or nothing stops the next rule being written this way");
+
+  // ── The rule taken out of the class, and the one measured beside it.
+  const compile897 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `897: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `897: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const ck = compile897("server/rules/pack11-cryptocurrency-blockchain-security.ts", "Browser Cookie Theft");
+  const bc = compile897("server/rules/pack03-powershell-advanced-attacks.ts", "Browser Credential Theft");
+
+  const CHROME_OWN = String.raw`Sysmon: File created: Image: C:\Program Files\Google\Chrome\Application\chrome.exe TargetFilename: C:\Users\jdoe\AppData\Local\Google\Chrome\User Data\Default\Network\Cookies`;
+  const FIREFOX_OWN = String.raw`Sysmon: File created: Image: C:\Program Files\Mozilla Firefox\firefox.exe TargetFilename: C:\Users\jdoe\AppData\Roaming\Mozilla\Firefox\Profiles\a1.default\cookies.sqlite`;
+
+  for (const [line, want, why] of [
+    [String.raw`Sysmon: File created: Image: C:\Users\Public\update.exe TargetFilename: C:\Users\jdoe\AppData\Local\Google\Chrome\User Data\Default\Network\Cookies`, true,
+      "a stray binary touching Chrome's cookie store"],
+    [String.raw`Sysmon: File created: Image: C:\Users\Public\rt.exe TargetFilename: C:\Users\jdoe\AppData\Local\Google\Chrome\User Data\Local State`, true,
+      "Local State, which holds the key that decrypts the cookies and is useless to take without"],
+    [String.raw`Sysmon: Process Create: CommandLine: esentutl.exe /y "C:\Users\jdoe\AppData\Local\Microsoft\Edge\User Data\Default\Network\Cookies" /d C:\t\c`, true,
+      "esentutl copying a locked store — a command line has no Image: and so passes the negation, correctly"],
+    [String.raw`Sysmon: Process Create: CommandLine: Compress-Archive -Path C:\Users\jdoe\AppData\Roaming\Mozilla\Firefox\Profiles\a1.default\key4.db -Dest c:\t\k.zip`, true,
+      "Firefox's key database swept into an archive"],
+
+    // THE NEGATION'S OWN LINES. A browser writes its own cookie store every
+    // session, so the path alone would alert on Chrome being Chrome all day.
+    [CHROME_OWN, false, "Chrome writing its OWN cookie store"],
+    [FIREFOX_OWN, false, "Firefox writing its own cookies.sqlite"],
+
+    [String.raw`Sysmon: File created: Image: C:\Windows\explorer.exe TargetFilename: C:\Users\jdoe\Documents\report.docx`, false,
+      "an ordinary document being saved"],
+    ["nginx: GET /assets/cookies-policy.html HTTP/1.1 200", false,
+      "a cookie-policy page — the word and none of the meaning"],
+  ] as Array<[string, boolean, string]>) {
+    ok(ck.fires(line) === want, `897: the cookie-theft rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // The negation must be the SOLE reason the browser lines are quiet, or it is
+  // decoration — the check this session has needed eight times.
+  ok(ck.neg.length === 1 && ck.pos.length === 1,
+    `897: …the rule is one path condition and one not-the-browser negation  [${ck.pos.length}+${ck.neg.length}]`);
+  if (ck.pos.length === 1 && ck.neg.length === 1) {
+    ok(ck.pos[0].test(CHROME_OWN) && ck.neg[0].test(CHROME_OWN),
+      "897: …and Chrome's own write passes the path condition and is held by the negation alone");
+  }
+
+  // `Browser Credential Theft` was shipping that false positive: its second
+  // branch matches the image path and the filename in one line, so Firefox
+  // writing its own store raised a HIGH at threshold 1. Found by probing the
+  // rewrite next door, not by looking for it.
+  ok(!bc.fires(FIREFOX_OWN),
+    "897: …and Browser Credential Theft no longer fires on Firefox being Firefox, which it did at HIGH");
+  ok(bc.fires("Sysmon: Process Create: CommandLine: SharpChromium.exe logins"),
+    "897: …while its tool-name branches still fire, because those carry no Image: naming a browser");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

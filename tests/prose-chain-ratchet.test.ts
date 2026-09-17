@@ -1,0 +1,76 @@
+// ── The prose-chain count may shrink. It may not grow. ──────────────────────
+//
+// `npm run rules:prose` counts the rules whose every top-level branch is a
+// multi-wildcard chain — `browser.*cookie.*steal`, `wannacry.*spread`,
+// `known…C2…IP…connect`. A rule shaped like that assumes three things at once:
+// that all the words appear, that they appear IN THAT ORDER, and that the
+// product chose those words at all. Real records satisfy roughly none of it,
+// which is why every rule rewritten in this repo over the last several releases
+// had exactly this shape and was found one vendor line at a time.
+//
+// 354 rules carry it today. Failing the build on that number would mean a red
+// build until all 354 are rewritten, and a gate nobody can satisfy is a gate
+// somebody disables. So this is a RATCHET: it fails only when the number goes
+// UP. Shrinking is work; not growing is a rule.
+//
+// When you rewrite a rule out of the class, lower BASELINE to the new number in
+// the same commit. That is the only edit this file should ever need, and a
+// commit that raises it is the one worth arguing about.
+//
+// Run: tsx tests/prose-chain-ratchet.test.ts   (needs DATABASE_URL)
+
+import { execFileSync } from "child_process";
+
+// The count as of 2.1307.0, after `Browser Cookie Theft` left the class.
+const BASELINE = 354;
+
+let passed = 0, failed = 0;
+const fails: string[] = [];
+function ok(cond: boolean, what: string) {
+  if (cond) { passed++; console.log(`  ✓ ${what}`); }
+  else { failed++; fails.push(what); console.log(`  ✗ FAIL: ${what}`); }
+}
+
+const out = execFileSync("npx", ["tsx", "tools/rule-prose-chain-audit.mjs", "--json"],
+  { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+// Anchored on the report's own first key, not on the first `{` in the stream:
+// importing the pipeline prints startup lines that themselves contain JSON, and
+// slicing from the first brace parsed a logger message instead of the report.
+const marker = out.lastIndexOf('{\n  "total"');
+if (marker < 0) { console.error("the audit printed no JSON report:\n" + out.slice(-800)); process.exit(2); }
+const report = JSON.parse(out.slice(marker));
+
+// The audit refuses below 200 rules rather than reporting a zero it has not
+// earned; if that floor ever moved, this ratchet would pass on an empty library.
+ok(report.total >= 200,
+  `the library loaded, so the count below means something  [${report.total} rules]`);
+
+ok(report.prose <= BASELINE,
+  `prose chains did not grow  [${report.prose} vs baseline ${BASELINE}]`);
+
+if (report.prose < BASELINE) {
+  console.log(`\n  ${BASELINE - report.prose} rule(s) left the class since the baseline was set.`);
+  console.log(`  Lower BASELINE in this file to ${report.prose} in the same commit.`);
+}
+
+// The audit must keep skipping multi-condition rules, or a rewrite — which
+// produces exactly that shape — would be counted as the defect it fixes and the
+// ratchet would fight the work it exists to encourage.
+{
+  const src = execFileSync("cat", ["tools/rule-prose-chain-audit.mjs"], { encoding: "utf8" });
+  ok(/pos\.length !== 1\) continue/.test(src),
+    "…and a rule with SEVERAL conditions is still out of scope, because two ANDed facts are what a rewrite looks like");
+  ok(/bs\.length < 2\) continue/.test(src),
+    "…and a single-branch pattern is out of scope, because an alternation of one is not a chain");
+}
+
+console.log(`\nprose-chain ratchet: ${passed} passed, ${failed} failed`);
+if (failed > 0) {
+  console.log("\nFailures:\n  - " + fails.join("\n  - "));
+  console.log("\nA rule was added whose every branch is a wildcard prose chain. Read");
+  console.log("`npm run rules:prose` — the new rule is in that list. Write it against");
+  console.log("what the product records instead, or say in the commit why this one");
+  console.log("genuinely needs the log to state the conclusion.");
+  process.exit(1);
+}
+console.log("The library is not getting proser.");

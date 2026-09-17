@@ -357,6 +357,17 @@ export const RULES_PACK03: SeedRule[] = [
       // credential theft on a small business endpoint. Now matched in both orders,
       // with the other browser credential stores added.
       { field: "message", operator: "regex", value: "(?i)((Login ?Data|key4\\.db|logins\\.json|cookies\\.sqlite|places\\.sqlite|formhistory\\.sqlite|Web ?Data|Local State)[^\\n]{0,80}(\\bchrom|\\bfirefox|\\bedge|\\bbrave|\\bopera)|(\\bchrom|\\bfirefox|\\bedge|\\bbrave|\\bopera)[^\\n]{0,120}(Login ?Data|key4\\.db|logins\\.json|cookies\\.sqlite|places\\.sqlite|formhistory\\.sqlite)|SharpChromium|HackBrowserData|\\bLaZagne)" },
+      // …AND THE BROWSER ITSELF WAS SETTING IT OFF. Measured while rewriting
+      // `Browser Cookie Theft` next door: Sysmon logs a FileCreate every time
+      // Firefox writes its own `cookies.sqlite`, and branch 2 —
+      // `(\bfirefox)[^\n]{0,120}(cookies\.sqlite)` — matches the image path and
+      // the target filename in one line. A HIGH at threshold 1, on Firefox
+      // being Firefox.
+      //
+      // The tool-name branches (SharpChromium, HackBrowserData, LaZagne) are
+      // unaffected: they carry no `Image:` naming a browser, and neither does a
+      // PowerShell command line that copies the store.
+      { field: "message", operator: "not_regex", value: "(?i)Image:[^\\n]{0,140}[\\\\/](chrome|msedge|firefox|brave|opera|vivaldi|iexplore|chrome_proxy)\\.exe" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

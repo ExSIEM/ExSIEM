@@ -2374,4 +2374,17 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Sep 27 09:31:0{i} FS0{i} Microsoft-Windows-Security-Auditing: 5145 A network share object was checked to see whether client can be granted desired access. Subject: Account Name: admin Network Information: Source Address: 10.0.0.9 Share Information: Share Name: \\\\*\\ADMIN$ Relative Target Name: . Access Request Information: Accesses: ReadAttributes` },
   { id: "smb-net-use-adminshare", bucket: "policy", why: "`net use \\\\host\\ADMIN$` — mounting the share, which is a connection and not a payload being dropped.",
     line: `<13>Sep 27 09:31:1{i} WS0{i} Sysmon: Process Create: CommandLine: net use \\\\FS0{i}\\ADMIN$ /user:CORP\\admin` },
+
+  // The browsers being browsers. These are the whole discrimination for
+  // `Browser Cookie Theft` and the false positive that `Browser Credential
+  // Theft` was shipping: Sysmon logs a FileCreate every time a browser writes
+  // its own cookie store, and the path alone cannot tell that from a stealer.
+  { id: "chrome-writes-own-cookie-store", bucket: "clean", why: "Chrome writing its OWN cookie store, which it does every session. The path is identical to the one a stealer takes; only the image differs.",
+    line: `<13>Sep 28 09:30:0{i} WS0{i} Sysmon: File created: RuleName: - Image: C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe TargetFilename: C:\\Users\\jdoe\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Network\\Cookies CreationUtcTime: 2026-09-28 09:30:00` },
+  { id: "firefox-writes-own-cookie-db", bucket: "clean", why: "Firefox writing its own cookies.sqlite. `Browser Credential Theft` fired on exactly this at HIGH — its second branch matched the image path and the filename in one line.",
+    line: `<13>Sep 28 09:30:1{i} WS0{i} Sysmon: File created: RuleName: - Image: C:\\Program Files\\Mozilla Firefox\\firefox.exe TargetFilename: C:\\Users\\jdoe\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\a1.default\\cookies.sqlite CreationUtcTime: 2026-09-28 09:30:10` },
+  { id: "edge-writes-own-cookie-store", bucket: "clean", why: "Edge doing the same on a Windows fleet where it is the default browser.",
+    line: `<13>Sep 28 09:30:2{i} WS0{i} Sysmon: File created: RuleName: - Image: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe TargetFilename: C:\\Users\\jdoe\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Network\\Cookies CreationUtcTime: 2026-09-28 09:30:20` },
+  { id: "web-cookie-policy-page", bucket: "clean", why: "A cookie-policy page — the word and none of the meaning.",
+    line: `<134>Sep 28 09:30:3{i} nginx0{i} web: 10.0.0.5{i} - - [28/Sep/2026:09:30:30 +0000] "GET /assets/cookies-policy.html HTTP/1.1" 200 4120 "-" "Mozilla/5.0"` },
 ];
