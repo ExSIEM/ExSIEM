@@ -2109,7 +2109,9 @@ jobs:
       - name: 'Every page renders as a logged-in admin (92 routes walked in a real browser: no crash screen, no empty page, no uncaught JS, no 5xx, no reload loop)'
         run: |
           set -e
-          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5210 node dist/index.js > pagewalk-server.log 2>&1 &
+          # The journey's database, as for the v76 step above: the admin the
+          # walk logs in as is the one that journey registered.
+          DATABASE_URL="postgresql://exsiem_it:exsiem_it_pw@localhost:5432/exsiem_it_firstrun" NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5210 node dist/index.js > pagewalk-server.log 2>&1 &
           SRV=$!
           for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5210/api/health && break; sleep 2; done
           set +e

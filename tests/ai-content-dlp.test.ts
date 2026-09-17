@@ -35,7 +35,7 @@ function ok(cond: boolean, label: string): void {
 }
 const kinds = (t: string) => scanForSensitiveData(t).map((f) => f.kind);
 
-function main(): void {
+async function main(): Promise<void> {
   console.log("\n═══════════════════════════════════════════════════════════");
   console.log("  AI content DLP");
   console.log("═══════════════════════════════════════════════════════════");
