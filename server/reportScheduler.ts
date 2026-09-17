@@ -118,6 +118,21 @@ import type { ScheduledTask } from "node-cron";
 import { publicUrlFor } from "./lib/publicUrl";
 const activeTasks = new Map<string, ScheduledTask>();
 
+/**
+ * node-cron 4's ScheduledTask.stop() is `void | Promise<void>` — a background
+ * task stops asynchronously — and every caller here is synchronous. A bare
+ * `task.stop()` left that promise floating: a rejection would have surfaced as
+ * an unhandled rejection at process level, or nowhere, while the caller went
+ * on as if the task were gone. Settle it here and say so if it fails.
+ */
+function stopTask(task: { stop(): void | Promise<void> }, what: string): void {
+  try {
+    void Promise.resolve(task.stop()).catch((e: any) => log.warn(`${what}: stop failed: ${e?.message ?? String(e)}`));
+  } catch (e: any) {
+    log.warn(`${what}: stop threw: ${e?.message ?? String(e)}`);
+  }
+}
+
 // ── Initialize ────────────────────────────────────────────────────────────────
 
 export async function initReportScheduler(): Promise<void> {
@@ -162,7 +177,7 @@ export function scheduleReport(sched: any): void {
   // Cancel any existing task for this id
   const existing = activeTasks.get(id);
   if (existing) {
-    existing.stop();
+    stopTask(existing, `scheduled report ${id}`);
     activeTasks.delete(id);
   }
 
@@ -370,14 +385,14 @@ export function validateReportRecipients(raw: unknown): RecipientValidation {
  *  demoted ex-leader does not keep generating reports (and losing the claim). */
 export function stopReportScheduler(): void {
   let n = 0;
-  for (const [id, task] of activeTasks) { try { task.stop(); } catch { /* already stopped */ } activeTasks.delete(id); n++; }
+  for (const [id, task] of activeTasks) { stopTask(task, `scheduled report ${id}`); activeTasks.delete(id); n++; }
   if (n > 0) log.info(`Report scheduler stopped (${n} task(s) cancelled)`);
 }
 
 export function cancelScheduledReport(id: string): void {
   const task = activeTasks.get(id);
   if (task) {
-    task.stop();
+    stopTask(task, `scheduled report ${id}`);
     activeTasks.delete(id);
     log.info("Scheduled report cancelled", { id });
   }

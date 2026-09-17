@@ -15,6 +15,21 @@ interface RegisteredSchedule {
 }
 
 const tasks = new Map<string, RegisteredSchedule>();
+
+/**
+ * node-cron 4's ScheduledTask.stop() is `void | Promise<void>` — a background
+ * task stops asynchronously — and every caller here is synchronous. A bare
+ * `task.stop()` left that promise floating: a rejection would have surfaced as
+ * an unhandled rejection at process level, or nowhere, while the caller went
+ * on as if the task were gone. Settle it here and say so if it fails.
+ */
+function stopTask(task: { stop(): void | Promise<void> }, what: string): void {
+  try {
+    void Promise.resolve(task.stop()).catch((e: any) => log.warn(`${what}: stop failed: ${e?.message ?? String(e)}`));
+  } catch (e: any) {
+    log.warn(`${what}: stop threw: ${e?.message ?? String(e)}`);
+  }
+}
 let reconcileTimer: NodeJS.Timeout | null = null;
 let reconciling = false;
 
@@ -175,7 +190,7 @@ async function reconcileSchedules(): Promise<void> {
       desired.add(playbook.id);
       const existing = tasks.get(playbook.id);
       if (existing && existing.expression === config.expression && existing.timezone === config.timezone) continue;
-      if (existing) existing.task.stop();
+      if (existing) stopTask(existing.task, `scheduled playbook ${playbook.id}`);
 
       const task = cron.schedule(
         config.expression,
@@ -188,7 +203,7 @@ async function reconcileSchedules(): Promise<void> {
 
     for (const [id, registered] of tasks) {
       if (!desired.has(id)) {
-        registered.task.stop();
+        stopTask(registered.task, `scheduled playbook ${id}`);
         tasks.delete(id);
         log.info("Removed inactive scheduled SOAR playbook", { playbookId: id });
       }
@@ -215,7 +230,7 @@ export function stopSoarScheduler(): void {
     clearInterval(reconcileTimer);
     reconcileTimer = null;
   }
-  for (const registered of tasks.values()) registered.task.stop();
+  for (const [id, registered] of tasks) stopTask(registered.task, `scheduled playbook ${id}`);
   tasks.clear();
   log.info("SOAR scheduler stopped");
 }

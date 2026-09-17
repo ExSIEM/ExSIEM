@@ -74,8 +74,13 @@ async function main(): Promise<void> {
     ok(/startSoarScheduler\(\)/.test(index), "the leader startup block starts it");
     ok(/\["soarScheduler",\s*\(\)\s*=>\s*stopSoarScheduler\(\)\]/.test(index),
       "…and the singleton stop list, fired on demotion, stops it");
-    ok(/for \(const registered of tasks\.values\(\)\) registered\.task\.stop\(\)/.test(scheduler),
+    // Through stopTask(): node-cron 4's stop() is `void | Promise<void>`, and a
+    // bare `registered.task.stop()` left that promise floating. The pin is the
+    // loop over every task, not the spelling of the call.
+    ok(/for \(const \[id, registered\] of tasks\) stopTask\(registered\.task, /.test(scheduler),
       "…stopping every registered cron task, not just the reconcile timer");
+    ok(/function stopTask\([^)]*\)[\s\S]*Promise\.resolve\(task\.stop\(\)\)\.catch\(/.test(scheduler),
+      "…and the stop settles the task's promise instead of letting a rejection float");
   }
 
   console.log("\n=== the cadence floor: a syntax check is not a rate limit ===");
