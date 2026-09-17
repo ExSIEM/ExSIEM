@@ -40,10 +40,13 @@ import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import crypto from "crypto";
 import pg from "pg";
+import { freePort } from "./_free-port";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@127.0.0.1:5432/exsiem";
-const PORT = 5187;
+// From the kernel, not a literal: two copies of the suite must be able to run
+// side by side (tests/tests-bind-ephemeral-ports.test.ts).
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const MARK = crypto.randomBytes(4).toString("hex");
 const TENANT_A = `tkt-a-${MARK}`;
@@ -101,7 +104,7 @@ let issueSeq = 0, incSeq = 0;
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve) => { let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => resolve(b)); });
 }
-const fake = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+async function fakeTicketSystem(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://fake");
   const raw = await readBody(req);
   let body: any; try { body = raw ? JSON.parse(raw) : null; } catch { body = raw; }
@@ -138,6 +141,11 @@ const fake = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     return json(200, { result: { sys_id: m[1], number: rec.number, state: rec.state } });
   }
   json(404, { error: "fake: no route" });
+}
+// Not `createServer(async …)`: a handler that rejects would be an unhandled
+// rejection inside the fake, invisible to the assertions. Route the promise.
+const fake = createServer((req: IncomingMessage, res: ServerResponse) => {
+  fakeTicketSystem(req, res).catch((e) => { res.writeHead(500); res.end(String(e)); });
 });
 await new Promise<void>((r) => fake.listen(0, "127.0.0.1", () => r()));
 const FAKE = `http://127.0.0.1:${(fake.address() as any).port}`;

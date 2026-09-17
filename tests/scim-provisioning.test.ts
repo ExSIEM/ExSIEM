@@ -40,10 +40,13 @@ import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import crypto from "crypto";
 import pg from "pg";
+import { freePort } from "./_free-port";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL!;
-const PORT = 5187;
+// From the kernel, not a literal: two copies of the suite must be able to run
+// side by side (tests/tests-bind-ephemeral-ports.test.ts).
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const SCIM = `${BASE}/scim/v2`;
 const MARK = crypto.randomBytes(4).toString("hex");

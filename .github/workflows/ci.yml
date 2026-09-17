@@ -605,8 +605,6 @@ jobs:
         run: npx tsx tests/verdict-fidelity.test.ts
       - name: 'Category fidelity (a per-event identifier is not a grouping dimension; the values shipped rules key on are left alone)'
         run: npx tsx tests/category-fidelity.test.ts
-      - name: 'Ransomware fan-out counts distinct hosts (drives the real fire path: 4 servers alerts, 4 writes to one server does not)'
-        run: npx tsx tests/ransomware-fanout-counts-distinct-hosts.test.ts
       # The audit reads the shipped library from source (the seeder's three
       # modules); importing them needs DATABASE_URL to be SET, never dialled.
       # This job has no database, and the step had never executed here: the
@@ -1777,6 +1775,13 @@ jobs:
         run: npm run build
       - name: Boot the server once so the database looks like a first install (default tenant, out-of-box rules, boot-created tables)
         run: node tools/boot-once.mjs
+      # Drives the real fire path — the shipped rule loaded from the database,
+      # events written to security_logs, alerts read back — so it needs the
+      # booted database this lane has. It was wired into typecheck-and-tests,
+      # which has no database, and died on import ("DATABASE_URL must be set")
+      # the first time that job got far enough to run it.
+      - name: 'Ransomware fan-out counts distinct hosts (drives the real fire path: 4 servers alerts, 4 writes to one server does not)'
+        run: npx tsx tests/ransomware-fanout-counts-distinct-hosts.test.ts
       - name: List the set (what this lane is about to run)
         run: node tools/run-tests.cjs --unwired --list
       - name: Run every test file no other step names
@@ -2083,10 +2088,15 @@ jobs:
       # was precisely that an internally-detected refusal never became one. The
       # engine half of this gate also runs in the DB job; this step is the half
       # that can only be proved by asking the route.
+      # Boots against the first-run journey's database, not this job's: the
+      # user it logs in as is the admin that journey registered, and the
+      # contract is status codes and error shapes, not row counts. When the
+      # journey moved to its own virgin database the login here became a 401
+      # against a database that had never seen that user.
       - name: 'A refused ExQL query is a 400, not a no-match (v76 SEARCH-001, over HTTP)'
         run: |
           set -e
-          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5211 node dist/index.js > v76-server.log 2>&1 &
+          DATABASE_URL="postgresql://exsiem_it:exsiem_it_pw@localhost:5432/exsiem_it_firstrun" NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5211 node dist/index.js > v76-server.log 2>&1 &
           SRV=$!
           for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5211/api/health && break; sleep 2; done
           set +e
