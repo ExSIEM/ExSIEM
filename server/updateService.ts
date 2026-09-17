@@ -682,12 +682,21 @@ export function registerUpdateRoutes(app: Express): void {
       // change what code it runs. The promise resolves false when the auth
       // middleware ends the response itself (it never calls next on a 401), so
       // a refused request no longer leaves a pending closure behind.
-      const isAuth = await new Promise<boolean>((resolve) => {
-        const done = () => resolve(false);
-        res.once?.("finish", done);
-        res.once?.("close", done);
-        isAuthenticated(req, res, () => resolve(true));
-      });
+      // A synchronous throw from the middleware rejects this promise, and a
+      // rejected async handler is a request Express 4 never answers.
+      let isAuth: boolean;
+      try {
+        isAuth = await new Promise<boolean>((resolve) => {
+          const done = () => resolve(false);
+          res.once?.("finish", done);
+          res.once?.("close", done);
+          isAuthenticated(req, res, () => resolve(true));
+        });
+      } catch (e: any) {
+        log.error(`update auth check failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+        if (!res.headersSent) return res.status(500).json({ error: "Authentication check failed" });
+        return;
+      }
       if (!isAuth) {
         // isAuthenticated already sent the response
         return;

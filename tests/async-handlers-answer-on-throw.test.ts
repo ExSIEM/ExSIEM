@@ -8,7 +8,8 @@
  * (no-misused-promises) is baselined at 1,947 sites, almost all of them
  * handlers that DO wrap their body in a try; the ratchet cannot tell those
  * from the ones that do not. This walks the AST of every route registration
- * in the corpus and names the handlers whose body can reject:
+ * under server/ (the route corpus and every module that mounts its own
+ * router) and names the handlers whose body can reject:
  *
  *   - an `await` (or `for await`) that is not inside a try block, or
  *   - a `throw` inside a catch clause with nothing above it to catch it
@@ -20,12 +21,32 @@
  * Usage: npx tsx tests/async-handlers-answer-on-throw.test.ts
  */
 import ts from "typescript";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { routeSourceFiles } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+/**
+ * Every server source file, not only the route corpus: a third of the
+ * registrations live in modules that mount their own router or take `app`
+ * (mobileRoutes, ssoLogin, updateService, scimRoutes, …). Files that register
+ * nothing contribute nothing to the walk.
+ */
+function serverSourceFiles(): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(join(ROOT, dir)).sort()) {
+      if (name === "node_modules" || name.startsWith(".")) continue;
+      const rel = `${dir}/${name}`;
+      if (statSync(join(ROOT, rel)).isDirectory()) walk(rel);
+      else if (name.endsWith(".ts") && !name.endsWith(".d.ts") && !name.endsWith(".test.ts")) out.push(rel);
+    }
+  };
+  walk("server");
+  return out;
+}
+const FILES = serverSourceFiles();
 const VERBS = new Set(["get", "post", "put", "patch", "delete", "all"]);
 const RECEIVERS = new Set(["app", "router", "r"]);
 
@@ -56,7 +77,7 @@ const ALLOWED: Record<string, string> = {
     "handleForensicExportRequest (server/forensicExporter.ts) wraps its whole body in try and writes the response on both paths",
 };
 let handlers = 0; const escapes: string[] = [];
-for (const rel of routeSourceFiles()) {
+for (const rel of FILES) {
   const src = readFileSync(join(ROOT, rel), "utf8");
   const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const visit = (node: ts.Node) => {
@@ -95,8 +116,8 @@ for (const rel of routeSourceFiles()) {
   visit(sf);
 }
 
-console.log(`\n── ${handlers} async handlers across ${routeSourceFiles().length} route files ──`);
-ok(handlers > 500, `the walk found the handlers (${handlers})`);
+console.log(`\n── ${handlers} async handlers across ${FILES.length} server files ──`);
+ok(handlers > 1000, `the walk found the handlers (${handlers})`);
 ok(escapes.length === 0, `every async handler answers when it throws — ${escapes.length} can leave the request hanging${escapes.length ? ":\n    " + escapes.join("\n    ") : ""}`);
 
 console.log(`\n  Async handlers answer on throw: ${passed} passed, ${failed} failed`);

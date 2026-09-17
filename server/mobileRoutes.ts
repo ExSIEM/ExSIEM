@@ -89,7 +89,12 @@ router.get('/install-config', isAuthenticated, async (req: Request, res: Respons
     resolvedOrigin = resolved.reachable ? resolved.url : null;
     addressCandidates = resolved.candidates;
   } catch (e: any) {
-    if (!(e instanceof InstallerBaseUrlError)) throw e;
+    if (!(e instanceof InstallerBaseUrlError)) {
+      // Re-throwing out of an async handler answers nobody: Express 4 does
+      // not catch it, and the request hung until the client gave up.
+      mobileLog.error(`install-config address resolution failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+      return res.status(500).json({ error: "Failed to resolve the public address" });
+    }
     addressCandidates = e.candidates;
   }
 

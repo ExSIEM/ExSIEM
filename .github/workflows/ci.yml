@@ -455,7 +455,7 @@ jobs:
       # open until the client gives up. This walks every async handler in the
       # route corpus and fails on an `await` outside a try, a `for await`, or a
       # throw inside a catch with nothing above it — the shapes that hang.
-      - name: Async route handlers answer when they throw (no await/for-await/throw that Express 4 would leave hanging)
+      - name: Async route handlers answer when they throw (every registration under server/; no await/for-await/throw that Express 4 would leave hanging)
         run: npx tsx tests/async-handlers-answer-on-throw.test.ts
       - name: Smoke tests
         run: npx tsx tests/smoke.test.ts

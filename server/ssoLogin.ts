@@ -368,7 +368,12 @@ export function registerSsoLoginRoutes(app: Express, deps: { authLimiter: Reques
     let cfg: SsoConfig | null;
     const configId = typeof req.query?.config === "string" ? req.query.config.trim() : "";
     if (configId) {
-      cfg = await getSsoConfigForLogin(configId);
+      // A database error here rejected the handler promise with no response:
+      // a hung sign-in. Answer 503 like the tenant-resolution branch below.
+      try { cfg = await getSsoConfigForLogin(configId); } catch (e: any) {
+        log.error(`SSO config read failed for ${configId}: ${e?.message ?? String(e)}`);
+        return res.status(503).json({ message: "SSO is temporarily unavailable" });
+      }
       if (!cfg) return res.status(404).json({ message: "SSO configuration not found or disabled" });
     } else {
       const hint = (typeof req.query?.tenant === "string" && req.query.tenant) || req.hostname || "";
@@ -424,7 +429,11 @@ export function registerSsoLoginRoutes(app: Express, deps: { authLimiter: Reques
 
   /** SP metadata for one stored SAML config: its entity id and its own ACS. */
   app.get("/api/auth/sso/:configId/metadata", async (req: Request, res: Response) => {
-    const cfg = await getSsoConfigForLogin(String(req.params.configId ?? ""));
+    let cfg: SsoConfig | null;
+    try { cfg = await getSsoConfigForLogin(String(req.params.configId ?? "")); } catch (e: any) {
+      log.error(`SSO metadata config read failed: ${e?.message ?? String(e)}`);
+      return res.status(503).json({ message: "SSO is temporarily unavailable" });
+    }
     if (!cfg || cfg.protocol !== "saml") return res.status(404).json({ message: "SAML configuration not found" });
     const xml = `<?xml version="1.0"?>
 <EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="${xmlEscape(cfg.issuer || "exsiem-sp")}">
