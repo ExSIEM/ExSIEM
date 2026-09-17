@@ -463,6 +463,8 @@ jobs:
         run: npx tsx tests/parser-guard-shapes.test.ts
       - name: Clipboard copies go through copyText (no direct navigator.clipboard; the four repaired pages toast on the helper's answer)
         run: npx tsx tests/clipboard-through-helper.test.ts
+      - name: .env.example is documented and consumed (every setting has a docs/CONFIGURATION.md entry and is read by something that runs; the installer's .env template too)
+        run: npx tsx tests/env-example-documented.test.ts
       - name: Smoke tests
         run: npx tsx tests/smoke.test.ts
       - name: Chunk-reload self-heal (stale-chunk import recovery, no reload loop)

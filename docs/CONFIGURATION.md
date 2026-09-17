@@ -50,6 +50,8 @@ than none because they look like protection: audit sealing logs
 | `DB_CLUSTER_NODE_COUNT` | `1` | Number of **application nodes** (independent processes/hosts) sharing one PostgreSQL server. Each node sizes its pools inside `usable max_connections × 0.85 ÷ nodes`, so two nodes can never jointly exhaust the server (B39-P1-01). In production, an explicitly declared multi-node topology that cannot fit the measured ceiling **refuses to start** rather than exhausting connection slots under load. Beyond a handful of nodes, front PostgreSQL with **PgBouncer** (transaction pooling) instead of slicing the ceiling thinner. |
 | `DB_POOL_MIN` | `5` | Minimum idle connections kept warm (standard pg driver only, not Neon). |
 | `DB_IDLE_TIMEOUT` | `30000` | Milliseconds before idle connections are closed (standard pg driver only). |
+| `DATABASE_REPLICA_URL` | *(unset)* | Connection string of a streaming read replica. Replica-safe reads (dashboards, analytics, reports — the lag-tolerant ones) go there; unset, every query uses the primary. Reads fall back to the primary transparently while the replica is unhealthy. |
+| `DB_REPLICA_PING_MS` | `10000` | How often (ms) the replica's health is probed to drive that fallback (floor `1000`). |
 | `STARTUP_DDL_LOCK_WAIT_MS` | `120000` | How long a boot-time `CREATE TABLE` waits for the cross-process startup-DDL advisory lock before running unserialized. It used to be bounded by the pool's ordinary 30 s query timeout, and on a pristine single-node boot the last caller in line was cancelled past 30 s and ran unserialized — the lock giving up at the moment it exists for. Sized for a cold start; still bounded so a holder that never releases cannot wedge boot. |
 
 **Driver selection:** ExSIEM auto-detects the driver from `DATABASE_URL`:
@@ -108,6 +110,20 @@ INGEST_FAST_COMMIT=true   # ~7.6% faster ingest; loses up to ~0.5s of logs on an
 | `NODE_ENV` | `development` | Set to `production` for deployment |
 | `SESSION_SECRET` | — | **Required.** Random string for cookie signing |
 | `OIDC_DOMAINS` | (none) | Comma-separated domains to enable OIDC SSO (e.g., `your-domain.com`) |
+| `CLUSTER_WORKERS` | `auto` | Worker processes. `auto` (or unset) sizes from CPU cores, capped at 8 in production: each worker holds its own database pools, and an unbounded count on a high-core host exhausted PostgreSQL's `max_connections` at boot. A number sets it explicitly — bounded by what PostgreSQL can hold, not by cores. |
+| `TRUSTED_PROXY_HOPS` | `1` | Trusted reverse-proxy hops in front of the app. Decides how `req.ip` is derived, which drives per-IP rate limiting and the first-admin registration "must come from the local network" gate. Behind the documented nginx install leave `1`; behind N chained proxies or a cloud load balancer set N; exposed directly with no proxy set `0` — with a non-zero value and no real proxy, a client can forge `req.ip` through `X-Forwarded-For`. |
+| `COOKIE_SECURE` | *(unset)* | Leave unset for a normal HTTPS deployment: in production the session cookie is automatically marked `Secure`. Set `false` only on a plain-HTTP install with no TLS terminator, and never ship a copied `.env` that still says so. |
+
+### Agent certificate pinning (mTLS)
+
+When an agent has enrolled a client certificate (`authMethod='mtls'`), its bearer
+key is no longer sufficient on its own: the request must also present a matching
+client-certificate fingerprint. Bearer-only agents, the default, are unaffected.
+
+| Variable | Default | Description |
+|---|---|---|
+| `TRUSTED_PROXY_CERT_HEADER` | `false` | Trust the client-certificate fingerprint a reverse proxy forwards (`X-SSL-Client-Fingerprint` / `X-Client-Cert-Fingerprint`). Set `true` only when a trusted proxy terminates client-cert TLS (nginx `ssl_verify_client on` plus `proxy_set_header X-SSL-Client-Fingerprint $ssl_client_fingerprint`) and strips or overwrites the header on inbound requests. Off, the header is ignored so a client cannot spoof it; a certificate presented to Node's own TLS listener is always trusted. |
+| `ALLOW_AGENT_SELF_ENROLL` | `false` | Let an already-pinned agent re-pin its own certificate through the bearer self-enroll endpoint (trust-on-first-use rotation). First-use self-enroll of an agent with no pin is always permitted; re-pinning is refused unless this is `true`. Prefer the admin enroll API. |
 
 ---
 
@@ -214,6 +230,7 @@ visible on every result's `plan` field.
 | `CH_FANOUT_DAYS` | `30` | Time ranges reaching further back than this fan out to ClickHouse (when enabled) and the Parquet cold tier. The effective boundary is the smaller of this and the tenant's warm-retention days, so rows tiered out of PostgreSQL are never invisible. |
 | `EXQL_CH_PRIMARY` | *(off)* | `on`/`1`/`true`: consult ClickHouse for **every** time-bounded row query, not only past the fan-out boundary — the petabyte-scale posture where PostgreSQL shrinks to a hot buffer. Merge semantics are unchanged (PG rows win on id overlap), so enabling this can only add rows PG no longer retains. |
 | `EXQL_CH_GROUP_CAP` | `5000` | Most-frequent groups read from ClickHouse for a long-range `count by` (clamped 1–100000). Hitting the cap is detected and reported as a truncation warning on the result rather than silently dropping groups. |
+| `COLD_WORKER_THRESHOLD` | `10000` | Number of candidate Parquet files past which a cold-tier search reads them through a `worker_threads` pool. The default is effectively off: worker boot cost beat the parallelism win on the development container. Deployments with many small cold files may set it lower. |
 | `EXQL_CACHE_TTL_MS` | `10000` | Result-cache TTL for config/reference sources (rules, parsers, …). Log queries are never cached — logs are live. |
 
 ---
@@ -254,6 +271,7 @@ parses + MITRE-matches each line, and batch-writes to ClickHouse. It reads:
 | `GOOGLE_API_KEY` | — | Google API key for Gemini models |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Base URL for local Ollama instance |
 | `VLLM_BASE_URL` | — | Base URL for vLLM inference server |
+| `AI_ENDPOINTS` | *(unset)* | Comma-separated OpenAI-compatible base URLs (`http://ai1:11434/v1,http://ai2:11434/v1`) pooled for load balancing, together with `OLLAMA_BASE_URL` and `OPENAI_BASE_URL` when set; duplicates collapse to one entry. |
 
 **AI models are also configurable via the UI** (Settings → AI Models). The UI config is stored in the database and takes precedence over environment variables for model-specific settings.
 
@@ -315,13 +333,14 @@ The AI rate cap (default 20 AI calls/second/tenant) prevents runaway costs regar
 
 | Variable | Description |
 |---|---|
-| `SENDGRID_API_KEY` | SendGrid API key for email alerts |
-| `SLACK_WEBHOOK_URL` | Slack incoming webhook URL |
-| `DISCORD_WEBHOOK_URL` | Discord webhook URL |
-| `TELEGRAM_BOT_TOKEN` | Telegram bot token |
-| `TELEGRAM_CHAT_ID` | Telegram chat/channel ID |
-| `PAGERDUTY_API_KEY` | PagerDuty Events API v2 key |
-| `OPSGENIE_API_KEY` | OpsGenie API key |
+| `SENDGRID_API_KEY` | SendGrid API key for email alerts (`EMAIL_FROM` sets the sender). |
+
+Slack, Discord, Telegram, PagerDuty and OpsGenie are **not** environment
+settings: each channel is created in the console (Notification Channels) with
+its webhook URL or API key, stored encrypted in the database. Earlier versions
+of this table listed `SLACK_WEBHOOK_URL`, `DISCORD_WEBHOOK_URL`,
+`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `PAGERDUTY_API_KEY` and
+`OPSGENIE_API_KEY`; nothing ever read them.
 
 ---
 
@@ -729,6 +748,7 @@ at the top of each window) rather than rolling per key.
 | `EXQL_CH_TOTAL_CAP` | `100000` | Matches after which a warm-tier search stops counting and reports "N+" — the total is a floor, and the result carries `totalCountIsLowerBound` so the client labels it instead of presenting a capped number as exhaustive. Raise it when analysts routinely need exact totals over large windows and the tier can afford the scan. |
 | `WEBAUTHN_RP_ID` | *(PUBLIC_BASE_URL's hostname, else the request Host)* | The WebAuthn relying-party id passkeys are bound to. A registrable domain — `exsiem.example.com`, not a URL and not a port. Resolution order is `WEBAUTHN_RP_ID`, then `PUBLIC_BASE_URL`, then the request's `Host`; a configured value always wins over the request, which is what stops a caller who can set `Host` from binding a credential to an origin they control. **Pin this before anyone registers a passkey**: a credential is created for one rpId and does not travel to another, so a passkey registered while the server answers on an IP stops working once you move to a hostname. `GET /api/auth/passkeys/support` reports which source is in effect. |
 | `WEBAUTHN_RP_NAME` | `ExSIEM` | The name the browser shows in its passkey prompt ("Sign in to …"). Cosmetic; it does not affect which credentials match. |
+| `TENANT_DEFAULT_QUOTA` | `1000` | Requests per minute for a tenant whose `api_quota_per_minute` is `NULL` — the per-tenant fair-share limit that stops one noisy tenant degrading the others. Set a tenant's own column to `0` for unlimited (trusted internal tenants). |
 | `SCIM_RATE_LIMIT_PER_MIN` | `300` | Requests per minute one SCIM token may make (fleet-wide, through the same cluster limiter store as every other HTTP limit; floor 10). A second bucket of 5× this applies per source address, so a flood of invented tokens is bounded too. Over either limit → `429` with a SCIM error body. |
 
 Tokens are minted per tenant by a tenant admin (`POST /api/scim/tokens`, see [API.md](API.md#scim-provisioning-tokens)) and carry a **provisionable ceiling** (`maxRole`, default `analyst`, never above `admin`): a role the IdP asks for above the ceiling is clamped down to it and audited, `superadmin` is refused, and a token cannot modify an existing user above its ceiling. `DELETE` through SCIM deactivates — it never removes the row — and ends the user's live sessions. Setup for Okta and Entra ID, and the attribute contract, are in [USER_MANAGEMENT_GUIDE.md](USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id).
@@ -969,7 +989,39 @@ purpose is moving data off the hot tier.
 
 | Variable | Default | Description |
 |---|---|---|
+| `EXSIEM_MODE` | `standalone` | `standalone`, `manager` or `ingest`. An ingest node runs the collectors and forwards to the manager at `EXSIEM_MANAGER_URL`; it is also the only mode that accepts a cluster-key-authenticated update push (`POST /api/system/update`) — a manager takes updates from a superadmin session only. The layout is in [HA_AND_RECOVERY.md](HA_AND_RECOVERY.md). |
+| `EXSIEM_MANAGER_URL` | *(unset)* | The manager's base URL as an ingest node reaches it (`http://192.168.1.10:5000`; a trailing slash is ignored). Where the ingest forwarder delivers events. Its host also counts as one of the SIEM's own addresses, which a SOAR firewall block action refuses to target. |
+| `MANAGER_IP` | *(unset)* | The manager's address, reported by `GET /api/cluster/status` and counted among the SIEM's own addresses for the same firewall safety check. |
+| `EXSIEM_NODE_NAME` | *(hostname)* | This node's label in capacity-monitor scale-out webhooks and in the ingest forwarder's identity. |
+| `CLUSTER_KEY` | *(unset)* | Shared secret an ingest node presents (`X-Cluster-Key`) to the manager for node-to-node calls, and that a manager's cluster update presents to each ingest node. Compared in constant time. Set the same value on every node; a node-to-node request must additionally satisfy the cluster mTLS policy (`EXSIEM_CLUSTER_MTLS`). |
 | `CLUSTER_LEADER_ELECTION` | `false` | Elect ONE node (Postgres advisory lock) to run the singleton engines — UEBA, alert stitching, storage tiering, the SOAR scheduler, partition/rollup refreshers. Leave off on a single node. **Set `true` on every node of a multi-node deployment**: without it each node runs every scheduled engine once per node, so a scheduled playbook can fire on each of them (only `maxConcurrentExecutions` and the cooldown then stand between a two-node cluster and a double-fired containment). Leadership is released and re-elected when the leader stops. Per-node engines (ingest drain, capacity monitor) stay per-node either way. |
+
+## Storage disk tiers
+
+Designate the physical disks a data node uses per storage tier, ranked by IOPS:
+fastest (NVMe) → HOT, mid (SSD) → WARM, slowest → COLD. Implemented with
+PostgreSQL tablespaces on each disk's mount, so it needs a partitioned
+`security_logs` and a database role that can `CREATE TABLESPACE`. Off by
+default — leave it unset unless tiered disks are provisioned. Disks are
+designated through `POST /api/storage/disk-tiers/designate` (admin);
+`COLD_STORAGE_PATH` still names the cold disk for object/local archives.
+
+| Variable | Default | Description |
+|---|---|---|
+| `STORAGE_DISK_TIERS_ENABLED` | *(off)* | `true` turns the tablespace-based tiering on. |
+| `STORAGE_DISK_TIERS_HOT_DAYS` | `2` | Days a daily partition stays on the hot disk before it ages to warm (floor `1`). |
+
+## Cold-tier encryption at rest
+
+AES-256-GCM applied to Parquet/NDJSON cold files. Required when any
+`log_storage_buckets.encryptionEnabled` is `true`. Generate the key with
+`openssl rand -hex 32`; its strength is checked at boot like the other master
+keys (see [Required Variables](#required-variables)).
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_COLD_MASTER_KEY` | *(unset)* | The 64-hex-character master key, given inline. |
+| `EXSIEM_COLD_MASTER_KEY_FILE` | *(unset)* | A file holding the key instead, read once at boot (`/etc/exsiem/cold-master.key`). |
 
 ## Dashboard Rollups
 

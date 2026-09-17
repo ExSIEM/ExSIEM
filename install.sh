@@ -2500,7 +2500,6 @@ DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_N
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
-HOST=0.0.0.0
 
 ${_public_base_url_block}
 
@@ -2560,7 +2559,8 @@ EXSIEM_LICENSE_KEY=
 
 # ── Notifications (optional) ──────────────────────────────────────────────────
 # SENDGRID_API_KEY=SG....
-# SLACK_BOT_TOKEN=xoxb-...
+# Slack, Discord, Telegram, PagerDuty and OpsGenie channels are configured in
+# the console (Notification Channels), not here.
 
 # ── Cold-tier encryption-at-rest (PCI / HIPAA / SOC2 / GDPR) ──────────────────
 # AES-256-GCM applied to Parquet/NDJSON cold files. Required when any
@@ -2606,10 +2606,9 @@ EXSIEM_LICENSE_KEY=
 # this installer for easiest setup.
 #
 # CLICKHOUSE_URL=http://localhost:8123
-# CLICKHOUSE_DATABASE=exsiem
+# CLICKHOUSE_DB=exsiem
 # KAFKA_BROKERS=localhost:9092
 # KAFKA_GROUP_ID=exsiem-processor
-# KAFKA_TOPIC=exsiem.raw-logs
 # PROCESSOR_WORKERS=8            # default: number of CPU cores
 # AI_SAMPLE_RATE=0.05
 # OLLAMA_CLASSIFIER_MODEL=llama3.2:3b
@@ -2646,7 +2645,6 @@ DATABASE_URL=${db_url}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
-HOST=0.0.0.0
 
 ${_public_base_url_block}
 
@@ -2711,7 +2709,8 @@ EOF
 
 # ── Notifications (optional) ──────────────────────────────────────────────────
 # SENDGRID_API_KEY=SG....
-# SLACK_BOT_TOKEN=xoxb-...
+# Slack, Discord, Telegram, PagerDuty and OpsGenie channels are configured in
+# the console (Notification Channels), not here.
 EOF
 
             # Print CLUSTER_KEY prominently — ingest nodes need it
@@ -2750,7 +2749,6 @@ DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${db_host}:${db_port}/${DB_N
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
-HOST=0.0.0.0
 
 ${_public_base_url_block}
 

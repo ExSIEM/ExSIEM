@@ -1,0 +1,80 @@
+/**
+ * Every setting `.env.example` offers is documented and is read by something.
+ *
+ * `.env.example` is the file an operator copies. Two ways it lied:
+ *   - 22 of its 114 declarations had no entry in docs/CONFIGURATION.md, the
+ *     file CLAUDE.md names as the reference where every setting gets an entry
+ *     (CLUSTER_KEY, EXSIEM_MODE, TRUSTED_PROXY_HOPS, COOKIE_SECURE, …);
+ *   - four of them were read by nothing at all: HOST (the listen host is
+ *     fixed by worker role), SLACK_BOT_TOKEN and SLACK_CHANNEL (Slack is
+ *     driven by SLACK_WEBHOOK_URL, which the example did not offer) and
+ *     KAFKA_TOPIC (the topic name is fixed). The installer's generated .env
+ *     carried the same lines.
+ * tests/first-run-docs-coverage.test.ts covers the [first-run] sections
+ * across the install guides; this covers the whole file against the
+ * reference, and against the code.
+ *
+ * Usage: npx tsx tests/env-example-documented.test.ts
+ */
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+let passed = 0, failed = 0; const fails: string[] = [];
+const ok = (c: any, m: string) => { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; fails.push(m); console.log(`  ✗ FAIL: ${m}`); } };
+
+// Same declaration shape tests/first-run-docs-coverage.test.ts reads.
+const declared: string[] = [];
+for (const line of readFileSync(join(ROOT, ".env.example"), "utf8").split("\n")) {
+  const m = line.match(/^#?\s*([A-Z][A-Z0-9_]{2,})=/);
+  if (m && !declared.includes(m[1])) declared.push(m[1]);
+}
+ok(declared.length >= 100, `.env.example declares a plausible number of settings (${declared.length})`);
+
+// ── 1. Documented: an entry in the reference ──────────────────────────────
+const reference = readFileSync(join(ROOT, "docs/CONFIGURATION.md"), "utf8");
+const undocumented = declared.filter((n) => !new RegExp(`\\b${n}\\b`).test(reference));
+ok(undocumented.length === 0, `every .env.example setting has an entry in docs/CONFIGURATION.md${undocumented.length ? " — missing: " + undocumented.join(", ") : ""}`);
+
+// ── 2. Consumed: read somewhere that runs ─────────────────────────────────
+// Sources that can consume a setting: the server, the Go lane, the agent, the
+// AI microservice and the other deployables, the tools, and the installer.
+// Not tests, not docs, not the example itself: a name that appears only there
+// is a promise nobody keeps.
+const ROOTS = ["server", "go-processor", "agent", "shared", "deploy", "tools", "client/src"];
+const FILES = ["install.sh", "uninstall.sh", "docker-compose.yml", "Dockerfile"];
+const chunks: string[] = [];
+const walk = (dir: string) => {
+  let names: string[];
+  try { names = readdirSync(join(ROOT, dir)); } catch { return; }
+  for (const name of names.sort()) {
+    if (name === "node_modules" || name.startsWith(".")) continue;
+    const rel = `${dir}/${name}`;
+    if (statSync(join(ROOT, rel)).isDirectory()) { walk(rel); continue; }
+    if (/\.(ts|tsx|js|mjs|cjs|go|py|sh|ya?ml|json|tpl|toml|env)$/.test(name) && !name.endsWith(".test.ts") && !name.endsWith(".md")) chunks.push(readFileSync(join(ROOT, rel), "utf8"));
+  }
+};
+for (const r of ROOTS) walk(r);
+for (const f of FILES) { try { chunks.push(readFileSync(join(ROOT, f), "utf8")); } catch { /* optional */ } }
+const corpus = chunks.join("\n");
+ok(corpus.length > 1_000_000, `the consuming sources were read (${(corpus.length / 1e6).toFixed(1)} MB)`);
+// The installer writes an .env of its own, so a name it merely echoes into
+// that file does not count as consumed: strip its heredoc bodies first.
+const installer = (() => { try { return readFileSync(join(ROOT, "install.sh"), "utf8"); } catch { return ""; } })();
+const installerCode = installer.replace(/cat >>? "\$INSTALL_DIR\/\.env" <<'?EOF'?\n[\s\S]*?\nEOF\n/g, "\n");
+const corpusMinusEnvWrites = corpus.replace(installer, installerCode);
+const unread = declared.filter((n) => !new RegExp(`\\b${n}\\b`).test(corpusMinusEnvWrites));
+ok(unread.length === 0, `every .env.example setting is read by something that runs${unread.length ? " — read nowhere: " + unread.join(", ") : ""}`);
+
+// ── 3. The installer's generated .env offers nothing the example does not ──
+const installerDecls = new Set<string>();
+for (const m of installer.matchAll(/^#?\s*([A-Z][A-Z0-9_]{2,})=/gm)) installerDecls.add(m[1]);
+// DB_NODE_IP lives in the pure-database-node record file (EXSIEM_MODE=database,
+// no application on that host); it is written for the operator, read by nothing.
+const installerOnly = [...installerDecls].filter((n) => !declared.includes(n) && !/^(DB_USER|DB_PASSWORD|DB_HOST|DB_PORT|DB_NAME|APP_PORT|INSTALL_DIR|SERVICE_USER|NODE_MAJOR|PG_VERSION|CLICKHOUSE_VERSION|GO_VERSION|REPO_URL|BRANCH|DB_NODE_IP)$/.test(n));
+const installerUnread = installerOnly.filter((n) => !new RegExp(`\\b${n}\\b`).test(corpusMinusEnvWrites));
+ok(installerUnread.length === 0, `the installer's .env template offers no setting nothing reads${installerUnread.length ? " — " + installerUnread.join(", ") : ""}`);
+
+console.log(`\n  .env.example documented and consumed: ${passed} passed, ${failed} failed`);
+if (failed) { console.log("\nFAILURES:\n  - " + fails.join("\n  - ")); process.exit(1); }
