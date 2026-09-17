@@ -3,6 +3,64 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1308.0] - 2026-09-17
+
+### Fixed
+
+- **A dotted-decimal run longer than four parts yielded false addresses.**
+  `IP_RE` bounded its match with `\b`, and `\b` fires against a dot, so inside a
+  longer run it matched the first four components and then carried on through
+  the rest:
+
+  ```
+  oid=1.3.6.1.4.1.9.9.41.1.2.3  ->  ["1.3.6.1", "4.1.9.9", "41.1.2.3"]
+  ```
+
+  One SNMP OID, three addresses belonging to no host, and `1.3.6.1` filed as the
+  record's `sourceIp`. This is the poisoning `safeIp` was written to prevent —
+  "a non-address passes into storage silently and then poisons every IP-keyed
+  feature at once: threat-intel lookups, geo enrichment, IP correlation, UEBA
+  entity resolution, watchlists" — reaching the column through the other door,
+  as a string that *is* a syntactically valid address and therefore satisfies
+  every guard downstream. Network gear emits OIDs constantly; an SNMP trap is an
+  ordinary log line.
+
+  The same regex had a second copy in `server/autoLogNormalizer.ts`, with the
+  same `\b` and no octet-range validation at all, reachable from the API at
+  `/api/logs/normalize-auto`. Both now carry the same boundary.
+
+  The new boundary rejects only a run that *continues* with another dotted
+  number on one side or the other. A four-part run is still an address wherever
+  one can appear — including at the end of a sentence, which is why the
+  lookahead is `(?!\.\d)` rather than `(?!\.)`.
+
+### Testing
+
+- `tests/a-dotted-number-is-not-always-an-address.test.ts` pins four OID and
+  long-version shapes to no address and the SNMP trap to an empty `sourceIp`;
+  nine assertions hold the opposite line — an address at the end of a sentence,
+  before a comma, with a CIDR suffix, inside a URL, with a port attached, in
+  brackets, in JSON quotes — because tightening an address boundary is cheap and
+  the over-correction is invisible: it drops real addresses rather than inventing
+  fake ones, and an empty column looks like a quiet log. Both copies of the
+  pattern are read from source, since nothing else would notice them drifting
+  apart again.
+- Each copy was reverted on its own and shown red: the parser path 5 failures,
+  the API path 2.
+- Blast radius against a control worktree on the same base commit: **0 field
+  differences across 3,223 records** — the corpus contained no OID-bearing
+  record, which is how this survived. Two fixtures now cover it, one of them
+  carrying a real agent address beside the OID so the fix cannot pass by
+  refusing both. Rule firings are identical to control at 747/176 and 699/176.
+
+### Known, recorded, not fixed
+
+- The `snmp-trap` parser does not read the agent address its own line states, so
+  such a record files no source at all. Verified identical at the control
+  commit — pre-existing, and unrelated to the boundary change above. It is a
+  field-extraction gap in one parser rather than part of this defect, and is
+  left for its own change.
+
 ## [2.1307.0] - 2026-09-17
 
 ### Added — `rules:prose`, which counts the shape instead of finding it by hand

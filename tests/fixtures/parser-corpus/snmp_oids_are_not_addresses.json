@@ -1,0 +1,9 @@
+[
+  { "label": "snmp-trap-oid-does-not-become-a-source-address",
+    "line": "Aug 12 09:15:44 sw-core-01 snmpd[912]: Trap received oid=1.3.6.1.4.1.9.9.41.1.2.3 value=linkDown ifIndex=12",
+    "wantFields": { "parserUsed": "syslog3164-bsd", "hostname": "sw-core-01" } },
+
+  { "label": "an-oid-alongside-a-real-agent-address-keeps-only-the-address",
+    "line": "Aug 12 09:16:20 nms01 snmpd[913]: agent src_ip=10.20.30.9 sent oid=1.3.6.1.6.3.1.1.5.3 linkDown ifIndex=7",
+    "wantFields": { "parserUsed": "syslog3164-bsd", "hostname": "nms01", "sourceIp": "10.20.30.9" } }
+]
