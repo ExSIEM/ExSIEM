@@ -3,6 +3,134 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1309.0] - 2026-09-17
+
+### Changed — the prose audit's first real use, and the measurement chose the outcomes
+
+`rules:prose`, shipped last release, named three audit-tampering rules together:
+`Audit Log Configuration Changed`, `Application Audit Log Tampering` and
+`Audit Log Sequence Gap Detected`, all UNTESTED, all wildcard prose.
+
+The instinct is to rewrite all three. Instead six genuine Windows, Microsoft 365
+and database lines were probed against the **whole library** first, and that
+decided what happened to each. Two were withdrawn, two were rewritten, and a
+fourth rule — a PROVEN one nobody was looking at — turned out to have a false
+positive.
+
+### Removed — `Audit Log Configuration Changed`, a pure duplicate
+
+Probed against the six lines it fired on exactly **one**, a 4719, which
+`Windows Audit Policy Disabled or Weakened` already raised — along with the
+`auditpol /set`, `wevtutil sl /e:false` and Linux `auditctl -e 0` forms this
+rule missed entirely. Its other four branches
+(`logging.*configuration.*reduced`, `EventLog.*size.*decreased`,
+`Group.*Policy.*audit.*modified`, `audit.*policy.*change.*success.*failure`)
+matched nothing any product writes.
+
+It also fired on audit policy being **strengthened**. That defect turned out to
+be in the survivor too, and was fixed there.
+
+### Removed — `Audit Log Sequence Gap Detected`, whose premise no product can serve
+
+A different finding from a badly-written rule, and recorded as one.
+
+A sequence **gap** is not an event. It is an absence, computed by whatever is
+collecting the logs when it notices a number missing — so no device emits `audit
+log sequence gap`, and all six branches waited for one to
+(`log.*continuity.*break`, `sequence.*number.*gap.*audit`).
+
+The adjacent things that *are* events are already covered, and are named in the
+source where the rule used to be: the log being **cleared** by `Log Clearing
+Detected`, the collector **stopping** by `Linux Auditd Stopped or Disabled`, and
+the log being **shrunk** by `Windows Audit Policy Disabled or Weakened`, which
+gained that branch in this release. Detecting a genuine gap would mean the
+ingest pipeline tracking per-source sequence numbers and emitting its own event
+— real work, and not something a regex over a message can stand in for.
+
+### Fixed — a rule named "Disabled or Weakened" that fired on strengthening
+
+`Windows Audit Policy Disabled or Weakened` matched a bare `4719` with **no
+direction**, so:
+
+```
+4719 System audit policy was changed. … Changes: Success added, Failure added
+```
+
+— somebody turning logging **on** — raised a HIGH. Found while measuring the
+duplicate above, not by looking for it.
+
+The direction is a **lookahead**, not a second condition, and that is deliberate:
+a single 4719 can say `Success removal, Failure added`, and that still removes
+something. Only a purely additive change is rejected.
+
+It also gained the branch the withdrawn rule only gestured at:
+
+```
+HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Security\MaxSize  →  0x5000
+```
+
+Shrink the Security log to 20KB and it rolls over before anyone reads it, with
+no event saying anything was switched off. Measured MISS against the whole
+library.
+
+### Fixed — `Application Audit Log Tampering`, retargeted to the application a small business has
+
+Five prose chains about "application-level audit logs" in the abstract —
+`app.*log.*tamper`, `business.*app.*log.*clear`,
+`application.*audit.*trail.*modify`. No application writes any of it.
+
+It reads Microsoft 365 now, and all three of these raised **nothing at all**
+before:
+
+- `Set-AdminAuditLogConfig -UnifiedAuditLogIngestionEnabled False` — the unified
+  audit log off for the **entire tenant**;
+- `Set-Mailbox -Identity ceo@corp.com -AuditEnabled False` — one mailbox;
+- `AuditLogAgeLimit 0` — retention wound to zero, which deletes what is already
+  there.
+
+Every one of those settings is also how it gets turned back **on**, and the
+remediation record names the setting it is fixing, so the negation is reached by
+three real lines rather than assumed. The database and cloud audit surfaces are
+deliberately absent: `Database Audit Log Disabled`, `Cloud Logging Disabled or
+Deleted`, `AWS CloudTrail StopLogging`, `GCP Audit Log Disabled` and `Azure
+Audit Log Cleared` already read them.
+
+### Fixed — `Database Audit Log Disabled` missed every database
+
+Five prose chains, one of which (`database.*logging.*disable.*suspicious`)
+required the database to call its own configuration change suspicious. Probed
+against the real statements it matched **none** of MySQL, Oracle or PostgreSQL.
+
+It reads the statements now — `general_log = 'OFF'`, `audit_trail = NONE`,
+`NOAUDIT`, `ALTER SERVER AUDIT … STATE = OFF`, `pgaudit.log = 'none'`,
+`TRUNCATE TABLE audit_log` — with the enabling direction of each staying quiet,
+and somebody merely **reading** the audit table staying quiet too.
+
+### Measured
+
+Prose chains **354 → 350**, and the ratchet baseline came down in the same
+commit, which is the whole point of having one.
+
+Detection efficacy 1332 → **1337/1337**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity **1.38** with coverage
+1211 → **1216**. PROVEN 735 → **737**; UNTESTED 603 → **599** of 1,339.
+`rules:verify`, `rules:reachable`, `rules:collide`, `rules:deadbranch`,
+`rules:healthy`, `parsers:claims`, `category-fidelity`,
+`log-category-canonical` and `repo-integrity` clean. Security-regression gate
+11,871 assertions. `tsc` clean.
+
+Eight mutations were reintroduced and shown to turn the suite red, then
+restored: dropping the direction check, dropping the MaxSize branch, dropping
+the M365 negation, restoring each rewritten rule's prose pattern, dropping the
+Oracle branch, undeclaring both withdrawals, and **raising** the prose baseline
+instead of lowering it.
+
+One of those took three attempts, which is worth naming: the first two cuts
+removed a regex branch **mid-group**, leaving `FALSE)\b` dangling. That is an
+invalid pattern, so the gate **crashed instead of failing** — and a crash is not
+a red test, it is an absence of one. The third cut removed the whole branch and
+the gate reported the single expected failure.
+
 ## [2.1308.0] - 2026-09-17
 
 ### Fixed
