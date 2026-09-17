@@ -1611,10 +1611,28 @@ export const RULES_PACK11: SeedRule[] = [
   // ── Credential Harvesting Techniques ─────────────────────────────────────────
   {
     name: "Browser Cookie Theft",
-    description: "Detects theft of browser session cookies for session hijacking attacks.",
+    description: "Something that is not a browser touched a browser's cookie or saved-password store. A stolen session cookie is the modern way past multi-factor authentication entirely — the attacker never sees the password and never answers a prompt — and every commodity stealer takes the same handful of files.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(browser.*cookie.*steal|chrome.*cookie.*decrypt.*malware|firefox.*cookie.*theft|chromium.*cookie.*copy.*unauthori[sz]ed|browser.*session.*cookie.*exfil|cookie.*hijack.*chrome.*file)" },
+      // WHAT THIS REPLACED: six wildcard prose chains, every one of them waiting
+      // for the log to state the conclusion — `browser.*cookie.*steal`,
+      // `firefox.*cookie.*theft`, `chromium.*cookie.*copy.*unauthorised`,
+      // `cookie.*hijack.*chrome.*file`. Sysmon writes an image path and a target
+      // filename. It does not write the word "theft", and the rule stood
+      // UNTESTED.
+      //
+      // Read the FILES instead, because the files are the whole technique and
+      // they are the same across every stealer: the cookie store, `Local State`
+      // (which holds the DPAPI key that decrypts it, and is useless to take
+      // without), the saved-password store, and Firefox's key database.
+      { field: "message", operator: "regex", value: "(?i)(User Data[\\\\/][^\\n]{0,40}Cookies|[\\\\/]Network[\\\\/]Cookies|cookies\\.sqlite|[\\\\/]Login Data\\b|[\\\\/]Local State\\b|logins\\.json|key[34]\\.db|webappsstore\\.sqlite)" },
+      // AND THE WHOLE DISCRIMINATION IS HERE. A browser writes its own cookie
+      // store constantly — Sysmon logs a FileCreate for it every session — so
+      // the path alone would alert on Chrome being Chrome, all day. What makes
+      // it an incident is the image NOT being the browser. A command line that
+      // copies the file has no `Image:` at all and so passes this, which is
+      // correct: `esentutl /y … Cookies` is nobody's browser.
+      { field: "message", operator: "not_regex", value: "(?i)Image:[^\\n]{0,140}[\\\\/](chrome|msedge|firefox|brave|opera|vivaldi|iexplore|chrome_proxy)\\.exe" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

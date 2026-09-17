@@ -223,6 +223,21 @@ export function safeIp(val: unknown): string | undefined {
   // GeoIP and UEBA see one address, whichever form the log used.
   const mapped = s.match(/^(?:\[)?::ffff:(\d{1,3}(?:\.\d{1,3}){3})(?:\])?(\/\d{1,2})?$/i);
   if (mapped) s = mapped[1] + (mapped[2] ?? "");
+  // An IPv6 zone index — `fe80::1%12` on Windows, `fe80::1%eth0` on Linux and
+  // network gear — is scope information about the LOCAL interface, not part of
+  // the address. The hex-only test below rejects the `%`, so the whole address
+  // was dropped rather than the zone: a Windows 4625 failed logon from a
+  // link-local peer reached storage with NO source address at all, while the
+  // very same address written in free text kept it, because the text path
+  // matches the address and stops at the `%`. One of the highest-value records
+  // a SIEM carries, losing its address on the structured path only.
+  //
+  // Stripped rather than preserved, for the reason the ::ffff: normalisation
+  // above gives: `fe80::1%12`, `fe80::1%eth0` and `fe80::1` are one address,
+  // and IP-keyed thresholds, IOC matching and UEBA must see them as one. The
+  // zone names an interface on the emitting host and means nothing on any
+  // other, so it cannot be a grouping key across a fleet.
+  if (s.includes(":") && s.includes("%")) s = s.replace(/%[0-9A-Za-z._-]+/, "");
   const bare = s.split("/")[0];
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(bare)) {
     return bare.split(".").every((o) => Number(o) <= 255) ? s : undefined;

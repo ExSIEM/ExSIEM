@@ -3,6 +3,293 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1307.0] - 2026-09-17
+
+### Added — `rules:prose`, which counts the shape instead of finding it by hand
+
+Every rule rewritten in this repo over the last several releases had the same
+shape:
+
+```
+browser.*cookie.*steal
+wannacry.*spread
+known…C2…IP…connect
+web.*server.*RCE.*attempt
+```
+
+A multi-wildcard chain assumes three things at once: that all the words appear,
+that they appear **in that order**, and that the product chose those words at
+all. Real records satisfy roughly none of it — Sysmon writes an image path and a
+filename, a firewall writes `action="block"`, hostd writes `Cannot login
+root@1.2.3.4`.
+
+Each was found one vendor line at a time. That works for one rule and is
+hopeless as a strategy, so the question is now asked directly:
+
+```
+npm run rules:prose
+```
+
+**354 rules — 26.4% of the library — have this shape, and 336 of them are
+UNTESTED.** That is 56% of the entire untested debt explained by one structural
+mistake.
+
+The audit deliberately does **not** fail the build on the count. Failing on it
+would mean a red build until all 354 are rewritten, and a gate nobody can
+satisfy is a gate somebody disables.
+
+Two exclusions matter and are asserted:
+
+- **Rules with several conditions are skipped.** Two ANDed facts are exactly
+  what a rewrite produces, so counting them would report the fixes as the
+  defect and the instrument would fight the work it exists to encourage.
+- **Single-branch patterns are skipped.** An alternation of one is not a chain.
+
+It also refuses to report below 200 compiled rules, the same floor
+`tools/rule-firing-probe.ts` now carries, rather than printing a clean zero it
+has not earned.
+
+### Added — a ratchet, so the number can only shrink
+
+`tests/prose-chain-ratchet.test.ts` fails only when the count **goes up**.
+Shrinking is work; not growing is a rule. When a rule leaves the class, lower
+`BASELINE` in that file in the same commit — the only edit it should ever need,
+and a commit that raises it is the one worth arguing about. Wired into CI.
+
+The mutation pass included **adding** a prose rule to the library to prove the
+ratchet catches it. It did. It also orphaned itself into the database on the
+restore — four tenant rows surviving a source revert, exactly as
+`RETIRED_RULE_NAMES` documents — which was a useful reminder that the mechanic
+is real and not a story told in a comment.
+
+### Fixed — `Browser Cookie Theft`, the first rule out of the class
+
+Worth having on its own terms: a stolen session cookie is the modern way past
+multi-factor authentication **entirely** — the attacker never sees the password
+and never answers a prompt.
+
+Its six branches were `browser.*cookie.*steal`, `firefox.*cookie.*theft`,
+`chromium.*cookie.*copy.*unauthorised`, `cookie.*hijack.*chrome.*file`. Sysmon
+does not write the word "theft". It stood UNTESTED.
+
+It reads the **files** now, because the files are the whole technique and they
+are the same across every commodity stealer: the cookie store, `Local State`
+(which holds the DPAPI key that decrypts it, and is useless to take without),
+the saved-password store, Firefox's `key4.db` and `logins.json`.
+
+**The whole discrimination is the second condition: the image is not the
+browser.** A browser writes its own cookie store every session — Sysmon logs a
+FileCreate for it — so the path alone would alert on Chrome being Chrome, all
+day. A command line that copies the file (`esentutl /y … Cookies`,
+`Compress-Archive … key4.db`) carries no `Image:` at all and passes, which is
+correct: neither is anybody's browser. Three real browser-writes-its-own-store
+lines are in the benign corpus, and the gate asserts the negation is what holds
+them rather than assuming it.
+
+### Fixed — a false positive the neighbouring rule was already shipping
+
+Found by probing the rewrite, not by looking for it. `Browser Credential Theft`
+matched `(\bfirefox)[^\n]{0,120}(cookies\.sqlite)` — the image path and the
+target filename in one line — so **Firefox writing its own cookie database
+raised a HIGH at threshold 1**. Same negation, same fix. Its tool-name branches
+(SharpChromium, HackBrowserData, LaZagne) are untouched: none carries an
+`Image:` naming a browser, and the gate asserts they still fire.
+
+### Checked and NOT changed
+
+Recorded rather than quietly "fixed", because both looked like findings and
+neither was:
+
+- **`Recursive Directory Encryption Pattern` matches every file-write event.**
+  That is its design — the discrimination is `threshold: 200` over distinct
+  `file_path` per `process_name`, and a probe HIT on a single event means the
+  pattern matched, not that an alert fired. The probe's own header says so.
+- **Both its pivots resolve.** `process_name` → `process.name` and `file_path` →
+  `file.path` are in `PAYLOAD_FIELD_PATHS`, and `rules:pivots` reports zero
+  uncovered pivots. It is not the silent-uniqueField failure it resembled.
+
+### Measured
+
+Detection efficacy 1328 → **1332/1332**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity **1.38** with coverage
+1207 → **1211**. PROVEN 734 → **735**; UNTESTED 604 → **603** of 1,341. Prose
+chains 355 → **354**. `rules:verify`, `rules:reachable`, `rules:collide`,
+`rules:deadbranch`, `rules:healthy`, `parsers:claims`, `parser-universe`,
+`category-fidelity`, `log-category-canonical`, `repo-integrity` and
+`npm-install-contract` clean. Security-regression gate 11,842 assertions.
+Fan-out fire-path test 10. Prose ratchet 4. `tsc` clean.
+
+Nine mutations were reintroduced and shown to turn the suite red, then restored:
+dropping the not-the-browser negation, restoring the prose pattern, dropping
+`Local State`, removing the neighbour's negation, widening the audit to count
+multi-condition rules, removing the audit's empty-library floor, inverting the
+ratchet, unwiring it from CI, and adding a prose rule to prove the ratchet
+catches one.
+
+## [2.1306.0] - 2026-09-17
+
+### Fixed
+
+- **An IPv6 zone index made `safeIp` drop the whole address.** `safeIp` is the
+  guard every parser passes an address through before it reaches a column, and
+  it had no handling for a zone index: the `%12` Windows appends, the `%eth0`
+  Linux and network gear append. Its hex-only IPv6 test rejected the `%`, so the
+  address went with it.
+
+  That produced a split between the two extraction paths. Written in free text
+  the address survived, because the text scan matches it and stops at the `%`:
+  `sshd … from fe80::abcd:1234%eth0` kept `fe80::abcd:1234`. Read from a
+  structured field it did not, because that path goes through the guard:
+  `{"EventID":4625, … "IpAddress":"fe80::1%12"}` reached storage with **no
+  source address at all**. A 4625 failed logon is one of the highest-value
+  records a SIEM carries, and from a link-local peer it was invisible to every
+  IP-keyed threshold, watchlist and UEBA baseline — while the identical address
+  from a text log was visible to all of them.
+
+  The zone is stripped rather than carried, for the reason the `::ffff:`
+  normalisation in the same function already gives: `fe80::1%12`, `fe80::1%eth0`
+  and `fe80::1` are one address and have to group as one. A zone names an
+  interface on the emitting host and means nothing on any other machine, so it
+  cannot belong to a key shared across a fleet — two hosts logging the same
+  neighbour would otherwise produce two entities.
+
+### Testing
+
+- `tests/a-zone-index-is-not-part-of-the-address.test.ts` pins the guard on both
+  zone spellings, with a prefix length, and on the forms that must not change;
+  holds seven cases the guard must still refuse, because stripping a `%` is a
+  widening and the point of this guard is that a non-address never reaches an IP
+  column; and compares the structured and free-text paths against each other,
+  since the free-text path was already correct and only the comparison shows the
+  gap. Reverted, it fails 7 ways, and `parser-corpus` fails with it.
+- Blast radius against a control worktree on the same base commit: **0 field
+  differences across 3,221 records** — the corpus contained **no** record with a
+  zoned address, which is how this survived. Two fixtures now cover both paths.
+  Rule firings with those held back are identical to control at 741/176.
+
+### Checked and left alone
+
+- `safePort(0)` returns `0` rather than dropping it. The bound in that function
+  is `n < 0`, so admitting zero is deliberate — vendors write port 0 on ICMP
+  records where there is no port — and it is not changed here.
+- `safeProto`, `safeUser`: numeric protocol numbers (6/17/1) resolve to
+  tcp/udp/icmp, and UPNs, domain-qualified names, LDAP DNs, service accounts
+  and display names all survive while placeholders are refused. No defect found.
+
+## [2.1305.0] - 2026-09-16
+
+### Fixed — the spread, which nothing in the library read
+
+`Ransomware Network Propagation` had eight branches and every one wanted the log
+to name the campaign or the conclusion: `ransomware.*smb.*spread`,
+`wannacry.*spread`, `notpetya.*propagat`, `smb.*mass.*encrypt`. Windows writes
+none of those words. It stood UNTESTED at **critical** with threshold 1.
+
+The shape was chosen by measurement rather than ambition. Probed on real lines,
+the single events were already covered:
+
+- an SMB write to `ADMIN$` raised `SMB Lateral Movement / Admin Share Access`
+- a 7045 service install raised `Windows Service Installed`
+
+What nothing read was the **spread** — one source reaching many hosts — so that
+is the whole claim now:
+
+```
+threshold: 4, groupBy: "sourceIp", uniqueField: "hostname"
+```
+
+One machine writing to the administrative share of four or more different
+servers inside ten minutes. Two conditions: an **admin share** and a **write**.
+The write requirement is what keeps this distinct from the rule next door, which
+reads admin-share *access* at three events from one source, at high. This one
+reads the payload being **put** there, counted across distinct targets, at
+critical.
+
+### Added — a test for the one rule-logic field that fails with no symptom
+
+The claim lives entirely in `uniqueField`, and it can fail three ways, all
+silent:
+
+- `hostname` is **not** in `SECURITY_LOG_COLUMN_MAP`, so it resolves only
+  through `PAYLOAD_FIELD_PATHS`' `host.name` / `host.hostname`;
+- a uniqueField that resolves to `""` counts **zero forever** — the rule never
+  fires however wide the spread;
+- a uniqueField that is **dropped** degrades the rule to a plain event count, so
+  four writes to the *same* server would alert as "propagation" — the opposite
+  of what the rule says.
+
+None of that is visible to any existing gate: the probe matches conditions only,
+the efficacy suite matches conditions only, and the threshold false-positive
+bench measures benign traffic. So `tests/ransomware-fanout-counts-distinct-hosts.test.ts`
+drives the **real fire path** — insert rows, call `fireIfThresholdMet`, look for
+an alert row — in three directions:
+
+- four different servers → **alerts**
+- four writes to one server → **does not**
+- three servers → **does not**
+
+Wired into CI, and gate 896 asserts the CI wiring, the rule logic shape,
+`hostname`'s presence in `PAYLOAD_FIELD_PATHS`, and that
+`hydrateThresholdRow` still restores `normalized_payload` — because without that
+last line every candidate fetched back from the database resolves to `""`.
+
+### Fixed — two mistakes of my own, found by the test before it found anything else
+
+Worth naming, because both are the same class this session keeps hitting: an
+assertion that passes for the wrong reason.
+
+- The first version of the test built a bare event with no `normalizedPayload`
+  and inserted no `normalized_payload` column. The pivot was therefore `""`,
+  **nothing fired at all**, and the "four writes to one server does not fire"
+  assertion passed — not because the distinct count worked, but because the rule
+  was inert. Only the positive case failing exposed it. The test now builds the
+  event the way ingest does and persists the column.
+- The second compared `resolveGroupKey(ev, "hostname")` against `"FS09"`.
+  `resolveGroupKey` lowercases — correctly, because `FS09` and `fs09` are one
+  host and must count once — so a working pivot read as broken.
+
+### Changed — two benign templates moved from `clean` to `policy`
+
+My own new corpus templates turned both benches red, and the right fix was the
+classification rather than the rules.
+
+- `net use \\host\ADMIN$ /user:` fired `SMB Lateral Movement with Admin Shares`
+  **100/100** at threshold 1 and HIGH (false-positive rate 0.00% → 0.12%);
+- the same pair filled the 3-per-source window of
+  `SMB Lateral Movement / Admin Share Access` at 60 events an hour.
+
+Neither is a defect. An administrator mounting `\\host\ADMIN$` **is**
+lateral-movement tradecraft, and whether it should alert in a given estate is
+exactly the tuning choice the `policy` bucket exists for. Calling those lines
+clean would have demanded that two correct rules go quiet on the technique they
+are named for. Bucketed `policy`, so the alerts stay **visible** in the policy
+section rather than hidden — the bench now reports two policy alerts and zero
+false positives.
+
+### Measured
+
+Detection efficacy 1325 → **1328/1328**. False positives **0.00%**.
+Threshold-bench false positives **0** (two policy alerts, reported separately).
+Alert multiplicity **1.38** with coverage 1206 → **1207**. PROVEN 733 →
+**734**; UNTESTED 605 → **604** of 1,341. `rules:verify`, `rules:reachable`,
+`rules:collide`, `rules:deadbranch`, `rules:healthy`, `parsers:claims`,
+`rules:pivots` (0 uncovered pivots), `parser-universe`, `category-fidelity`,
+`log-category-canonical` and `repo-integrity` clean. Security-regression gate
+11,817 assertions. Fan-out fire-path test 10 assertions. `tsc` clean.
+
+Eight mutations were reintroduced and shown to turn the suite red, then
+restored. **Four were the silent-degradation modes, and each was caught
+behaviourally rather than structurally** — the fire-path test went red, not just
+a source assertion:
+
+- dropping the `uniqueField` (rule becomes a plain event count)
+- misspelling it as `host_name` (resolves to `""`, counts zero forever)
+- removing `hostname` from `PAYLOAD_FIELD_PATHS`
+- stopping `hydrateThresholdRow` restoring the payload from the column
+
+plus dropping each condition, restoring the prose pattern, and unwiring the
+fire-path test from CI.
+
 ## [2.1304.0] - 2026-09-16
 
 ### Fixed — the threat-feed rule that could not read a threat feed

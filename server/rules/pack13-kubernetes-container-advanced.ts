@@ -1748,12 +1748,39 @@ export const RULES_PACK13: SeedRule[] = [
   },
   {
     name: "Ransomware Network Propagation",
-    description: "Detects ransomware lateral movement via SMB or network shares",
-    ruleType: "pattern_match",
+    description: "One machine WROTE to the administrative share of four or more different servers inside ten minutes. That is how ransomware and worms spread across a Windows network: drop the payload on \\\\host\\ADMIN$, start it as a service, repeat. Reaching one admin share is administration and another rule reads it; reaching four in ten minutes is not something an administrator does by hand.",
+    ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ransomware.*smb.*spread|encrypt.*network.*share|worm.*ransomware.*lateral|smb.*mass.*encrypt|wannacry.*spread|notpetya.*propagat|ransomware.*admin\\$.*copy|net.*share.*encrypt)" },
+      // WHAT THIS REPLACED. Eight branches that each required the log to name
+      // the campaign or the conclusion — `ransomware.*smb.*spread`,
+      // `wannacry.*spread`, `notpetya.*propagat`, `smb.*mass.*encrypt`. Windows
+      // writes none of those words, ever, and the rule stood UNTESTED at
+      // CRITICAL with threshold 1.
+      //
+      // Measured first, which is why this is a FAN-OUT rule and not another
+      // pattern: an SMB write to `ADMIN$` already raised `SMB Lateral Movement
+      // / Admin Share Access` and a 7045 service install already raised
+      // `Windows Service Installed`, both on real lines. The single events are
+      // covered. What nothing read was the SPREAD — the same source reaching
+      // many different hosts — so that is the whole claim here.
+      //
+      // Condition 2 requires a WRITE, and that is what keeps this distinct from
+      // the rule next door: that one reads admin-share ACCESS at three events
+      // from one source, at high. This one reads the payload being PUT there,
+      // counted across distinct targets, at critical.
+      { field: "message", operator: "regex", value: "(?i)(ADMIN\\$|\\bC\\$|IPC\\$|PSEXESVC)" },
+      { field: "message", operator: "regex", value: "(?i)(WriteData|AddFile|WriteAttributes|FileCreate|\\bcopy\\b|\\bcopied\\b|\\bxcopy\\b|PSEXESVC|\\bwrote\\b)" },
     ],
-    ruleLogic: { threshold: 1 },
+    // THE FAN-OUT, and the two pivots were checked against a real record rather
+    // than assumed. A Windows 5145 line names the CLIENT in `Source Address`
+    // and is written BY the target server, so on a parsed 5145 event
+    // sourceIp = 10.0.0.55 (the spreading machine) and hostname = FS03 (the
+    // server being written to) — verified on a real line before this was
+    // written, because `hostname` is NOT in SECURITY_LOG_COLUMN_MAP and only
+    // resolves through PAYLOAD_FIELD_PATHS' `host.name`. A uniqueField that
+    // resolves to "" counts zero forever, which is the failure this repo has
+    // already shipped once.
+    ruleLogic: { threshold: 4, groupBy: "sourceIp", uniqueField: "hostname" },
     timeWindowMinutes: 10,
     outputSeverity: "critical",
     outputCategory: "Lateral Movement",

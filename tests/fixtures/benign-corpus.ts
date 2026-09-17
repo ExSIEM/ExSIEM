@@ -2356,4 +2356,35 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Sep 26 09:30:4{i} nginx0{i} web: 10.0.0.5{i} - - [26/Sep/2026:09:30:40 +0000] "GET /index.php?page=about HTTP/1.1" 200 8412 "-" "Mozilla/5.0"` },
   { id: "web-drupal-register-page", bucket: "clean", why: "A real Drupal registration page. Drupalgeddon2 is the same path with element_parents=account/mail/%23value on it, and nothing else.",
     line: `<134>Sep 26 09:30:5{i} nginx0{i} web: 10.0.0.5{i} - - [26/Sep/2026:09:30:50 +0000] "GET /user/register HTTP/1.1" 200 5120 "-" "Mozilla/5.0"` },
+
+  // The admin-share ACCESS that is not a write, which is what keeps the
+  // propagation rule's second condition load-bearing. `SMB Lateral Movement /
+  // Admin Share Access` reads these and should; the fan-out rule must not.
+  //
+  // BUCKETED `policy`, NOT `clean`, and that was decided by measurement. As
+  // clean lines they turned both benches red: `SMB Lateral Movement with Admin
+  // Shares` fired 100/100 on the `net use` form at threshold 1 and HIGH, and
+  // `SMB Lateral Movement / Admin Share Access` filled its 3-per-source window
+  // at 60 events an hour. Neither is a defect in those rules — an administrator
+  // mounting `\\host\ADMIN$` IS lateral-movement tradecraft, and whether it
+  // should alert in a given estate is exactly the tuning choice this bucket
+  // exists for. Calling it clean would have demanded that two correct rules go
+  // quiet on the technique they are named for.
+  { id: "smb-adminshare-read-attributes", bucket: "policy", why: "An administrator enumerating an admin share. It names ADMIN$ and is not a write, so the propagation rule's second condition rejects it while the access rule next door still reads it.",
+    line: `<13>Sep 27 09:31:0{i} FS0{i} Microsoft-Windows-Security-Auditing: 5145 A network share object was checked to see whether client can be granted desired access. Subject: Account Name: admin Network Information: Source Address: 10.0.0.9 Share Information: Share Name: \\\\*\\ADMIN$ Relative Target Name: . Access Request Information: Accesses: ReadAttributes` },
+  { id: "smb-net-use-adminshare", bucket: "policy", why: "`net use \\\\host\\ADMIN$` — mounting the share, which is a connection and not a payload being dropped.",
+    line: `<13>Sep 27 09:31:1{i} WS0{i} Sysmon: Process Create: CommandLine: net use \\\\FS0{i}\\ADMIN$ /user:CORP\\admin` },
+
+  // The browsers being browsers. These are the whole discrimination for
+  // `Browser Cookie Theft` and the false positive that `Browser Credential
+  // Theft` was shipping: Sysmon logs a FileCreate every time a browser writes
+  // its own cookie store, and the path alone cannot tell that from a stealer.
+  { id: "chrome-writes-own-cookie-store", bucket: "clean", why: "Chrome writing its OWN cookie store, which it does every session. The path is identical to the one a stealer takes; only the image differs.",
+    line: `<13>Sep 28 09:30:0{i} WS0{i} Sysmon: File created: RuleName: - Image: C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe TargetFilename: C:\\Users\\jdoe\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Network\\Cookies CreationUtcTime: 2026-09-28 09:30:00` },
+  { id: "firefox-writes-own-cookie-db", bucket: "clean", why: "Firefox writing its own cookies.sqlite. `Browser Credential Theft` fired on exactly this at HIGH — its second branch matched the image path and the filename in one line.",
+    line: `<13>Sep 28 09:30:1{i} WS0{i} Sysmon: File created: RuleName: - Image: C:\\Program Files\\Mozilla Firefox\\firefox.exe TargetFilename: C:\\Users\\jdoe\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\a1.default\\cookies.sqlite CreationUtcTime: 2026-09-28 09:30:10` },
+  { id: "edge-writes-own-cookie-store", bucket: "clean", why: "Edge doing the same on a Windows fleet where it is the default browser.",
+    line: `<13>Sep 28 09:30:2{i} WS0{i} Sysmon: File created: RuleName: - Image: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe TargetFilename: C:\\Users\\jdoe\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Network\\Cookies CreationUtcTime: 2026-09-28 09:30:20` },
+  { id: "web-cookie-policy-page", bucket: "clean", why: "A cookie-policy page — the word and none of the meaning.",
+    line: `<134>Sep 28 09:30:3{i} nginx0{i} web: 10.0.0.5{i} - - [28/Sep/2026:09:30:30 +0000] "GET /assets/cookies-policy.html HTTP/1.1" 200 4120 "-" "Mozilla/5.0"` },
 ];
