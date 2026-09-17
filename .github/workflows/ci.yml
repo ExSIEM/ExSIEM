@@ -465,6 +465,8 @@ jobs:
         run: npx tsx tests/clipboard-through-helper.test.ts
       - name: .env.example is documented and consumed (every setting has a docs/CONFIGURATION.md entry and is read by something that runs; the installer's .env template too)
         run: npx tsx tests/env-example-documented.test.ts
+      - name: Reference defaults match the code (every integer Default in docs/CONFIGURATION.md equals the literal default server/ reads)
+        run: npx tsx tests/config-reference-defaults.test.ts
       - name: Smoke tests
         run: npx tsx tests/smoke.test.ts
       - name: Chunk-reload self-heal (stale-chunk import recovery, no reload loop)

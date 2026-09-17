@@ -48,7 +48,7 @@ than none because they look like protection: audit sealing logs
 | `DATABASE_URL` | — | Full PostgreSQL connection string. Use `postgresql://` for local, `postgres://...neon.tech/...` for Neon. |
 | `DB_POOL_MAX` | `50` | Maximum open DB connections. Increase for higher EPS. For 500K+ EPS on dedicated hardware, set to 100. |
 | `DB_CLUSTER_NODE_COUNT` | `1` | Number of **application nodes** (independent processes/hosts) sharing one PostgreSQL server. Each node sizes its pools inside `usable max_connections × 0.85 ÷ nodes`, so two nodes can never jointly exhaust the server (B39-P1-01). In production, an explicitly declared multi-node topology that cannot fit the measured ceiling **refuses to start** rather than exhausting connection slots under load. Beyond a handful of nodes, front PostgreSQL with **PgBouncer** (transaction pooling) instead of slicing the ceiling thinner. |
-| `DB_POOL_MIN` | `5` | Minimum idle connections kept warm (standard pg driver only, not Neon). |
+| `DB_POOL_MIN` | `2` | Minimum idle connections kept warm per worker (standard pg driver only, not Neon). |
 | `DB_IDLE_TIMEOUT` | `30000` | Milliseconds before idle connections are closed (standard pg driver only). |
 | `DATABASE_REPLICA_URL` | *(unset)* | Connection string of a streaming read replica. Replica-safe reads (dashboards, analytics, reports — the lag-tolerant ones) go there; unset, every query uses the primary. Reads fall back to the primary transparently while the replica is unhealthy. |
 | `DB_REPLICA_PING_MS` | `10000` | How often (ms) the replica's health is probed to drive that fallback (floor `1000`). |
