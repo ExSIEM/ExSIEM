@@ -101,5 +101,29 @@ ok(documentedNames.length >= 150, `the reference documents a plausible number of
 const phantom = documentedNames.filter((n) => !new RegExp(`\\b${n}\\b`).test(corpusMinusEnvWrites)).sort();
 ok(phantom.length === 0, `every documented setting is read by something that runs${phantom.length ? " — read nowhere: " + phantom.join(", ") : ""}`);
 
+// ── 6. A setting read by two or more server files is documented ─────────────
+// One file's private knob may stay that file's business; a name read from two
+// places is a setting operators will meet (INGEST_SPOOL_*, EXSIEM_LICENSE_KEY,
+// RETENTION_TENANT_CAP, …). 41 such names had no entry.
+const readers = new Map<string, Set<string>>();
+const walkServer = (dir: string) => {
+  for (const name of readdirSync(join(ROOT, dir)).sort()) {
+    if (name === "node_modules" || name.startsWith(".")) continue;
+    const rel = `${dir}/${name}`;
+    if (statSync(join(ROOT, rel)).isDirectory()) { walkServer(rel); continue; }
+    if (!name.endsWith(".ts") || name.endsWith(".test.ts") || name.endsWith(".d.ts")) continue;
+    for (const m of readFileSync(join(ROOT, rel), "utf8").matchAll(/process\.env\.([A-Z][A-Z0-9_]{2,})/g)) {
+      if (!readers.has(m[1])) readers.set(m[1], new Set());
+      readers.get(m[1])!.add(rel);
+    }
+  }
+};
+walkServer("server");
+const INTERNAL = new Set(["NODE_ENV", "HOME", "PATH", "TZ", "LANG", "CI", "PWD", "USER", "TMPDIR"]);
+const shared = [...readers.entries()].filter(([n, files]) => files.size >= 2 && !INTERNAL.has(n)).map(([n]) => n);
+ok(shared.length >= 40, `a plausible number of settings are read by two or more server files (${shared.length})`);
+const sharedUndocumented = shared.filter((n) => !new RegExp(`\\b${n}\\b`).test(reference)).sort();
+ok(sharedUndocumented.length === 0, `every setting read by two or more server files has an entry in docs/CONFIGURATION.md${sharedUndocumented.length ? " — missing: " + sharedUndocumented.join(", ") : ""}`);
+
 console.log(`\n  .env.example documented and consumed: ${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFAILURES:\n  - " + fails.join("\n  - ")); process.exit(1); }

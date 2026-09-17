@@ -114,6 +114,11 @@ INGEST_FAST_COMMIT=true   # ~7.6% faster ingest; loses up to ~0.5s of logs on an
 | `TRUSTED_PROXY_HOPS` | `1` | Trusted reverse-proxy hops in front of the app. Decides how `req.ip` is derived, which drives per-IP rate limiting and the first-admin registration "must come from the local network" gate. Behind the documented nginx install leave `1`; behind N chained proxies or a cloud load balancer set N; exposed directly with no proxy set `0` — with a non-zero value and no real proxy, a client can forge `req.ip` through `X-Forwarded-For`. |
 | `COOKIE_SECURE` | *(unset)* | Leave unset for a normal HTTPS deployment: in production the session cookie is automatically marked `Secure`. Set `false` only on a plain-HTTP install with no TLS terminator, and never ship a copied `.env` that still says so. |
 | `AUTH_USER_CACHE_TTL_MS` | `5000` | How long (ms) an authenticated request may reuse the user row read for the previous one instead of re-reading it, so `isAuthenticated` does not hit the database on every request. A deactivation or role change takes effect within this window; the primary deactivation control (the user PATCH handler destroys the user's sessions) stays immediate. `0` disables the cache. |
+| `WORKER_INDEX` | *(set by the cluster primary)* | The slot a forked worker was given; it suffixes that worker's log files and spool lanes so workers never share a file. Not an operator setting — a process without it (the primary, or a single-process server) keeps the plain filenames. |
+| `INSTALL_DIR` | *(set by the installer)* | Where the installer placed ExSIEM. The update service reads `VERSION` from there first. |
+| `SSL_CERT_PATH` | *(unset)* | Path to the TLS certificate when Node terminates TLS itself. The maintenance monitor watches it for expiry, and its presence counts as "HTTPS configured" for the production plain-HTTP warning. |
+| `BEHIND_PROXY_HTTPS` | `false` | `true` states that a reverse proxy terminates TLS in front of the app, which silences the production plain-HTTP warning when neither `SSL_CERT_PATH` nor `COOKIE_SECURE=true` says so. |
+| `HTTPS_ENABLED` | *(unset)* | Any value counts as "HTTPS configured" for the same warning. |
 
 ### Single sign-on from the environment
 
@@ -201,6 +206,7 @@ client-certificate fingerprint. Bearer-only agents, the default, are unaffected.
 | `OTLP_EXPORT_TIMEOUT_MS` | `5000` | Per-request delivery timeout. |
 | `OTLP_EXPORT_BATCH_MAX` | `100` | Flush when this many alerts are buffered. |
 | `OTLP_EXPORT_FLUSH_MS` | `2000` | Also flush on this interval. Delivery is SSRF-guarded (private/metadata hosts blocked) and best-effort (overflow/failed batches drop + count; no back-pressure on ingest). |
+| `SYSLOG_FAST_LANE` | `false` | `true` defers live-log streaming and AI enrichment after each flush so only raw ingest throughput is spent — for a sustained-EPS run; re-enable afterwards. |
 
 Beyond the single env destination above, **per-tenant OTLP drains** can be managed at runtime via `POST/PUT/DELETE /api/data-export/otlp` (admin-only) — each drain has its own endpoint, optional (encrypted) headers, and a `min_severity` floor. Alerts fan out to the env destination plus every matching per-tenant drain.
 
@@ -319,6 +325,10 @@ parses + MITRE-matches each line, and batch-writes to ClickHouse. It reads:
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Base URL for local Ollama instance |
 | `VLLM_BASE_URL` | — | Base URL for vLLM inference server |
 | `AI_ENDPOINTS` | *(unset)* | Comma-separated OpenAI-compatible base URLs (`http://ai1:11434/v1,http://ai2:11434/v1`) pooled for load balancing, together with `OLLAMA_BASE_URL` and `OPENAI_BASE_URL` when set; duplicates collapse to one entry. |
+| `CLAUDE_MODEL` | `claude-sonnet-4-6` | Model name used for an Anthropic entry that names none. |
+| `OPENAI_BASE_URL` | *(unset)* | An OpenAI-compatible base URL added to the endpoint pool (with `AI_ENDPOINTS` and `OLLAMA_BASE_URL`). |
+| `LOCAL_AI_ENDPOINTS` | *(unset)* | Comma-separated extra endpoints local AI discovery scans besides the well-known local ports. |
+| `AI_ALLOWED_LOCAL_HOSTS` | *(unset)* | Comma-separated hostnames trusted as local AI endpoints by exact match. Only loopback literals (`localhost`, `127.x`, `::1`) are trusted on their own; a private-network AI host must be listed here or its endpoint is refused as a rebinding risk. |
 
 **AI models are also configurable via the UI** (Settings → AI Models). The UI config is stored in the database and takes precedence over environment variables for model-specific settings.
 
@@ -642,6 +652,27 @@ moves individually after a failed batch before returning to batch mode.
 
 The ClickHouse mirror is still written only on the batch-writer path; queue-mode
 rows reach PostgreSQL and the correlation engine but not ClickHouse.
+
+## Licensing and registration
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_LICENSE_KEY` | *(unset)* | A license grant supplied from the environment. It takes precedence over a key activated in the console while it is valid; an invalid or expired value is logged and the database-activated license is used instead. It cannot be revoked from the console — the revocation record says so. |
+| `EXSIEM_INSTALL_ID` | *(unset; the installer generates one)* | Identifier of this installation, sent with the registration ping and included in support bundles. |
+| `EXSIEM_REGISTRATION_URL` | *(unset)* | Where a completed installation registration is posted, in the background, after the first admin registers. Unset, nothing is ever sent. |
+
+## Object storage and S3
+
+The object-storage service backs uploads and backup artifacts on a configured
+object store; the cold tier's S3 writer uses AWS credentials when the bucket
+row carries none of its own.
+
+| Variable | Default | Description |
+|---|---|---|
+| `PRIVATE_OBJECT_DIR` | *(unset)* | Directory (bucket path) for private objects — backups and uploads. Required by anything that writes a private object; the service refuses without it. |
+| `PUBLIC_OBJECT_SEARCH_PATHS` | *(unset)* | Comma-separated directories searched for public objects. |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | *(unset)* | Credentials for an S3 cold-tier bucket whose row stores none. Unset, the writer expects an IAM role (instance or task role) and fails with a message naming both variables when there is none. |
+| `AWS_REGION` | `us-east-1` | Region for that bucket (`AWS_DEFAULT_REGION` is honoured too). |
 
 ## Backups
 
@@ -979,6 +1010,21 @@ off, the batch is neither buffered in memory nor acknowledged — Filebeat keeps
 it and replays. Turn the spool on for an ingest node that must absorb manager
 outages without shipper backpressure.
 
+## Ingest spool (durable buffer)
+
+When a worker's ingest lanes are full, or an ingest node cannot reach its
+manager, acknowledged events go to an on-disk spool instead of being dropped
+and are replayed once capacity frees. An acknowledgement is a durability
+promise: production keeps the spool on unless the operator opts out.
+
+| Variable | Default | Description |
+|---|---|---|
+| `INGEST_SPOOL_ENABLED` | `true` in production, off elsewhere | `false` opts a production node out; `true` turns the spool on outside production (unset there keeps it off, so development and tests behave as before). |
+| `INGEST_SPOOL_DIR` | `.ingest-spool` under the working directory | Where spool segments are written. Put it on a disk that survives a restart. |
+| `INGEST_SPOOL_MAX_DISK_MB` | `10240` | Disk the spool may occupy before the oldest segments are evicted (evictions are counted and reported). |
+| `INGEST_SPOOL_SEGMENT_MB` | `64` | Size at which a spool segment is rolled. |
+| `INGEST_SPOOL_FSYNC` | `os` | `always` fsyncs every append (durable through a power loss, at a throughput cost); `os` leaves it to the kernel's writeback. |
+
 ## Deception
 
 | Variable | Default | Description |
@@ -1021,6 +1067,9 @@ their own search. Read your own audit events through the audit API instead.
 |---|---|---|
 | `BACKUP_DIR` | `/var/lib/exsiem/backups` | Where database backups are written. Checked at boot: exists, writable by the service user, not world-accessible, owned by the running uid. |
 | `COLD_STORAGE_PATH` | `/var/lib/exsiem/cold` | Cold-tier export destination. Checked at boot the same way. Both checks warn loudly and never block startup — an install that does neither must still serve. |
+| `COLD_EXPORT_DIR` | *(unset)* | Older name for `COLD_STORAGE_PATH`; honoured when that is unset. |
+| `COLD_REMOTE_MAX_OBJECT_BYTES` | `268435456` (256 MB) | Largest remote cold object a search will fetch, checked against the object's recorded size before the download and against the streamed bytes during it. A larger object is counted as skipped-over-cap and the answer is flagged partial, rather than an unbounded body being pulled into memory. |
+| `RETENTION_TENANT_CAP` | `5000` | Upper bound on the tenants one hourly retention or rule-seeding pass sweeps (floor `100`), read per cycle. |
 | `EXSIEM_SUPPORT_DIR` | the invoking user's Downloads | Where `./logs_collect` writes support bundles. Unset, they go to `~/Downloads` — under `sudo`, `$SUDO_USER`'s rather than root's, chowned back to them — resolved through `$XDG_DOWNLOAD_DIR` / `~/.config/user-dirs.dirs` for a desktop that moved or localised the directory. Set this for a fleet that collects bundles somewhere central. Either way `--out=` overrides a single run, and a host with no usable home falls back to the log directory and says why on stdout. |
 
 A from-source install does not create either directory for the service user. The
@@ -1046,6 +1095,7 @@ purpose is moving data off the hot tier.
 | `EXSIEM_NODE_NAME` | *(hostname)* | This node's label in capacity-monitor scale-out webhooks and in the ingest forwarder's identity. |
 | `CLUSTER_KEY` | *(unset)* | Shared secret an ingest node presents (`X-Cluster-Key`) to the manager for node-to-node calls, and that a manager's cluster update presents to each ingest node. Compared in constant time. Set the same value on every node; a node-to-node request must additionally satisfy the cluster mTLS policy (`EXSIEM_CLUSTER_MTLS`). |
 | `CLUSTER_LEADER_ELECTION` | `false` | Elect ONE node (Postgres advisory lock) to run the singleton engines — UEBA, alert stitching, storage tiering, the SOAR scheduler, partition/rollup refreshers. Leave off on a single node. **Set `true` on every node of a multi-node deployment**: without it each node runs every scheduled engine once per node, so a scheduled playbook can fire on each of them (only `maxConcurrentExecutions` and the cooldown then stand between a two-node cluster and a double-fired containment). Leadership is released and re-elected when the leader stops. Per-node engines (ingest drain, capacity monitor) stay per-node either way. |
+| `EXSIEM_CLUSTER_PRIVATE_CIDRS` | *(unset)* | Comma-separated private CIDRs (`10.0.0.0/8,192.168.0.0/16,fd00::/8`) the outbound-URL guard re-permits for cluster calls — polling and updating peers on a private network, which the guard otherwise rejects. Cloud-metadata ranges are never re-permitted. |
 
 ## Storage disk tiers
 
