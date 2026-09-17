@@ -21,6 +21,9 @@
  */
 import { readFileSync } from "fs";
 import { join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -37,7 +40,7 @@ function extractFn(src: string, name: string): string {
 
 function main() {
   const storageSrc = readFileSync(join(process.cwd(), "server/storage.ts"), "utf8");
-  const routesSrc = readFileSync(join(process.cwd(), "server/routes.ts"), "utf8");
+  const routesSrc = readRouteSource();
   const pageSrc = readFileSync(join(process.cwd(), "client/src/pages/artifacts.tsx"), "utf8");
 
   // ── storage.getAllArtifacts: pageable, not a fixed 2000-row window ──────────

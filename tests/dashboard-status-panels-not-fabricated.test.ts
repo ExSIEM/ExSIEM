@@ -31,6 +31,9 @@
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -39,7 +42,7 @@ function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails
 const here = dirname(fileURLToPath(import.meta.url));
 const pipeline = readFileSync(join(here, "..", "client", "src", "components", "ProcessingPipeline.tsx"), "utf8");
 const dash = readFileSync(join(here, "..", "client", "src", "pages", "dashboard.tsx"), "utf8");
-const routes = readFileSync(join(here, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 
 // ── 1. The endpoint both panels rely on exists and returns the real counters ──
 ok(/app\.get\(\["\/api\/system-status", "\/api\/system\/status"\]/.test(routes),

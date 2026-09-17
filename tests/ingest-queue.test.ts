@@ -22,6 +22,9 @@ if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SERVER = join(__dirname, "..", "server");
@@ -93,7 +96,7 @@ console.log("\n=== ingestQueueDrain.ts source invariants ===");
 
 console.log("\n=== wiring: routes.ts + index.ts ===");
 {
-  const routes = read("routes.ts");
+  const routes = readRouteSource();
   ok(/import \{ ingestQueueEnabled, enqueueToIngestQueue \} from '\.\/ingestQueue'/.test(routes),
     "routes imports the queue helpers");
   ok(/shouldForwardLogs\(\) && !useQueue/.test(routes),

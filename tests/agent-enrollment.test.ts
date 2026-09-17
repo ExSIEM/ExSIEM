@@ -40,6 +40,9 @@ process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localho
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const { MemStorage } = await import("../server/storage");
 
@@ -149,7 +152,7 @@ async function main() {
   // exercised without booting a server, so they are pinned against the source
   // rather than left unguarded — a reader deleting any of them fails this file.
   section("enroll route contract (pinned against server/routes.ts)");
-  const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   // Strip comments before matching CODE. A gate that fires on prose teaches
   // people to delete the prose: the first draft of this file failed its own
   // "does not call authenticateAgent" assertion because the route carries a

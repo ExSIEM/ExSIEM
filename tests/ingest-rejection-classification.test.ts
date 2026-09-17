@@ -19,7 +19,9 @@ if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgresql://placehol
 // A real random secret: auth.ts (correctly) rejects low-entropy placeholders.
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(48).toString("hex");
 
-import { readFileSync } from "fs";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 // Dynamic imports AFTER the env placeholders above — static imports hoist over
 // the assignments and server/db throws at load when DATABASE_URL is unset.
 const { processIngestedLogs } = await import("../server/routes");
@@ -99,7 +101,7 @@ try {
 
 console.log("\n=== wiring: the direct /api/logs/ingest handler carries the same contract ===");
 {
-  const src = readFileSync(new URL("../server/routes.ts", import.meta.url), "utf8");
+  const src = readRouteSource();
   // The direct handler's per-log closure: gate drop → policy, enqueue refusal → backpressure.
   ok(/gate\.action === 'drop'\) \{ gateDropped\+\+; policyDropped\+\+;/.test(src),
     "direct handler counts a gate drop as policyDropped");

@@ -20,6 +20,9 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 let passed = 0, failed = 0;
@@ -29,7 +32,7 @@ function ok(cond: boolean, msg: string) {
 }
 
 const disc = readFileSync(join(__dirname, "..", "server", "assetDiscovery.ts"), "utf8");
-const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 
 console.log("\n=== discoverFromLogs is tenant-scopable + per-tenant capped ===");
 ok(/export async function discoverFromLogs\([^)]*tenantId\?: string/.test(disc),

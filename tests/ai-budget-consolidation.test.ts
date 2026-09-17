@@ -18,6 +18,9 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 let passed = 0, failed = 0;
@@ -73,7 +76,7 @@ ok(/isOverAiBudget\(tenantId\)/.test(lb), "executeRequest checks the DB-backed i
 ok(/recordAiUsage\(/.test(lb), "token usage records against the DB-backed budget");
 
 console.log("\n=== /api/ai/stats reads the DB-backed budget ===");
-const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 ok(!/aiLoadBalancer\.getAllBudgets/.test(routes), "no route reads the in-memory aiLoadBalancer budgets");
 ok(/aiGetBudgetStatus\(tenantId\)/.test(routes), "the AI-stats route sources its budget from getBudgetStatus");
 

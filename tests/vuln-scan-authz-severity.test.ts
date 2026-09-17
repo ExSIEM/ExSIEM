@@ -24,6 +24,9 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 let passed = 0, failed = 0;
@@ -32,7 +35,7 @@ function ok(cond: boolean, msg: string) {
   else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 
 console.log("\n=== vuln-scan route requires a role gate ===");
 const scanRoute = routes.slice(

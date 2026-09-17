@@ -38,6 +38,9 @@
 import { readFileSync, readdirSync, statSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -117,7 +120,7 @@ console.log("\n2. …and public addresses are still enriched");
 console.log("\n3. The guard runs BEFORE the external call, not after it");
 {
   const strip = (s: string) => s.split("\n").filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join("\n");
-  const routes = strip(readFileSync(join(ROOT, "server", "routes.ts"), "utf8"));
+  const routes = strip(readRouteSource());
   const at = routes.indexOf('app.get("/api/enrich/ip/:ip"');
   ok(at > 0, "located the legacy enrichment route");
   const handler = routes.slice(at, routes.indexOf('app.get("/api/reputation/ip/:ip"', at));

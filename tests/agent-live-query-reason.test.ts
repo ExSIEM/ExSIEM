@@ -17,9 +17,11 @@
  * Source-invariant + logic test (no server boot). Usage:
  *   npx tsx tests/agent-live-query-reason.test.ts
  */
-import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
-import { dirname, join } from "path";
+import { dirname } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 let passed = 0, failed = 0;
@@ -28,7 +30,7 @@ function ok(cond: boolean, msg: string) {
   else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 
 console.log("\n=== source: both live-query routes enforce an audit reason ===");
 // The single-agent query handler must destructure reason and gate on it.

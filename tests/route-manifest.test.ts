@@ -32,12 +32,11 @@
  *
  * Usage: npx tsx tests/route-manifest.test.ts
  */
-import { readFileSync } from "fs";
-import { dirname, join } from "path";
-import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const src = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+const src = readRouteSource();
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

@@ -21,6 +21,9 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgres://u:p@localhost:5432/db";
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-of-sufficient-length-1234567890";
@@ -65,7 +68,7 @@ ok(merged.title === "Updated", "a changed non-secret field is kept from the edit
 ok(mergeActionConfigSecrets({ apiToken: "sk-NEW" }, dec).apiToken === "sk-NEW", "a re-typed secret replaces the stored one");
 
 console.log("\nWiring into routes + execution (source-invariant):");
-const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 const engineSrc = readFileSync(join(__dirname, "..", "server", "soarEngine.ts"), "utf8");
 ok(
   /resolveConfig\(decryptActionConfigSecrets\(\(step\.actionConfig/.test(engineSrc),

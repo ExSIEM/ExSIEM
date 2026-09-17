@@ -41,6 +41,9 @@ process.env.SESSION_SECRET = process.env.SESSION_SECRET || "x".repeat(64);
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -65,7 +68,7 @@ const strip = (s: string) =>
 
 const generatorSrc = readFileSync(join(ROOT, "server", "reportGenerator.ts"), "utf8");
 const generator = strip(generatorSrc);
-const routes = strip(readFileSync(join(ROOT, "server", "routes.ts"), "utf8"));
+const routes = strip(readRouteSource());
 const scheduler = strip(readFileSync(join(ROOT, "server", "reportScheduler.ts"), "utf8"));
 
 // ── 1. A report refuses rather than fabricating ────────────────────────────

@@ -6,9 +6,11 @@
  * fields survive), and fromOcsf import parsing incl. malformed-input safety.
  */
 import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from "../server/ocsf.ts";
-import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
-import { dirname, join } from "path";
+import { dirname } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 let passed = 0, failed = 0;
@@ -139,7 +141,7 @@ console.log("\n=== defensive: malformed input never throws ===");
 
 console.log("\n=== routes.ts: OCSF import/export wired ===");
 {
-  const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   ok(/app\.get\("\/api\/logs\/ocsf\/export"/.test(routes), "GET /api/logs/ocsf/export registered");
   ok(/app\.post\("\/api\/logs\/ocsf\/import"/.test(routes), "POST /api/logs/ocsf/import registered");
   ok(/logs\.map\(\(l: any\) => toOcsf\(l\)\)/.test(routes), "export maps stored logs via toOcsf");

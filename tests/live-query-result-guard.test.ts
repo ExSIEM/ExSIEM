@@ -22,6 +22,9 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -32,7 +35,7 @@ function ok(cond: boolean, msg: string) {
 }
 
 const storage = readFileSync(join(__dirname, "..", "server", "storage.ts"), "utf8");
-const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 
 console.log("F1 — updateAgentQueryStatus has the terminal-state guard (storage.ts):");
 // Target the DatabaseStorage implementation (the one that uses db.update(agentQueries)).

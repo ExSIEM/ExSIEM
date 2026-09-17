@@ -19,9 +19,11 @@
  *
  * Usage: npx tsx tests/agent-inventory-hostname-bind.test.ts
  */
-import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
-import { dirname, join } from "path";
+import { dirname } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -31,7 +33,7 @@ function ok(cond: boolean, msg: string) {
   else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 
 const hIdx = routes.indexOf('app.post("/api/agents/inventory"');
 const body = routes.slice(hIdx, routes.indexOf("targetHostname", hIdx) + 1500);

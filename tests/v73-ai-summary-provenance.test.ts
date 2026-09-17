@@ -18,18 +18,17 @@
  *
  * Run: npx tsx tests/v73-ai-summary-provenance.test.ts
  */
-import { readFileSync } from "fs";
-import { dirname, join } from "path";
-import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {
   if (cond) { passed++; console.log(`  ✓ ${msg}`); }
   else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-const src = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+const src = readRouteSource();
 const start = src.indexOf('app.post("/api/offenses/:offenseId/ai-summary"');
 const end = src.indexOf('app.post("/api/offenses/:id/investigate"', start);
 const handler = src.slice(start, end);

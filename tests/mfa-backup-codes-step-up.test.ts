@@ -7,12 +7,14 @@
  * fresh recovery codes (a persistent second factor that outlives session
  * revocation) and silently invalidated the victim's own.
  */
-import { readFileSync } from "fs";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; console.log("  ❌ " + msg); } }
 
-const src = readFileSync(new URL("../server/routes.ts", import.meta.url), "utf8");
+const src = readRouteSource();
 const start = src.indexOf("app.post('/api/auth/mfa-backup-codes'");
 const end = src.indexOf("app.post('/api/auth/mfa-enterprise-setup'");
 const h = src.slice(start, end).replace(/\/\/[^\n]*/g, "");

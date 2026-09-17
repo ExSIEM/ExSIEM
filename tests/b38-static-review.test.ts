@@ -21,6 +21,9 @@
  * Run: npx tsx tests/b38-static-review.test.ts
  */
 import { readFileSync } from "fs";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -29,7 +32,7 @@ function ok(cond: boolean, label: string) {
   else { failed++; fails.push(label); console.log(`  ❌ ${label}`); }
 }
 
-const routes = readFileSync(new URL("../server/routes.ts", import.meta.url), "utf8");
+const routes = readRouteSource();
 
 console.log("=== 1. debug parse-log endpoint returns a generic error ===");
 {

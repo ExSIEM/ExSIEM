@@ -39,6 +39,9 @@ process.env.SESSION_SECRET = process.env.SESSION_SECRET || "x".repeat(40);
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -48,7 +51,7 @@ function ok(cond: any, msg: string) {
   else { failed++; failures.push(msg); console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 const storageSrc = readFileSync(join(ROOT, "server", "storage.ts"), "utf8");
 const page = readFileSync(join(ROOT, "client", "src", "pages", "onboarding.tsx"), "utf8");
 const completeStepRaw = routes.slice(

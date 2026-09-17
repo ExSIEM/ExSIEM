@@ -17,6 +17,9 @@
  */
 import { readFileSync } from "fs";
 import { join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -31,7 +34,7 @@ function evalExpr(expr: string, vars: Record<string, any>): number {
 }
 
 function main() {
-  const routes = readFileSync(join(process.cwd(), "server/routes.ts"), "utf8");
+  const routes = readRouteSource();
   const missing = readFileSync(join(process.cwd(), "server/routes/missingRoutes.ts"), "utf8");
   const purple = readFileSync(join(process.cwd(), "server/purpleTeamRoutes.ts"), "utf8");
 

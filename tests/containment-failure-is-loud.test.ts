@@ -43,6 +43,9 @@ process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localho
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
@@ -142,7 +145,7 @@ async function main(): Promise<void> {
   // ── The server-side path stays guarded ────────────────────────────────────
   // Same defect, other half. Restated here so the two are not fixed apart.
   {
-    const rt = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+    const rt = readRouteSource();
     ok(/status = outcome\.effected \? "success" : "failed"/.test(rt),
       "the server-side effector still records an unreachable integration as FAILED (invariant 681)");
   }

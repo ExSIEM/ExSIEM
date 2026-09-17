@@ -51,10 +51,10 @@ ok(await old.countRecentAgentActions(T, DESTRUCTIVE, 10) === 0, "an action older
 ok(await old.countRecentAgentActions(T, DESTRUCTIVE, 60) === 1, "a wider window includes it");
 
 console.log("\n=== route wiring: default-off breaker, destructive-only, reversal-exempt ===");
-import { readFileSync } from "fs";
-import { fileURLToPath } from "url";
-import { dirname, join } from "path";
-const routes = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "server", "routes.ts"), "utf8");
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
+const routes = readRouteSource();
 const route = routes.slice(routes.indexOf('app.post("/api/agents/:id/actions"'),
                           routes.indexOf('app.get("/api/agents/:id/actions"'));
 ok(/const arMax = Number\(process\.env\.EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW\) \|\| 0/.test(route),
