@@ -380,7 +380,11 @@ export function registerSsoLoginRoutes(app: Express, deps: { authLimiter: Reques
       if (resolution.degraded) return res.status(503).json({ message: "SSO is temporarily unavailable" });
       const wanted = req.query?.protocol === "oidc" ? "oidc" : req.query?.protocol === "saml" ? "saml" : null;
       cfg = wanted ? resolution[wanted] : (resolution.saml ?? resolution.oidc);
-      if (!cfg) return res.status(503).json({ message: "SSO is not configured for this organization" });
+      // 404, as the ?config= branch answers for a missing id: a tenant with no
+      // enabled SSO configuration is a thing that does not exist, not a
+      // service that is down. The 503s above are reserved for the transient
+      // cases (a failed or degraded tenant resolution), which a retry can fix.
+      if (!cfg) return res.status(404).json({ message: "SSO is not configured for this organization" });
     }
     if (cfg.source === "env") {
       return res.redirect(cfg.protocol === "saml" ? "/api/auth/saml" : "/api/login");

@@ -38,6 +38,9 @@ process.env.SESSION_SECRET = process.env.SESSION_SECRET || "x".repeat(40);
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts): the code this file pins
+// moved into a split module and a read of routes.ts alone could not see it.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {
@@ -178,7 +181,7 @@ console.log("\n=== the UI reads the score on the scale it is actually on ===");
   // 100, so every badge was red and the count was "all of them"; with the fixed
   // scoring it would still call anything above 7/100 high risk.
   const nh = readFileSync(join(root, "client", "src", "pages", "network-hierarchy.tsx"), "utf8");
-  const routes = readFileSync(join(root, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
 
   ok(/riskScore: score\.riskScore, riskCategory: score\.riskCategory/.test(routes),
     "the server really does attach riskScore/riskCategory to /api/network-assets (so this is live UI, not dead code)");

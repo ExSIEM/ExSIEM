@@ -27,6 +27,9 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { AI_TASK_TYPES as SHARED_TYPES } from "../shared/schema";
+// The route corpus (routes.ts + server/routes/*.ts): the code this file pins
+// moved into a split module and a read of routes.ts alone could not see it.
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -36,7 +39,7 @@ function ok(cond: any, msg: string) {
   else { failed++; failures.push(msg); console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 const engine = readFileSync(join(ROOT, "server", "soarEngine.ts"), "utf8");
 const gen = readFileSync(join(ROOT, "server", "soarPlaybookGenerator.ts"), "utf8");
 const provider = readFileSync(join(ROOT, "server", "aiModelProvider.ts"), "utf8");

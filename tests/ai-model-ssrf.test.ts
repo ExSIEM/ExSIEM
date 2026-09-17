@@ -18,10 +18,9 @@
  * localhost still pass. Source-invariant (routes.ts is too large to import in
  * isolation). Usage: npx tsx tests/ai-model-ssrf.test.ts
  */
-import { readFileSync } from "fs";
-import { fileURLToPath } from "url";
-import { dirname, join } from "path";
-const __dirname = dirname(fileURLToPath(import.meta.url));
+// The route corpus (routes.ts + server/routes/*.ts): the code this file pins
+// moved into a split module and a read of routes.ts alone could not see it.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {
@@ -29,7 +28,7 @@ function ok(cond: boolean, msg: string) {
   else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-const src = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+const src = readRouteSource();
 
 console.log("\n=== the DNS re-check is gated on a loopback literal, not the modelType ===");
 // The three AI-model endpoint SSRF sites (test / create / patch) must resolve DNS

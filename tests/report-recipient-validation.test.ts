@@ -62,10 +62,10 @@ const withEmpty = validateReportRecipients(["a@b.com", "", "  "]);
 ok(withEmpty.ok && withEmpty.recipients!.length === 1, "empty/whitespace entries are skipped silently");
 
 // Source check: both POST and PUT routes call the validator before persisting.
-import { readFileSync } from "fs";
-import { fileURLToPath } from "url";
-import { dirname, join } from "path";
-const routes = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "server", "routes.ts"), "utf8");
+// The route corpus: both handlers moved to server/routes/scheduledReports.ts
+// in the split, and a read of routes.ts alone counted zero calls.
+import { readRouteSource } from "./_route-source";
+const routes = readRouteSource();
 const calls = (routes.match(/validateReportRecipients\(recipients\)/g) || []).length;
 ok(calls >= 2, "both scheduled-report POST and PUT handlers call validateReportRecipients");
 ok(!/r\.replace\(\/"\/g, ['"]\\\\"['"]\)/.test(routes),

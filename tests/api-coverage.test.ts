@@ -120,6 +120,10 @@ const EXPECTED_NON_200 = new Set<string>([
   // Prometheus scrape endpoint returns 404 by design when metrics are disabled
   // (the default — enabled via METRICS_ENABLED); see server/routes/metrics.ts.
   "/api/metrics/prometheus",
+  // A tenant with no enabled SSO configuration: 404, as the same handler
+  // answers for a missing ?config= id. It answered 503 here once, which is
+  // the class this sweep exists to catch — nothing was down.
+  "/api/auth/sso/start",
 ]);
 // Endpoints that legitimately return 5xx when a feature is unconfigured.
 const EXPECTED_5XX = new Set<string>([

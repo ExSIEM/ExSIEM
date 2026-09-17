@@ -33,6 +33,9 @@ process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localho
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts): the code this file pins
+// moved into a split module and a read of routes.ts alone could not see it.
+import { readRouteSource } from "./_route-source";
 // BOTH server modules are imported dynamically. ESM hoists every static import
 // above the assignment above, so one static server import is enough to reach
 // server/db before DATABASE_URL is set — which is exactly how this stayed broken
@@ -114,7 +117,7 @@ console.log("\n=== V69-SOAR-001: engine and generator share the contract ===");
 
 console.log("\n=== V69-AI-001: the benign false-negative path is gone ===");
 {
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   ok(!routes.includes("no specific threats identified"),
     "the fixed 'no specific threats identified' reassurance no longer exists anywhere in routes.ts");
   const m = /aiRecordUsage\(tenantId, aiEstimateTokens\(aiPrompt\)[\s\S]{0,2500}?generateOffenseTemplate\(offense, summaryType\)/.exec(routes);
@@ -164,7 +167,7 @@ console.log("\n=== V69-AI-002: the strict extractor sees through empty completio
 
 console.log("\n=== V69-AI-002: the health check requires content, with a budget that allows it ===");
 {
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   const start = routes.indexOf("async function testAiModel");
   // The FUNCTION, not a fixed byte count. This used to slice 12,000 characters;
   // testAiModel grew to 14,294 and the string pinned below landed 6 characters

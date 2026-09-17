@@ -19,6 +19,9 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts): the code this file pins
+// moved into a split module and a read of routes.ts alone could not see it.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 let passed = 0, failed = 0;
@@ -45,7 +48,7 @@ ok(/eq\(savedSearchesTable\.tenantId, tenantId\)/.test(fn),
   "the DB delete remains tenant-scoped");
 
 console.log("\n=== saved-search query is length-capped on create and update ===");
-const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 // POST
 const postBlock = routes.slice(routes.indexOf('app.post("/api/saved-searches"'),
                                routes.indexOf('app.get("/api/saved-searches/:id"'));
