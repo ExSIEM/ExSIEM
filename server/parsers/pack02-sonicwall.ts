@@ -1271,17 +1271,39 @@ export function parseMessageTraceCSV(line: string): NormalizedLog | null {
   // Alt: SenderAddress,RecipientAddress,Received,Status,Subject,MessageId,FromIP
 
   let sender: string | undefined, recipient: string | undefined, received: string | undefined;
-  let status: string | undefined, subject: string | undefined, fromIp: string | undefined;
+  let status: string | undefined;
 
-  // Find email fields by pattern
+  // Find email fields by pattern. The cloud export's MessageId column is an
+  // RFC-5322 <id@host>: it carries an '@' but names nobody, and taking it as
+  // the first address made the Message-ID the user pivot and the real sender
+  // the "recipient" — the same defect the MSGTRK guard above describes for the
+  // on-premises schema. Skip it. Remember which columns were claimed so the
+  // subject can be read from its position rather than guessed.
+  const claimed = new Set<number>();
+  const ips: string[] = [];
+  let recipientIdx = -1, statusIdx = -1;
   for (let i = 0; i < Math.min(fields.length, 15); i++) {
     const f = fields[i];
-    if (f.includes("@") && !sender) { sender = f; continue; }
-    if (f.includes("@") && sender && !recipient) { recipient = f; continue; }
-    if (/^\d{4}[-/]\d{2}[-/]\d{2}|^\w{3},\s+\d{1,2}\s+\w{3}/.test(f) && !received) { received = f; continue; }
-    if (/^Deliver|^Fail|^Quarantin|^Filter|^Spam|^Pending|^Expand|^Resolve|^None/i.test(f) && !status) { status = f; continue; }
-    if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(f) && !fromIp) { fromIp = f; continue; }
+    if (/^<[^<>]*@[^<>]*>$/.test(f)) { claimed.add(i); continue; }
+    if (f.includes("@") && !sender) { sender = f; claimed.add(i); continue; }
+    if (f.includes("@") && sender && !recipient) { recipient = f; recipientIdx = i; claimed.add(i); continue; }
+    if (/^\d{4}[-/]\d{2}[-/]\d{2}|^\w{3},\s+\d{1,2}\s+\w{3}/.test(f) && !received) { received = f; claimed.add(i); continue; }
+    if (/^Deliver|^Fail|^Quarantin|^Filter|^Spam|^Pending|^Expand|^Resolve|^None/i.test(f) && !status) { status = f; statusIdx = i; claimed.add(i); continue; }
+    if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(f)) { ips.push(f); claimed.add(i); continue; }
   }
+  // The standard export lists ToIP before FromIP, so "the first IP" was the
+  // receiving server. FromIP is the last IP column in both layouts.
+  const fromIp = ips.length ? ips[ips.length - 1] : undefined;
+  // `subject` was declared and never assigned, so no trace row ever carried
+  // one. Subject follows RecipientAddress in the standard export and Status in
+  // the alternate layout; take the first of those that is a free-text column.
+  const subjectAfter = (i: number): string | undefined => {
+    const j = i + 1;
+    if (i < 0 || j >= fields.length || claimed.has(j)) return undefined;
+    const f = fields[j].trim();
+    return f && !/^\d+$/.test(f) ? f : undefined;
+  };
+  const subject = subjectAfter(recipientIdx) ?? subjectAfter(statusIdx);
 
   if (!sender && !recipient) return null;
   // …and a real trace row always carries a RECEIVED timestamp column. Without

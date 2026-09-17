@@ -2662,7 +2662,10 @@ export function parseAzureFrontDoorJson(obj: any): NormalizedLog | null {
 export function parseCiscoFMCJson(obj: any): NormalizedLog | null {
   if (!obj?.eventType || !obj?.srcIp) return null;
   if (!/Intrusion|Connection|Malware|File Event|Security Intel/i.test(obj.eventType)) return null;
-  if (!obj?.priority === undefined && !obj?.ruleId) return null;
+  // `!obj?.priority === undefined` compared a boolean to undefined — always
+  // false, so this guard never declined anything and a record with neither a
+  // priority nor a rule id was claimed anyway.
+  if (obj?.priority === undefined && !obj?.ruleId) return null;
   const isThreat = /Intrusion|Malware|File/i.test(obj.eventType);
   const isBlocked = Boolean(obj.blocked) || /blocked|deny/i.test(obj.action || "");
   return {
@@ -2757,7 +2760,9 @@ export function parseFireMon(obj: any): NormalizedLog | null {
 //   { "id": "...", "type": "site-scan|asset-scan", "status": "...",
 //     "assets": N, "vulnerabilities": { "critical": N, "severe": N, "moderate": N } }
 export function parseInsightVM(obj: any): NormalizedLog | null {
-  if (!obj?.vulnerabilities?.critical === undefined && !obj?.vulnerabilities?.severe === undefined) return null;
+  // Same dead shape as parseCiscoFMCJson above: the negations made both sides
+  // always false, so a record with no vulnerability counts at all was claimed.
+  if (obj?.vulnerabilities?.critical === undefined && obj?.vulnerabilities?.severe === undefined) return null;
   if (!obj?.type || !/site.scan|asset.scan|nexpose|insightvm/i.test(obj.type)) return null;
   if (!obj?.status) return null;
   const crit = Number(obj.vulnerabilities?.critical || 0);

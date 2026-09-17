@@ -586,7 +586,7 @@ export default function LogSearchPage() {
     // since edited away. This re-runs the effect with an empty q, which returns
     // above — no loop.
     window.history.replaceState({}, "", window.location.pathname);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // The dependency list is intentionally narrower than what the effect reads.
   }, [searchString]);
 
   // Learned NL→ExQL searches the AI generator has saved for this tenant —

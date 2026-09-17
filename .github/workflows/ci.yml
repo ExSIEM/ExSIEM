@@ -459,6 +459,8 @@ jobs:
       # listeners and timer callbacks, whose bare awaits reject unhandled.
       - name: Async route handlers answer when they throw; async listeners and timers settle their awaits (every registration under server/)
         run: npx tsx tests/async-handlers-answer-on-throw.test.ts
+      - name: Parser guards can decline (no `!x === undefined` shape; FMC/InsightVM guards live; message-trace CSV names the sender, not the Message-ID)
+        run: npx tsx tests/parser-guard-shapes.test.ts
       - name: Smoke tests
         run: npx tsx tests/smoke.test.ts
       - name: Chunk-reload self-heal (stale-chunk import recovery, no reload loop)

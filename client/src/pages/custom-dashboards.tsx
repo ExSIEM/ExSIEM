@@ -412,7 +412,7 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
         ),
       });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // The dependency list is intentionally narrower than what the effect reads.
   }, []);
 
   const { data: dashboard, isLoading } = useQuery<CustomDashboard | null>({

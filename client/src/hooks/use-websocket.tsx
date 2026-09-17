@@ -286,7 +286,7 @@ export function useRealtimeUpdates(channels: string[] = []) {
         ws.unsubscribeFromChannel(channel);
       });
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // The dependency list is intentionally narrower than what the effect reads.
   }, [channelKey, ws]);
 
   useEffect(() => {

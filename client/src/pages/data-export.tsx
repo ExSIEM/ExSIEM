@@ -456,7 +456,7 @@ function HecTab() {
       setIndexName(existingConfig.index_name ?? "main");
       setSourceType(existingConfig.source_type ?? "exsiem");
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // The dependency list is intentionally narrower than what the effect reads.
   }, [existingConfig?.splunk_url, existingConfig?.index_name, existingConfig?.source_type]);
 
   const saveMutation = useMutation({
