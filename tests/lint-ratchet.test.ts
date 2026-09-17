@@ -181,12 +181,37 @@ console.log("\n=== 3. red-proof: the rule is live and the ratchet goes red on on
 }
 
 console.log("\n=== 4. the real ratchet is green against the committed baseline ===");
+const realRun = join(tmpdir(), `lint-ratchet-real-${process.pid}.json`);
 {
   const t0 = Date.now();
-  const r = run([RATCHET]);
+  const r = run([RATCHET, "--json-out", realRun]);
   const secs = ((Date.now() - t0) / 1000).toFixed(0);
   const tail = (r.stdout + r.stderr).trim().split("\n").slice(-8).join("\n    ");
   ok(r.status === 0, `node tools/lint-ratchet.mjs exits 0 (${secs}s)\n    ${tail}`);
+}
+
+// ── 5. what the ratchet counts for a file is what linting that file alone finds ──
+// A single eslint invocation over ~250+ files silently drops the TYPE-AWARE
+// findings of the files it reaches later (measured: server/routes.ts 54 in a
+// whole-tree run, 771 alone; ssoLogin.ts 0 and 5). The baseline recorded that
+// fraction for months. The ratchet now lints in chunks under that cliff; this
+// is the check that keeps it there. routes.ts is the file to hold it to: the
+// largest, the latest in the alphabet, and the one with the most to lose.
+console.log("\n=== 5. the ratchet's count for a file equals a solo lint of that file ===");
+{
+  const PROBE = "server/routes.ts";
+  const inRun = existsSync(realRun) ? (JSON.parse(readFileSync(realRun, "utf8")) as any[]) : [];
+  const entry = inRun.find((f) => f.filePath.endsWith("/" + PROBE));
+  const inRatchet = entry ? entry.messages.filter((m: any) => m.severity === 2).length : -1;
+  ok(entry !== undefined, `${PROBE} appears in the ratchet's eslint output`);
+  const solo = spawnSync(process.execPath, ["--max-old-space-size=4096", ESLINT_BIN, "--format", "json", PROBE],
+    { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const soloJson = JSON.parse(solo.stdout || "[]") as any[];
+  const alone = soloJson[0] ? soloJson[0].messages.filter((m: any) => m.severity === 2).length : -1;
+  ok(alone > 0, `${PROBE} linted alone has findings to compare (${alone})`);
+  ok(inRatchet === alone,
+    `the ratchet counted ${inRatchet} for ${PROBE}; linted alone it has ${alone} — they must agree, or the baseline is a fraction of reality`);
+  try { rmSync(realRun, { force: true }); } catch { /* best effort */ }
 }
 
 console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} passed, ${failed} failed`);

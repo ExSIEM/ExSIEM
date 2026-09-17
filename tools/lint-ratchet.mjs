@@ -27,6 +27,8 @@
  *   node tools/lint-ratchet.mjs --write         # npm run lint:baseline
  *   node tools/lint-ratchet.mjs --changed       # npm run lint (changed files, readable output)
  *   node tools/lint-ratchet.mjs --json-out FILE # keep the raw eslint json
+ *   LINT_RATCHET_CHUNK=150 node tools/lint-ratchet.mjs  # files per eslint process (see the full run:
+ *                                                # one process over the whole tree loses findings)
  *   node tools/lint-ratchet.mjs --from-json FILE # compare a saved eslint json instead of running
  *                                                # eslint (tests/lint-ratchet.test.ts proves the
  *                                                # comparison goes red with it)
@@ -36,7 +38,7 @@
  *
  * #StumpIndustriesLLC;)
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
@@ -93,12 +95,33 @@ function lintToJson(targets, extraArgs = []) {
       console.error("\n✗ eslint produced no JSON output.");
       process.exit(2);
     }
-    const results = JSON.parse(readFileSync(out, "utf8"));
-    if (jsonOut) writeFileSync(jsonOut, JSON.stringify(results, null, 2));
-    return results;
+    return JSON.parse(readFileSync(out, "utf8"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Every file eslint would lint under the roots, decided the way eslint decides
+ * it (the config's own ignores, through the ESLint API) — so chunking the run
+ * cannot lint a file `eslint .` would skip, or skip one it would lint.
+ */
+async function enumerateTargets(roots) {
+  const { ESLint } = await import("eslint");
+  const eslint = new ESLint({ cwd: ROOT });
+  const found = [];
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === "node_modules" || e.name.startsWith(".")) continue;
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (LINTABLE.test(e.name)) found.push(p);
+    }
+  };
+  for (const r of roots) if (existsSync(join(ROOT, r))) walk(join(ROOT, r));
+  const kept = [];
+  for (const f of found) if (!(await eslint.isPathIgnored(f))) kept.push(rel(f));
+  return kept.sort();
 }
 
 /**
@@ -179,8 +202,32 @@ if (fromJson) {
   results = JSON.parse(readFileSync(fromJson, "utf8"));
 } else {
   const concurrency = process.env.LINT_CONCURRENCY ?? "off";
-  console.log(`[lint-ratchet] eslint over ${LINT_ROOTS.join(", ")} (concurrency ${concurrency}) …`);
-  results = lintToJson(LINT_ROOTS, ["--concurrency", concurrency]);
+  // ONE eslint process per chunk of files, never one over the whole tree.
+  //
+  // Measured on this tree (typescript-eslint 8.69, eslint 10, TS 5.6): a single
+  // invocation over ~250 files or more silently loses the TYPE-AWARE findings
+  // for the files it reaches later — no error, no parse failure, the file just
+  // comes back with its syntactic findings only. server/routes.ts reported 54
+  // findings inside the whole-tree run and 771 linted on its own; ssoLogin.ts 0
+  // and 5; the per-rule total for no-misused-promises read 290 across the repo
+  // when routes.ts alone carries 718. Every subset of ≤251 files kept its
+  // counts; 300 lost them; which files were in the batch did not matter. The
+  // ratchet had been comparing against a baseline that recorded a fraction of
+  // what is there. Chunks stay well under the cliff, and
+  // tests/lint-ratchet.test.ts holds the tool to it: a file's count in the
+  // ratchet run must equal its count linted alone.
+  const chunk = parseInt(process.env.LINT_RATCHET_CHUNK ?? "", 10) || 150;
+  const targets = await enumerateTargets(LINT_ROOTS);
+  const parts = Math.ceil(targets.length / chunk);
+  console.log(`[lint-ratchet] eslint over ${LINT_ROOTS.join(", ")}: ${targets.length} files in ${parts} chunk(s) of ≤${chunk} (concurrency ${concurrency}) …`);
+  results = [];
+  for (let i = 0; i < targets.length; i += chunk) {
+    const part = targets.slice(i, i + chunk);
+    const tc = Date.now();
+    results.push(...lintToJson(part, ["--concurrency", concurrency]));
+    console.log(`[lint-ratchet]   chunk ${i / chunk + 1}/${parts}: ${part.length} files, ${((Date.now() - tc) / 1000).toFixed(1)}s`);
+  }
+  if (jsonOut) writeFileSync(jsonOut, JSON.stringify(results, null, 2));
 }
 const actual = tally(results);
 const secs = ((Date.now() - t0) / 1000).toFixed(1);
