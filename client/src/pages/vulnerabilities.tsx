@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useState } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery } from "@tanstack/react-query";
+import { apiDownload } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
 import { formatDistanceToNow } from "date-fns";
 
 import { Button } from "@/components/ui/button";
@@ -111,6 +113,7 @@ function relativeTime(value: string | null | undefined): string {
 }
 
 export default function VulnerabilitiesPage() {
+  const { toast } = useToast();
   // Deep-link support: /vulnerabilities?hostname=X (and optionally
   // ?severity= / ?status=) — e.g. from the Assets page "View CVEs" action.
   const [severity, setSeverity] = useState<string>(() => {
@@ -277,7 +280,11 @@ export default function VulnerabilitiesPage() {
                     if (hostname) params.set("hostname", hostname);
                     const src = SOURCE_FACETS.find((f) => f.value === sourceFacet)?.source;
                     if (src) params.set("source", src);
-                    window.location.assign(`/api/vulnerabilities/report?${params.toString()}`);
+                    // Through the transport helper, not a navigation: a navigation
+                    // carries no selected-tenant header, so a superadmin working in
+                    // another workspace would get their own tenant's report.
+                    void apiDownload(`/api/vulnerabilities/report?${params.toString()}`, `vulnerability-report.${fmt}`)
+                      .catch((e: unknown) => toast({ title: "Report failed", description: e instanceof Error ? e.message : String(e), variant: "destructive" }));
                   }}
                 >
                   {fmt.toUpperCase()}
