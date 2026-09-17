@@ -17,7 +17,9 @@
 // the same commit. That is the only edit this file should ever need, and a
 // commit that raises it is the one worth arguing about.
 //
-// Run: tsx tests/prose-chain-ratchet.test.ts   (needs DATABASE_URL)
+// Run: tsx tests/prose-chain-ratchet.test.ts
+// DATABASE_URL must be SET for the library modules to import (any value; it is
+// never dialled) — the count comes from source, not from a database.
 
 import { execFileSync } from "child_process";
 
@@ -62,6 +64,13 @@ if (report.prose < BASELINE) {
     "…and a rule with SEVERAL conditions is still out of scope, because two ANDed facts are what a rewrite looks like");
   ok(/bs\.length < 2\) continue/.test(src),
     "…and a single-branch pattern is out of scope, because an alternation of one is not a chain");
+  // The count must be a property of the repository, not of a database. The
+  // first version read the pipeline's compiled snapshot: 354 in the session
+  // that set the baseline (1,332 rules in its database), 357 in the next one
+  // (1,340 rules, none of them new), and a crash in the CI job, which has no
+  // database. The seeder's modules are the shipped library.
+  ok(!/realtimePipeline/.test(src) && /resolveRuleLibrary\(OUT_OF_BOX_RULES/.test(src),
+    "…and the library is read from source (outOfBoxRules/cloud/AI), not from whichever database is reachable");
 }
 
 console.log(`\nprose-chain ratchet: ${passed} passed, ${failed} failed`);

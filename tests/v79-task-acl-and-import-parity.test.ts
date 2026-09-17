@@ -43,6 +43,7 @@
  */
 import http from "http";
 import { readFileSync } from "fs";
+import { routeSourceFiles } from "./_route-source";
 import { dirname, resolve } from "path";
 import { fileURLToPath } from "url";
 import { randomUUID } from "crypto";
@@ -179,28 +180,35 @@ async function main() {
  * cannot pass on an unrelated occurrence elsewhere in a 24,000-line file.
  */
 function checkImporterWiring() {
-  const src = readFileSync(resolve(ROOT, "server/routes.ts"), "utf8");
-  const sf = ts.createSourceFile("routes.ts", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  // The route corpus, not routes.ts alone: the asset importer moved to
+  // server/routes/networkAssets.ts in the split (the segment importer did not),
+  // and a finder pinned to one file reported it "not located" while the wiring
+  // itself was intact.
+  const corpus = routeSourceFiles().map((p) =>
+    ts.createSourceFile(p, readFileSync(resolve(ROOT, p), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS));
 
   function handlerBody(verb: string, pathRe: RegExp): string | null {
-    let found: string | null = null;
-    const visit = (node: ts.Node) => {
-      if (found) return;
-      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
-          && node.expression.name.text === verb && node.expression.expression.getText(sf) === "app") {
-        const first = node.arguments[0];
-        const paths = first
-          ? (ts.isArrayLiteralExpression(first) ? first.elements.map((e) => e.getText(sf)) : [first.getText(sf)])
-          : [];
-        if (paths.some((p) => pathRe.test(p))) {
-          const handler = node.arguments[node.arguments.length - 1];
-          if (handler) found = handler.getText(sf);
+    for (const sf of corpus) {
+      let found: string | null = null;
+      const visit = (node: ts.Node) => {
+        if (found) return;
+        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+            && node.expression.name.text === verb && node.expression.expression.getText(sf) === "app") {
+          const first = node.arguments[0];
+          const paths = first
+            ? (ts.isArrayLiteralExpression(first) ? first.elements.map((e) => e.getText(sf)) : [first.getText(sf)])
+            : [];
+          if (paths.some((p) => pathRe.test(p))) {
+            const handler = node.arguments[node.arguments.length - 1];
+            if (handler) found = handler.getText(sf);
+          }
         }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(sf);
-    return found;
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+      if (found) return found;
+    }
+    return null;
   }
 
   const cases: [RegExp, string, RegExp, string][] = [

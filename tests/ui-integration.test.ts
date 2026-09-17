@@ -215,6 +215,36 @@ function collectFileToMount(): { fileToMounts: Map<string, string[]>; bareMounts
       }
     }
   }
+  // Factory form: app.use("/api", createIngestAdminRouter()) — the router is
+  // built by a function call rather than held in a variable, so the form above
+  // never sees it and the file's routes carried no prefix. The first client
+  // page to call an ingest-admin route (file-watch) reported every one of its
+  // URLs as a dead link while they answered fine. Resolve the factory to the
+  // file that declares it: same file first, else a single-line named import.
+  const factoryHits = scan("server", /\.use\(\s*['"`](\/api[^'"`]*)['"`][^,]*,(?:[^,]+,)*\s*(\w+)\(\)\s*\)/);
+  const fnDeclHits = scan("server", /(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(/);
+  const namedImportHits = scan("server", /import\s+\{([^}]+)\}\s+from\s+["']([^"']+)["']/);
+  for (const h of factoryHits) {
+    const prefix = h.match[1];
+    const fn = h.match[2];
+    bareMounts.set(`${fn}()`, prefix);
+    if (fnDeclHits.some(d => d.file === h.file && d.match[1] === fn)) {
+      add(h.file, prefix);
+      continue;
+    }
+    const imp = namedImportHits.find(i => i.file === h.file
+      && i.match[1].split(",").map(n => n.trim().split(/\s+as\s+/).pop()).includes(fn));
+    if (imp) {
+      const src = imp.match[2];
+      if (src.startsWith("./") || src.startsWith("../")) {
+        const p = resolve(root, dirname(imp.file), src);
+        for (const ext of [".ts", ".tsx", "/index.ts", "/index.tsx"]) {
+          const tryPath = p + ext;
+          try { statSync(tryPath); add(relative(root, tryPath), prefix); break; } catch {}
+        }
+      }
+    }
+  }
   return { fileToMounts, bareMounts };
 }
 
@@ -558,10 +588,18 @@ for (const r of backendRoutes) {
   // browser-session heuristic has no way to recognise. NOT added to isPublic —
   // the route is not public, and the tenant it enrols into comes from the token
   // ROW rather than the request body.
+  // `resolveIntegrationByToken` is the ticket-webhook credential check
+  // (POST /api/integrations/tickets/webhook/:provider): Jira and ServiceNow
+  // have no ExSIEM session, so the integration's shared secret in
+  // X-Webhook-Token / ?token= IS the credential — looked up by hash, 401 on
+  // no match, before the payload is read. Same reason as authenticateAgent.
   // These are strong signals the browser-session heuristic doesn't recognize.
-  const hasAuth = /isAuthenticated|authMiddleware|requireAuth|requireAdmin|requireContentDev|requireAnalyst|requireRole|webhookAuth|apiKeyAuth|ingestAuth|\.\.\.mw\b|\.\.\.middleware\b|\.\.\.authMw\b|req\.session\.\w+|\(req\.session as any\)\.\w+|verifyNodeSecret|verifyAgentToken|verifyWebhookSignature|verifyApiKey|hmacVerify|verifyHmacSignature|req\.body\.apiKey|\bapiKey\b\s*[,}]|timingSafeEqual|authenticateAgent|consumeAgentEnrollmentToken|getLogAgentConfigsByTokenHash|getApiKeyByHash|resolveIngestAuth/.test(block);
-  // Exempt explicit "public" endpoints
-  const isPublic = /\/api\/(auth\/(login|register|callback|mfa-login|logout|saml\/)|health|status|webhooks\/(ingest|callback)|ingest\/|setup-status|license\/(verify|activate)|nodes\/register|nodes\/heartbeat|cluster\/.*\/heartbeat|node-heartbeat|webhook-receivers\/|fluentbit\/|bindplane\/|cluster\/(nodes\/register|logs\/forward))/.test(r.path);
+  const hasAuth = /isAuthenticated|authMiddleware|requireAuth|requireAdmin|requireContentDev|requireAnalyst|requireRole|webhookAuth|apiKeyAuth|ingestAuth|\.\.\.mw\b|\.\.\.middleware\b|\.\.\.authMw\b|req\.session\.\w+|\(req\.session as any\)\.\w+|verifyNodeSecret|verifyAgentToken|verifyWebhookSignature|verifyApiKey|hmacVerify|verifyHmacSignature|req\.body\.apiKey|\bapiKey\b\s*[,}]|timingSafeEqual|authenticateAgent|consumeAgentEnrollmentToken|getLogAgentConfigsByTokenHash|getApiKeyByHash|resolveIngestAuth|resolveIntegrationByToken/.test(block);
+  // Exempt explicit "public" endpoints. The passkey login ceremony
+  // (options → verify) and SSO discovery / the IdP callback are pre-session by
+  // definition: the WebAuthn assertion or the IdP's signed response IS the
+  // credential, and a session exists only once they have been verified.
+  const isPublic = /\/api\/(auth\/(login|register|callback|mfa-login|logout|saml\/|passkeys\/login\/(options|verify)|sso\/(discover|[^/]+\/callback))|health|status|webhooks\/(ingest|callback)|ingest\/|setup-status|license\/(verify|activate)|nodes\/register|nodes\/heartbeat|cluster\/.*\/heartbeat|node-heartbeat|webhook-receivers\/|fluentbit\/|bindplane\/|cluster\/(nodes\/register|logs\/forward))/.test(r.path);
   if (!hasAuth && !isPublic) {
     unauthed++;
     if (unauthedRoutes.length < 30) unauthedRoutes.push(r);

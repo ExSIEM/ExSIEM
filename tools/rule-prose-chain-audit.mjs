@@ -35,7 +35,10 @@
 // not a chain, and an alternation of one is not evidence of anything.
 
 import { readFileSync } from "fs";
-import * as rp from "../server/realtimePipeline.js";
+import { OUT_OF_BOX_RULES, resolveRuleLibrary } from "../server/outOfBoxRules.js";
+import { ALL_CLOUD_RULES } from "../server/cloudDetectionRules.js";
+import { ALL_AI_SECURITY_RULES } from "../server/aiSecurityRules.js";
+import { isSafeRegexShape } from "../server/customParserEngine.js";
 
 const ROOT = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
 const JSON_OUT = process.argv.includes("--json");
@@ -79,13 +82,24 @@ function topBranches(body) {
   return splitBranches(s);
 }
 
-await rp.ensureRulesLoaded(60_000);
-const all = rp._compiledRulesSnapshot().filter((r) => (r.tenantId || "") === "default");
+// The SHIPPED library, read from source the way the seeder reads it — not the
+// compiled snapshot of whichever database happens to be reachable. The first
+// baseline was taken from one session's database (1,332 rules); the next
+// session's database held 1,340 and reported three more chains, none of them
+// a new rule, and the CI job the ratchet runs in has no database at all. The
+// same three modules tests/readme-claims-match-source.test.ts counts, resolved
+// with the same shape gate the seeder passes, so the number is a property of
+// the repository at a commit and nothing else.
+const all = [
+  ...resolveRuleLibrary(OUT_OF_BOX_RULES, isSafeRegexShape),
+  ...ALL_CLOUD_RULES,
+  ...ALL_AI_SECURITY_RULES,
+];
 // The same floor tools/rule-firing-probe.ts refuses below: a near-empty library
 // would report a beautiful zero it had not earned.
 if (all.length < 200) {
-  console.error(`\n✗ REFUSING TO REPORT: only ${all.length} compiled rule(s) loaded (expected >= 200).`);
-  console.error(`  Every rule would look clean. Check DATABASE_URL and that the database is up.`);
+  console.error(`\n✗ REFUSING TO REPORT: only ${all.length} rule(s) in the library (expected >= 200).`);
+  console.error(`  Every rule would look clean. The library modules did not load what they ship.`);
   process.exit(2);
 }
 

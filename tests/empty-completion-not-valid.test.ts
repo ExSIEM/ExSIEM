@@ -33,6 +33,7 @@
  * Run: npx tsx tests/empty-completion-not-valid.test.ts
  */
 import { readFileSync } from "fs";
+import { readRouteSource } from "./_route-source";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
@@ -84,7 +85,8 @@ for (const bad of [0, 1, {}, [], true, false]) {
 
 // ─────────── B. both paths use it, and neither hard-codes validity ──────────
 const provider = readFileSync(join(ROOT, "server/aiModelProvider.ts"), "utf8");
-const routes = readFileSync(join(ROOT, "server/routes.ts"), "utf8");
+// The route corpus: the model connection test lives in server/routes/aiModels.ts.
+const routes = readRouteSource();
 
 ok(
   /export function isUsableCompletion/.test(provider),

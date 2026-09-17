@@ -607,8 +607,14 @@ jobs:
         run: npx tsx tests/category-fidelity.test.ts
       - name: 'Ransomware fan-out counts distinct hosts (drives the real fire path: 4 servers alerts, 4 writes to one server does not)'
         run: npx tsx tests/ransomware-fanout-counts-distinct-hosts.test.ts
+      # The audit reads the shipped library from source (the seeder's three
+      # modules); importing them needs DATABASE_URL to be SET, never dialled.
+      # This job has no database, and the step had never executed here: the
+      # lint self-test above failed first on every run since it was wired.
       - name: 'Prose-chain ratchet (rules waiting for the log to say it in English may shrink, not grow)'
         run: npx tsx tests/prose-chain-ratchet.test.ts
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: Parser affinity (per-source sticky parser cache — hit/miss/verify contract)
         run: npx tsx tests/parser-affinity.test.ts
       - name: Universal normalization (ECS tree on every ingest path + OCSF bridge)

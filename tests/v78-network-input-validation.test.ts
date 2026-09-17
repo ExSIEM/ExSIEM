@@ -34,6 +34,7 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(48).to
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = randomBytes(32).toString("hex");
 
 import { readFileSync } from "fs";
+import { routeSourceFiles } from "./_route-source";
 import { dirname, resolve } from "path";
 import { fileURLToPath } from "url";
 import net from "net";
@@ -261,8 +262,11 @@ function main() {
  * failure mode of the file-wide assertion this repo has shipped before.
  */
 function checkWiring() {
-  const routesSrc = readFileSync(resolve(ROOT, "server/routes.ts"), "utf8");
-  const sf = ts.createSourceFile("routes.ts", routesSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  // The route corpus, not routes.ts alone: the network-asset handlers moved to
+  // server/routes/networkAssets.ts in the split, and a finder pinned to one
+  // file reported them "not located" while the wiring itself was intact.
+  const corpus = routeSourceFiles().map((p) =>
+    ts.createSourceFile(p, readFileSync(resolve(ROOT, p), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS));
 
   /** Body text of the handler registered for `verb` on a path matching `pathRe`. */
   function handlerBody(source: ts.SourceFile, verb: string, pathRe: RegExp): string | null {
@@ -286,15 +290,15 @@ function checkWiring() {
     return found;
   }
 
-  const cases: [ts.SourceFile, string, RegExp, string, string][] = [
-    [sf, "post", /^'\/api\/network-assets'$/, "insertNetworkAssetSchema", "POST /api/network-assets"],
-    [sf, "patch", /^'\/api\/network-assets\/:id'$/, "patchNetworkAssetSchema", "PATCH /api/network-assets/:id"],
-    [sf, "post", /^'\/api\/network-segments'$/, "insertNetworkSegmentSchema", "POST /api/network-segments"],
-    [sf, "patch", /^'\/api\/network-segments\/:id'$/, "patchNetworkSegmentSchema", "PATCH /api/network-segments/:id"],
-    [sf, "post", /^'\/api\/network-assets\/import-csv'$/, "insertNetworkAssetSchema", "POST /api/network-assets/import-csv"],
+  const cases: [string, RegExp, string, string][] = [
+    ["post", /^'\/api\/network-assets'$/, "insertNetworkAssetSchema", "POST /api/network-assets"],
+    ["patch", /^'\/api\/network-assets\/:id'$/, "patchNetworkAssetSchema", "PATCH /api/network-assets/:id"],
+    ["post", /^'\/api\/network-segments'$/, "insertNetworkSegmentSchema", "POST /api/network-segments"],
+    ["patch", /^'\/api\/network-segments\/:id'$/, "patchNetworkSegmentSchema", "PATCH /api/network-segments/:id"],
+    ["post", /^'\/api\/network-assets\/import-csv'$/, "insertNetworkAssetSchema", "POST /api/network-assets/import-csv"],
   ];
-  for (const [src, verb, pathRe, schema, label] of cases) {
-    const body = handlerBody(src, verb, pathRe);
+  for (const [verb, pathRe, schema, label] of cases) {
+    const body = corpus.reduce<string | null>((f, src) => f ?? handlerBody(src, verb, pathRe), null);
     ok(body !== null, `${label} handler located in the AST`);
     if (!body) continue;
     ok(body.includes(schema), `${label} parses the body with ${schema}`);
