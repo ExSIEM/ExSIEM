@@ -136,6 +136,21 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1309.0 ─────────────────────────────────────────────────────────────
+  // "Audit Log Configuration Changed" — WITHDRAWN as a pure duplicate, measured
+  // rather than assumed. Probed against six real Windows audit-tampering lines
+  // it fired on exactly one (a 4719) which `Windows Audit Policy Disabled or
+  // Weakened` already raised — along with the auditpol, wevtutil and auditd
+  // forms this rule missed. It also fired on audit policy being STRENGTHENED, at
+  // HIGH; that defect was fixed in the survivor.
+  "Audit Log Configuration Changed": null,
+  // "Audit Log Sequence Gap Detected" — WITHDRAWN because the premise cannot be
+  // served by a pattern rule. A sequence gap is an ABSENCE computed by the
+  // collector, not an event any device emits, so all six branches waited for a
+  // product to write `audit log sequence gap`. The adjacent real events are
+  // covered by `Log Clearing Detected`, `Linux Auditd Stopped or Disabled` and
+  // the log-size branch added to `Windows Audit Policy Disabled or Weakened`.
+  "Audit Log Sequence Gap Detected": null,
   // ── 2.1302.0 ─────────────────────────────────────────────────────────────
   // "Firewall Admin Login Failure" — WITHDRAWN as the noisier of two adjacent
   // rules making one claim. It sat immediately after

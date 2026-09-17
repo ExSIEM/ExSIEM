@@ -23,8 +23,8 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of 2.1307.0, after `Browser Cookie Theft` left the class.
-const BASELINE = 354;
+// The count as of 2.1309.0. Four more rules left the class in that release: two rewritten onto real statements, two withdrawn.
+const BASELINE = 350;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

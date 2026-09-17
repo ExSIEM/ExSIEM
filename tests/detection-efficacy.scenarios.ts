@@ -1978,4 +1978,13 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1539", desc: "\u2026and Local State, which holds the key that decrypts them", line: "<13>Sep 28 09:20:02 WS01 Sysmon: File created: RuleName: - Image: C:\\Users\\Public\\rt.exe TargetFilename: C:\\Users\\jdoe\\AppData\\Local\\Google\\Chrome\\User Data\\Local State CreationUtcTime: 2026-09-28 09:20:02" },
   { technique: "T1539", desc: "\u2026esentutl used to copy a locked cookie store out from under Edge", line: "<13>Sep 28 09:20:03 WS01 Sysmon: Process Create: CommandLine: esentutl.exe /y \"C:\\Users\\jdoe\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Network\\Cookies\" /d C:\\Users\\Public\\c.db" },
   { technique: "T1555.003", desc: "\u2026and Firefox's key database swept into an archive", line: "<13>Sep 28 09:20:04 WS01 Sysmon: Process Create: CommandLine: Compress-Archive -Path C:\\Users\\jdoe\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\a1.default\\key4.db -DestinationPath C:\\Users\\Public\\k.zip" },
+
+  // Turning the logging off first. `Application Audit Log Tampering` and
+  // `Database Audit Log Disabled` both wanted prose; every line below was
+  // measured MISS against the whole library before the rewrites.
+  { technique: "T1562.008", desc: "Microsoft 365's unified audit log switched off for the whole tenant", line: "{\"CreationTime\": \"2026-09-29T09:20:07\", \"Operation\": \"Set-AdminAuditLogConfig\", \"UserId\": \"attacker@corp.com\", \"Workload\": \"Exchange\", \"Parameters\": [{\"Name\": \"UnifiedAuditLogIngestionEnabled\", \"Value\": \"False\"}], \"ClientIP\": \"203.0.113.7\"}" },
+  { technique: "T1562.008", desc: "\u2026and auditing switched off on one mailbox, the CEO's", line: "{\"CreationTime\": \"2026-09-29T09:20:08\", \"Operation\": \"Set-Mailbox\", \"UserId\": \"attacker@corp.com\", \"Workload\": \"Exchange\", \"Parameters\": [{\"Name\": \"Identity\", \"Value\": \"ceo@corp.com\"}, {\"Name\": \"AuditEnabled\", \"Value\": \"False\"}], \"ClientIP\": \"203.0.113.7\"}" },
+  { technique: "T1562.006", desc: "MySQL's general log switched off from a client session", line: "<86>Sep 29 09:20:09 db01 mysqld: [Note] Query: SET GLOBAL general_log = 'OFF' by user 'root'@'203.0.113.7'" },
+  { technique: "T1562.006", desc: "\u2026Oracle's audit trail set to NONE", line: "<86>Sep 29 09:20:10 ora01 oracle: ALTER SYSTEM SET audit_trail=NONE SCOPE=SPFILE issued by SYS" },
+  { technique: "T1562.002", desc: "\u2026and the Windows Security log shrunk to 20KB so it rolls over before anyone reads it", line: "<13>Sep 29 09:20:06 WS01 Sysmon: Registry value set: TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Services\\EventLog\\Security\\MaxSize Details: DWORD (0x00005000) Image: C:\\Windows\\System32\\reg.exe User: CORP\\attacker" },
 ];
