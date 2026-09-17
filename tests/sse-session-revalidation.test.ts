@@ -18,6 +18,7 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 import { withSseSessionCheck, sseUserStateInvalid } from "../server/liveLogBus";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -107,7 +108,7 @@ async function main() {
   // ── Source-invariants: both SSE routes + the bus heartbeat wire the check in ──
   const bus = read("server/liveLogBus.ts");
   ok(/withSseSessionCheck\(auth,/.test(bus), "the /api/logs/live heartbeat calls withSseSessionCheck");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   // Ground truth, not a copy of the call's current shape: the previous regex
   // capped the options object at 120 characters, so adding one more filter
   // field (sourceTypeFilter, 127 chars) failed the gate while the security
@@ -138,4 +139,4 @@ async function main() {
   process.exit(0);
 }
 
-main();
+main().catch((e) => { console.error(e); process.exit(1); });

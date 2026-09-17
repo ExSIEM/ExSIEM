@@ -29,6 +29,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -38,7 +39,7 @@ function ok(cond: boolean, msg: string) {
 }
 const read = (p: string) => readFileSync(join(root, p), "utf8");
 
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 const page = read("client/src/pages/log-search.tssx".replace(".tssx", ".tsx"));
 
 console.log("\n=== honest scope: explicit, refused loudly, authoritative ===");

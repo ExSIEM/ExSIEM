@@ -17,6 +17,7 @@
  */
 import { readFileSync } from "fs";
 import { join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -45,7 +46,7 @@ function main() {
 
   // The invariant this locks: export scope === the read-sibling scope. Confirm the
   // siblings still gate on those scopes, so the two stay in lock-step.
-  const rt = strip(read("server/routes.ts"));
+  const rt = strip(readRouteSource());
   ok(/app\.get\(\s*["']\/api\/iocs["'][\s\S]{0,160}requireScope\(\s*["']read:ioc["']\s*\)/.test(rt),
     "sibling GET /api/iocs still gates on read:ioc (export must match)");
   ok(/app\.get\(\s*["']\/api\/offenses["'][\s\S]{0,160}requireScope\(\s*["']read:offenses["']\s*\)/.test(rt),

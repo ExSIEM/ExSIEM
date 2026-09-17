@@ -997,13 +997,13 @@ export function initSystemMetricsPersistence(deps: {
   // leader→follower→leader flap can't stack two intervals on this process.
   stopSystemMetricsPersistence();
   _smpActive = true;
-  _smpTimeout = setTimeout(() => { persistSystemMetrics(); persistAiModelHealth(); }, 15_000);
+  _smpTimeout = setTimeout(() => { void persistSystemMetrics().catch((e: any) => perfLog.warn(`system metrics persist failed: ${e?.message ?? String(e)}`)); void persistAiModelHealth().catch((e: any) => perfLog.warn(`AI model health persist failed: ${e?.message ?? String(e)}`)); }, 15_000);
   _smpTimeout.unref?.();
-  _smpInterval = setInterval(() => { persistSystemMetrics(); persistAiModelHealth(); }, 5 * 60 * 1000);
+  _smpInterval = setInterval(() => { void persistSystemMetrics().catch((e: any) => perfLog.warn(`system metrics persist failed: ${e?.message ?? String(e)}`)); void persistAiModelHealth().catch((e: any) => perfLog.warn(`AI model health persist failed: ${e?.message ?? String(e)}`)); }, 5 * 60 * 1000);
   // system_metrics / system_health_metrics had NO retention: one row per tenant
   // plus two health rows every 5 minutes, forever (a thousand tenants is ~100M
   // rows a year). Prune hourly; the dashboards read the last few hours.
-  _smpPruneInterval = setInterval(() => { pruneSystemMetrics(); }, 60 * 60 * 1000);
+  _smpPruneInterval = setInterval(() => { void pruneSystemMetrics().catch((e: any) => perfLog.warn(`system metrics prune failed: ${e?.message ?? String(e)}`)); }, 60 * 60 * 1000);
   _smpPruneInterval.unref();
   _smpInterval.unref?.();
 }

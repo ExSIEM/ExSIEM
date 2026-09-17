@@ -33,6 +33,7 @@
 import { readFileSync, readdirSync, statSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -79,7 +80,7 @@ function auditCalls(): Array<{ file: string; line: number; flat: string }> {
 }
 
 const security = read("server/security.ts");
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 
 console.log("\n=== the indexed columns are filled from the request, or from a server-derived fallback ===");
 {

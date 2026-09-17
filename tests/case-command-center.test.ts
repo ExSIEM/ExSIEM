@@ -19,6 +19,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -32,7 +33,7 @@ const schema = read("shared/schema.ts");
 const engine = read("server/soarEngine.ts");
 const generator = read("server/soarPlaybookGenerator.ts");
 const caseRoutes = read("server/caseRoutes.ts");
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 const pipeline = read("server/realtimePipeline.ts");
 const stitching = read("server/alertStitchingEngine.ts");
 const ueba = read("server/uebaEngine.ts");

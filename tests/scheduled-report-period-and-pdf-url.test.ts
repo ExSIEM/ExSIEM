@@ -60,6 +60,7 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { periodDaysForSchedule, validateCronExpression } from "../server/reportScheduler";
 import { periodLabel } from "../server/reportGenerator";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -93,7 +94,7 @@ const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\
 // ── 2. Source invariants ────────────────────────────────────────────────────
 {
   const sched = strip(read("server/reportScheduler.ts"));
-  const routes = strip(read("server/routes.ts"));
+  const routes = strip(readRouteSource());
   const gen = strip(read("server/reportGenerator.ts"));
 
   ok(!/report_type === "weekly" \? 7 : 30/.test(sched),

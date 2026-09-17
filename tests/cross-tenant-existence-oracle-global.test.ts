@@ -53,6 +53,7 @@ process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { readRouteSource } from "./_route-source";
 
 // The REAL helper — not a mirror — so every behavioural assertion below fails
 // if the fix is reverted.
@@ -64,7 +65,7 @@ function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails
 
 const here = dirname(fileURLToPath(import.meta.url));
 const security = readFileSync(join(here, "..", "server", "security.ts"), "utf8");
-const routes = readFileSync(join(here, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 const code = security.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
 // ── 1. The helper no longer discloses cross-tenant existence ────────────────

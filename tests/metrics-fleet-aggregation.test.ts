@@ -51,6 +51,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 
 // Reverting the fix removes aggregateFleetIngest/getFleetIngestTotals. Shim them
 // with the OLD behaviour — no fleet view at all, so every caller falls back to
@@ -216,7 +217,7 @@ console.log("\n=== the endpoint publishes node-wide numbers under the SLO names 
 
   // The plumbing already existed and was already used correctly next door —
   // evidence this was an oversight, and a guard so it isn't undone.
-  ok(/getWorkerRecycles/.test(metrics) && /getClusterStats/.test(read("server/routes.ts")),
+  ok(/getWorkerRecycles/.test(metrics) && /getClusterStats/.test(readRouteSource()),
     "the fleet-aggregation mechanism this now uses was already in the codebase");
 
   // Readiness is the other place a node-level number is actually returned.

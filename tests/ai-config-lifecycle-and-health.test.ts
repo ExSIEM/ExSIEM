@@ -31,6 +31,7 @@
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -133,7 +134,7 @@ console.log("\n=== a model identifier cannot be blank ===");
 
 console.log("\n=== the create/update routes hold the same line ===");
 {
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   const create = routes.slice(routes.indexOf('app.post("/api/ai-models"'), routes.indexOf('app.get("/api/ai-models/:id"'));
   ok(/name: b\.name \|\| b\.displayName/.test(create),
     "the create route treats an empty string as missing (`||`) — with `??` a blank name skipped the fallback and reached the database");
@@ -158,7 +159,7 @@ console.log("\n=== the custom-name input no longer unmounts as you type ===");
 
 console.log("\n=== an unreachable model says what to do about it ===");
 {
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   ok(routes.includes("function describeModelTestFailure"),
     "the test failure is described from the error CHAIN — undici hangs ECONNREFUSED off error.cause and reports only 'fetch failed' itself");
   const fn = routes.slice(routes.indexOf("function describeModelTestFailure"));
@@ -175,7 +176,7 @@ console.log("\n=== an unreachable model says what to do about it ===");
 // ── B55-CONFIG-006 ──────────────────────────────────────────────────────────
 console.log("\n=== a model configuration can be retired ===");
 {
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   const at = routes.indexOf('app.delete("/api/ai-models/:id"');
   ok(at > 0, "DELETE /api/ai-models/:id exists — it used to fall through to the SPA catch-all as a 404");
   const handler = routes.slice(at, at + 3500);

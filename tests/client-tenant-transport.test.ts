@@ -59,6 +59,15 @@ const TENANT_FREE_ENDPOINTS = [
   "/api/auth/logout",
   "/api/auth/register",
   "/api/auth/mfa-login-verify",
+  // Passkeys: login/options + login/verify run BEFORE any session exists, so
+  // there is no tenant to select; register/options, register/verify and the
+  // credential DELETE are session-scoped and the server derives the tenant from
+  // the session user, never from a header (server/passkeys.ts).
+  "/api/auth/passkeys/login/options",
+  "/api/auth/passkeys/login/verify",
+  "/api/auth/passkeys/register/options",
+  "/api/auth/passkeys/register/verify",
+  "/api/auth/passkeys/${id}",
   "/api/login",
 ];
 

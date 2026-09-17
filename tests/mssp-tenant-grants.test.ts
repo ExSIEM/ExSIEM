@@ -28,6 +28,7 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { requireLiveDb } from "./_require-live-db";
+import { readRouteSource } from "./_route-source";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -41,7 +42,7 @@ const schema = read("shared/schema.ts");
 const indexTs = read("server/index.ts");
 const security = read("server/security.ts");
 const grants = read("server/tenantGrants.ts");
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 const usersPage = read("client/src/pages/users.tsx");
 const appShell = read("client/src/components/AppShell.tsx");
 const logSearch = read("client/src/pages/log-search.tsx");
@@ -108,7 +109,7 @@ async function main() {
   ok(/function TenantGrantsDialog/.test(usersPage) && /\/tenant-grants`, "PUT", \{ tenantIds: Array\.from\(checked\) \}/.test(usersPage),
     "…via a checkbox dialog that PUTs the full set");
   ok(/function GrantedTenantSwitcher/.test(appShell) && /if \(grants\.length === 0\) return null;/.test(appShell) &&
-     /\{role === "superadmin" \? <TenantSwitcher \/> : <GrantedTenantSwitcher \/>\}/.test(appShell),
+     /role === "superadmin" \? <TenantSwitcher \/> : <GrantedTenantSwitcher \/>/.test(appShell),
     "granted analysts get a top-bar tenant switcher (their granted set only); everyone else sees nothing");
   ok(/const canScopeTenants = isSuperAdmin \|\| grantList\.length > 0;/.test(logSearch) &&
      /\{isSuperAdmin && <SelectItem value="all">All tenants<\/SelectItem>\}/.test(logSearch),

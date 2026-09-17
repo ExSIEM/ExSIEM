@@ -17,6 +17,7 @@ import { promises as fs } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
@@ -128,10 +129,14 @@ console.log("\n=== source invariants: wiring + flag ===");
 
   const opt = read("server/dbOptimize.ts");
   ok(/hotPartitionTablespaceClause\(\)/.test(opt), "partition creation appends the hot tablespace clause");
-  ok(/PARTITION OF security_logs FOR VALUES FROM \('\$\{start\}'\) TO \('\$\{end\}'\)\$\{hotClause\}/.test(opt), "the hot clause is appended to the partition DDL");
+  // createDailyPartition() was generalised to take the table and the clause as
+  // parameters (the same DDL now serves every partitioned table), so the pin
+  // follows the parameter names rather than the one hard-coded table.
+  ok(/PARTITION OF \$\{table\} FOR VALUES FROM \('\$\{start\}'\) TO \('\$\{end\}'\)\$\{tablespaceClause\}/.test(opt) && /createDailyPartition\(table, d, hotClause\)/.test(opt),
+    "the hot clause is appended to the partition DDL");
   ok(/ageOutHotPartitions\(\)/.test(opt), "the nightly partition run ages hot partitions down to warm");
 
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   ok(/app\.post\("\/api\/storage\/disk-tiers\/designate", isAuthenticated, apiLimiter, requireAdmin/.test(routes), "the designate API is admin-gated");
   ok(/Disk tiering is disabled \(set STORAGE_DISK_TIERS_ENABLED=true\)/.test(routes), "the API 409s when the feature is off");
 }

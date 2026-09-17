@@ -56,6 +56,7 @@ import {
   uncoveredSideEffectActions, SIDE_EFFECT_CAPABILITIES, RUN_TTL_SECS,
   AI_AGENT_TYPE,
 } from "../server/aiAgentIdentity";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -87,7 +88,7 @@ const P = (role: string) => ({ userId: "u1", role, tenantId: "t1" });
 // ── 2. Source: the ambient boolean is no longer the authority ───────────────
 {
   const ag = strip(read("server/agenticAI.ts"));
-  const rt = stripLines(read("server/routes.ts"));
+  const rt = stripLines(readRouteSource());
 
   ok(!/if \(action\.sideEffect && !context\.allowResponseActions\)/.test(ag),
     "the single ambient allowResponseActions gate is gone from the execution loop");

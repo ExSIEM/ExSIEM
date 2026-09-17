@@ -45,6 +45,7 @@ import {
   acquire, inFlightKey, exqlInFlightCap, inFlightSnapshot, _resetInFlight,
   EXQL_MAX_INFLIGHT_PER_USER, EXQL_MAX_INFLIGHT_PER_WORKER,
 } from "../server/exqlInFlight";
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -191,7 +192,7 @@ console.log(`\n=== 6. it is wired where the engine actually runs ===`);
 {
   const feature = read("server/routes/featureRoutes.ts");
   const hunts = read("server/huntWorkbenchRoutes.ts");
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   ok(/router\.post\("\/exql\/execute",[^)]*exqlInFlightCap/.test(feature), "POST /exql/execute is capped");
   ok(/router\.post\("\/logs\/exql",[^)]*exqlInFlightCap/.test(feature), "POST /logs/exql is capped");
   ok(/app\.post\("\/api\/hunts\/:id\/run",[^)]*exqlInFlightCap/.test(hunts), "POST /api/hunts/:id/run is capped");

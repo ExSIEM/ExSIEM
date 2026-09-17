@@ -7,6 +7,7 @@
  * Each block names the defect; a block going red means that defect is back.
  */
 import { readFileSync } from "fs";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; console.log("  ❌ " + msg); } }
@@ -18,7 +19,7 @@ async function main() {
 
   console.log("\n── LDAP sync: the env bind password only ever binds to the env host; a sync never demotes a superadmin ──");
   {
-    const routes = strip(read("server/routes.ts"));
+    const routes = strip(readRouteSource());
     const sync = routes.slice(routes.indexOf('app.post("/api/ldap/sync"'), routes.indexOf('app.get("/api/ldap/config"'));
     ok(/const targetFromEnv = !req\.body\.host && !req\.body\.port && !req\.body\.bindDn/.test(sync), "sync computes whether the bind TARGET came from the env");
     ok(/bindPassword: req\.body\.bindPassword \|\| \(targetFromEnv \? process\.env\.LDAP_BIND_PASSWORD : ""\)/.test(sync), "LDAP_BIND_PASSWORD is used only when host/port/bindDn all come from the env");
@@ -72,7 +73,7 @@ async function main() {
     ok(/err\?\.code === "LIMIT_FILE_SIZE" \? 413 : 400/.test(cr), "…oversize → 413, wrong type → 400 (not 500)");
     ok(/updates\.tags = Array\.isArray\(tags\) \? tags\.filter/.test(cr), "PATCH tags is a string array, never arbitrary JSON");
     ok(/resolutionNotes\.length > 20000/.test(cr), "resolutionNotes is length-capped like description");
-    const routes = strip(read("server/routes.ts"));
+    const routes = strip(readRouteSource());
     const sl = routes.slice(routes.indexOf('app.get("/api/security-logs"'), routes.indexOf('app.get("/api/security-logs"') + 2500);
     ok(/const page = Math\.min\(1000, Math\.max\(1, parseInt\(q\.page as string\) \|\| 1\)\);/.test(sl), "/api/security-logs clamps page (OFFSET was unbounded on the largest table)");
     ok(/startDate: q\.from \? new Date\(q\.from\) : new Date\(Date\.now\(\) - 24 \* 60 \* 60 \* 1000\)/.test(sl), "…and defaults the window to 24 h when no from= is given");
@@ -176,7 +177,7 @@ async function main() {
     ok(/href: "\/security-dashboard", requires: "admin"/.test(read("client/src/lib/navigation.ts")) && /<RoleGuard minimum="admin" fallback="page">/.test(read("client/src/pages/security-dashboard.tsx")), "Security Dashboard is admin in nav and page (its only data source is requireAdmin)");
     const ops = read("client/src/pages/operations-dashboard.tsx");
     ok(/queryKey: \['\/api\/siem\/system-health'\],[\s\S]{0,80}enabled: isAdmin,/.test(ops) && /Host resource metrics are visible to administrators only/.test(ops), "Operations dashboard skips the admin-only health query for analysts and says so");
-    ok(/effectiveRole: effectiveRoleFor\(req\)/.test(read("server/routes.ts")), "/api/auth/user reports the EFFECTIVE role (grant clamp reaches the client)");
+    ok(/effectiveRole: effectiveRoleFor\(req\)/.test(readRouteSource()), "/api/auth/user reports the EFFECTIVE role (grant clamp reaches the client)");
     const ur = read("client/src/hooks/useRole.ts");
     ok(/u\?\.effectiveRole \?\? u\?\.role \?\? "viewer"/.test(ur), "useRole prefers effectiveRole and fails closed to viewer");
     const { localInputToIso } = await import("../client/src/lib/dates");

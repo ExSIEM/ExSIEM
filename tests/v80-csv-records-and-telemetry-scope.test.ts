@@ -37,6 +37,7 @@ import { fileURLToPath } from "url";
 import ts from "typescript";
 
 import { parseCsvRecords, parseCsvTable } from "../shared/csvRecords";
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -129,7 +130,7 @@ function main() {
   // ── C. wiring (STRUCTURAL — see the header) ───────────────────────────────
   console.log("\n── C. every importer parses records, and telemetry is admin-gated (structural) ──");
   {
-    const routes = read("server/routes.ts");
+    const routes = readRouteSource();
     // No importer may go back to splitting a CSV document on newlines.
     const splits = [...routes.matchAll(/csvContent\s*\.?\s*split\(/g)];
     ok(splits.length === 0, `no CSV document is split on newlines in routes.ts (found ${splits.length})`);

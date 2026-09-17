@@ -21,6 +21,7 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-noval
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
 
@@ -32,7 +33,7 @@ function ok(cond: boolean, msg: string) {
 
 console.log("\n=== (A) global ingest telemetry is admin-gated (not every authenticated user) ===");
 {
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   ok(/app\.get\('\/api\/stream\/ingest-metrics', isAuthenticated, requireAdmin,/.test(routes),
     "/api/stream/ingest-metrics requires admin");
 
@@ -52,7 +53,7 @@ console.log("\n=== (A) global ingest telemetry is admin-gated (not every authent
 
 console.log("\n=== (B) dashboard share validates the recipient's tenant before writing ===");
 {
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   const i = routes.indexOf('app.post("/api/custom-dashboards/:dashboardId/share"');
   ok(i !== -1, "the dashboard share route exists");
   const block = routes.slice(i, i + 2400);

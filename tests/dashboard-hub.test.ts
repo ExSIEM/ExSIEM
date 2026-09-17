@@ -30,6 +30,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -44,7 +45,7 @@ const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
 const nav = read("client/src/lib/navigation.ts");
 const hub = read("client/src/pages/custom-dashboards.tsx");
 const app = read("client/src/App.tsx");
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 const gen = read("server/aiDashboardGenerator.ts");
 const renderer = read("client/src/components/DashboardWidget.tsx");
 

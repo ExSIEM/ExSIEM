@@ -20,6 +20,7 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-noval
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
 
@@ -29,7 +30,7 @@ function ok(cond: boolean, msg: string) {
   else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 
 console.log("\n=== F-1: both offense AI-summary prompts fence untrusted offense fields ===");
 {

@@ -68,7 +68,14 @@ function lintToJson(targets, extraArgs = []) {
   const dir = mkdtempSync(join(tmpdir(), "lint-ratchet-"));
   const out = join(dir, "eslint.json");
   try {
-    const r = spawnSync(process.execPath, [ESLINT_BIN, "--format", "json", "-o", out, ...extraArgs, ...targets], {
+    // Type-aware linting holds the whole TypeScript program in memory — the
+    // 13.7k-line parser file and 4,000 parsers alone — and on a 7 GB CI runner
+    // eslint died with FatalProcessOutOfMemory after 151 s, which the gate
+    // correctly reported as a tool failure, not a lint result. Give the child
+    // an explicit heap; the default (~2–4 GB depending on the host) is not
+    // enough for this tree. Overridable for smaller/larger hosts.
+    const heapMb = parseInt(process.env.LINT_RATCHET_HEAP_MB ?? "", 10) || 6144;
+    const r = spawnSync(process.execPath, [`--max-old-space-size=${heapMb}`, ESLINT_BIN, "--format", "json", "-o", out, ...extraArgs, ...targets], {
       cwd: ROOT,
       stdio: ["ignore", "pipe", "pipe"],
       maxBuffer: 64 * 1024 * 1024,
@@ -154,7 +161,8 @@ if (changed) {
     .sort();
   console.log(`[lint] ${files.length} changed file(s) in scope${base ? ` (since ${base.slice(0, 12)})` : " (working tree)"}`);
   if (files.length === 0) process.exit(0);
-  const r = spawnSync(process.execPath, [ESLINT_BIN, "--no-warn-ignored", ...files], { cwd: ROOT, stdio: "inherit" });
+  const heapMb = parseInt(process.env.LINT_RATCHET_HEAP_MB ?? "", 10) || 6144;
+  const r = spawnSync(process.execPath, [`--max-old-space-size=${heapMb}`, ESLINT_BIN, "--no-warn-ignored", ...files], { cwd: ROOT, stdio: "inherit" });
   if (r.status !== 0) {
     console.log("\n[lint] findings above are in files this branch touched. Fix them, or — if one is a" +
       " deliberate fire-and-forget — `void promise; // reason`. The ratchet (npm run lint:ratchet)" +

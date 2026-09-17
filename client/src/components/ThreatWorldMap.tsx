@@ -285,7 +285,7 @@ export function ThreatWorldMap({
   const [geography, setGeography] = useState<string | object>(GEO_URL);
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    void (async () => {
       const localUrl  = "/world-atlas-countries-110m.json";
       const cdnUrl    = "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json";
 

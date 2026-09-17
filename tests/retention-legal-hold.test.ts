@@ -20,6 +20,7 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-noval
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
 
@@ -72,7 +73,7 @@ console.log("\n=== #4 source invariants: NULL-tenant policy delete requires supe
     "a NULL-tenant (platform-wide) policy is deletable only by a superadmin");
   ok(/const tenantPredicate = isSuperAdmin\s*\?\s*or\(/.test(block),
     "the DELETE WHERE only includes the NULL branch for a superadmin (TOCTOU-safe)");
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   ok(/deleteRetentionPolicyWithTenantCheck\(req\.params\.id, tenantId, !!\(req as any\)\.isSuperAdmin\)/.test(routes),
     "the delete route passes the caller's superadmin status");
 }

@@ -238,7 +238,7 @@ class AIStreamClassifier {
       this.pendingResolvers.set(log.id, { resolve, reject });
       this.queue.push(log);
       if (this.queue.length >= this.batchSize) {
-        this.flush();
+        void this.flush().catch((e: any) => aiLog.warn(`[AIStreamClassifier] flush failed: ${e?.message ?? String(e)}`));
       } else if (!this.batchTimer) {
         this.batchTimer = setTimeout(() => this.flush(), this.batchMaxWaitMs);
       }
@@ -248,12 +248,12 @@ class AIStreamClassifier {
   enqueueFireAndForget(log: LogForClassification): void {
     // Non-blocking: heuristic immediately, AI async
     const heuristic = heuristicClassify(log.message, log.level);
-    this.emitResult({
+    void this.emitResult({
       logId: log.id,
       tenantId: log.tenantId,
       aiUsed: false,
       ...heuristic,
-    }, { provisional: true });
+    }, { provisional: true }).catch((e: any) => aiLog.warn(`[AIStreamClassifier] emit failed: ${e?.message ?? String(e)}`));
 
     // Queue for AI enrichment async — but never past the cap: if the AI
     // downstream is the bottleneck, shed the enrichment (the provisional
@@ -346,7 +346,7 @@ class AIStreamClassifier {
         pending.resolve(result);
         this.pendingResolvers.delete(log.id);
       }
-      this.emitResult(result);
+      void this.emitResult(result).catch((e: any) => aiLog.warn(`[AIStreamClassifier] emit failed: ${e?.message ?? String(e)}`));
     }
   }
 

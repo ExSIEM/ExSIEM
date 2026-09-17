@@ -937,7 +937,7 @@ function emitRecord(
     // Deliberately not awaited by the caller: the decision is already returned.
     // This branch exists so a test can drain the write via drainDecisionWrites().
     pendingWrites.push(write);
-    if (pendingWrites.length > MAX_PENDING_WRITES) pendingWrites.splice(0, pendingWrites.length - MAX_PENDING_WRITES);
+    if (pendingWrites.length > MAX_PENDING_WRITES) void pendingWrites.splice(0, pendingWrites.length - MAX_PENDING_WRITES); // evicted promises never reject (see below)
   } else {
     void write;   // persistDecision never rejects; it logs and returns false
   }

@@ -34,6 +34,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -47,7 +48,7 @@ const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
 
 const clusterSrc = read("server/cluster.ts");
 const indexSrc   = read("server/index.ts");
-const routes     = read("server/routes.ts");
+const routes     = readRouteSource();
 const prodSiem   = read("server/routes/productionSiem.ts");
 
 const PIPELINE_FIELDS = [

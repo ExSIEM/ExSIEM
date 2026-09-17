@@ -25,6 +25,7 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { subscribeLiveLogs, publishLog, type LiveLogEntry } from "../server/liveLogBus";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -179,7 +180,7 @@ ok(/sourceType: \(log\.rawPayload as any\)\?\.parserUsed \|\| \(log as any\)\.so
   "publishBatchToLiveTail derives sourceType from rawPayload.parserUsed, transport fallback");
 
 console.log("\n=== the route exposes the new vocabulary ===");
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 const liveAt = routes.indexOf('app.get("/api/logs/live"');
 const liveBody = routes.slice(liveAt, liveAt + 3400);
 ok(/excludeFilter\s*=\s*\(req\.query\.exclude/.test(liveBody), "?exclude is parsed");

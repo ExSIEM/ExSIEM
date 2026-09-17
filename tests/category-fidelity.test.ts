@@ -268,4 +268,4 @@ async function main() {
   console.log("The grouping dimension groups.");
   process.exit(0);
 }
-main();
+main().catch((e) => { console.error(e); process.exit(1); });

@@ -180,4 +180,4 @@ function main(): void {
   console.log("\n✅ validated identifiers only; lookalikes stay silent.");
 }
 
-main();
+main().catch((e) => { console.error(e); process.exit(1); });

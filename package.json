@@ -5,7 +5,7 @@
     "node": ">=22.9.0",
     "pnpm": ">=10.33.0"
   },
-  "description": "ExSIEM \u2014 a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
+  "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
   "author": "Stump Industries, LLC",
   "homepage": "https://github.com/Arkus626/ExSIEM-fixed#readme",
   "repository": {
@@ -160,6 +160,7 @@
     "express": "^4.21.2",
     "express-rate-limit": "^8.0.1",
     "express-session": "^1.18.1",
+    "fast-xml-parser": "5.10.1",
     "fflate": "^0.8.3",
     "framer-motion": "^11.13.1",
     "google-auth-library": "^10.2.1",

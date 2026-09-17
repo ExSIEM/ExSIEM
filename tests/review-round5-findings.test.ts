@@ -7,6 +7,7 @@
  * defect; a block going red means that defect is back.
  */
 import { readFileSync } from "fs";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; console.log("  ❌ " + msg); } }
@@ -19,11 +20,14 @@ async function main() {
 
   console.log("\n── One implementation per surface ──");
   {
-    const rt = strip(read("server/routes.ts")), ps = strip(read("server/routes/productionSiem.ts")), mr = strip(read("server/routes/missingRoutes.ts"));
-    ok((rt.match(/recordAlertFeedback\(/g) ?? []).length === 1 && (ps.match(/recordAlertFeedback\(/g) ?? []).length === 1, "both alert-feedback routes call the shared recordAlertFeedback");
+    const rt = strip(readRouteSource()), ps = strip(read("server/routes/productionSiem.ts")), mr = strip(read("server/routes/missingRoutes.ts"));
+    // `rt` is the whole route corpus, which INCLUDES productionSiem.ts — so the
+    // shared helper appears twice there (the /api route and the /api/siem twin)
+    // and exactly once in productionSiem alone.
+    ok((rt.match(/recordAlertFeedback\(/g) ?? []).length === 2 && (ps.match(/recordAlertFeedback\(/g) ?? []).length === 1, "both alert-feedback routes call the shared recordAlertFeedback");
     ok(!/jsonb_set\(COALESCE\(metadata, '\{\}' ::jsonb\), '\{feedback\}'/.test(rt), "routes.ts no longer keeps its own metadata-only feedback write");
-    ok((rt.match(/correlationRuleStats\(/g) ?? []).length === 1 && (ps.match(/correlationRuleStats\(/g) ?? []).length === 1, "both rule-stats routes return the shared correlationRuleStats object");
-    ok((rt.match(/backtestCorrelationRule\(/g) ?? []).length === 1 && (ps.match(/backtestCorrelationRule\(/g) ?? []).length === 1, "both backtest routes run the shared in-process backtest");
+    ok((rt.match(/correlationRuleStats\(/g) ?? []).length === 2 && (ps.match(/correlationRuleStats\(/g) ?? []).length === 1, "both rule-stats routes return the shared correlationRuleStats object");
+    ok((rt.match(/backtestCorrelationRule\(/g) ?? []).length === 2 && (ps.match(/backtestCorrelationRule\(/g) ?? []).length === 1, "both backtest routes run the shared in-process backtest");
     ok(!/router\.get\("\/sla-configs"/.test(mr), "the stale /api/sla-configs copy in missingRoutes is gone");
     ok(/router\.get\("\/data-fields", isAuthenticated, enforceTenantIsolation/.test(mr) && /from\(dataFields\)/.test(mr) && !/field: "tenantId",\s*name: "Tenant ID"/.test(mr), "/api/data-fields serves the real catalogue (tenant-scoped), not a hard-coded 15-field list");
     const af = strip(read("server/alertFeedback.ts"));
@@ -47,7 +51,7 @@ async function main() {
     ok(/decoyHitSeen\(String\(logEntry\.sourceIp \|\| "unknown"\), `token:\$\{tenant\}:/.test(de), "honey-token hits are deduped per (source, token) like HTTP traps");
     ok(/NOT LIKE 'agent:\/\/%' AND \$\{honeypots\.path\} NOT LIKE 'agent-canary:\/\/%'/.test(read("server/deceptionEngine.ts")) && /\.orderBy\(honeypots\.createdAt\)/.test(de), "agent-planted decoys never consume the HTTP trap quota, and the load is ordered");
     ok(/CREATE UNIQUE INDEX IF NOT EXISTS honeypots_tenant_path_uq ON honeypots \(tenant_id, path\)/.test(de), "honeypots (tenant_id, path) is unique — the find-or-create the agent path relies on");
-    const rt = strip(read("server/routes.ts"));
+    const rt = strip(readRouteSource());
     ok(/async function recipientsOutsideTenant\(/.test(rt) && (rt.match(/await recipientsOutsideTenant\(req, tenantId,/g) ?? []).length === 2, "scheduled-report recipients outside the tenant's users need an admin (create and update)");
     ok((rt.match(/from\(reportsTable\)[\s\S]{0,120}\$\{reportsTable\.id\} = \$\{id\} AND \$\{reportsTable\.tenantId\} = \$\{tenantId\}/g) ?? []).length === 2 && !/storage\.getRecentReports\(500, tenantId\)/.test(rt), "report download looks the report up by id (no 'newest 500' window)");
     ok(/const reportPdfCache = new Map<string, \{ buf: Buffer; at: number \}>\(\);/.test(rt) && /reportPdfCache\.get\(pdfKey\)/.test(rt), "report PDFs are cached per (tenant, report) instead of re-rendered per download");
@@ -91,7 +95,7 @@ async function main() {
     ok(/uniqueIndex\("idx_ai_model_status_model_id"\)\.on\(table\.modelId\)/.test(sc), "ai_model_status.model_id is unique in the schema (the ON CONFLICT target)");
     ok(/CREATE \$\{u \|\| ""\}INDEX CONCURRENTLY IF NOT EXISTS/.test(read("tools/db-push.cjs")), "db:push re-creates dropped indexes CONCURRENTLY");
     ok(/export function invalidateOffenseListCache\(/.test(strip(read("server/cacheService.ts"))) && ["server/alertStitchingEngine.ts", "server/uebaEngine.ts", "server/offenseTitleStitch.ts"].every((f) => /invalidateOffenseListCache\(/.test(strip(read(f)))), "engines that create offenses invalidate the list cache");
-    const rt = strip(read("server/routes.ts"));
+    const rt = strip(readRouteSource());
     ok(/Select a tenant before creating an offense/.test(rt), "POST /api/offenses refuses the tenant-less aggregate view");
     ok(/FROM log_offense_mapping m JOIN security_logs l ON l\.id = m\.log_id[\s\S]{0,200}GROUP BY l\.source_ip ORDER BY n DESC LIMIT 1/.test(rt) && /res\.json\(\{ \.\.\.offense, sourceIp \}\)/.test(rt), "GET /api/offenses/:id derives sourceIp for the SOAR panel's default target");
   }

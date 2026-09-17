@@ -7,6 +7,7 @@
  */
 import { readFileSync } from "fs";
 import { resolve } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const ok = (c: boolean, msg: string) => { if (c) { passed++; console.log(`  ✅ ${msg}`); } else { failed++; console.log(`  ❌ ${msg}`); } };
@@ -21,7 +22,7 @@ async function main() {
   {
     const os = strip(read("server/objectStorage.ts"));
     ok(/export async function pipeObjectToResponse\(/.test(os) && /stream\.on\("error"/.test(os) && /res\.on\("close", cleanup\)/.test(os), "object downloads have an error handler and tear the source down on client abort");
-    const rt = strip(read("server/routes.ts")); const cr = strip(read("server/caseRoutes.ts"));
+    const rt = strip(readRouteSource()); const cr = strip(read("server/caseRoutes.ts"));
     ok(/await pipeObjectToResponse\(file, res, routeLog\)/.test(rt) && /await pipeObjectToResponse\(file, res, caseLog\)/.test(cr) && !/file\.createReadStream\(\)\.pipe\(res\)/.test(cr) && !/'Content-Length': attachment\.fileSize/.test(rt), "both attachment download routes use it (no bare pipe, no Content-Length from the DB row)");
     ok(/export async function deleteStoredObjects\(/.test(os) && /const orphaned = await storage\.getNoteAttachments\(id\);[\s\S]{0,300}deleteStoredObjects\(orphaned\.map/.test(rt), "deleting a note deletes its attachment objects");
     const re = strip(read("server/retentionEngine.ts"));
@@ -44,7 +45,7 @@ async function main() {
   {
     const ws = read("server/websocket.ts"); // raw: the placeholder URL contains "//"
     ok(/try \{\s*url = new URL\(request\.url \|\| "", "http:\/\/placeholder\.invalid"\);\s*\} catch \{\s*socket\.write\("HTTP\/1\.1 400 Bad Request/.test(ws), "a malformed Host on a /ws upgrade is a 400, not an uncaught exception");
-    const lb = strip(read("server/liveLogBus.ts")); const rt = strip(read("server/routes.ts"));
+    const lb = strip(read("server/liveLogBus.ts")); const rt = strip(readRouteSource());
     ok(/export function sessionUserId\(data: any\)/.test(lb) && /const uid = sess && sessionUserId\(sess\);/.test(lb) && (rt.match(/userId: sessionUserId\(req\.session as any\),/g) ?? []).length === 2, "SSE revalidation sees passport (SSO) sessions");
     ok(/export const MAX_SSE_PER_USER/.test(lb) && /sseCountByUser\.set\(sseUser, perUser \+ 1\)/.test(lb), "SSE streams are capped per user as well as per tenant");
     ok(/String\(req\.query\.search\)\.slice\(0, 256\)/.test(rt) && /terms\.length > 20 \|\| terms\.some\(\(t\) => t\.length > 64\)/.test(rt), "live-tail filter vocabulary is bounded");
@@ -70,7 +71,7 @@ async function main() {
     ok(/export async function protectedTargetReason\(/.test(cd) && /const protectedReason = await protectedTargetReason\(tenantId, verb, target\);/.test(cd) && /criticality = 'critical'/.test(cd) && /role IN \('admin', 'superadmin'\)/.test(cd), "isolate_host / disable_user refuse protected targets");
     const ob = strip(read("server/outOfBoxPlaybooks.ts"));
     ok(/export const CONTAINMENT_ACTIONS = new Set\(\["isolate_host", "block_ip", "disable_user", "run_script", "rate_limit"\]\)/.test(ob) && /requiresApproval: containment \? true : /.test(ob), "shipped containment playbooks are seeded approval-gated");
-    const se = strip(read("server/soarEngine.ts")); const rt = strip(read("server/routes.ts"));
+    const se = strip(read("server/soarEngine.ts")); const rt = strip(readRouteSource());
     ok(/export function playbookStepsHash\(steps: any\[\]\)/.test(se) && /_approval: \{ stepsHash: playbookStepsHash\(steps\) \}/.test(se) && /_approval: \{ stepsHash: playbookStepsHash\(steps\) \}/.test(rt) && /approvedHash !== playbookStepsHash\(steps\)/.test(se), "an approval binds the step set; a changed playbook is refused at resume");
     ok(/const bounded = \(v: any, min: number, max: number\)/.test(rt) && /bounded\(maxConcurrentExecutions, 1, 100\)/.test(rt) && (rt.match(/actionType === "run_script"\) && !roleAtLeast\(effectiveRoleFor\(req\), "admin"\)/g) ?? []).length === 2, "PATCH validates governance numerics; run_script gates and approvals need an admin");
     ok(/status IN \('completed', 'completed_with_errors', 'failed', 'cancelled', 'rejected', 'expired'\)/.test(strip(read("server/retentionEngine.ts"))), "execution retention covers every terminal status");
@@ -88,7 +89,7 @@ async function main() {
   {
     const ak = strip(read("server/apiKeyRoutes.ts"));
     ok(/if \(owner\?\.role && !roleAtLeast\(caller, owner\.role as any\)\) return null;/.test(ak) && /if \(issued && !roleAtLeast\(caller, issued as any\)\) return null;/.test(ak), "a key owned by (or issued at) a higher role is not the tenant admin's to rotate");
-    const rb = strip(read("server/rbac.ts")); const rt = strip(read("server/routes.ts"));
+    const rb = strip(read("server/rbac.ts")); const rt = strip(readRouteSource());
     ok(/const user = stored \? \{ role: effectiveRoleFor\(req\), tenantId: tenantForPerms \} : undefined;/.test(rb) && !/requirePermission\("playbooks:(create|execute)"\), enforceTenantIsolation,/.test(rt) && (rt.match(/enforceTenantIsolation, requirePermission\("playbooks:(create|execute)"\)/g) ?? []).length === 9, "requirePermission authorises the effective role against the selected tenant, and runs after isolation");
     const ks = strip(read("server/apiKeyService.ts"));
     const writeRules = ks.slice(ks.indexOf("const WRITE_PATH_RULES"), ks.indexOf("\n];", ks.indexOf("const WRITE_PATH_RULES")));
@@ -106,7 +107,7 @@ async function main() {
 
   console.log("\n── Endpoint agent ──");
   {
-    const rt = strip(read("server/routes.ts")); const ag = read("agent/exsiem-agent.js");
+    const rt = strip(readRouteSource()); const ag = read("agent/exsiem-agent.js");
     ok(/"\/api\/agents\/:id\/config", isAuthenticated, apiLimiter, requireAdmin/.test(rt) && /"\/api\/agent-groups\/:id", apiLimiter, isAuthenticated, requireAdmin/.test(rt), "pushed agent config is admin-only");
     ok(!/"enableSelfProtection", "selfProtectionIntervalSecs",/.test(ag) && /const SECURITY_ENABLE_KEYS = new Set\(/.test(ag) && /category: "agent-tamper",[\s\S]{0,80}event: "remote-disable"/.test(ag), "self-protection is local-only and remote disables of security controls are tamper events");
     const ar = strip(read("server/activeResponse.ts"));
@@ -133,7 +134,7 @@ async function main() {
   {
     const sc = strip(read("server/sourceConfigCache.ts"));
     ok(/export const SOURCE_CIDR_MIN_PREFIX/.test(sc) && /if \(bits < SOURCE_CIDR_MIN_PREFIX && cfg\.tenantId !== DEFAULT_TENANT_ID\)/.test(sc) && /cidrs\.sort\(\(a, b\) => b\.mask - a\.mask/.test(sc), "wide Log Source CIDRs cannot claim other tenants' senders; longest prefix wins");
-    const rt = strip(read("server/routes.ts")); const ix = strip(read("server/index.ts"));
+    const rt = strip(readRouteSource()); const ix = strip(read("server/index.ts"));
     ok((rt.match(/otlpAuthGate,\s*express\.raw\(\{ type: OTLP_PROTOBUF_TYPES/g) ?? []).length === 3 && /app\.use\(OTLP_HTTP_PREFIXES, (?:asyncMiddleware\()?otlpAuthBeforeBody\)?\);/.test(ix) && /\[OTLP_HTTP_PREFIXES, "16mb"\]/.test(ix), "OTLP logs/metrics/traces authenticate from headers before any body is buffered, at 16mb on every alias");
     const og = strip(read("server/otlpGrpc.ts"));
     ok(/stream\.pause\(\);/.test(og) && /deps\.resolveTenant\(pseudoReq\)\.catch\(\(\) => null\)/.test(og) && /const tenantId = authedTenant && authedTenant !== "n\/a" \? authedTenant : null;/.test(og), "gRPC authenticates from metadata before retaining body bytes");

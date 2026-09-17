@@ -18,7 +18,7 @@ import { sql, eq } from "drizzle-orm";
 import { users } from "@shared/schema";
 import { isAuthenticated } from "./auth";
 import { requireAdmin, roleAtLeast, effectiveRoleFor } from "./rbac";
-import { apiLimiter, enforceTenantIsolation, auditLog, SecurityEvents } from "./security";
+import { apiLimiter, enforceTenantIsolation, auditLog, SecurityEvents, requestTenantId } from "./security";
 import { computeReadiness, invalidateReadiness } from "./readiness";
 import { hashPassword } from "./localAuth";
 import { validatePasswordStrength } from "./passwordPolicy";
@@ -59,7 +59,10 @@ export function generateTemporaryPassword(): string {
 export function registerReadinessRoutes(app: Express): void {
   app.get("/api/setup/readiness", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
-      const tenantId = (req as any).tenantId as string | null;
+      // Own-tenant fallback for a superadmin in the all-tenants view (req.tenantId
+      // is deliberately null there); the guard below only fires when there is
+      // genuinely no tenant to fall back on.
+      const tenantId = requestTenantId(req);
       if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
       const report = await computeReadiness(tenantId);
       res.set("Cache-Control", "no-store");
@@ -72,7 +75,10 @@ export function registerReadinessRoutes(app: Express): void {
 
   app.post("/api/setup/readiness/recheck", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
-      const tenantId = (req as any).tenantId as string | null;
+      // Own-tenant fallback for a superadmin in the all-tenants view (req.tenantId
+      // is deliberately null there); the guard below only fires when there is
+      // genuinely no tenant to fall back on.
+      const tenantId = requestTenantId(req);
       if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
       invalidateReadiness(tenantId);
       const report = await computeReadiness(tenantId, { fresh: true });
@@ -102,7 +108,7 @@ export function registerReadinessRoutes(app: Express): void {
       await db.execute(sql`
         INSERT INTO system_settings (key, value, updated_at) VALUES (${SHAPE_KEY}, ${shape}, NOW())
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`);
-      auditLog(SecurityEvents.CONFIG_CHANGE, { userId: (req.user as any)?.id, action: "deployment_shape_set", shape });
+      auditLog(SecurityEvents.CONFIG_CHANGE, { action: "deployment_shape_set", shape }, req);
       res.json(await getDeploymentShape());
     } catch (e: any) {
       log.error(`PUT /api/deployment-shape failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
@@ -117,7 +123,10 @@ export function registerReadinessRoutes(app: Express): void {
   // says so — the product never pretends an email went out.
   app.post("/api/onboarding/invite", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
-      const tenantId = (req as any).tenantId as string | null;
+      // Own-tenant fallback for a superadmin in the all-tenants view (req.tenantId
+      // is deliberately null there); the guard below only fires when there is
+      // genuinely no tenant to fall back on.
+      const tenantId = requestTenantId(req);
       if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
       const body = (req.body ?? {}) as { email?: unknown; role?: unknown; firstName?: unknown; lastName?: unknown };
       const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
@@ -158,8 +167,8 @@ export function registerReadinessRoutes(app: Express): void {
         : false;
 
       auditLog(SecurityEvents.CONFIG_CHANGE, {
-        userId: (req.user as any)?.id, tenantId, action: "user_invited", invitedUserId: created.id, invitedEmail: email, role, emailed,
-      });
+        tenantId, action: "user_invited", invitedUserId: created.id, invitedEmail: email, role, emailed,
+      }, req);
       invalidateReadiness(tenantId);
       res.status(201).json({
         id: created.id, email: created.email, role: created.role, emailed,

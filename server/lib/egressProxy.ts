@@ -269,7 +269,7 @@ function oneRequest(
       req.on("close", () => signal.removeEventListener("abort", onAbort));
     }
     if (body.stream) {
-      (async () => { try { for await (const chunk of body.stream!) req.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); req.end(); } catch (e) { req.destroy(e as Error); } })();
+      void (async () => { try { for await (const chunk of body.stream!) req.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); req.end(); } catch (e) { req.destroy(e as Error); } })();
     } else if (body.buf && method !== "GET" && method !== "HEAD") {
       req.end(body.buf);
     } else {

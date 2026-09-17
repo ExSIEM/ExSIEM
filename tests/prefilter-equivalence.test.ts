@@ -195,4 +195,4 @@ async function corpusFromRulePatterns(): Promise<BatchLogEntry[]> {
   if (mismatches > 0) { console.error("❌ Prefilter is NOT equivalent to full scan"); process.exit(1); }
   console.log("✅ Prefilter matches full scan on every log");
   process.exit(0);
-})();
+})().catch((e) => { console.error(e); process.exit(1); });

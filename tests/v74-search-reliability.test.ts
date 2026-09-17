@@ -21,6 +21,7 @@ import { randomUUID } from "crypto";
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
@@ -130,7 +131,7 @@ async function main() {
 
   console.log("\n=== FS-001/005/006: route-inline fixes pinned at source ===");
   {
-    const routes = read("server/routes.ts");
+    const routes = readRouteSource();
     const mgmt = routes.slice(routes.indexOf('app.get("/api/logs/management"'), routes.indexOf('app.get("/api/logs/analytics"'));
     // The v75 remediation moved these rules into the shared
     // validateExplicitSearchBounds() so the AI-search route could not keep a

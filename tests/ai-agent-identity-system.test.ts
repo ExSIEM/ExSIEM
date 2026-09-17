@@ -39,6 +39,7 @@ const { ATTESTATION_SCOPE, bindingHash, canonicalRequest, canonicalToken, ATTEST
 const { newInstanceIdentity, generateInstanceKeyPair, signVerificationRequest, verifyVerificationRequest, verifyInstanceSignature, signAsInstance, getInstancePublicKey, dropInstanceKey, instanceKeyStats, sweepExpiredInstanceKeys, __setMaxInstanceKeysForTests, __resetInstanceKeysForTests, MAX_LIVE_INSTANCE_KEYS } = await import("../server/aiAgentKeys");
 import type { PolicyRule, PolicyEffect } from "../server/aiAgentContract";
 import type { PolicyContext } from "../server/aiAgentPolicy";
+import { readRouteSource } from "./_route-source";
 const { evaluatePolicy, computePolicySetHash, setActivePolicyRules, getActivePolicyHash, DEFAULT_POLICY_RULES, __setPolicyRulesForTests, __resetPolicyRulesForTests, validatePolicyRule, MAX_POLICY_RULES } = await import("../server/aiAgentPolicy");
 const { evaluateBehavior, recordDecision, behaviorStats, checkBehaviorWeightInvariants, BEHAVIOR_SIGNAL_WEIGHTS, MAX_TRACKED_PRINCIPALS, REFUSAL_BURST_MIN_DENIALS, __resetBehaviorForTests } = await import("../server/aiAgentBehavior");
 const { issueAttestation, __setInstancesForTests, __resetInstancesForTests, __resetNoncesForTests } = await import("../server/aiAgentService");
@@ -284,7 +285,7 @@ const identity = (over: Partial<LayeredAgentIdentity> = {}): LayeredAgentIdentit
 // every part of it is the kind that silently stops being called.
 {
   const ag = read("server/agenticAI.ts");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   const idx = read("server/index.ts");
 
   ok(/await context\.verifyAction\(step\.action, step\.params \|\| \{\}\)/.test(ag),

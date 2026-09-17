@@ -20,6 +20,7 @@
  */
 import { readFileSync } from "fs";
 import { join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -92,7 +93,7 @@ async function main() {
   console.log("\n=== wiring: hot paths use the cache; policy and admin auth do not change ===");
   {
     const hec = read("server/hecReceiver.ts");
-    const rt = read("server/routes.ts");
+    const rt = readRouteSource();
     const beats = read("server/beatsReceiver.ts");
     const auth = read("server/auth.ts");
     const st = read("server/storage.ts");

@@ -154,7 +154,9 @@ class AIResourceManager extends EventEmitter {
     this.state.mode = mode;
     rmLog.info(`[AIResourceManager] Mode changed: ${prev} → ${mode}`);
     this.resolveAlert("mode-override");
-    this.evaluate();
+    // Re-evaluation is deliberately not awaited (the mode is already set); a
+    // failure must be logged, not become an unhandled rejection.
+    void this.evaluate().catch((e: any) => rmLog.warn(`[AIResourceManager] evaluate after setMode failed: ${e?.message ?? String(e)}`));
     this.emit("modeChanged", { mode, tier: this.state.tier });
   }
 

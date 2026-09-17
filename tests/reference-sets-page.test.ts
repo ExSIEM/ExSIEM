@@ -30,6 +30,7 @@ import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { NAV_SECTIONS } from "../client/src/lib/navigation";
 import { REFERENCE_SET_LIMITS, splitReferenceSetValues } from "../shared/referenceSets";
+import { readRouteSource } from "./_route-source";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(root, p), "utf8");
@@ -54,7 +55,7 @@ console.log("\n1. One shared definition of the limits, used by engine, routes an
   ok(/import \{ REFERENCE_SET_LIMITS \} from "@shared\/referenceSets"/.test(rp), "realtimePipeline imports the shared limits");
   ok(/export function startReferenceSetRefresher\(intervalMs: number = REFERENCE_SET_LIMITS\.cacheRefreshMs\)/.test(rp),
     "the engine's refresher defaults to REFERENCE_SET_LIMITS.cacheRefreshMs — not a private literal that could drift from the page");
-  ok(!/refreshReferenceSets\(\)/.test(read("server/routes.ts")), "no write route claims to refresh the cache (there is no such trigger; the page must not imply one)");
+  ok(!/refreshReferenceSets\(\)/.test(readRouteSource()), "no write route claims to refresh the cache (there is no such trigger; the page must not imply one)");
 
   ok(splitReferenceSetValues("a\nb\r\n a \n\n# comment\nc,d;e").join("|") === "a|b|c|d|e", "splitReferenceSetValues: one per line, commas/semicolons, trimmed, de-duplicated, comments dropped");
 }
@@ -104,7 +105,7 @@ console.log("\n2. The page: routed, in the sidebar beside Correlation Rules, wri
 
 console.log("\n3. Server: what the existing routes lacked");
 {
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   const storage = read("server/storage.ts");
   ok(/import \{ REFERENCE_SET_LIMITS \} from "@shared\/referenceSets"/.test(routes), "routes import the shared limits");
   ok(/app\.delete\("\/api\/reference-sets\/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation/.test(routes),

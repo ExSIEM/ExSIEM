@@ -989,19 +989,19 @@ export class AIModelProvider {
         // receives.
         const emptyCompletion = !isUsableCompletion(content);
         if (emptyCompletion && options?.selfHeal && i < maxAttempts - 1) {
-          recordChatInference({
+          void recordChatInference({
             tenantId: options?.tenantId, userId: options?.userId, taskType: options?.taskType,
             selectedModel: config.modelName, valid: false, latencyMs: Date.now() - start,
             inputHash: _inputHash, error: 'empty_response', previousModels: [...previousModels],
             escalated, escalationReason: escalationReason ? String(escalationReason) : null,
             routingReason: `self-heal attempt ${i + 1}/${maxAttempts}: empty response`,
-          });
+          }).catch((e: any) => aiLog.warn(`chat inference telemetry failed: ${e?.message ?? String(e)}`));
           previousModels.push(config.modelName);
           lastError = 'empty_response';
           continue;
         }
 
-        recordChatInference({
+        void recordChatInference({
           tenantId: options?.tenantId, userId: options?.userId, taskType: options?.taskType,
           selectedModel: config.modelName,
           // Truthful even on the exhausted/no-self-heal path: content is what
@@ -1017,20 +1017,20 @@ export class AIModelProvider {
             : escalated
               ? `self-heal recovered on attempt ${i + 1}/${maxAttempts} (${config.modelName})`
               : 'single-shot (chat)',
-        });
+        }).catch((e: any) => aiLog.warn(`chat inference telemetry failed: ${e?.message ?? String(e)}`));
         if (escalated) {
           aiLog.warn(`AI self-heal: recovered on ${config.modelName} after ${previousModels.join(' → ')} failed`);
         }
         return { content, modelUsed: config.modelName };
       } catch (error: any) {
         lastError = error?.message ?? String(error);
-        recordChatInference({
+        void recordChatInference({
           tenantId: options?.tenantId, userId: options?.userId, taskType: options?.taskType,
           selectedModel: config.modelName, valid: false, latencyMs: Date.now() - start,
           inputHash: _inputHash, error: lastError, previousModels: [...previousModels],
           escalated, escalationReason: escalationReason ? String(escalationReason) : null,
           routingReason: options?.selfHeal ? `self-heal attempt ${i + 1}/${maxAttempts} failed` : 'single-shot (chat)',
-        });
+        }).catch((e: any) => aiLog.warn(`chat inference telemetry failed: ${e?.message ?? String(e)}`));
         previousModels.push(config.modelName);
 
         // Not self-healing, or out of candidates: surface the error as before.

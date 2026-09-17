@@ -78,4 +78,4 @@ async function run() {
   if (fail > 0) process.exit(1);
   console.log("✅ request timeout invariants hold");
 }
-run();
+run().catch((e) => { console.error(e); process.exit(1); });

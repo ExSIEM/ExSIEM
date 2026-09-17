@@ -56,6 +56,31 @@ const ALLOWED: Array<{ file: string; url: string; why: string; probe: RegExp }> 
     probe: /"\/api\/auth\/mfa-login-verify"/,
   },
   {
+    file: "client/src/components/PasskeyButton.tsx", url: "/api/auth/passkeys/login/options",
+    why: "pre-session: the passkey challenge is issued before any login, there is no tenant to select",
+    probe: /"\/api\/auth\/passkeys\/login\/options"/,
+  },
+  {
+    file: "client/src/components/PasskeyButton.tsx", url: "/api/auth/passkeys/login/verify",
+    why: "pre-session: the assertion that completes the login; the tenant comes from the credential's user",
+    probe: /"\/api\/auth\/passkeys\/login\/verify"/,
+  },
+  {
+    file: "client/src/components/PasskeyManager.tsx", url: "/api/auth/passkeys/register/options",
+    why: "session-scoped credential management: the server binds the passkey to the SESSION user's tenant, never to a header",
+    probe: /"\/api\/auth\/passkeys\/register\/options"/,
+  },
+  {
+    file: "client/src/components/PasskeyManager.tsx", url: "/api/auth/passkeys/register/verify",
+    why: "session-scoped credential management, as above",
+    probe: /"\/api\/auth\/passkeys\/register\/verify"/,
+  },
+  {
+    file: "client/src/components/PasskeyManager.tsx", url: "/api/auth/passkeys/${id}",
+    why: "deleting one's own credential: ownership is checked against the session user server-side",
+    probe: /`\/api\/auth\/passkeys\/\$\{id\}`/,
+  },
+  {
     file: "client/src/components/AppShell.tsx", url: "/api/auth/logout",
     why: "destroys the session — the tenant view is irrelevant and is cleared anyway",
     probe: /fetch\("\/api\/auth\/logout", \{ method: "POST" \}\)/,

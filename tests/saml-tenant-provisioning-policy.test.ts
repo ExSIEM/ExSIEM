@@ -18,6 +18,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (p: string) => readFileSync(join(__dirname, "..", p), "utf8");
 
@@ -28,7 +29,7 @@ function ok(cond: boolean, msg: string) {
 }
 
 const saml = read("server/samlAuth.ts");
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 
 console.log("\n=== the policy reaches the strategy ===");
 ok(/provisioning\?: SsoConfig/.test(saml),

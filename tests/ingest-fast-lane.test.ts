@@ -19,6 +19,7 @@
  */
 import { readFileSync } from "fs";
 import { join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -51,6 +52,11 @@ console.log("\n=== and ONLY provably token-only paths ===");
     "/api/otlp", "/api/v1/logs", "/api/v1/metrics", "/api/v1/traces",
     "/v1/logs", "/v1/metrics", "/v1/traces",
     "/health", "/api/health", "/ready", "/api/readiness", "/alive", "/api/liveness",
+    // Reviewed 2026-09-17: every /scim/v2 handler authenticates by SCIM bearer
+    // token (scimRoutes.ts) and reads neither req.session nor req.user — the
+    // only session-backed routes in that file are the /api/scim/tokens admin
+    // endpoints, which do NOT share this prefix and keep the full session stack.
+    "/scim/",
   ]);
   const strays = list.filter((p) => !allowed.has(p));
   ok(strays.length === 0,
@@ -67,14 +73,16 @@ console.log("\n=== the three skipped middlewares are exactly session, passport, 
   // The security middlewares must NOT be lane-skipped — the lane is a
   // performance carve-out, not a security one.
   for (const mw of ["securityHeaders", "requestId", "sanitizeBody", "preventPathTraversal", "detectSQLInjection", "licenseGate"]) {
-    ok(new RegExp(`app\\.use\\(${mw}\\)`).test(idx) && !new RegExp(`skipOnFastLane\\(${mw}`).test(idx),
+    // asyncMiddleware(licenseGate) is the same global mount — the wrapper only
+    // routes a rejected promise to next(err) instead of leaving it floating.
+    ok(new RegExp(`app\\.use\\((?:asyncMiddleware\\()?${mw}\\)?\\)`).test(idx) && !new RegExp(`skipOnFastLane\\((?:asyncMiddleware\\()?${mw}`).test(idx),
       `${mw} still runs globally, on the lane too`);
   }
 }
 
 console.log("\n=== the session-authenticated ingest route really is session-authenticated ===");
 {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/app\.post\(\["\/api\/logs\/normalize-auto", "\/api\/siem\/logs\/ingest"\], apiLimiter, isAuthenticated/.test(rt),
     "/api/siem/logs/ingest keeps isAuthenticated — the route the lane must never swallow");
   ok(/app\.post\("\/api\/logs\/ingest", apiLimiter, async/.test(rt),

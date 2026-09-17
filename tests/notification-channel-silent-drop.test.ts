@@ -65,6 +65,7 @@ import { logger } from "../server/logger";
 import { db } from "../server/db";
 import { notificationChannels, tenants } from "@shared/schema";
 import { dispatchAlertNotifications } from "../server/realtimePipeline";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -77,7 +78,7 @@ const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\
 // ── 1. Source: every offered channel type has a sender, and nothing falls through ─
 {
   const pipe = strip(read("server/realtimePipeline.ts"));
-  const routes = strip(read("server/routes.ts"));
+  const routes = strip(readRouteSource());
   const push = strip(read("server/webPushService.ts"));
   const ui = read("client/src/pages/notifications.tsx");
 

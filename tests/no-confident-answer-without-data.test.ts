@@ -37,11 +37,13 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { randomBytes } from "crypto";
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
-const readCode = (p: string) =>
-  read(p).replace(/\/\*[\s\S]*?\*\//g, "").split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+const stripCode = (src: string) =>
+  src.replace(/\/\*[\s\S]*?\*\//g, "").split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+const readCode = (p: string) => stripCode(read(p));
 
 process.env.SESSION_SECRET ||= randomBytes(48).toString("hex");
 process.env.FIELD_ENCRYPTION_KEY ||= randomBytes(32).toString("hex");
@@ -57,7 +59,9 @@ const ok = (cond: any, msg: string) => {
 
 async function main(): Promise<void> {
   const exec = readCode("server/executiveRiskRoutes.ts");
-  const routes = readCode("server/routes.ts");
+  // The route corpus: the EDR handlers and isAllowedFetchUrl() no longer share
+  // one file (server/routes/shared.ts holds the guard), and they will keep moving.
+  const routes = stripCode(readRouteSource());
 
   console.log("\n=== a required risk input that cannot be read is not a zero ===");
   {
@@ -172,7 +176,7 @@ async function main(): Promise<void> {
     ok(/FROM correlation_rules\s*\n\s*WHERE tenant_id = \$\{tenantId\} AND is_enabled = true/.test(rg),
       "the compliance report counts correlation_rules");
     ok(!/FROM detection_rules/.test(rg), "…and no longer counts the unevaluated table");
-    ok(/union\\\\s\+all\?\\\\s\*select/.test(routes) || /union\\s\+all\?\\s\*select/.test(read("server/routes.ts")),
+    ok(/union\\\\s\+all\?\\\\s\*select/.test(routes) || /union\\s\+all\?\\s\*select/.test(readRouteSource()),
       "the seeded SQLi baseline matches attack syntax, not the word SELECT");
     ok(!/operator: "contains", value: "SELECT"/.test(routes),
       "…and the `contains SELECT` rule is gone");

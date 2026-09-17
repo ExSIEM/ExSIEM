@@ -23,6 +23,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
@@ -76,7 +77,7 @@ console.log("\nB50-UI-002 — zero-result searches are honest about accepted-but
   ok(/ingest_queue/.test(sc) && /security_logs_staging/.test(sc),
     "the probe counts accepted rows still queued for indexing (pending tiers)");
 
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   ok(/zeroResultConsistencyCheck/.test(routes),
     "performAiLogSearch runs the consistency probe on zero-result row queries");
   ok(/hotStoreFallback/.test(routes),
@@ -107,7 +108,7 @@ console.log("\nB50-UI-003 — a superadmin's by-id reach follows the server-reso
 
 console.log("\nB50-UI-007 — unconfigured evidence storage is an actionable error, not a generic 400:");
 {
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   const i = routes.indexOf('app.post("/api/offense-notes/:noteId/attachments"');
   ok(i > 0, "the note-attachment upload route is present");
   const handler = routes.slice(i, i + 9000);

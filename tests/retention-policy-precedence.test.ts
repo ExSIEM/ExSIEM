@@ -58,6 +58,7 @@ import {
 import { purgeAllowedForPolicy, purgeableTenantIds } from "../server/retentionEngine";
 import { getTierConfig, shouldPurgeFrozen } from "../server/storageTieringEngine";
 import { storage } from "../server/storage";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -72,7 +73,7 @@ const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\
   const engine = strip(read("server/retentionEngine.ts"));
   const tiering = strip(read("server/storageTieringEngine.ts"));
   const store = strip(read("server/storage.ts"));
-  const routes = strip(read("server/routes.ts"));
+  const routes = strip(readRouteSource());
 
   // The last-row-wins map loops are gone from both engines.
   ok(!/for \(const p of .*tenantPolicyRows[\s\S]{0,120}?\.set\(p\.tenantId, p/.test(engine),

@@ -32,6 +32,7 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { randomBytes } from "crypto";
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -114,7 +115,7 @@ async function main(): Promise<void> {
 
   console.log("\n=== the agent transport carries its structured fields into the shared writer ===");
   {
-    const routes = read("server/routes.ts");
+    const routes = readRouteSource();
     // The agent mapper forwarded only sourceIp and raw metadata, so an analyst
     // could search the message marker but not destination, user, action,
     // protocol, port or process — the fields an agent is uniquely able to

@@ -22,6 +22,7 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "x".repeat(48);
 
 import { readFileSync } from "fs";
 import { join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -55,7 +56,7 @@ async function main() {
   // ── Source-invariant: masking and encryption share the one regex (no drift) ──
   const edr = read("server/edrCollectors.ts");
   ok(/export const EXTRA_CONFIG_SECRET_KEY_RE\s*=/.test(edr), "edrCollectors exports the shared EXTRA_CONFIG_SECRET_KEY_RE");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/EXTRA_CONFIG_SECRET_KEY_RE\.test\(k\)/.test(rt), "routes.ts redactExtraConfig uses the shared EXTRA_CONFIG_SECRET_KEY_RE");
   ok(!/const EDR_SECRET_KEY_RE\s*=\s*\//.test(rt), "routes.ts no longer defines its own (drift-prone) EDR_SECRET_KEY_RE literal");
 

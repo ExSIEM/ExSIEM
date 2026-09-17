@@ -6,7 +6,7 @@ import { randomUUID } from "crypto";
 import { db } from "./db";
 import { tenants, users } from "@shared/schema";
 import { isAuthenticated } from "./auth";
-import { enforceTenantIsolation } from "./security";
+import { enforceTenantIsolation, requestTenantId } from "./security";
 import { workerId } from "./cluster";
 import { requireAnalyst } from "./rbac";
 import { createChildLogger } from "./logger";
@@ -960,7 +960,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   // already in soc_scored_actions is refused with 409.
   app.post("/api/soc-metrics/record", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId = (req as any).tenantId;
+      const tenantId = requestTenantId(req);
       const userId = req.user?.id || req.user?.claims?.sub;
       if (!userId) return res.status(400).json({ error: "No user ID" });
       if (!tenantId) return res.status(400).json({ error: "Tenant context required" });

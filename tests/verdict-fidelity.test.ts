@@ -229,4 +229,4 @@ async function main() {
   console.log("Every outcome a rule can key on is spelled the way the rules spell it.");
   process.exit(0);
 }
-main();
+main().catch((e) => { console.error(e); process.exit(1); });

@@ -715,7 +715,7 @@ function scheduledFlush(): Promise<void> {
   if (flushBuffer.length === 0) return Promise.resolve();
   if (flushInFlight) {
     // An insert is already running — let the debounce timer pick these up.
-    if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = null; scheduledFlush(); }, 500);
+    if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = null; void scheduledFlush().catch((e: any) => nfLog.warn(`scheduled flush failed: ${e?.message ?? String(e)}`)); }, 500);
     return Promise.resolve();
   }
   flushInFlight = true;
@@ -799,9 +799,9 @@ function persistFlow(args: PersistArgs): void {
   // Flush immediately on 200 rows, otherwise schedule debounced flush
   if (flushBuffer.length >= 200) {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-    scheduledFlush();
+    void scheduledFlush().catch((e: any) => nfLog.warn(`scheduled flush failed: ${e?.message ?? String(e)}`));
   } else if (!flushTimer) {
-    flushTimer = setTimeout(() => { flushTimer = null; scheduledFlush(); }, 500);
+    flushTimer = setTimeout(() => { flushTimer = null; void scheduledFlush().catch((e: any) => nfLog.warn(`scheduled flush failed: ${e?.message ?? String(e)}`)); }, 500);
   }
 }
 

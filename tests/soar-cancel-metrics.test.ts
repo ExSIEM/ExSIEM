@@ -30,6 +30,7 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { randomUUID } from "crypto";
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
@@ -128,7 +129,7 @@ async function main() {
       "success_count still keyed strictly on 'completed'");
     ok(/finalStatus === "cancelled" \? sql``/.test(eng),
       "the stats ternary carries an explicit empty branch for 'cancelled' (neither counter)");
-    const rt = read("server/routes.ts");
+    const rt = readRouteSource();
     ok(/case "completed_with_errors":\s*\n\s*case "failed":\s*failedExecutions\+\+;/.test(rt),
       "/api/soar/metrics still buckets cancelled as neither success nor failure (the semantics the engine now matches)");
   }

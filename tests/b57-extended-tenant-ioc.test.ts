@@ -16,6 +16,7 @@
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -28,7 +29,7 @@ const ok = (cond: any, msg: string) => {
 };
 
 const siem = read("server/routes/productionSiem.ts");
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 const pipeline = read("server/realtimePipeline.ts");
 const stitcher = read("server/alertStitchingEngine.ts");
 const tenantsPage = read("client/src/pages/tenants.tsx");

@@ -28,6 +28,7 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { randomUUID } from "crypto";
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
@@ -86,7 +87,7 @@ async function main() {
 
   console.log("\n=== source invariants: the route path enforces it before executePlaybook ===");
   {
-    const rt = read("server/routes.ts");
+    const rt = readRouteSource();
     const fnStart = rt.indexOf("async function checkAndTriggerPlaybooks(");
     ok(fnStart > 0, "found checkAndTriggerPlaybooks");
     const fnEnd = rt.indexOf("app.post(\"/api/soar/check-triggers\"", fnStart);

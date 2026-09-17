@@ -227,4 +227,4 @@ async function main() {
   if (errLines.length) { console.log("\nRECENT SERVER ERROR LINES:"); errLines.forEach(l => console.log("  " + l.replace(/\s+/g, " ").slice(0, 200))); }
   process.exit(fails.length > 0 ? 1 : 0);
 }
-main();
+main().catch((e) => { console.error(e); process.exit(1); });

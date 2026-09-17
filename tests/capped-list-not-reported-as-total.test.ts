@@ -1,3 +1,4 @@
+import { readRouteSource } from "./_route-source";
 /**
  * A headline total must be COUNTED, never folded over a capped list.
  *
@@ -217,11 +218,13 @@ async function main() {
     ];
 
     // Every server file that can register a route, concatenated once.
+    // The whole route corpus (routes.ts + every server/routes/*.ts — handlers
+    // move between them as the split proceeds) plus the route files outside it.
     const serverSrc = [
-      "server/routes.ts", "server/routes/productionSiem.ts", "server/routes/missingRoutes.ts",
-      "server/securityRoutes.ts", "server/deceptionRoutes.ts", "server/threatHuntingRoutes.ts",
-      "server/attackChainRoutes.ts",
-    ].map(read).join("\n");
+      readRouteSource(),
+      ...["server/securityRoutes.ts", "server/deceptionRoutes.ts", "server/threatHuntingRoutes.ts",
+          "server/attackChainRoutes.ts"].map(read),
+    ].join("\n");
 
     for (const [page, fold, endpoint] of SWEEP) {
       const src = read(page);
@@ -259,7 +262,7 @@ async function main() {
     // A ":id" sibling declared FIRST would swallow these as ids and 404 them.
     // Express matches in declaration order, so order is behaviour here.
     console.log("\n── 9. No /:id route shadows a /stats sibling ──");
-    const routesSrc = read("server/routes.ts");
+    const routesSrc = readRouteSource();
     const orderPairs: Array<[string, string, string]> = [
       ["attack-paths", '"/api/attack-paths/stats"', '"/api/attack-paths/:id"'],
       ["soar/playbooks", '"/api/soar/playbooks/stats"', '"/api/soar/playbooks/:id"'],

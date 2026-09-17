@@ -17,6 +17,7 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-noval
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
@@ -58,7 +59,7 @@ console.log("\n=== a missing column projects to undefined (stable shape, no thro
 
 console.log("\n=== source invariant: the JSON branch projects (does not send full rows) ===");
 {
-  const src = read("server/routes.ts");
+  const src = readRouteSource();
   const i = src.indexOf('if (ext === "json") {');
   const block = src.slice(i, i + 1200);
   ok(/const projected = rows\.map\(\(r\) => Object\.fromEntries\(columns\.map\(\(c\) => \[c, \(r as any\)\[c\]\]\)\)\);/.test(block),

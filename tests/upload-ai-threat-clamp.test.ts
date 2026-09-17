@@ -22,6 +22,7 @@ if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "0".re
 
 import { readFileSync } from "fs";
 import { join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -51,7 +52,7 @@ async function main() {
   ok(!/[\x00-\x1f]/.test(normalizeAiThreat({ title: "a\u0000b", severity: "low" }).title), "control chars stripped from title");
 
   // ── Source-invariant: all three upload/log AI consumers normalize before use ──
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/import\s*\{[^}]*normalizeAiThreat[^}]*\}\s*from\s*['"]\.\/realtimePipeline['"]/.test(rt),
     "routes.ts imports normalizeAiThreat from realtimePipeline");
   const normCalls = (rt.match(/normalizeAiThreat\(/g) || []).length;

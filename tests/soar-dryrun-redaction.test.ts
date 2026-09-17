@@ -19,6 +19,7 @@ if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "0".re
 
 import { readFileSync } from "fs";
 import { join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -49,7 +50,7 @@ async function main() {
     "no raw secret value survives anywhere in the redacted config");
 
   // ── (2) The dry-run route applies the redactor to its returned resolvedConfig ─
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   ok(/resolvedConfig:\s*redactActionConfigSecrets\(resolvedConfig\)/.test(rt),
     "the dry-run/test route returns redactActionConfigSecrets(resolvedConfig), not the raw resolved config");
 

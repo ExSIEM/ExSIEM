@@ -47,6 +47,7 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { randomBytes } from "crypto";
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -82,7 +83,7 @@ function catchBodies(src: string): string[] {
 async function main(): Promise<void> {
   const monitor = read("server/maintenanceMonitor.ts");
   const page = read("client/src/pages/system-health.tsx");
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   const mod: any = await import("../server/maintenanceMonitor");
 
   console.log("\n=== the vocabulary distinguishes the three things that are not faults ===");

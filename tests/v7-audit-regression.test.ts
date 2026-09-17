@@ -14,6 +14,7 @@
 import { readFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -29,7 +30,7 @@ const schema = read("shared/schema.ts");
 // Raw (not stripComments): route-registration checks look for real app.post/use
 // calls, and stripComments' non-greedy block-comment strip can eat real spans of
 // this large file (e.g. across a regex literal containing "/*").
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 const detAlerts = read("server/agentDetectionAlerts.ts");
 void stripComments;
 

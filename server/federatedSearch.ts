@@ -497,8 +497,8 @@ export function startFederatedPingCycle(): void {
   };
 
   // Run once at start, then every 5 minutes
-  runPings();
-  pingTimer = setInterval(runPings, 5 * 60 * 1000).unref();
+  void runPings().catch((e: any) => fedLog.warn(`peer ping sweep failed: ${e?.message ?? String(e)}`));
+  pingTimer = setInterval(() => { void runPings().catch((e: any) => fedLog.warn(`peer ping sweep failed: ${e?.message ?? String(e)}`)); }, 5 * 60 * 1000).unref();
   fedLog.info("Federated ping cycle started (5-min interval)");
 }
 

@@ -4294,7 +4294,7 @@ export function startRealtimePipeline(): void {
   // Ensure the expression index that keeps grouped threshold checks off a
   // full-window scan (see ensureThresholdIndexes). Fire-and-forget: CONCURRENTLY
   // never blocks ingest, and detection works (just slower) until it lands.
-  ensureThresholdIndexes();
+  void ensureThresholdIndexes().catch((e: any) => plog.warn(`threshold index creation failed (detection continues without them): ${e?.message ?? String(e)}`));
   // Load initial rules and IOC cache
   refreshCorrelationRules().catch(err => plog.warn(`Rule refresh failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
   refreshIocCache().catch(err => plog.warn(`IOC cache refresh failed on startup: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));

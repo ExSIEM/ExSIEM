@@ -105,4 +105,4 @@ async function main() {
   process.exit(failed > 0 ? 1 : 0);
 }
 
-main();
+main().catch((e) => { console.error(e); process.exit(1); });

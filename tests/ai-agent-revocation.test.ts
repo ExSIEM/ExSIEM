@@ -51,6 +51,7 @@ import {
   listRevocations, authorizeAgentAction, isRevoked, revocationCacheAge,
   __setRevocationsForTests, __resetRevocationsForTests, REFRESH_INTERVAL_MS,
 } from "../server/aiAgentRevocation";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -68,7 +69,7 @@ const P = (userId: string) => ({ userId, role: "admin", tenantId: "t1" });
   const ag = strip(read("server/agenticAI.ts"));
   const rev = strip(read("server/aiAgentRevocation.ts"));
   const idx = strip(read("server/index.ts"));
-  const rt = stripLines(read("server/routes.ts"));
+  const rt = stripLines(readRouteSource());
 
   ok(/authorizeAgentAction\(context\.agentRun, step\.action\)/.test(ag),
     "the execution loop authorises through the single entry point");

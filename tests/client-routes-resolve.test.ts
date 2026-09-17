@@ -42,6 +42,7 @@ import { readFileSync, readdirSync, statSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { scanSource } from "../scripts/routeSourceScan";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -60,7 +61,7 @@ const patterns = [...routePaths].map((p) => ({
   p,
   re: new RegExp("^" + p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/:[A-Za-z0-9_]+/g, "[^/]+") + "/?$"),
 }));
-const routesSrc = read("server/routes.ts");
+const routesSrc = readRouteSource();
 const aliases: Array<[string, string]> = [];
 for (const m of routesSrc.matchAll(/\["(\/api\/[^"]*)",\s*"(\/api\/[^"]*)"\]/g)) aliases.push([m[1], m[2]]);
 

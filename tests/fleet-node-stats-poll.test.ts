@@ -40,6 +40,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -56,7 +57,7 @@ const stripComments = (s: string) =>
 const monitor = stripComments(read("server/fleetMonitor.ts"));
 const fleetRoutes = stripComments(read("server/fleetRoutes.ts"));
 const registry = stripComments(read("server/nodeRegistry.ts"));
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 
 // ── 1. every cluster-key fetch targets a checkClusterKey-guarded route ────────
 console.log("\n=== every peer fetch has a cluster-key-authenticated server ===");

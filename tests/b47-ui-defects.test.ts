@@ -26,6 +26,7 @@
  * Run: npx tsx tests/b47-ui-defects.test.ts
  */
 import { readFileSync } from "fs";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -141,7 +142,7 @@ console.log("\n=== B47-UI-P3-12: navigation does not advertise a page that does 
 
 console.log("\n=== B47-UI-P2-01: a created offense appears without a page reload ===");
 {
-  const src = read("server/routes.ts");
+  const src = readRouteSource();
   // The two routes the offenses page refetches after a create.
   const list = src.slice(src.indexOf('app.get("/api/offenses"'), src.indexOf('app.get("/api/offenses/counts"'));
   const counts = src.slice(src.indexOf('app.get("/api/offenses/counts"'), src.indexOf('app.get("/api/offenses/counts"') + 3000);

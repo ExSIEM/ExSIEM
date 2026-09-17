@@ -14,6 +14,7 @@
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -33,7 +34,7 @@ function routeBody(src: string, decl: string): string {
   return src.slice(at, next > 0 ? next : at + 4000);
 }
 
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 const storage = read("server/storage.ts");
 const onboardingPage = read("client/src/pages/onboarding.tsx");
 const productionSiem = read("server/routes/productionSiem.ts");

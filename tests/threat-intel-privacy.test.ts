@@ -20,6 +20,7 @@ if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "test-
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
@@ -45,7 +46,7 @@ console.log("\n=== (A) MISP API key is encrypted at rest (source invariants) ===
   ok((s.match(/decryptMispKey\(/g) || []).length >= 4,
     "reads (get one / get many / create-return / update-return) decrypt the key");
   // Response masking is still in place (defense in depth) — the plaintext never leaves.
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   ok(/apiKey: "\*\*\*hidden\*\*\*"/.test(routes), "GET routes still mask the key in responses");
 }
 

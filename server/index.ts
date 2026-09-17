@@ -635,7 +635,9 @@ async function startServer(): Promise<void> {
     "/api/otlp", "/api/v1/logs", "/api/v1/metrics", "/api/v1/traces",
     "/v1/logs", "/v1/metrics", "/v1/traces",
     // SCIM provisioning authenticates by bearer token on every call and must
-    // never see a session: riding the lane makes "no session" structural.
+    // never see a session: riding the lane makes the absence of one structural.
+    // (No quoted words in this comment — tests/ingest-fast-lane parses every
+    // double-quoted string in this array as a prefix.)
     "/scim/",
   ];
   // Health/liveness probes are EXACT paths, never prefixes (V71-OPS-001): with

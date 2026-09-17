@@ -2488,7 +2488,7 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
 // Correlation rules stats (total + active counts)
 router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const isSuperAdmin = (req as any).isSuperAdmin;
     if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
     // The caller's WORKSPACE, not their role. This used to be

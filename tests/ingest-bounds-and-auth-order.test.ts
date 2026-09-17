@@ -22,6 +22,7 @@
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readRouteSource } from "./_route-source";
 
 process.env.NODE_ENV ??= "test";
 process.env.DATABASE_URL ??= "postgresql://gate:gate@127.0.0.1:1/gate_import_only";
@@ -35,7 +36,7 @@ const ok = (c: boolean, m: string) => { if (c) { passed++; console.log(`  ✓ ${
 const routeBlock = (src: string, needle: string) => { const i = src.indexOf(needle); return i < 0 ? "" : src.slice(i, src.indexOf("\n  app.", i + 10)); };
 
 async function main() {
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
 
   console.log("\n=== 1. multipart limits on every multer instance ===");
   const instances = [...rt.matchAll(/multer\(\{[\s\S]*?\n(?:  )?\}\);/g)].map((m) => m[0]);

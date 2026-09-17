@@ -21,6 +21,7 @@
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readRouteSource } from "./_route-source";
 
 process.env.NODE_ENV ??= "test";
 process.env.DATABASE_URL ??= "postgresql://gate:gate@127.0.0.1:1/gate_import_only";
@@ -63,7 +64,7 @@ async function main() {
   ok(!/Connection failed: \$\{err\.message\}/.test(ls) && !/Bind failed: \$\{err\.message\}/.test(ls), "ldapSync no longer echoes err.message to the caller");
 
   console.log("\n=== /api/storage/test validates customEndpoint like its siblings ===");
-  const rt = read("server/routes.ts");
+  const rt = readRouteSource();
   const i = rt.indexOf('app.post("/api/storage/test"');
   const block = rt.slice(i, rt.indexOf("\n  app.", i + 10));
   ok(i > 0 && /customEndpoint && !\(await isPublicFetchUrlSafe\(customEndpoint\)\)/.test(block), "the storage test route refuses a private/loopback/metadata customEndpoint before probeObjectStore");

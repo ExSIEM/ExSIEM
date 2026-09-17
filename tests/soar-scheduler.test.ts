@@ -33,6 +33,7 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { randomBytes } from "crypto";
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -54,7 +55,7 @@ async function main(): Promise<void> {
   const scheduler = read("server/soarScheduler.ts");
   const index = read("server/index.ts");
   const engine = read("server/soarEngine.ts");
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
 
   console.log("\n=== a scheduled playbook has a dispatcher at all ===");
   {

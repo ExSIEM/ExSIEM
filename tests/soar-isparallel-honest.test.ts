@@ -29,6 +29,7 @@ process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-secret-at-least
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
@@ -39,7 +40,7 @@ function ok(cond: boolean, msg: string) {
   else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-const rt = read("server/routes.ts");
+const rt = readRouteSource();
 const se = read("server/soarEngine.ts");
 const schema = read("shared/schema.ts");
 

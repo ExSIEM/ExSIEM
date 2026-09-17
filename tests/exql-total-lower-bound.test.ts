@@ -45,13 +45,18 @@ const uiCode = ui.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 console.log("\n=== the engine detects and reports the floor ===");
 ok(/totalCountIsLowerBound\?: boolean;/.test(engine),
   "the query plan carries a totalCountIsLowerBound flag — a caller cannot decide how to render a number it has no way to distinguish");
-ok(/_totalIsFloor = _residualTotal && chRows\.length >= _chFetchCap/.test(engineCode),
+// The floor has two conditions since the bounded-count work: the residual page
+// FILLED (rows incomplete too) or the count was BOUNDED (rows whole, number a
+// floor). Pinning the page condition under its own name keeps both flagged.
+ok(/_pageFloor = _residualTotal && chRows\.length >= _chFetchCap/.test(engineCode) && /_totalIsFloor = _pageFloor \|\| _boundedFloor/.test(engineCode),
   "the floor is detected from the CH page coming back FULL: under the cap the page held the whole window and the sum is exact, so the label must NOT fire then");
 ok(/_chFetchCap = Math\.min\(tierMergeNeed, 5000\)/.test(engineCode),
   "…and the cap it compares against is the same expression the fetch actually used — a hard-coded 5000 would miss every query whose page need was smaller");
-ok(/_totalIsFloor \? \{ totalCountIsLowerBound: true, incomplete: true \}/.test(engineCode),
+// `incomplete` means the ROWS are not exhaustive — true of a page floor, not of
+// a bounded count whose page is whole; the total flag is set for both.
+ok(/_totalIsFloor \? \{ totalCountIsLowerBound: true, \.\.\.\(_pageFloor \? \{ incomplete: true \} : \{\}\) \}/.test(engineCode),
   "a floor also sets `incomplete`, the flag that already means 'do not present these rows as exhaustive' — the two conditions are the same claim");
-ok(/_totalIsFloor\) \{[\s\S]{0,400}?queryPlan\.reason \+=/.test(engineCode),
+ok(/if \(_pageFloor\) \{[\s\S]{0,400}?queryPlan\.reason \+=/.test(engineCode) && /else if \(_boundedFloor\) \{[\s\S]{0,200}?queryPlan\.reason \+=/.test(engineCode),
   "…and the plan's human-readable reason says so too, matching how every other partial-coverage condition in this engine is surfaced");
 ok(/LOWER BOUND, not the number of matches/.test(engine),
   "the wording names what the number is, rather than hedging — an analyst reading it must not have to infer the failure mode");

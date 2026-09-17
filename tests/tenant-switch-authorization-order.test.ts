@@ -36,6 +36,7 @@
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { readRouteSource } from "./_route-source";
 
 // rbac.ts pulls in the shared db module transitively; a placeholder DSN keeps
 // this gate database-free. Assigned BEFORE the dynamic import below — a static
@@ -151,7 +152,7 @@ console.log("\n── 4. The two runtime-proved paths no longer read the home ro
   ok(!/storage\.getUser\([^)]*\)[\s\S]{0,120}roleAtLeast/.test(tenantSessions),
     "…and no longer re-fetches the caller's home user to authorize");
 
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   ok(!/roleAtLeast\(currentUser\?\.role, "admin"\)/.test(routes),
     "no handler in routes.ts authorizes an admin action on a re-fetched home role");
   // The same defect in its other spellings. `storage.getUser(...)` returns the

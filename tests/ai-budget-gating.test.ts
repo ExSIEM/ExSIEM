@@ -34,6 +34,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (p: string) => readFileSync(join(__dirname, "..", p), "utf8");
 
@@ -50,7 +51,7 @@ function ok(cond: boolean, msg: string) {
 const strip = (s: string) => s.split("\n").filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join("\n");
 
 const rg = strip(read("server/reportGenerator.ts"));
-const rt = strip(read("server/routes.ts"));
+const rt = strip(readRouteSource());
 const provider = strip(read("server/aiModelProvider.ts"));
 
 // Slice a class member by its declaration, bounded by the NEXT member.

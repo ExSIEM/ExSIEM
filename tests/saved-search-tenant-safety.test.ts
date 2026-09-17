@@ -19,6 +19,7 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-noval
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
@@ -60,7 +61,7 @@ console.log("\n=== source invariant: runSavedSearch signature + callers thread t
   ok(/await runSavedSearch\(search\.id, search\.tenantId\);/.test(ss),
     "the scheduler passes the search's own tenantId");
 
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   const i = routes.indexOf('app.post("/api/saved-searches/:id/run"');
   ok(i !== -1, "the saved-search run route exists");
   const block = routes.slice(i, i + 900);

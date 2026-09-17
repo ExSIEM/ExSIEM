@@ -156,4 +156,4 @@ const TENANT = "default";
   if (failed > 0) { console.log("\nFailures:\n  - " + fails.join("\n  - ")); process.exit(1); }
   console.log("✅ One actor, one rule — and no indicator was lost folding them together");
   process.exit(0);
-})();
+})().catch((e) => { console.error(e); process.exit(1); });

@@ -18,6 +18,7 @@
  */
 import { readFileSync } from "fs";
 import { resolve } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const ok = (c: boolean, msg: string) => { if (c) { passed++; console.log(`  ✅ ${msg}`); } else { failed++; console.log(`  ❌ ${msg}`); } };
@@ -25,7 +26,7 @@ const read = (p: string) => readFileSync(resolve(process.cwd(), p), "utf8");
 
 async function main() {
   const sec = read("server/security.ts");
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
 
   console.log("\n── the agent limiter buckets per credential, not per address ──");
   ok(/export const agentLimiter = rateLimit\(\{/.test(sec), "a dedicated agentLimiter exists");

@@ -134,4 +134,4 @@ async function staleBuiltinCount(): Promise<number> {
   }
   console.log(`\n✅ Detection efficacy ${detected.length}/${SCENARIOS.length} (floor ${FLOOR})`);
   process.exit(0);
-})();
+})().catch((e) => { console.error(e); process.exit(1); });

@@ -36,6 +36,7 @@
  * Run: npx tsx tests/b48-ui-perf.test.ts
  */
 import { readFileSync } from "fs";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -78,7 +79,7 @@ console.log("\n=== PERF-01: the batch cannot disagree with the single-tenant rea
   ok(/import \{ POLICY_PRECEDENCE_SQL, pickPolicyPerTenant \} from ".\/retentionPolicyResolution"/.test(storage),
     "the bulk helper comes from the single source of precedence truth");
 
-  const routes = read("server/routes.ts");
+  const routes = readRouteSource();
   const iEffective = routes.indexOf('app.get("/api/retention-policies/effective"');
   const iById = routes.indexOf('app.get("/api/retention-policies/:id"');
   ok(iEffective > 0 && iById > 0 && iEffective < iById,

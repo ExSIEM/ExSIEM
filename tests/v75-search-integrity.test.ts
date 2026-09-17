@@ -32,6 +32,7 @@ import { randomUUID } from "crypto";
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel: string) => readFileSync(join(ROOT, rel), "utf8");
@@ -146,7 +147,7 @@ async function main() {
     const provider = read("server/aiModelProvider.ts");
     ok(/isAllowedFetchUrl\(endpoint, modelType\)\) return normalizeOpenAiCompatibleBaseUrl\(endpoint\)/.test(provider),
       "getBaseUrl normalizes AFTER the SSRF guard and before the client cache key");
-    const routes = read("server/routes.ts");
+    const routes = readRouteSource();
     ok(/let testEndpoint = normalizeOpenAiCompatibleBaseUrl\(model\.endpoint\)/.test(routes),
       "the Test route starts from the same normalized base — Test and inference cannot diverge");
     // The check moved from the raw endpoint string to the parsed URL pathname,
@@ -158,7 +159,7 @@ async function main() {
 
   console.log("\n=== V75-SEARCH-001: one validator, both search surfaces (source pins) ===");
   {
-    const routes = read("server/routes.ts");
+    const routes = readRouteSource();
     ok(/function validateExplicitSearchBounds\(/.test(routes), "a single shared bound validator exists");
     ok(/\$\{field\} must be a valid ISO-8601 timestamp/.test(routes),
       "…rejecting an unparsable bound with a field-named error");
@@ -184,7 +185,7 @@ async function main() {
 
   console.log("\n=== V75-EXQL-003: the risk builders and the renderer read the basis ===");
   {
-    const routes = read("server/routes.ts");
+    const routes = readRouteSource();
     ok(/const basis = result\.projectionApplied \? result\.analysis : null;/.test(routes),
       "buildSearchSummary / buildThreatAnalysis prefer the pre-projection basis");
     ok(/errorCount = basis\.riskErrors \?\? 0;/.test(routes) && /errors = basis\.summaryErrors \?\? 0;/.test(routes),

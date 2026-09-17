@@ -204,7 +204,16 @@ const CREATE_TABLE_SQL = `
   );
 `;
 
-async function ensureSchema(): Promise<void> {
+// Memoised: every CRUD entry point below awaits this, so the table exists on
+// the FIRST API call — not only after startEdrCollectors() has run on some
+// node. Measured on a fresh CI database: POST /api/edr-collectors answered
+// `Failed to create EDR collector` because nothing had created the table yet;
+// a fresh install hitting the API before the poller's leader boot does the same.
+let _schemaReady: Promise<void> | null = null;
+function ensureSchema(): Promise<void> {
+  return (_schemaReady ??= ensureSchemaOnce().catch((err) => { _schemaReady = null; throw err; }));
+}
+async function ensureSchemaOnce(): Promise<void> {
   try {
     await db.execute(sql.raw(CREATE_TABLE_SQL));
     // Drop the old restrictive CHECK constraint if it exists (allows new platform values)
@@ -293,6 +302,7 @@ async function loadEnabledCollectors(): Promise<EdrCollector[]> {
 }
 
 export async function loadAllCollectors(tenantId: string): Promise<EdrCollector[]> {
+  await ensureSchema();
   const rows = await db.execute(
     sql`SELECT * FROM edr_collectors WHERE tenant_id = ${tenantId} ORDER BY created_at DESC`
   ) as unknown as Record<string, unknown>[];
@@ -301,6 +311,7 @@ export async function loadAllCollectors(tenantId: string): Promise<EdrCollector[
 }
 
 export async function loadCollectorById(id: string): Promise<EdrCollector | null> {
+  await ensureSchema();
   const rows = await db.execute(
     sql`SELECT * FROM edr_collectors WHERE id = ${id}`
   ) as unknown as Record<string, unknown>[];
@@ -310,6 +321,7 @@ export async function loadCollectorById(id: string): Promise<EdrCollector | null
 }
 
 export async function createCollector(data: Omit<EdrCollector, "id" | "createdAt" | "eventsCollected" | "lastPolledAt" | "lastEventCursor" | "lastError">): Promise<EdrCollector> {
+  await ensureSchema();
   const encSecret = data.clientSecret ? encryptField(data.clientSecret) : null;
   const encToken  = data.apiToken     ? encryptField(data.apiToken)     : null;
   const rows = await db.execute(sql`
@@ -332,6 +344,7 @@ export async function createCollector(data: Omit<EdrCollector, "id" | "createdAt
 }
 
 export async function updateCollector(id: string, data: Partial<Omit<EdrCollector, "id" | "createdAt">>, tenantId?: string): Promise<EdrCollector | null> {
+  await ensureSchema();
   // Build SET clause dynamically using parameterized values via pool directly
   const sets: string[] = [];
   const vals: unknown[] = [];
@@ -369,6 +382,7 @@ export async function updateCollector(id: string, data: Partial<Omit<EdrCollecto
 }
 
 export async function deleteCollector(id: string, tenantId?: string): Promise<boolean> {
+  await ensureSchema();
   unscheduleCollector(id);
   const query = tenantId
     ? sql`DELETE FROM edr_collectors WHERE id = ${id} AND tenant_id = ${tenantId} RETURNING id`

@@ -33,6 +33,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -44,7 +45,7 @@ function ok(cond: any, msg: string) {
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
 
-const routes = read("server/routes.ts");
+const routes = readRouteSource();
 const clusterSrc = read("server/cluster.ts");
 
 console.log("\n=== getClusterStats exposes every ingest counter ===");
