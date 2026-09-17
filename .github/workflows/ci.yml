@@ -1286,6 +1286,8 @@ jobs:
         run: npx tsx tests/quoted-values-survive-their-own-spaces.test.ts
       - name: A scan finding names one host and does not invent a second (every exposure record claimed a self-connection)
         run: npx tsx tests/a-record-that-names-one-host-does-not-invent-a-second.test.ts
+      - name: An IPv6 zone index costs the zone, not the address (a Windows 4625 from a link-local peer had no source IP)
+        run: npx tsx tests/a-zone-index-is-not-part-of-the-address.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)

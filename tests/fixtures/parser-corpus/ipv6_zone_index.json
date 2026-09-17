@@ -1,0 +1,9 @@
+[
+  { "label": "windows-4625-from-a-link-local-peer-keeps-its-address",
+    "line": "{\"EventID\":4625,\"Computer\":\"WS-14.corp.example\",\"TargetUserName\":\"jdoe\",\"IpAddress\":\"fe80::1%12\",\"IpPort\":\"52144\",\"LogonType\":3,\"Status\":\"0xC000006D\",\"TimeCreated\":\"2026-08-12T09:15:44Z\"}",
+    "wantFields": { "parserUsed": "parseWindowsLogonJson", "source": "windows-security", "sourceIp": "fe80::1", "user": "jdoe", "hostname": "WS-14.corp.example" } },
+
+  { "label": "sshd-from-a-link-local-peer-with-a-named-zone",
+    "line": "Aug 12 09:16:02 app01 sshd[4412]: Failed password for invalid user root from fe80::abcd:1234%eth0 port 51022 ssh2",
+    "wantFields": { "parserUsed": "authlog", "sourceIp": "fe80::abcd:1234", "user": "root", "hostname": "app01" } }
+]
