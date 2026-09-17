@@ -22,11 +22,12 @@
  */
 import express from "express";
 import http from "http";
-import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
-import { dirname, join } from "path";
+import { dirname } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT = join(__dirname, "..");
 
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {
@@ -81,7 +82,7 @@ async function main() {
   }
 
   // Source-invariant: the real handler carries the guard, before the rotation.
-  const src = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const src = readRouteSource();
   const handlerIdx = src.indexOf('app.get("/api/agents/:id/installer"');
   ok(handlerIdx !== -1, "the installer GET handler exists");
   const rotateIdx = src.indexOf("rotateAgentApiKey(id)", handlerIdx);

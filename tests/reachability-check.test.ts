@@ -22,6 +22,9 @@
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -138,7 +141,7 @@ console.log("\n=== the probe is honest about its own TLS shortcut ===");
 
 console.log("\n=== it is wired where an operator will find it ===");
 {
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   const at = routes.indexOf('app.get("/api/system/reachability"');
   ok(at > 0, "the route exists");
   const block = routes.slice(at, at + 2500);

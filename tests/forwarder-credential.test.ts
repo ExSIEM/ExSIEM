@@ -40,11 +40,12 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { createHash, randomBytes } from "crypto";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
-const readCode = (p: string) =>
-  read(p).replace(/\/\*[\s\S]*?\*\//g, "").split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
 
 process.env.SESSION_SECRET ||= randomBytes(48).toString("hex");
 process.env.FIELD_ENCRYPTION_KEY ||= randomBytes(32).toString("hex");
@@ -61,7 +62,9 @@ const ok = (cond: any, msg: string) => {
 
 async function main(): Promise<void> {
   const fa: any = await import("../server/forwarderAuth");
-  const routes = readCode("server/routes.ts");
+  // Comments stripped, as the file's own readCode() did before the corpus: a
+  // mention in a comment must not satisfy a wiring assertion.
+  const routes = readRouteSource().replace(/\/\*[\s\S]*?\*\//g, "").split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
   const schema = read("shared/schema.ts");
 
   console.log("\n=== the secret is high-entropy, prefixed, and never stored raw ===");

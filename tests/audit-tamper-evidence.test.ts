@@ -22,6 +22,9 @@
  */
 import crypto from "crypto";
 import pg from "pg";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || "0".repeat(64);
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-at-least-32-chars-long";
@@ -283,7 +286,7 @@ ok((await verifyAuditLog()).ok, "and the whole two-checkpoint chain verifies");
 
 console.log("\n── 8. The admin verification route is wired and gated ──");
 {
-  const routes = (await import("fs")).readFileSync("server/routes.ts", "utf8");
+  const routes = readRouteSource();
   ok(/app\.get\("\/api\/admin\/audit\/verify", apiLimiter, isAuthenticated, requireAdmin/.test(routes),
     "GET /api/admin/audit/verify exists and is authenticated + admin-gated");
   ok(/res\.status\(result\.ok \? 200 : 409\)/.test(routes),

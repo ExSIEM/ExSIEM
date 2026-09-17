@@ -24,6 +24,9 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts): the reference-set routes
+// moved to server/routes/referenceSets.ts and a read of routes.ts alone missed them.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -34,7 +37,7 @@ function ok(cond: boolean, msg: string) {
 }
 
 const storage = readFileSync(join(__dirname, "..", "server", "storage.ts"), "utf8");
-const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 
 console.log("F1 — membership cache is capped PER TENANT (storage.ts):");
 const fnIdx = storage.indexOf("async getAllReferenceSetValues");

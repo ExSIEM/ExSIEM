@@ -35,6 +35,9 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 // Reverting the fix removes otelProjection/detectCollectorDistro entirely. Import
 // the module dynamically and shim the missing exports with the OLD behaviour
 // (no projection, no distro detection), so a revert reports WHICH property broke
@@ -183,7 +186,7 @@ console.log("\n=== BindPlane telemetry is finally labelled as BindPlane ===");
 
 console.log("\n=== the route labels the batch from the resource ===");
 {
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   ok(/const distro = detectCollectorDistro\(firstResource\);/.test(routes),
     "the OTLP logs route reads the producing distro");
   ok(/processIngestedLogs\(withIp, tenantId, batchId, distro \?\? "otlp"\)/.test(routes),

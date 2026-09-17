@@ -35,6 +35,9 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { validatePasswordStrength, PASSWORD_MIN_LENGTH } from "../server/passwordPolicy";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -42,7 +45,7 @@ function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails
 
 const here = dirname(fileURLToPath(import.meta.url));
 const localAuth = readFileSync(join(here, "..", "server", "localAuth.ts"), "utf8");
-const routes = readFileSync(join(here, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 
 // ── 1. All four sites use the shared policy; none keeps a bare length check ──
 ok(!/password\.length < 8/.test(localAuth) && !/newPassword\.length < 8/.test(localAuth),

@@ -36,6 +36,9 @@ function ok(cond: any, msg: string) {
 }
 
 import type { InstallerAddressCandidate } from "../server/lib/installerBaseUrl";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const {
   resolveInstallerBaseUrl,
@@ -259,7 +262,7 @@ console.log("\n=== the agent says 'wrong address', not 'connection refused' ==="
 
 console.log("\n=== no route computes this for itself any more ===");
 {
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
 
   // The wiring, per route: the block must call the resolver. Scoped to each
   // route body rather than the file, because a file-wide match would keep
@@ -360,7 +363,7 @@ console.log("\n=== every address handed to another machine comes from the same r
   ok(hook.includes("assessMobileUrl"),
     "…and decides locally whether the browser origin is usable, so nothing renders a loopback address and then corrects itself");
 
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   const addrAt = routes.indexOf('app.get("/api/system/public-address"');
   ok(addrAt > 0, "the server publishes that address");
   ok(routes.slice(addrAt, addrAt + 1200).includes("resolveInstallerBaseUrl("),
@@ -411,7 +414,7 @@ console.log("\n=== a config pasted into a collector is a URL, not a path ===");
   // `POST ${process.env.PUBLIC_BASE_URL ?? ""}/api/fluentbit/logs/<id>` collapses
   // to `POST /api/fluentbit/logs/<id>` when the variable is unset — handed to a
   // Fluent Bit instance on another machine as the address to send to.
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   const at = routes.indexOf('app.post("/api/tenants/:id/forwarder-secret"');
   ok(at > 0, "the forwarder-secret route is still registered");
   const block = routes.slice(at, at + 6000);

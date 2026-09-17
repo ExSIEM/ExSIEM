@@ -83,8 +83,10 @@ ok(cell(42) === "42", "numbers pass through");
 // routes.ts has two inline csvCell helpers (report :id download and the
 // reports CSV list) that used String(val) — a Date became the locale long form
 // ("Sat Aug 01 2026 ... GMT+0000 (...)"), which sorts wrong in spreadsheets.
-import { readFileSync as rf } from "fs";
-const routesSrc = rf(join(here, "..", "server", "routes.ts"), "utf8");
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
+const routesSrc = readRouteSource();
 const helperCount = (routesSrc.match(/const csvCell = \(val: any\): string => \{/g) ?? []).length;
 const dateAwareCount = (routesSrc.match(/val instanceof Date \? val\.toISOString\(\) : String\(val \?\? ''\)/g) ?? []).length;
 ok(helperCount >= 2, `both inline csvCell helpers exist (found ${helperCount})`);

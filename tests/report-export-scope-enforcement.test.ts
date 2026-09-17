@@ -23,8 +23,9 @@ if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://t:t@127.0.
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "7c1f9a4e2b6d80f35a9e1c47db02f68a3e5c7190a4bd2f86c0e93157a2d4b6f8";
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "9d3b1e7a5c208f46b9e0d24c17a3f5089b6e42d1c78a0f395e6b1d84c2a70f53";
 
-import { readFileSync } from "fs";
-import { join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -101,7 +102,7 @@ async function main() {
 
   console.log("\n=== source invariant: the handler enforces the per-type scope BEFORE materializing ===");
   {
-    const src = readFileSync(join(process.cwd(), "server/routes.ts"), "utf8");
+    const src = readRouteSource();
     const start = src.indexOf('app.get("/api/reports/:id/download');
     ok(start > 0, "found the report-download handler");
     // Slice to the END of the handler (the next top-level route registration),

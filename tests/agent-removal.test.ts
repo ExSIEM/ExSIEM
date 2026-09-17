@@ -34,6 +34,9 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { AGENT_ACTION_TYPES } from "../shared/schema";
 import { validateAction } from "../server/activeResponse";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -41,7 +44,7 @@ function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const requireCjs = createRequire(import.meta.url);
-const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 const storage = readFileSync(join(ROOT, "server", "storage.ts"), "utf8");
 const agentJs = readFileSync(join(ROOT, "agent", "exsiem-agent.js"), "utf8");
 

@@ -45,6 +45,9 @@ import { AGENT_ACTION_TYPES } from "../shared/schema";
 import { validateAction } from "../server/activeResponse";
 import { buildAgentSeaManifest, canonicalManifest, SEA_MANIFEST_FILENAME } from "../server/agentVersion";
 import { AGENT_VERSION, RUNTIME_JS } from "../server/agentInstaller";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -76,7 +79,7 @@ console.log("\n1. upgrade_agent is a real command on the audited channel");
   // The active-response breaker caps DESTRUCTIVE actions per tenant. An update
   // is not one, and a fleet-wide update is the point — read the real list out of
   // the route rather than restating it here.
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   const m = /const DESTRUCTIVE_ACTIONS = \[([^\]]*)\]/.exec(routes);
   ok(m, "the breaker's action list is readable from server/routes.ts");
   const destructive = (m?.[1] ?? "").split(",").map((x) => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean);

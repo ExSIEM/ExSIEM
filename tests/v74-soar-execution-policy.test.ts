@@ -32,6 +32,9 @@ import {
   resolveExecutionPolicy, parseStoredPolicy, isRestrictive, refusalReason,
   PERMISSIVE_POLICY, RESTRICTIVE_POLICY, type ExecutionPolicy,
 } from "../server/soarExecutionSurface";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 
 // validateDraft's module graph reaches server/db, which throws at module scope
@@ -243,7 +246,7 @@ console.log("\n=== the generation route wires the policy through ===");
   // and stayed green when the gate was disabled with `if (false && …)`, because
   // the matched substring was still there. An assertion that survives the
   // deletion of what it pins is decoration.
-  const routesSrc = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routesSrc = readRouteSource();
   const genRoute = routesSrc.slice(routesSrc.indexOf('app.post("/api/soar/playbooks/ai-generate"'));
   const genRouteBody = genRoute.slice(0, genRoute.indexOf('app.get("/api/soar/playbooks/:id/versions"'));
   ok(/resolveExecutionPolicy\(/.test(genRouteBody), "the generate route resolves a policy before generating");

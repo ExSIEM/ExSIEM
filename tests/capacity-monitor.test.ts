@@ -15,6 +15,9 @@ if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SERVER = join(__dirname, "..", "server");
@@ -127,7 +130,7 @@ console.log("\n=== source / wiring invariants ===");
   ok(/if \(!isIngestReady\(state\)\)/.test(health) && /status\(503\)/.test(health),
     "readiness flips 503 only when ingest is critical");
 
-  const routes = read("routes.ts");
+  const routes = readRouteSource();
   ok(/app\.get\('\/metrics', prometheusMetrics\)/.test(routes), "/metrics route registered");
 
   const index = read("index.ts");

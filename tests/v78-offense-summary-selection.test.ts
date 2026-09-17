@@ -22,13 +22,14 @@
  * Pure — no database, no network.
  * Run: npx tsx tests/v78-offense-summary-selection.test.ts
  */
-import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
-import { dirname, join } from "path";
+import { dirname } from "path";
 import { selectOffenseSummary, MAX_PROSE_CHARS, type OffenseSummary } from "../server/offenseSummarySelection";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const root = join(__dirname, "..");
 
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {
@@ -127,7 +128,7 @@ console.log("\n=== model prose is bounded ===");
 
 console.log("\n=== the route uses it, rather than keeping a second copy ===");
 {
-  const routes = readFileSync(join(root, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   ok(/import \{ selectOffenseSummary \} from '\.\/offenseSummarySelection'/.test(routes),
     "routes.ts imports the selection");
   ok(/const selected = selectOffenseSummary\(\{/.test(routes),

@@ -18,10 +18,12 @@ import { db } from "../server/db";
 import { sql } from "drizzle-orm";
 import { storage } from "../server/storage";
 import { randomUUID } from "crypto";
-import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
-import { dirname, join } from "path";
+import { dirname } from "path";
 import { purgeTenantVia } from "./_tenant-cleanup";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -57,7 +59,7 @@ async function fixedWindow(): Promise<any[]> {
 // form. Runs with or without a DB, so a revert is caught even in the no-DB CI job.
 function checkSourceInvariant() {
   const __dirname = dirname(fileURLToPath(import.meta.url));
-  const src = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+  const src = readRouteSource();
   const branch = src.slice(src.indexOf("} else if (/log/.test(type)) {"));
   const logBranch = branch.slice(0, branch.indexOf("} else if (/ioc/.test(type)) {"));
   ok(/FROM security_logs/.test(logBranch) && /ORDER BY timestamp DESC/.test(logBranch),

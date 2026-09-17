@@ -25,13 +25,16 @@
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails.push(msg); console.log("  ❌ " + msg); } }
 
 const here = dirname(fileURLToPath(import.meta.url));
-const routes = readFileSync(join(here, "..", "server", "routes.ts"), "utf8");
+const routes = readRouteSource();
 const page = readFileSync(join(here, "..", "client", "src", "pages", "roi-dashboard.tsx"), "utf8");
 
 const stripComments = (src: string) =>

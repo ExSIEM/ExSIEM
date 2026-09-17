@@ -94,7 +94,23 @@ export interface NormalizedLog {
   fields?: Record<string, string | number>;
 }
 
-export const IP_RE = /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\b/g;
+// The boundary is `(?<!\d)(?<!\d\.)` … `(?!\d)(?!\.\d)` rather than `\b`,
+// because `\b` fires against a dot: inside a dotted-decimal run LONGER than
+// four parts it matched the first four and called them an address. An SNMP
+// trap is the everyday case, and one OID produced three of them —
+//
+//   oid=1.3.6.1.4.1.9.9.41.1.2.3  ->  ["1.3.6.1", "4.1.9.9", "41.1.2.3"]
+//
+// — with `1.3.6.1` landing in `sourceIp`. That is the poisoning `safeIp` exists
+// to prevent, arriving through the other door: a routable-looking address that
+// belongs to no host, feeding threat-intel lookups, geo enrichment, watchlists
+// and UEBA entity resolution. Network gear emits OIDs constantly.
+//
+// A four-part run is still an address wherever one can be: the guard rejects
+// only a run that CONTINUES with another dotted number on either side. A
+// sentence-final `from 10.0.0.5.` still matches, because what follows the dot
+// is not a digit — which is why the lookahead is `(?!\.\d)` and not `(?!\.)`.
+export const IP_RE = /(?<!\d)(?<!\d\.)(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)(?!\d)(?!\.\d)/g;
 // IPv6 — covers full (2001:0db8:85a3::8a2e:370:7334), compressed (2001:db8::1,
 // ::1, fe80::), and link-local. The hard part is the leading group when the
 // address starts with non-:: characters — e.g. `2001:db8::1`. We anchor on

@@ -29,6 +29,9 @@
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -47,7 +50,7 @@ const retention = read("server", "retentionEngine.ts");
 const retentionCode = strip(retention);
 const writer = read("server", "batchLogWriter.ts");
 const writerCode = strip(writer);
-const routes = read("server", "routes.ts");
+const routes = readRouteSource();
 const metrics = read("server", "routes", "metrics.ts");
 
 console.log("\n=== an asynchronous DELETE is verified, not assumed ===");

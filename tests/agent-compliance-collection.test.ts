@@ -33,6 +33,9 @@ import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { tmpdir } from "os";
 import { createRequire } from "module";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
@@ -168,7 +171,7 @@ console.log("\n=== the Windows installer provisions the WINDOWS policy ===");
   ok(/RUNTIME_POLICY_WINDOWS/.test(psRegion),
     "…it fetches the Windows baseline instead");
 
-  const routes = readFileSync(join(root, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   ok(/\.\.\.RUNTIME_POLICIES/.test(routes),
     "the /downloads/agent allowlist derives from the policy manifest, so a new policy cannot 404");
   ok(!/'sca-policies\/linux-baseline\.json'/.test(routes),

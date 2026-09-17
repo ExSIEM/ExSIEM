@@ -37,6 +37,9 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { isUsableSynthesis, MIN_SYNTHESIS_CHARS } from "../server/synthesisGuard";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
@@ -153,7 +156,7 @@ console.log("\n=== the offense AI summary carries the same guard ===");
   // `prose.length > 0` — with the same deterministic template already sitting
   // behind it. A model that answers a narrative prompt with its action plan
   // would have had that shown as the offense analysis too.
-  const routes = readFileSync(join(root, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   ok(!/\} else if \(prose\.length > 0\) \{/.test(routes),
     "the old accept-any-non-empty-prose branch is gone");
 

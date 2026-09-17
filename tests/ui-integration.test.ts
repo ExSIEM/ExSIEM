@@ -22,6 +22,9 @@
 import { readFileSync, readdirSync, statSync } from "fs";
 import { resolve, dirname, join, relative } from "path";
 import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname  = dirname(__filename);
@@ -141,7 +144,7 @@ function collectBackendRoutes(): BackendRoute[] {
 // Every UI call to `from` is routed to `to` at request time, so for the
 // dead-link audit `from` is "valid" as long as `to` exists.
 function collectUrlAliases(): Array<{ from: string; to: string }> {
-  const file = readFileSync(resolve(root, "server/routes.ts"), "utf8");
+  const file = readRouteSource();
   // Look for [string, string] tuples inside PREFIX_ALIASES = [...]
   const startIdx = file.indexOf("PREFIX_ALIASES");
   if (startIdx < 0) return [];

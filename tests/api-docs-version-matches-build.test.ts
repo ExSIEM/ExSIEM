@@ -30,6 +30,9 @@ import { readFileSync, statSync } from "fs";
 import { execFileSync } from "child_process";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -92,7 +95,7 @@ console.log("\n=== the running instance discloses which build its artifacts desc
   // to correlate a downloaded contract with the instance in front of them. The
   // page now states it, and says so loudly when they disagree — which is the
   // only signal that would have caught this defect from the product itself.
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   const at = routes.indexOf("'/api/meta/api-docs'");
   ok(at > 0, "GET /api/meta/api-docs exists — the version identity of the published artifacts");
   const handler = routes.slice(at, at + 4000);

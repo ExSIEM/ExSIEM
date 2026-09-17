@@ -33,6 +33,9 @@
 import { readFileSync, readdirSync, statSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -167,7 +170,7 @@ for (const absent of ["/api/blade/models", "/api/blade/status", "/api/ori/risks"
 // What it CAN establish: every alias points at a path this codebase registers.
 // A dangling alias is worse than no alias — it turns a clear 404 into a rewrite
 // to another 404, one indirection further from the cause.
-const routesSrc = readFileSync(join(root, "server", "routes.ts"), "utf8");
+const routesSrc = readRouteSource();
 const aliasBlock = routesSrc.slice(
   routesSrc.indexOf("const PREFIX_ALIASES"),
   routesSrc.indexOf("for (const [from, to] of PREFIX_ALIASES)"),

@@ -24,6 +24,9 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-noval
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -196,7 +199,7 @@ console.log("\n=== fallback provenance distinguishes rewrite from indexing lag =
   ok(/not\s+`?\s*\n?\s*`?indexing lag/.test(rewriteMsg) || /not(?:\s|`|\+|\n)*indexing lag/.test(rewriteMsg),
     "the query-rewrite warning says outright that it is not indexing lag", rewriteMsg.slice(0, 200));
 
-  const routesSrc = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+  const routesSrc = readRouteSource();
   ok(/translated: !isExQL/.test(routesSrc),
     "the search route tells the probe whether the ExQL was machine-generated");
   ok(/^\s*fallbackReason,$/m.test(routesSrc),

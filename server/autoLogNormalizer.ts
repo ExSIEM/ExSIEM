@@ -80,7 +80,13 @@ export function cacheNormalizerPattern(
 
 // ── Field Normalization Helpers ───────────────────────────────────────────────
 
-const IP_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
+// Same boundary rule as server/parsers/common.ts, and for the same reason: `\b`
+// fires against a dot, so inside a dotted-decimal run longer than four parts
+// this matched the first four and called them an address — an SNMP OID such as
+// 1.3.6.1.4.1.9 yielded "1.3.6.1". Octet ranges are validated here too; the old
+// pattern accepted 999.888.777.666. This normalizer is reachable from the API
+// (/api/logs/normalize-auto), so the bogus address reached a caller's columns.
+const IP_RE = /(?<!\d)(?<!\d\.)(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)(?!\d)(?!\.\d)/g;
 
 function extractIPs(text: string): string[] {
   return text.match(IP_RE) ?? [];

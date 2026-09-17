@@ -30,6 +30,9 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { requireLiveDb } from "./_require-live-db";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -41,7 +44,7 @@ function ok(cond: any, msg: string) {
 
 console.log("\n=== source: the consistency probe is presentation-independent ===");
 {
-  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const routes = readRouteSource();
   ok(!/result\.totalCount === 0 && !result\.aggregation && !result\.timechart && tenantId/.test(routes),
     "the old aggregate/timechart exclusion on the zero-result probe is gone");
   ok(routes.includes("aggregateFallbackEvidence") && routes.includes('"unverified-zero"'),

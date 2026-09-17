@@ -37,6 +37,9 @@ import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { generateInstaller, installerFilename, MsiUnavailableError, RUNTIME_JS, RUNTIME_POLICY, RUNTIME_POLICY_WINDOWS, RUNTIME_POLICIES, runtimePolicyFor, type InstallerOs } from "../server/agentInstaller";
+// The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
+// handlers this file pins can move to a split module without warning.
+import { readRouteSource } from "./_route-source";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -236,7 +239,7 @@ if (deb) {
 // generateInstaller only embeds what its caller hands it, so the package checks
 // are only meaningful if routes.ts supplies the same list this fixture does.
 {
-  const routesSrc = readFileSync(join(here, "..", "server", "routes.ts"), "utf8");
+  const routesSrc = readRouteSource();
   ok(/const names = \[\.\.\.RUNTIME_JS, \.\.\.RUNTIME_POLICIES\]/.test(routesSrc),
     "routes.ts builds the .deb payload from RUNTIME_JS + RUNTIME_POLICIES — the same list this test embeds, so the package assertions reflect the product rather than the fixture");
 }
