@@ -3,6 +3,56 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1306.0] - 2026-09-17
+
+### Fixed
+
+- **An IPv6 zone index made `safeIp` drop the whole address.** `safeIp` is the
+  guard every parser passes an address through before it reaches a column, and
+  it had no handling for a zone index: the `%12` Windows appends, the `%eth0`
+  Linux and network gear append. Its hex-only IPv6 test rejected the `%`, so the
+  address went with it.
+
+  That produced a split between the two extraction paths. Written in free text
+  the address survived, because the text scan matches it and stops at the `%`:
+  `sshd … from fe80::abcd:1234%eth0` kept `fe80::abcd:1234`. Read from a
+  structured field it did not, because that path goes through the guard:
+  `{"EventID":4625, … "IpAddress":"fe80::1%12"}` reached storage with **no
+  source address at all**. A 4625 failed logon is one of the highest-value
+  records a SIEM carries, and from a link-local peer it was invisible to every
+  IP-keyed threshold, watchlist and UEBA baseline — while the identical address
+  from a text log was visible to all of them.
+
+  The zone is stripped rather than carried, for the reason the `::ffff:`
+  normalisation in the same function already gives: `fe80::1%12`, `fe80::1%eth0`
+  and `fe80::1` are one address and have to group as one. A zone names an
+  interface on the emitting host and means nothing on any other machine, so it
+  cannot belong to a key shared across a fleet — two hosts logging the same
+  neighbour would otherwise produce two entities.
+
+### Testing
+
+- `tests/a-zone-index-is-not-part-of-the-address.test.ts` pins the guard on both
+  zone spellings, with a prefix length, and on the forms that must not change;
+  holds seven cases the guard must still refuse, because stripping a `%` is a
+  widening and the point of this guard is that a non-address never reaches an IP
+  column; and compares the structured and free-text paths against each other,
+  since the free-text path was already correct and only the comparison shows the
+  gap. Reverted, it fails 7 ways, and `parser-corpus` fails with it.
+- Blast radius against a control worktree on the same base commit: **0 field
+  differences across 3,221 records** — the corpus contained **no** record with a
+  zoned address, which is how this survived. Two fixtures now cover both paths.
+  Rule firings with those held back are identical to control at 741/176.
+
+### Checked and left alone
+
+- `safePort(0)` returns `0` rather than dropping it. The bound in that function
+  is `n < 0`, so admitting zero is deliberate — vendors write port 0 on ICMP
+  records where there is no port — and it is not changed here.
+- `safeProto`, `safeUser`: numeric protocol numbers (6/17/1) resolve to
+  tcp/udp/icmp, and UPNs, domain-qualified names, LDAP DNs, service accounts
+  and display names all survive while placeholders are refused. No defect found.
+
 ## [2.1305.0] - 2026-09-16
 
 ### Fixed — the spread, which nothing in the library read
