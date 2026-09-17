@@ -137,6 +137,7 @@ import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
 import { reparseSecurityLogs, reparseClickHouse } from "./reparseEngine";
 import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
 import { runAssetScan, runDependencyScan, runWindowsUpdateScan } from "./vulnScanner";
+import { buildVulnerabilityReport, renderVulnerabilityReportCsv, renderVulnerabilityReportJson, renderVulnerabilityReportPdf, vulnerabilityReportFilename, vulnerabilityReportRows, VULN_REPORT_CSV_COLUMNS } from "./vulnerabilityReport";
 import { handleForensicExportRequest } from "./forensicExporter";
 import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
 import entityProfilingRoutes from "./entityProfilingRoutes";
@@ -10188,6 +10189,25 @@ Be specific, actionable, and concise. Use security terminology.`;
         const tenant = await storage.getTenantById(tenantId);
         // Rendered once per hour per report, like /api/reports/executive: each
         // download used to re-run the metrics scan AND the model narrative.
+        // A vulnerability report renders its own document (server/vulnerabilityReport.ts),
+        // re-anchored to the stored window like the briefing below. Not cached: the
+        // findings table changes with every inventory, and the render is cheap.
+        if (/vulnerab/.test(String((report as any).type ?? "").toLowerCase())) {
+          const hostnameQ = typeof req.query?.hostname === "string" && req.query.hostname.trim() ? String(req.query.hostname).trim().slice(0, 200) : null;
+          const model = await buildVulnerabilityReport(storage, {
+            tenantId,
+            tenantName: (tenant as any)?.name || tenantId,
+            periodDays,
+            periodEnd,
+            generatedBy: req.user?.claims?.sub ?? req.user?.id ?? "system",
+            hostname: hostnameQ,
+          });
+          const vpdf = await renderVulnerabilityReportPdf(model);
+          res.setHeader("Content-Type", "application/pdf");
+          res.setHeader("Content-Disposition", `attachment; filename="${vulnerabilityReportFilename(model, "pdf")}"`);
+          if (model.truncated) res.setHeader("X-Export-Truncated", "true");
+          return res.send(vpdf);
+        }
         const pdfKey = `${tenantId}:${id}`;
         const cachedPdf = reportPdfCache.get(pdfKey);
         let pdf: Buffer;
@@ -10250,6 +10270,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         else if (/alert/.test(type)) neededAny = ["read:alerts"];
         else if (/log/.test(type)) neededAny = ["read:logs", "manage:search"];
         else if (/ioc/.test(type)) neededAny = ["read:ioc", "write:ioc", "manage:threat-intel"];
+        else if (/vulnerab/.test(type)) neededAny = ["read:vulnerabilities", "read:assets"];
         if (neededAny && !neededAny.some((s) => keyHasScope(reqApiKey.scopes, s))) {
           return res.status(403).json({
             error: "insufficient_scope",
@@ -10275,7 +10296,24 @@ Be specific, actionable, and concise. Use security terminology.`;
       // they fell through to the metadata fallback and the download delivered a
       // single row of report-table metadata instead of the tenant's incident data.
       // Map these period/summary/compliance types to offenses (the evidence set).
-      if (/incident|summary|offense|executive|weekly|monthly|threat|compliance/.test(type)) {
+      if (/vulnerab/.test(type)) {
+        // The vulnerability report's flat rows: every active finding, then those
+        // resolved inside the stored window (server/vulnerabilityReport.ts).
+        const tenantRow = await storage.getTenantById(tenantId);
+        const hostnameQ = typeof req.query?.hostname === "string" && req.query.hostname.trim() ? String(req.query.hostname).trim().slice(0, 200) : null;
+        const spanDaysV = validRange && fromDt && toDt ? Math.round((toDt.getTime() - fromDt.getTime()) / 86_400_000) : 30;
+        const vmodel = await buildVulnerabilityReport(storage, {
+          tenantId,
+          tenantName: (tenantRow as any)?.name || tenantId,
+          periodDays: Number.isFinite(spanDaysV) && spanDaysV >= 1 ? spanDaysV : 30,
+          periodEnd: validRange && toDt ? toDt : undefined,
+          generatedBy: req.user?.claims?.sub ?? req.user?.id ?? "system",
+          hostname: hostnameQ,
+        });
+        rows = vulnerabilityReportRows(vmodel);
+        truncated = vmodel.truncated;
+        columns = [...VULN_REPORT_CSV_COLUMNS];
+      } else if (/incident|summary|offense|executive|weekly|monthly|threat|compliance/.test(type)) {
         // Push the report's date window into SQL, ordered by the SAME column the
         // window filters (first_seen). The prior code fetched getOffenses() — capped
         // at the 500 most-recently-UPDATED rows — and then JS-filtered by firstSeen,
@@ -11579,6 +11617,82 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error fetching vulnerabilities: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch vulnerabilities" });
+    }
+  });
+
+  // The vulnerability report (server/vulnerabilityReport.ts): the findings
+  // table as a document — severity summary, what is new and what was resolved
+  // in the window, the most exposed hosts, the most widespread vulnerabilities,
+  // per-host detail and the coverage caveats — as PDF, CSV or JSON. GET renders
+  // and streams it; POST records it in the Reports list so it can be fetched
+  // again (and by API key) through /api/reports/:id/download.<ext>.
+  const VULN_REPORT_FORMATS = new Set(["pdf", "csv", "json"]);
+  const vulnReportOptionsFrom = (req: any, tenantName: string) => {
+    const rawDays = parseInt(String(req.query.periodDays ?? req.body?.periodDays ?? ""), 10);
+    const periodDays = Number.isFinite(rawDays) ? Math.min(Math.max(rawDays, 1), 365) : 30;
+    const q = (k: string) => {
+      const v = req.query[k] ?? req.body?.[k];
+      return typeof v === "string" && v.trim() ? v.trim().slice(0, 200) : null;
+    };
+    return {
+      tenantId: (req as any).tenantId as string,
+      tenantName,
+      periodDays,
+      generatedBy: req.user?.claims?.sub ?? req.user?.id ?? "user",
+      hostname: q("hostname"),
+      severity: q("severity"),
+      source: q("source"),
+    };
+  };
+  app.get('/api/vulnerabilities/report', apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const requested = String(req.query.format ?? "pdf").toLowerCase();
+      const format = (VULN_REPORT_FORMATS.has(requested) ? requested : "pdf") as "pdf" | "csv" | "json";
+      const tenant = await storage.getTenantById(tenantId);
+      const model = await buildVulnerabilityReport(storage, vulnReportOptionsFrom(req, (tenant as any)?.name || tenantId));
+      res.setHeader("Content-Disposition", `attachment; filename="${vulnerabilityReportFilename(model, format)}"`);
+      if (model.truncated) res.setHeader("X-Export-Truncated", "true");
+      if (format === "pdf") {
+        res.setHeader("Content-Type", "application/pdf");
+        return res.send(await renderVulnerabilityReportPdf(model));
+      }
+      if (format === "csv") {
+        res.setHeader("Content-Type", "text/csv; charset=utf-8");
+        return res.send(renderVulnerabilityReportCsv(model));
+      }
+      res.setHeader("Content-Type", "application/json");
+      return res.send(renderVulnerabilityReportJson(model));
+    } catch (error: any) {
+      routeLog.error(`Vulnerability report failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to generate the vulnerability report" });
+    }
+  });
+  app.post('/api/vulnerabilities/report', apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const requested = String(req.body?.format ?? "pdf").toLowerCase();
+      const format = VULN_REPORT_FORMATS.has(requested) ? requested : "pdf";
+      const rawDays = parseInt(String(req.body?.periodDays ?? ""), 10);
+      const periodDays = Number.isFinite(rawDays) ? Math.min(Math.max(rawDays, 1), 365) : 30;
+      const end = new Date();
+      const start = new Date(end.getTime() - periodDays * 86_400_000);
+      const hostname = typeof req.body?.hostname === "string" && req.body.hostname.trim() ? req.body.hostname.trim().slice(0, 200) : null;
+      const report = await storage.createReport({
+        title: hostname ? `Vulnerability Report — ${hostname}` : "Vulnerability Report",
+        type: "vulnerability",
+        dateRange: `${start.toISOString()} to ${end.toISOString()}`,
+        format,
+        downloadUrl: "",
+        tenantId,
+        userId: req.user?.claims?.sub ?? req.user?.id ?? null,
+      } as any);
+      const downloadUrl = `/api/reports/${(report as any).id}/download.${format}${hostname ? `?hostname=${encodeURIComponent(hostname)}` : ""}`;
+      await db.execute(sql`UPDATE reports SET download_url = ${downloadUrl} WHERE id = ${(report as any).id}`);
+      res.status(201).json({ ...(report as any), downloadUrl });
+    } catch (error: any) {
+      routeLog.error(`Vulnerability report record failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to record the vulnerability report" });
     }
   });
 

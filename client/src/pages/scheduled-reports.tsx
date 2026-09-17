@@ -131,6 +131,7 @@ function NewScheduleDialog({ open, onClose, onSave, isSaving }: NewScheduleDialo
                 <SelectItem value="compliance">Compliance</SelectItem>
                 <SelectItem value="executive">Executive</SelectItem>
                 <SelectItem value="threat">Threat Summary</SelectItem>
+                <SelectItem value="vulnerability">Vulnerability</SelectItem>
               </SelectContent>
             </Select>
           </div>

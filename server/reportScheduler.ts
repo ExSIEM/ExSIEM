@@ -21,6 +21,21 @@ const log = createChildLogger("report-scheduler");
 // Without this the generated buffer was discarded and a "scheduled report" left
 // nothing an analyst could retrieve. Returns the download URL, or null on failure
 // (non-fatal — the run is still logged).
+/**
+ * The PDF a schedule's run attaches to its e-mail. Every type rendered the
+ * executive briefing, whatever the schedule was called; a "vulnerability"
+ * schedule now renders the vulnerability report (server/vulnerabilityReport.ts)
+ * over the same period the schedule's cadence implies.
+ */
+async function renderScheduledPdf(sched: any, tenantId: string, tenantName: string, periodDays: number, generatedBy: string): Promise<Buffer> {
+  if (/vulnerab/i.test(String(sched?.report_type ?? ""))) {
+    const { buildVulnerabilityReport, renderVulnerabilityReportPdf } = await import("./vulnerabilityReport");
+    const model = await buildVulnerabilityReport(storage, { tenantId, tenantName, periodDays, generatedBy });
+    return renderVulnerabilityReportPdf(model);
+  }
+  return generateReport({ tenantId, tenantName, periodDays, generatedBy });
+}
+
 async function persistReportArtifact(sched: any, periodDays: number, generatedBy: string): Promise<string | null> {
   try {
     const now = new Date();
@@ -231,12 +246,7 @@ export function scheduleReport(sched: any): void {
         const tenantName = ((tenantRow as any).rows ?? tenantRow)[0]?.name ?? sched.tenant_id;
         const periodDays = periodDaysForSchedule(sched.schedule);
 
-        const pdfBuffer = await generateReport({
-          tenantId:   sched.tenant_id,
-          tenantName,
-          periodDays,
-          generatedBy: `scheduler:${sched.name}`,
-        });
+        const pdfBuffer = await renderScheduledPdf(sched, sched.tenant_id, tenantName, periodDays, `scheduler:${sched.name}`);
 
         // Persist a retrievable artifact so the run actually delivers something.
         const downloadUrl = await persistReportArtifact(sched, periodDays, `scheduler:${sched.name}`);
@@ -426,12 +436,7 @@ export async function runReportNow(id: string, tenantId: string): Promise<{ succ
     const tenantName = ((tenantRow as any).rows ?? tenantRow)[0]?.name ?? tenantId;
     const periodDays = periodDaysForSchedule(sched.schedule);
 
-    const pdfBuffer = await generateReport({
-      tenantId,
-      tenantName,
-      periodDays,
-      generatedBy: `on-demand:${sched.name}`,
-    });
+    const pdfBuffer = await renderScheduledPdf(sched, tenantId, tenantName, periodDays, `on-demand:${sched.name}`);
 
     const downloadUrl = await persistReportArtifact(sched, periodDays, `on-demand:${sched.name}`);
 

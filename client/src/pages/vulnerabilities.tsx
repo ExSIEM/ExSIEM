@@ -260,6 +260,31 @@ export default function VulnerabilitiesPage() {
               </SelectContent>
             </Select>
 
+            {/* The vulnerability report — the findings as a document, scoped by the
+                filters above (status is not a report filter: a report always
+                covers what is active plus what was resolved in its window). */}
+            <div className="flex items-center gap-1 ml-auto" data-testid="vuln-report-actions">
+              <span className="text-xs text-muted-foreground mr-1">Report</span>
+              {(["pdf", "csv", "json"] as const).map((fmt) => (
+                <Button
+                  key={fmt}
+                  variant="outline"
+                  size="sm"
+                  data-testid={`button-vuln-report-${fmt}`}
+                  onClick={() => {
+                    const params = new URLSearchParams({ format: fmt, periodDays: "30" });
+                    if (severity && severity !== "all") params.set("severity", severity);
+                    if (hostname) params.set("hostname", hostname);
+                    const src = SOURCE_FACETS.find((f) => f.value === sourceFacet)?.source;
+                    if (src) params.set("source", src);
+                    window.location.assign(`/api/vulnerabilities/report?${params.toString()}`);
+                  }}
+                >
+                  {fmt.toUpperCase()}
+                </Button>
+              ))}
+            </div>
+
             <div className="relative">
               <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input

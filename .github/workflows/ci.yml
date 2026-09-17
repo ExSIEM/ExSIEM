@@ -649,6 +649,8 @@ jobs:
         run: npx tsx tests/extraction-depth.test.ts
       - name: Vulnerability scanner (CVE matching)
         run: npx tsx tests/vuln-scanner.test.ts
+      - name: Vulnerability report (model, CSV/JSON/PDF renderers, analyst-gated routes, download-route and scheduler wiring, console offers it)
+        run: npx tsx tests/vulnerability-report.test.ts
       - name: Dependency + Windows-update scanning (SCA lockfiles, ecosystem grouping)
         run: npx tsx tests/dep-scan.test.ts
       - name: Microsoft parsers
