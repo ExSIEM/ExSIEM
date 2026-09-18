@@ -55,6 +55,7 @@ import { ensureApiKeyColumns } from "./apiKeyService";
 import { ensureScimSchema } from "./scimRoutes";
 import { ensurePasskeySchema } from "./passkeys";
 import { seedOutOfBoxPlaybooks } from "./outOfBoxPlaybooks";
+import { seedBuiltInDataFieldsOnStartup } from "./dataFieldSeeder";
 import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
 import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "./dbOptimize";
@@ -1131,6 +1132,16 @@ async function startServer(): Promise<void> {
       seedDefaultGateRules().then(({ seeded }) => {
         if (seeded > 0) log(`Seeded ${seeded} default log-gate rules`);
       }).catch((err: any) => startLog.error(`[Seed] Gate-rule seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+
+      // The built-in data-field catalog. This had NO startup seeder at all: the
+      // only thing that ever installed it was a button on the Data Fields page,
+      // so a fresh install shipped zero fields and an install that pressed the
+      // button once stayed frozen at that day's catalog. One production install
+      // sat at 82 while the catalog, the README and the page all said 1,065.
+      // Additive, global scope, advisory-locked — see server/dataFieldSeeder.ts.
+      seedBuiltInDataFieldsOnStartup().then(({ seeded, total }) => {
+        if (seeded > 0) log(`Installed ${seeded} built-in data fields (catalog ships ${total})`);
+      }).catch((err: any) => startLog.error(`[Seed] Data-field seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
       seedOutOfBoxAgentDetectionRules().then(({ seeded, skipped }) => {
         if (seeded > 0) log(`Seeded ${seeded} out-of-box agent detection rules`);

@@ -475,6 +475,8 @@ jobs:
         run: npx tsx tests/clipboard-through-helper.test.ts
       - name: .env.example is documented and consumed (every setting has a docs/CONFIGURATION.md entry and is read by something that runs; the installer's .env template too)
         run: npx tsx tests/env-example-documented.test.ts
+      - name: The shipped data-field catalog reaches an install (seeded on startup, global scope, advisory-locked, page reports installed vs shipped)
+        run: npx tsx tests/data-field-catalog-installed.test.ts
       - name: Reference defaults match the code (every integer Default in docs/CONFIGURATION.md equals the literal default server/ reads)
         run: npx tsx tests/config-reference-defaults.test.ts
       - name: Guide references exist (every npm script, tool path and Markdown link the README, install guides and docs/ name resolves)

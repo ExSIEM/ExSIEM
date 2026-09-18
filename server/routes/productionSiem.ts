@@ -75,7 +75,7 @@ import {
   DATA_FIELD_CATEGORIES,
   DATA_FIELD_DATA_TYPES
 } from "@shared/schema";
-import { BUILT_IN_DATA_FIELDS } from "../dataFieldCatalog";
+import { BUILT_IN_DATA_FIELDS, BUILT_IN_DATA_FIELD_COUNT } from "../dataFieldCatalog";
 import { discoverFieldsForTenant } from "../fieldDiscovery";
 import { eq, and, or, desc, asc, sql, ilike, inArray, gte, lte, count, isNull } from "drizzle-orm";
 import { invalidateCaseSlaPolicyCache } from "../caseRoutes";
@@ -5746,10 +5746,15 @@ router.get("/data-fields/stats", isAuthenticated, enforceTenantIsolation, async 
       })
       .from(dataFields)
       .where(or(eq(dataFields.tenantId, tenantId), isNull(dataFields.tenantId)));
+    // catalogTotal is what THIS BUILD ships, so the page can say "820 of 1,065
+    // installed" instead of a bare count that looks complete at any number.
+    // Without it the Data Fields page showed 82 for months and had no way to
+    // know that was a quarter of the vocabulary.
     res.json({
       total: Number(row?.total) || 0,
       builtIn: Number(row?.builtIn) || 0,
       aiDetected: Number(row?.aiDetected) || 0,
+      catalogTotal: BUILT_IN_DATA_FIELD_COUNT,
     });
   } catch (error: any) {
     siemLog.error(`Error fetching data field stats: ${error?.message ?? String(error)}`, { stack: error?.stack });

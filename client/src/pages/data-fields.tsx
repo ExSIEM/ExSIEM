@@ -226,7 +226,7 @@ export default function DataFields() {
 
   // Counted server-side — the field list caps at 2000, so these tiles topped
   // out there and the built-in / AI-detected split described only that page.
-  const { data: fieldStats } = useQuery<{ total: number; builtIn: number; aiDetected: number }>({
+  const { data: fieldStats } = useQuery<{ total: number; builtIn: number; aiDetected: number; catalogTotal?: number }>({
     queryKey: ["/api/siem/data-fields/stats"],
   });
 
@@ -411,6 +411,13 @@ export default function DataFields() {
   // (8, on a freshly seeded 1,065-field / 23-category tenant) instead of the
   // tenant's real category count (v86 audit finding V86-002).
   const totalCategories = new Set(fields.map(f => f.category)).size;
+  // How much of the shipped catalog this install actually holds. The button used
+  // to read "Update Standard Fields" the moment ONE built-in row existed, so an
+  // install sitting at 82 of 1,065 looked complete and stayed that way for
+  // months. Say the number instead.
+  const catalogTotal = fieldStats?.catalogTotal ?? 0;
+  const installedBuiltIn = fieldStats?.builtIn ?? 0;
+  const missingBuiltIn = catalogTotal > 0 ? Math.max(0, catalogTotal - installedBuiltIn) : 0;
 
   const groupedFields = filteredFields.reduce((acc, field) => {
     if (!acc[field.category]) {
@@ -461,7 +468,9 @@ export default function DataFields() {
               ) : (
                 <HardDrive className="h-4 w-4 mr-2" />
               )}
-              {fields.some(f => f.isBuiltIn) ? "Update Standard Fields" : "Seed Standard Fields"}
+              {missingBuiltIn > 0
+                ? `Install ${missingBuiltIn} Missing Standard Field${missingBuiltIn === 1 ? "" : "s"}`
+                : fields.some(f => f.isBuiltIn) ? "Update Standard Fields" : "Seed Standard Fields"}
             </Button>
             {/* Source-aware discovery: samples recent logs and registers
                 normalized-payload paths the catalog doesn't cover. */}
@@ -520,7 +529,15 @@ export default function DataFields() {
                   <p className="text-muted-foreground text-sm">Built-in Fields</p>
                   <p className="text-2xl font-bold text-foreground">
                     {fieldStats?.builtIn ?? "—"}
+                    {catalogTotal > 0 && (
+                      <span className="text-base font-normal text-muted-foreground"> / {catalogTotal}</span>
+                    )}
                   </p>
+                  {missingBuiltIn > 0 && (
+                    <p className="text-xs text-amber-400" data-testid="text-catalog-shortfall">
+                      {missingBuiltIn} shipped field{missingBuiltIn === 1 ? "" : "s"} not installed
+                    </p>
+                  )}
                 </div>
                 <Shield className="h-8 w-8 text-purple-400" />
               </div>

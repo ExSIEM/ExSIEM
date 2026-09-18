@@ -7746,11 +7746,13 @@ Non-scalars are refused as grouping and distinct-count keys because collapsing o
 
 The **Data Fields** page (admin) is where the catalog lives at runtime:
 
-- **Seed / Update Standard Fields** — additive and idempotent: an install seeded under an older, smaller catalog picks up newly shipped fields with one click; nothing is duplicated or overwritten.
+The catalog installs itself. On boot ExSIEM tops the global field catalog up to whatever the running build ships, additively and under an advisory lock, so a fresh install has all 1,065 fields before anyone logs in and an upgrade picks up newly shipped ones on restart. This used to be manual, and the consequence was not subtle: the catalog grew 82 → 594 → 1,065 while an install that had pressed the button once stayed at the number it was seeded with, and nothing in the product compared the two. If you are upgrading from a build before this, the first restart installs whatever you were missing.
+
+- **Install Missing Standard Fields** — the same top-up on demand, for a single tenant or after a partial run. The button names how many are missing, and the Built-in Fields tile reads *installed / shipped*, so "82" can never again look like a complete catalog.
 - **Discover From Logs** — samples your recent events and registers normalized-payload paths the catalog doesn't cover as tenant-local *discovered* fields, with inferred type, sample values, and source provenance. Discovery is governed: it never runs on the ingest hot path, registrations are capped per tenant and ranked by how often the path was seen, and every registered field is guaranteed queryable.
 - **Custom fields** — define your own with a name, type, category, validation pattern, and ECS/CIM mapping.
 
-Three CI gates keep this honest: `tests/data-fields-catalog.test.ts` (the counts above are recomputed from the catalog source), `tests/field-discovery.test.ts` (discovery registers only queryable, typed, capped fields), and `tests/rule-fields-resolve.test.ts` (every shipped detection rule's fields resolve against the engine — a rule that names a field nothing serves cannot ship as silent coverage).
+Four CI gates keep this honest: `tests/data-fields-catalog.test.ts` (the counts above are recomputed from the catalog source), `tests/data-field-catalog-installed.test.ts` (the catalog actually reaches an install — seeded on startup, global scope, topped up rather than rewritten, and installed once when several nodes boot together), `tests/field-discovery.test.ts` (discovery registers only queryable, typed, capped fields), and `tests/rule-fields-resolve.test.ts` (every shipped detection rule's fields resolve against the engine — a rule that names a field nothing serves cannot ship as silent coverage).
 
 ---
 
