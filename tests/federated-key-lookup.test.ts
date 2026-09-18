@@ -81,31 +81,49 @@ async function live() {
     await db.execute(sql`ALTER TABLE federated_instances ADD COLUMN IF NOT EXISTS api_key_lookup text`);
     await db.execute(sql`DELETE FROM federated_instances WHERE tenant_id = ${TENANT}`);
 
-    const N = 200;
+    // Enough rows that the scan's cost is the rows, not the round trip: at 200
+    // keys the two paths were within a couple of milliseconds of each other and
+    // a single cold measurement on a shared CI runner read 4.5 ms vs 6.7 ms —
+    // the indexed path had paid the first-statement cost and the assertion
+    // failed on a commit that touched neither. 1,000 keys, both paths warmed
+    // once, each timed five times, best of five compared: what is being proved
+    // is that one path decrypts every stored key and the other reads one row.
+    const N = 1000;
     const keys: string[] = [];
-    for (let i = 0; i < N; i++) {
-      const k = `fedkey-${i}-${"x".repeat(40)}`;
-      keys.push(k);
-      await db.execute(sql`INSERT INTO federated_instances (tenant_id, name, base_url, api_key, api_key_lookup, is_active)
-        VALUES (${TENANT}, ${"inst" + i}, 'https://example.test', ${fed.encryptApiKey(k)}, ${fed.apiKeyLookup(k)}, true)`);
+    for (let i = 0; i < N; i++) keys.push(`fedkey-${i}-${"x".repeat(40)}`);
+    for (let i = 0; i < N; i += 100) {
+      const chunk = keys.slice(i, i + 100);
+      const values = chunk.map((k, j) => sql`(${TENANT}, ${"inst" + (i + j)}, 'https://example.test', ${fed.encryptApiKey(k)}, ${fed.apiKeyLookup(k)}, true)`);
+      await db.execute(sql`INSERT INTO federated_instances (tenant_id, name, base_url, api_key, api_key_lookup, is_active) VALUES ${sql.join(values, sql`, `)}`);
     }
 
     // The old path in full — the unfiltered SELECT of every active row AND the
     // decryption of each stored key. A key that matches NOTHING is the worst
     // case, and it is the one an attacker sends.
-    const t0 = process.hrtime.bigint();
-    const all: any = await db.execute(sql`SELECT * FROM federated_instances WHERE is_active = true`);
-    for (const r of (all.rows ?? all)) { try { fed.decryptApiKey(r.api_key as string); } catch { /* ignore */ } }
-    const oldMs = Number(process.hrtime.bigint() - t0) / 1e6;
-
+    const oldPath = async () => {
+      const all: any = await db.execute(sql`SELECT * FROM federated_instances WHERE is_active = true`);
+      for (const r of (all.rows ?? all)) { try { fed.decryptApiKey(r.api_key as string); } catch { /* ignore */ } }
+    };
     // The new path: one digest, one indexed read.
-    const t1 = process.hrtime.bigint();
     const probe = fed.apiKeyLookup("not-a-real-key");
-    const miss: any = await db.execute(
-      sql`SELECT id FROM federated_instances WHERE is_active = true AND api_key_lookup = ${probe} LIMIT 1`);
-    const newMs = Number(process.hrtime.bigint() - t1) / 1e6;
+    let miss: any = { rows: [] };
+    const newPath = async () => {
+      miss = await db.execute(sql`SELECT id FROM federated_instances WHERE is_active = true AND api_key_lookup = ${probe} LIMIT 1`);
+    };
+    const bestOf = async (fn: () => Promise<void>, runs: number): Promise<number> => {
+      await fn(); // warm: statement plan, connection, page cache
+      let best = Infinity;
+      for (let i = 0; i < runs; i++) {
+        const t = process.hrtime.bigint();
+        await fn();
+        best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6);
+      }
+      return best;
+    };
+    const oldMs = await bestOf(oldPath, 5);
+    const newMs = await bestOf(newPath, 5);
 
-    console.log(`     ${N} stored keys — read-all-and-decrypt ${oldMs.toFixed(2)} ms vs one indexed lookup ${newMs.toFixed(2)} ms`);
+    console.log(`     ${N} stored keys — read-all-and-decrypt ${oldMs.toFixed(2)} ms vs one indexed lookup ${newMs.toFixed(2)} ms (best of 5, after a warm-up)`);
     ok((miss.rows ?? miss).length === 0, "a wrong key matches nothing");
     ok(newMs * 3 < oldMs, `…and the whole attempt costs a fraction of reading and decrypting the set (${newMs.toFixed(2)} ms vs ${oldMs.toFixed(2)} ms)`);
 
