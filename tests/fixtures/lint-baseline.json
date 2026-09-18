@@ -1,8 +1,8 @@
 {
-  "total": 3460,
+  "total": 3450,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 419,
-    "@typescript-eslint/no-misused-promises": 1962,
+    "@typescript-eslint/no-misused-promises": 1952,
     "@typescript-eslint/no-unused-vars": 885,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
@@ -235,7 +235,6 @@
     "server/mitreCoverageRoutes.ts": 8,
     "server/mobileRoutes.ts": 14,
     "server/netflowRoutes.ts": 8,
-    "server/nodeRegistry.ts": 10,
     "server/offenseEvidence.ts": 1,
     "server/ollamaDiscovery.ts": 1,
     "server/oriService.ts": 4,

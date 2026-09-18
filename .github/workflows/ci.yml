@@ -478,6 +478,8 @@ jobs:
         run: npx tsx tests/clipboard-through-helper.test.ts
       - name: .env.example is documented and consumed (every setting has a docs/CONFIGURATION.md entry and is read by something that runs; the installer's .env template too)
         run: npx tsx tests/env-example-documented.test.ts
+      - name: asyncHandler turns a rejecting route handler into an answered request (and nodeRegistry uses it)
+        run: npx tsx tests/async-handler-wrapper.test.ts
       - name: The shipped data-field catalog reaches an install (seeded on startup, global scope, advisory-locked, page reports installed vs shipped)
         run: npx tsx tests/data-field-catalog-installed.test.ts
       - name: Reference defaults match the code (every integer Default in docs/CONFIGURATION.md equals the literal default server/ reads)

@@ -8,6 +8,7 @@ import { apiLimiter, auditLog, SecurityEvents } from "./security";
 import { enforceClusterTransport } from "./lib/clusterTls";
 import { collectLocalNodeStats, getLocalRecentAlerts } from "./fleetMonitor";
 import { createChildLogger } from "./logger";
+import { asyncHandler } from "./lib/asyncHandler";
 import { randomUUID, timingSafeEqual } from "crypto";
 
 const log = createChildLogger("node-registry");
@@ -135,7 +136,7 @@ function checkClusterKey(req: any, res: any): boolean {
 
 export function registerNodeRegistryRoutes(app: Express): void {
   // POST /api/cluster/nodes/register
-  app.post("/api/cluster/nodes/register", apiLimiter, enforceClusterTransport, async (req: any, res) => {
+  app.post("/api/cluster/nodes/register", apiLimiter, enforceClusterTransport, asyncHandler(async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
 
@@ -322,14 +323,14 @@ export function registerNodeRegistryRoutes(app: Express): void {
       log.error(`Error registering node: ${error?.message ?? String(error)}${detail}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
-  });
+  }));
 
   // POST /api/cluster/nodes/heartbeat
   // Requires the same x-node-id + x-node-secret combination as /logs/forward,
   // so a node can only update its own metrics. Previously any node holding
   // the shared CLUSTER_KEY could pump fake EPS / heartbeat values for any
   // other node by setting the nodeId field in the body.
-  app.post("/api/cluster/nodes/heartbeat", apiLimiter, enforceClusterTransport, async (req: any, res) => {
+  app.post("/api/cluster/nodes/heartbeat", apiLimiter, enforceClusterTransport, asyncHandler(async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
 
@@ -372,7 +373,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
       log.error(`Error processing heartbeat: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
-  });
+  }));
 
   // GET /api/cluster/node-stats — the fleet poller's stats source.
   // Serves collectLocalNodeStats() (fleetMonitor.ts): node-wide EPS, gate
@@ -396,7 +397,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
     return false;
   };
 
-  app.get("/api/cluster/node-stats", apiLimiter, enforceClusterTransport, async (req: any, res) => {
+  app.get("/api/cluster/node-stats", apiLimiter, enforceClusterTransport, asyncHandler(async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
       if (!servedOnIngestNodesOnly(req, res)) return;
@@ -405,7 +406,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
       log.error(`Error collecting node stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
-  });
+  }));
 
   // GET /api/cluster/alerts?severity=critical,high&limit=20 — recent local
   // alerts for the fleet Unified Alert Feed fan-out (/api/fleet/alerts). That
@@ -414,7 +415,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // permanent partial coverage with zero alerts. Same CLUSTER_KEY trust as
   // node-stats above; severities and limit are validated/clamped in
   // getLocalRecentAlerts.
-  app.get("/api/cluster/alerts", apiLimiter, enforceClusterTransport, async (req: any, res) => {
+  app.get("/api/cluster/alerts", apiLimiter, enforceClusterTransport, asyncHandler(async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
       if (!servedOnIngestNodesOnly(req, res)) return;
@@ -426,13 +427,13 @@ export function registerNodeRegistryRoutes(app: Express): void {
       log.error(`Error listing cluster alerts: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
-  });
+  }));
 
   // POST /api/cluster/enrollment-tokens — superadmin mints a single-use,
   // expiring, tenant-scoped enrollment token (EX-001/EX-002). The token is the
   // ONLY way to bind a new cluster node to a tenant. Body: { tenantId?, nodeType?,
   // ttlMinutes? }. tenantId defaults to the caller's own tenant.
-  app.post("/api/cluster/enrollment-tokens", isAuthenticated, async (req: any, res) => {
+  app.post("/api/cluster/enrollment-tokens", isAuthenticated, asyncHandler(async (req: any, res) => {
     try {
       const userRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
       if (userRole !== "superadmin") {
@@ -461,10 +462,10 @@ export function registerNodeRegistryRoutes(app: Express): void {
       log.error(`Error issuing enrollment token: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
-  });
+  }));
 
   // GET /api/cluster/nodes
-  app.get("/api/cluster/nodes", isAuthenticated, async (req: any, res) => {
+  app.get("/api/cluster/nodes", isAuthenticated, asyncHandler(async (req: any, res) => {
     try {
       const userRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
       if (userRole !== "superadmin") {
@@ -510,10 +511,10 @@ export function registerNodeRegistryRoutes(app: Express): void {
       log.error(`Error fetching nodes: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
-  });
+  }));
 
   // DELETE /api/cluster/nodes/:id
-  app.delete("/api/cluster/nodes/:id", isAuthenticated, async (req: any, res) => {
+  app.delete("/api/cluster/nodes/:id", isAuthenticated, asyncHandler(async (req: any, res) => {
     try {
       const userRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
       if (userRole !== "superadmin") {
@@ -538,14 +539,14 @@ export function registerNodeRegistryRoutes(app: Express): void {
       log.error(`Error deleting node: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
-  });
+  }));
 
   // GET /api/cluster/status — accepts /api/system/cluster-status alias too.
   // Can't use the routes.ts URL rewriter because nodeRegistry is registered
   // BEFORE registerRoutes (so unauth heartbeat endpoints aren't shadowed),
   // which means the rewriter sits AFTER us in the Express stack and never
   // catches requests destined for our handlers.
-  app.get(["/api/cluster/status", "/api/system/cluster-status"], isAuthenticated, requireAdmin, async (_req: any, res) => {
+  app.get(["/api/cluster/status", "/api/system/cluster-status"], isAuthenticated, requireAdmin, asyncHandler(async (_req: any, res) => {
     try {
       const result = await db.execute(sql`
         SELECT
@@ -568,7 +569,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
       log.error(`Error fetching cluster status: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
-  });
+  }));
 
   // POST /api/cluster/logs/forward
   // Authenticated via shared CLUSTER_KEY (network/cluster-level) PLUS a
@@ -576,7 +577,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // forwarding). The forwarded logs are written with the *registered* node's
   // tenantId — the body's tenantId is ignored to prevent any node holding
   // the shared CLUSTER_KEY from writing to another tenant.
-  app.post("/api/cluster/logs/forward", apiLimiter, enforceClusterTransport, async (req: any, res) => {
+  app.post("/api/cluster/logs/forward", apiLimiter, enforceClusterTransport, asyncHandler(async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
 
@@ -672,7 +673,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
       log.error(`Error forwarding logs: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
-  });
+  }));
 
   // Ensure tables exist when routes are registered
   ensureClusterNodesTable().catch((err) =>
@@ -714,7 +715,10 @@ export async function startNodeHealthMonitor(): Promise<void> {
   };
 
   if (_healthTimer) return; // don't double-start
-  _healthTimer = setInterval(checkOfflineNodes, 60_000);
+  // checkOfflineNodes catches everything internally, so this cannot reject —
+  // the arrow makes that explicit to the reader and to the type checker,
+  // instead of handing setInterval a promise-returning function.
+  _healthTimer = setInterval(() => { void checkOfflineNodes(); }, 60_000);
   _healthTimer.unref?.();
   log.info("Node health monitor started (60s interval, 90s timeout)");
 }
