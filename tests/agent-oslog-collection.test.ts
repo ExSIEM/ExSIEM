@@ -78,6 +78,17 @@ async function main() {
     eq(validCursor("x".repeat(600)), false, "…and an absurdly long one");
   }
 
+  section("1b. the macOS window is closed, bounded and free of shell metacharacters");
+  {
+    const cmd = buildMacCommand({ sinceMs: Date.parse("2026-09-18T07:00:00Z"), predicate: 'process == "sshd"', maxEvents: 200 });
+    ok(/log show --style ndjson/.test(cmd), "the unified log is read as NDJSON, so the fields survive");
+    ok(/--start "2026-09-18 07:00:00"/.test(cmd), "…from a closed start time taken from the last entry seen");
+    ok(/tail -n 200/.test(cmd), "…bounded to the per-poll cap");
+    ok(!/["`$\\]/.test(cmd.split("--predicate")[1] ?? ""),
+      "…and the predicate is stripped of quotes, backticks and substitutions before it reaches a shell");
+    ok(/--info/.test(cmd), "…including informational entries, where the authentication lines live");
+  }
+
   section("2. two queries, because journalctl ANDs -u with -p");
   {
     const unitCmd = buildUnitCommand({ cursor: null, units: ["sshd.service", "sudo.service"], maxEvents: 100 });
