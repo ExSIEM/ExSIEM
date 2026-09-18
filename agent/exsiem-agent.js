@@ -52,6 +52,7 @@ const { createIdentity } = require("./exsiem-identity");
 const { createWinLog } = require("./exsiem-winlog");
 const { createOsLog } = require("./exsiem-oslog");
 const { createBudget, applyNiceness } = require("./exsiem-budget");
+const { createFimWatch } = require("./exsiem-fimwatch");
 const { createUsbMon } = require("./exsiem-usbmon");
 const { createAiClientCollector } = require("./exsiem-aiclient");
 const { createFwMon } = require("./exsiem-fwmon");
@@ -200,6 +201,14 @@ function loadConfig() {
     agentCpuPercent: parseInt(get("AGENT_CPU_PERCENT", "agentCpuPercent", "40"), 10),
     agentMaxMemoryMb: parseInt(get("AGENT_MAX_MEMORY_MB", "agentMaxMemoryMb", "512"), 10),
     agentNiceness: parseInt(get("AGENT_NICENESS", "agentNiceness", "0"), 10),
+    // Realtime file integrity (see exsiem-fimwatch.js). The walk is a five-minute
+    // window in which a web shell can be dropped, used and deleted leaving only a
+    // deletion behind. The watcher closes that window; the walk STAYS as the
+    // reconciliation pass (deletions, anything missed while the agent was down,
+    // anything the kernel dropped under load).
+    enableFimRealtime: getBool("ENABLE_FIM_REALTIME", "enableFimRealtime", true),
+    fimDebounceMs: parseInt(get("FIM_DEBOUNCE_MS", "fimDebounceMs", "1000"), 10),
+    fimMaxWatchedDirs: parseInt(get("FIM_MAX_WATCHED_DIRS", "fimMaxWatchedDirs", "2000"), 10),
     // Embedded OpenTelemetry (OTLP/HTTP) receiver (see exsiem-otlp.js). Turns the
     // agent into a local OTLP collector: apps/SDKs on this host POST native OTLP
     // (JSON or protobuf) to /v1/{logs,metrics,traces} and it rides the agent's
@@ -667,6 +676,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableOsLog", "osLogPriority", "osLogUnits", "osLogPollSecs",
   "osLogMaxEventsPerPoll", "osLogMaxEventsPerSec",
   "agentCpuPercent", "agentMaxMemoryMb",
+  "enableFimRealtime", "fimDebounceMs", "fimMaxWatchedDirs",
   "enableDepScan", "depScanPaths",
   "enableRootcheck", "rootcheckIntervalSecs", "rootcheckPaths",
   "enableWhodata", "registryPaths",
@@ -2179,6 +2189,52 @@ function winLogTick() {
   try { winLog.poll(); } catch (err) { stats.lastError = `winlog: ${err.message}`; }
 }
 
+// ── Realtime file integrity (see exsiem-fimwatch.js) ─────────────────────────
+// The OS says which path changed; the change is debounced and handed to the
+// SAME per-file processing the periodic walk uses, so there is one baseline and
+// one event shape. The walk is not replaced — it reconciles deletions and
+// anything the watcher could not see.
+let fimWatch = null;
+
+function syncFimWatch() {
+  try {
+    if (!config.enableFim || !config.enableFimRealtime) {
+      if (fimWatch) { try { fimWatch.stop(); } catch { /* already closed */ } fimWatch = null; }
+      return;
+    }
+    if (fimWatch) { try { fimWatch.stop(); } catch { /* already closed */ } }
+    fimWatch = createFimWatch({
+      platform: PLATFORM,
+      paths: safeStringList(config.fimPaths),
+      debounceMs: config.fimDebounceMs,
+      maxDirs: config.fimMaxWatchedDirs,
+      log: (m) => console.warn("[fim-watch] " + m),
+      onChange: (changedPath) => {
+        // Exactly what the walk does for one file, including the baseline write
+        // and the threat scan. A path that has vanished is left to the walk's
+        // deletion sweep, which is the only place that can tell a delete from a
+        // race with a rename.
+        try {
+          if (!config.enableFim) return;
+          const st = fs.statSync(changedPath);
+          if (!st.isFile()) return;
+          processFimFile(changedPath, st, false);
+          saveFimBaseline();
+        } catch { /* vanished or unreadable — the walk reconciles it */ }
+      },
+    });
+    const started = fimWatch.start();
+    if (started) {
+      console.log(`[fim-watch] Realtime file integrity on ${fimWatch.watchedDirCount()} director${fimWatch.watchedDirCount() === 1 ? "y" : "ies"}${fimWatch.isRecursive() ? " (recursive)" : ""}`);
+    } else {
+      fimWatch = null;
+    }
+  } catch (e) {
+    console.warn("[fim-watch] could not start realtime watching (the periodic walk is unaffected):", e.message);
+    fimWatch = null;
+  }
+}
+
 // ── Resource budget (see exsiem-budget.js) ───────────────────────────────────
 // Heavy scans pace themselves against measured CPU time and stand down when
 // memory is already over budget. Rebuilt when a push changes either number.
@@ -3417,6 +3473,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-winlog.js",
   "exsiem-oslog.js",
   "exsiem-budget.js",
+  "exsiem-fimwatch.js",
   "exsiem-usbmon.js",
   "exsiem-fwmon.js",
   "exsiem-kmod.js",
@@ -4688,6 +4745,12 @@ async function pullRemoteConfig() {
     if (changedKeys.some((k) => ["agentCpuPercent", "agentMaxMemoryMb"].includes(k))) {
       rebuildBudget();
     }
+    // Realtime FIM: a changed path list, debounce or cap re-establishes the
+    // watches. Also re-run when FIM itself is toggled, so realtime does not
+    // outlive the feature it belongs to.
+    if (changedKeys.some((k) => ["enableFim", "enableFimRealtime", "fimPaths", "fimDebounceMs", "fimMaxWatchedDirs"].includes(k))) {
+      syncFimWatch();
+    }
     // USB monitor: a change to the toggle or poll interval (dis)arms the monitor live.
     if (changedKeys.some((k) => ["enableUsbMonitor", "usbMonPollSecs"].includes(k))) {
       syncUsbMon();
@@ -5230,6 +5293,7 @@ async function main() {
   syncOsLog();
   // Scheduling priority is a local decision (it is not remotely pushable): a
   // server that could deprioritise the agent could also delay its own alerts.
+  syncFimWatch();
   const nice = applyNiceness(config.agentNiceness, { log: (m) => console.warn("[budget] " + m) });
   if (nice !== null) console.log(`[budget] process priority lowered to ${nice}`);
   syncUsbMon();

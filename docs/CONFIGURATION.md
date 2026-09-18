@@ -1266,6 +1266,45 @@ For end-to-end authenticity — not just integrity — set
 `UPDATE_VERIFY_TOKEN`. Without it the agent refuses unsigned delivery unless the
 operator has locally set `allowUnsignedUpgrade`.
 
+## Realtime file integrity (agent)
+
+File integrity was a periodic walk: list every watched file, hash each one,
+compare, every `FIM_INTERVAL_SECS` (default 300). That is a five-minute window
+in which a web shell can be dropped, used and deleted, leaving nothing behind
+but a deletion — and on a large tree the walk is the agent's most expensive
+loop, so shortening the interval is not the answer.
+
+The agent now also **watches**. The operating system says which path changed,
+the change is debounced, and the path goes through exactly the same per-file
+processing the walk uses: one baseline, one event shape, one set of rules.
+
+**The walk is not replaced.** It remains the reconciliation pass, and it is the
+only thing that can report a deletion, catch what changed while the agent was
+down, or recover what the kernel dropped under load. Realtime narrows the
+window; the walk closes it.
+
+| Variable | Default | Description |
+|---|---|---|
+| `ENABLE_FIM_REALTIME` | `true` | Watch the FIM paths as well as walking them. Requires `ENABLE_FIM`; turning FIM off takes realtime with it. |
+| `FIM_DEBOUNCE_MS` | `1000` | How long a path must be quiet before it is processed. An editor writes a file three times in a second and a package manager rewrites a whole directory; without this each would be several events. |
+| `FIM_MAX_WATCHED_DIRS` | `2000` | Upper bound on watched directories. A tree larger than this is watched partially and **says so** rather than silently covering a subset; the rest stays covered by the walk. |
+
+Platform notes, all of them handled rather than assumed:
+
+- Where the platform supports a **recursive** watch, one handle covers a tree.
+  Where it does not, each directory is watched individually up to the cap, and
+  `.git`, `node_modules`, `__pycache__` and similar churn directories are
+  skipped — they consume the kernel's watch budget and produce nothing anyone
+  reads.
+- On Linux, watches are a finite kernel resource. Running out (`ENOSPC`) is
+  reported with the setting to raise (`fs.inotify.max_user_watches`) and a note
+  that the walk still covers everything, never as a crash.
+- A watched **file** is watched through its directory, because editors replace
+  files rather than writing them in place, which invalidates a watch on the
+  inode but not on the directory entry.
+- A path that does not exist yet is not an error: the walk picks it up when it
+  appears.
+
 ## Agent resource budget
 
 Only the agent's disk spool was capped. A file-integrity walk over a large tree

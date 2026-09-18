@@ -208,6 +208,12 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     os: ALL, module: "exsiem-agent.js", configKey: "enableFim", defaultOn: true,
   },
   {
+    id: "fimrealtime", label: "Realtime file integrity", group: "Integrity",
+    what: "Watches the files you protect and reacts when one changes, instead of waiting for the next scheduled walk.",
+    sends: "The same change events as the walk, within about a second of the change.",
+    os: ALL, module: "exsiem-fimwatch.js", configKey: "enableFimRealtime", defaultOn: true,
+  },
+  {
     id: "whodata", label: "FIM attribution (who-data)", group: "Integrity",
     what: "Answers \"who changed that file\" by joining FIM events to Linux auditd.",
     sends: "The user and process responsible for each file change.",

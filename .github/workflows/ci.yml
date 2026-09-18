@@ -920,6 +920,8 @@ jobs:
         run: npx tsx tests/agent-oslog-collection.test.ts
       - name: Agent resource budget (CPU pacing on measured CPU time, memory shedding, niceness only lowers, scheduling not pushable)
         run: npx tsx tests/agent-resource-budget.test.ts
+      - name: Realtime file integrity (recursive or per-directory, debounced, bounded, ENOSPC is a config problem, the walk still reconciles)
+        run: npx tsx tests/agent-fim-realtime.test.ts
       - name: GeoIP archive reader (only the CSVs are decompressed; an oversized entry is refused before decompression)
         env:
           DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only

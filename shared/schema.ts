@@ -2729,6 +2729,10 @@ export const updateAgentConfigSchema = z.object({
   fimPaths: z.array(z.string()).max(200).optional(),
   fimIntervalSecs: z.number().int().min(30).max(86400).optional(),
   enableFim: z.boolean().optional(),
+  // Realtime file integrity (agent/exsiem-fimwatch.js), in REMOTE_CONFIG_KEYS.
+  enableFimRealtime: z.boolean().optional(),
+  fimDebounceMs: z.number().int().min(50).max(60000).optional(),
+  fimMaxWatchedDirs: z.number().int().min(1).max(100000).optional(),
   intervalSecs: z.number().int().min(5).max(3600).optional(),
   logSources: z.array(z.string()).max(100).optional(),
   enableSyslog: z.boolean().optional(),

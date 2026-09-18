@@ -125,6 +125,9 @@ interface AgentConfig {
   fimPaths?: string[];
   fimIntervalSecs?: number;
   enableFim?: boolean;
+  enableFimRealtime?: boolean;
+  fimDebounceMs?: number;
+  fimMaxWatchedDirs?: number;
   intervalSecs?: number;
   logSources?: string[];
   enableSyslog?: boolean;
