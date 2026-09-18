@@ -27,7 +27,7 @@
  *   4. The counts it produced are TOTALS, not floors. typescript-eslint stops
  *      reporting type-aware findings once a batch outgrows the host and says
  *      nothing about it, so section 5 holds the finished run to a solo lint of
- *      the three files this has actually happened to.
+ *      files the run itself says still carry type-aware findings.
  *
  * Run: npx tsx tests/lint-ratchet.test.ts
  */
@@ -198,44 +198,64 @@ const realRun = join(tmpdir(), `lint-ratchet-real-${process.pid}.json`);
 // A single eslint invocation past the host's limit silently drops the
 // TYPE-AWARE findings of the files it reaches later (measured: server/routes.ts
 // 54 in a whole-tree run, 771 alone; ssoLogin.ts 0 and 5). The baseline
-// recorded that fraction for months. The ratchet lints in chunks and narrows
-// any chunk whose sentinel comes back short; this is the check that says
-// whether that worked, and it is the definition the whole tool answers to.
+// recorded that fraction for months. This is the check that says whether the
+// chunking worked, and it is the definition the whole tool answers to.
 //
-// THREE probes, because one was not enough. routes.ts is the obvious one — the
-// largest file, the most to lose — and it kept its full 776 through the
-// regression this check missed: at a 150-file chunk, netflowRoutes.ts reported
-// 2 findings in the run and 8 alone, its six no-misused-promises gone, and the
-// ratchet read the difference as progress. A probe that only watches the file
-// most likely to break is not watching the tree. The other two are the files
-// that actually broke — ordinary size, mid-chunk, carrying findings from rules
-// that cannot fire without the checker. nodeRegistry.ts is the sharper lesson:
-// it had reported ZERO for long enough that the committed baseline recorded
-// zero, while ten async handlers on the cluster routes sat in it unreported.
+// THE PROBES ARE DERIVED, NOT NAMED. They were a hard-coded list of three, and
+// that list broke the moment it did its job: nodeRegistry.ts was added as a
+// probe because it carried ten no-misused-promises the ratchet had been hiding,
+// those ten were then FIXED, and the probe went blind — 0 findings to compare —
+// so this gate failed on a commit that had improved the tree. A list of
+// filenames is a snapshot, and every successful cleanup invalidates it. Same
+// class of staleness as the vulnScanner gate that asserted a hard-coded "2"
+// reconcile reads and could not hold a third scan path to the rule.
+//
+// So the probes come out of the ratchet's own output: files that carry
+// type-aware findings RIGHT NOW, sampled across the enumeration order rather
+// than taken from the top. Position is what matters — routes.ts kept its full
+// 776 through the regression that cost netflowRoutes.ts three quarters of its
+// findings, because loss hits the files a chunk reaches LATER, not the biggest
+// ones. Sampling early, middle and late covers different chunks, and a file
+// that gets cleaned up simply stops being chosen.
 console.log("\n=== 5. the ratchet's count for a file equals a solo lint of that file ===");
 {
-  const PROBES = ["server/routes.ts", "server/netflowRoutes.ts", "server/nodeRegistry.ts"];
+  const TYPE_AWARE = new Set(["@typescript-eslint/no-floating-promises", "@typescript-eslint/no-misused-promises"]);
   const inRun = existsSync(realRun) ? (JSON.parse(readFileSync(realRun, "utf8")) as any[]) : [];
-  for (const PROBE of PROBES) {
-    const entry = inRun.find((f) => f.filePath.endsWith("/" + PROBE));
-    const inRatchet = entry ? entry.messages.filter((m: any) => m.severity === 2).length : -1;
-    ok(entry !== undefined, `${PROBE} appears in the ratchet's eslint output`);
-    const solo = spawnSync(process.execPath, ["--max-old-space-size=4096", ESLINT_BIN, "--format", "json", PROBE],
+  const rel = (p: string) => p.startsWith(ROOT + "/") ? p.slice(ROOT.length + 1) : p;
+
+  // Candidates keep their position in the run, which is the chunk order.
+  const candidates = inRun
+    .map((f, i) => ({
+      file: rel(f.filePath),
+      order: i,
+      typed: (f.messages as any[]).filter((m) => m.severity === 2 && TYPE_AWARE.has(m.ruleId)).length,
+      errors: (f.messages as any[]).filter((m) => m.severity === 2).length,
+    }))
+    .filter((c) => c.typed > 0);
+
+  ok(candidates.length >= 3,
+    `the run has at least 3 files carrying type-aware findings to probe (${candidates.length})`);
+
+  // Early, middle and late in the enumeration, so the probes sit in different
+  // chunks instead of clustering wherever the biggest files happen to be.
+  const pick = [0.2, 0.5, 0.85]
+    .map((q) => candidates[Math.min(candidates.length - 1, Math.floor(candidates.length * q))])
+    .filter(Boolean);
+  const PROBES = [...new Map(pick.map((c) => [c.file, c])).values()];
+  console.log(`  probing ${PROBES.map((p) => `${p.file} (${p.typed} type-aware)`).join(", ")}`);
+
+  for (const probe of PROBES) {
+    const inRatchet = probe.errors;
+    const solo = spawnSync(process.execPath, ["--max-old-space-size=4096", ESLINT_BIN, "--format", "json", probe.file],
       { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     const soloJson = JSON.parse(solo.stdout || "[]") as any[];
     const soloMsgs = soloJson[0] ? soloJson[0].messages.filter((m: any) => m.severity === 2) : [];
     const alone = soloJson[0] ? soloMsgs.length : -1;
-    ok(alone > 0, `${PROBE} linted alone has findings to compare (${alone})`);
-    // The comparison is only worth making while the file still carries findings
-    // the checker has to supply. If someone fixes every type-aware finding in a
-    // probe, it stops proving anything and a new probe has to be chosen.
-    const TYPE_AWARE = new Set(["@typescript-eslint/no-floating-promises", "@typescript-eslint/no-misused-promises"]);
-    const typed = soloMsgs.filter((m: any) => TYPE_AWARE.has(m.ruleId)).length;
-    ok(typed > 0,
-      `…${typed} of them from a type-aware rule, so the comparison can detect a lost checker` +
-      `${typed ? "" : " — this probe is now blind; pick a file that still has some"}`);
+    ok(alone > 0, `${probe.file} linted alone has findings to compare (${alone})`);
+    ok(soloMsgs.filter((m: any) => TYPE_AWARE.has(m.ruleId)).length > 0,
+      `…including type-aware ones, so the comparison can detect a lost checker`);
     ok(inRatchet === alone,
-      `the ratchet counted ${inRatchet} for ${PROBE}; linted alone it has ${alone} — they must agree, or the baseline is a fraction of reality`);
+      `the ratchet counted ${inRatchet} for ${probe.file}; linted alone it has ${alone} — they must agree, or the baseline is a fraction of reality`);
   }
   try { rmSync(realRun, { force: true }); } catch { /* best effort */ }
 }
