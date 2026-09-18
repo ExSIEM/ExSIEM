@@ -240,6 +240,27 @@ export function startOtlpGrpcServer(deps: OtlpGrpcDeps): void {
     const authP: Promise<string | null> = kind === "otlp"
       ? deps.resolveTenant(pseudoReq).catch(() => null)
       : Promise.resolve("n/a");
+    // The two @typescript-eslint findings this file carries are both here and
+    // both were checked, in September 2026, when correcting the lint ratchet's
+    // type-aware under-count made them visible for the first time (they had been
+    // reported as zero long enough for the committed baseline to record zero).
+    // Neither is a live defect, and the reasoning is written down so the next
+    // reader does not have to redo it — or, worse, "fix" working code in an
+    // unauthenticated ingest path:
+    //
+    //   - no-floating-promises on this .then(). A throw inside the callback
+    //     would be the serious version — the stream is PAUSED here, so an
+    //     escaping error would leave it paused until the peer gave up. It
+    //     cannot happen: reply() returns early when the stream is destroyed or
+    //     closed, wraps stream.respond() in try/catch and destroys the stream
+    //     if that throws, and stream.resume() on a destroyed Readable is a
+    //     no-op. Both statements below are non-throwing by construction.
+    //   - no-misused-promises on the async "end" listener further down. Its
+    //     whole body is inside a try/catch whose handler replies INTERNAL, so
+    //     the await is settled.
+    //
+    // If either is ever cleaned up, do it as part of the general
+    // no-misused-promises burn-down, not as a bug fix.
     authP.then((t) => {
       if (kind === "otlp" && !t) {
         aborted = true;
