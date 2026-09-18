@@ -136,7 +136,7 @@ import { registerInvestigatorRoutes } from "./investigatorRoutes";
 import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
 import { reparseSecurityLogs, reparseClickHouse } from "./reparseEngine";
 import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
-import { runAssetScan, runDependencyScan, runWindowsUpdateScan } from "./vulnScanner";
+import { runAssetScan, runDependencyScan, runWindowsUpdateScan, runSoftwareScan } from "./vulnScanner";
 import { buildVulnerabilityReport, renderVulnerabilityReportCsv, renderVulnerabilityReportJson, renderVulnerabilityReportPdf, vulnerabilityReportFilename, vulnerabilityReportRows, VULN_REPORT_CSV_COLUMNS } from "./vulnerabilityReport";
 import { handleForensicExportRequest } from "./forensicExporter";
 import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
@@ -7450,6 +7450,20 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         routeLog.error(`Windows update scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
       });
 
+      // Installed third-party software on Windows and macOS, matched against
+      // NVD by CPE. Those hosts have no OSV package ecosystem, so without this
+      // their inventory was collected and never assessed.
+      runSoftwareScan({
+        tenantId: agent.tenantId,
+        assetId,
+        hostname: targetHostname,
+        agentId: agent.id,
+        operatingSystem: scanOs,
+        packages: Array.isArray(packages) ? packages as any : [],
+      }, storage).catch((err: any) => {
+        routeLog.error(`Software scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      });
+
       res.json({ message: "Inventory recorded" });
     } catch (error: any) {
       routeLog.error(`POST /api/agents/inventory failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -11800,7 +11814,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         patches: meta?.patches,
       }, storage);
 
-      res.json({ message: "Vulnerability scan completed", findings, depFindings, updateFindings });
+      // null (not 0) when nothing was assessed: a Linux host, an empty
+      // inventory, or NVD matching turned off. The response says which.
+      const softwareFindings = await runSoftwareScan({
+        tenantId: (asset as any).tenantId,
+        assetId: asset.id,
+        hostname,
+        agentId,
+        operatingSystem: asset.operatingSystem,
+        packages,
+      }, storage);
+
+      res.json({ message: "Vulnerability scan completed", findings, depFindings, updateFindings, softwareFindings });
     } catch (error: any) {
       routeLog.error(`Error running asset vulnerability scan: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to run vulnerability scan" });

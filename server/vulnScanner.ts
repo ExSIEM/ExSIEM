@@ -25,6 +25,7 @@
 import { createChildLogger } from "./logger";
 import { lookupKbs, type MsrcFetchLike } from "./msrcFeed";
 import { raiseVulnerabilityAlerts, type NewFinding } from "./vulnerabilityAlerts";
+import { matchInstalledSoftware, type NvdFetchLike } from "./nvdFeed";
 import type { VulnerabilityFinding, InsertVulnerabilityFinding } from "@shared/schema";
 
 const vulnLog = createChildLogger("vuln-scanner");
@@ -159,10 +160,10 @@ export function osvCoverage(os: string | null | undefined): OsvCoverage {
   const lower = String(os ?? "").toLowerCase();
   if (!lower.trim()) return { covered: false, ecosystem: null, reason: "the agent has not reported an operating system yet" };
   if (/\b(windows|win32|win64)/.test(lower)) {
-    return { covered: false, ecosystem: null, reason: "Windows has no OSV package ecosystem; this host is assessed through its missing security updates instead (source \"windows-update\", mapped to CVEs via MSRC)" };
+    return { covered: false, ecosystem: null, reason: "Windows has no OSV package ecosystem; this host is assessed through its missing security updates (source \"windows-update\", mapped to CVEs via MSRC) and its installed software matched against NVD by CPE (source \"nvd\")" };
   }
   if (/\b(darwin|macos|mac os|osx)\b/.test(lower)) {
-    return { covered: false, ecosystem: null, reason: "macOS has no OSV package ecosystem, and no open feed keys on pkgutil identifiers — installed software on this host is inventoried but not matched" };
+    return { covered: false, ecosystem: null, reason: "macOS has no OSV package ecosystem; its installed applications are matched against NVD by CPE instead (source \"nvd\"), which covers the products in the curated map and reports the rest as unmatched" };
   }
   if (lower.includes("centos")) {
     return { covered: false, ecosystem: null, reason: "CentOS has no OSV ecosystem of its own. Its packages are NOT matched against Red Hat advisories: the build strings differ on purpose, and a wrong fixed-in version is worse than an honest gap" };
@@ -925,5 +926,123 @@ export async function runWindowsUpdateScan(
   }, created, now);
 
   vulnLog.info(`Missing-update scan for ${input.hostname}: ${matchedKeys.size} pending update finding(s), ${msrc.size} mapped to CVEs via MSRC`);
+  return matchedKeys.size;
+}
+
+
+// ── Installed third-party software (Windows and macOS) ───────────────────────
+
+export const SOFTWARE_SOURCE = "nvd";
+
+export interface SoftwareScanInput {
+  tenantId: string;
+  assetId?: string | null;
+  hostname: string;
+  agentId?: string | null;
+  operatingSystem?: string | null;
+  /** The inventory's package list; on Windows and macOS this is installed software. */
+  packages?: InventoryPackage[] | null;
+}
+
+/**
+ * Match the installed software on a Windows or macOS host against NVD.
+ *
+ * Only runs where the OS-package path cannot: a host with an OSV ecosystem is
+ * already assessed by runAssetScan, and matching its distribution packages
+ * against NVD's CPE names as well would produce a second, worse-quality copy of
+ * the same findings.
+ *
+ * Only software in server/nvdFeed.ts's curated map is looked up; the rest is
+ * counted and reported, never guessed at. Returns the active finding count, or
+ * null when nothing was assessed — an empty inventory, matching disabled, or an
+ * unreachable feed — which is NOT the same as zero findings, and the caller
+ * must not resolve anything on a null.
+ */
+export async function runSoftwareScan(
+  input: SoftwareScanInput,
+  storage: VulnFindingStore,
+  fetchFn?: NvdFetchLike,
+): Promise<number | null> {
+  const os = String(input.operatingSystem ?? "");
+  const isWindowsOrMac = /\bwin(?:dows|32|64)/i.test(os) || /\b(darwin|macos|mac os|osx)\b/i.test(os);
+  if (!isWindowsOrMac) return null;              // an OSV ecosystem host is runAssetScan's job
+  const packages = Array.isArray(input.packages) ? input.packages : [];
+  if (packages.length === 0) return null;        // no inventory is not a clean host
+
+  const scan = await matchInstalledSoftware(
+    packages.map((p) => ({ name: p.name, version: p.version })),
+    fetchFn,
+  );
+  if (scan.skipped) return null;                 // matching is off: assessed nothing
+
+  const now = new Date();
+  const existing = await storage.getVulnerabilityFindings(input.tenantId, {
+    hostname: input.hostname,
+    status: "active",
+    source: SOFTWARE_SOURCE,
+    limit: 0,
+  });
+  const keyOf = (vulnId: string, pkg: string) => `${vulnId}|${pkg}`;
+  const existingByKey = new Map(existing.map((f) => [keyOf(f.vulnId, f.packageName), f]));
+  const matchedKeys = new Set<string>();
+  const created: NewFinding[] = [];
+
+  for (const m of scan.matches) {
+    const key = keyOf(m.cveId, m.product.label);
+    if (matchedKeys.has(key)) continue;
+    matchedKeys.add(key);
+    const prior = existingByKey.get(key);
+    if (prior) {
+      await storage.updateVulnerabilityFinding(prior.id, {
+        lastSeen: now,
+        severity: m.severity,
+        cvssScore: m.cvssScore,
+        summary: m.summary,
+        fixedIn: m.fixedIn,
+        packageVersion: m.installedVersion,
+        cveIds: [m.cveId],
+        assetId: input.assetId ?? prior.assetId,
+        agentId: input.agentId ?? prior.agentId,
+      });
+    } else {
+      await storage.createVulnerabilityFinding({
+        tenantId: input.tenantId,
+        assetId: input.assetId ?? null,
+        hostname: input.hostname,
+        agentId: input.agentId ?? null,
+        source: SOFTWARE_SOURCE,
+        vulnId: m.cveId,
+        cveIds: [m.cveId],
+        packageName: m.product.label,
+        packageVersion: m.installedVersion,
+        packageEcosystem: SOFTWARE_SOURCE,
+        severity: m.severity,
+        cvssScore: m.cvssScore,
+        summary: m.summary,
+        fixedIn: m.fixedIn,
+        status: "active",
+      });
+      created.push({ vulnId: m.cveId, severity: m.severity, cveIds: [m.cveId], cvssScore: m.cvssScore,
+        packageName: m.product.label, packageVersion: m.installedVersion, fixedIn: m.fixedIn, source: SOFTWARE_SOURCE, summary: m.summary });
+    }
+  }
+
+  // Resolve only when the scan was COMPLETE. A truncated product list means
+  // some products were never queried; an incomplete one means the feed could
+  // not be read for at least one. Either way those findings have not been
+  // re-confirmed, and an unreachable feed is not evidence the host was fixed.
+  if (!scan.truncated && !scan.incomplete) {
+    for (const f of existing) {
+      if (!matchedKeys.has(keyOf(f.vulnId, f.packageName))) {
+        await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
+      }
+    }
+  }
+
+  await raiseVulnerabilityAlerts(storage as any, {
+    tenantId: input.tenantId, hostname: input.hostname, assetId: input.assetId ?? null, agentId: input.agentId ?? null,
+  }, created, now);
+
+  vulnLog.info(`Software scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${scan.recognised} recognised product(s); ${scan.unrecognised} not in the CPE map, ${scan.versionless} without a version${scan.truncated ? ", product list truncated" : ""}${scan.incomplete ? ", feed incomplete so nothing was resolved" : ""}`);
   return matchedKeys.size;
 }

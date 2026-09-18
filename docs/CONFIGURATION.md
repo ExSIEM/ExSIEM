@@ -1418,6 +1418,43 @@ Everything collected goes through the edge log pipeline
 (`enableLogPipeline`), so a noisy channel can be sampled, filtered or redacted
 on the endpoint before anything is shipped or spooled.
 
+## Installed software on Windows and macOS (NVD)
+
+Windows and macOS have been inventoried for a long time — Get-Package on
+Windows, the installed applications on macOS — and neither was ever matched
+against anything. OSV has no ecosystem keyed on "Google Chrome
+118.0.5993.88", so those hosts were skipped and the software list sat in the
+asset record doing nothing. An estate's real exposure — an old Chrome, a 7-Zip
+from 2019, a TeamViewer nobody updated — was invisible.
+
+The National Vulnerability Database keys on CPE, a vendor/product pair, and
+turning a display name into a CPE is where this either earns its keep or
+produces noise. Three rules keep it honest:
+
+- **A curated map decides.** Nothing reaches NVD that is not an explicit entry.
+  Software the map does not cover is **counted as unmatched** and reported, not
+  guessed at. A fuzzy vendor guess turns "Python Launcher" into Python and
+  files every CPython CVE against a shim.
+- **The version has to be in range.** A CVE is recorded only when NVD's
+  affected-version range contains the version actually installed. The presence
+  of a CVE for a product is not a finding.
+- **An incomplete scan resolves nothing.** If the feed could not be read for a
+  product, or the product list was capped, existing findings stay open. An
+  unreachable feed is not evidence a host was fixed.
+
+| Variable | Default | Description |
+|---|---|---|
+| `NVD_MATCHING_ENABLED` | `true` | Match installed Windows and macOS software against NVD. `false` leaves the inventory collected but unmatched, and the hosts are reported as not assessed rather than clean. |
+| `NVD_API_KEY` | unset | An NVD API key. Without one the public limit is 5 requests per 30 seconds and the scanner spaces its requests accordingly; with one it is 50, and a large estate's first scan finishes in a fraction of the time. Free from nvd.nist.gov. |
+| `NVD_API_BASE_URL` | `https://services.nvd.nist.gov/rest/json/cves/2.0` | Point at an internal mirror on a network that cannot reach NVD. |
+
+`EXSIEM_OFFLINE=true` skips matching entirely. Results are cached per product
+for 12 hours, so one request covers every host running that product, and a
+failed lookup is retried after 30 minutes rather than on every scan.
+
+Findings carry the source `nvd`, the product as an operator knows it, the
+installed version, and the version the fix lands in where NVD names one.
+
 ## Which hosts the vulnerability scanner can assess
 
 Agent inventory is matched against [OSV.dev](https://osv.dev), which carries a
@@ -1433,12 +1470,12 @@ report's *Coverage and method* section names the gap.
 | Rocky Linux, AlmaLinux | assessed | OSV, keyed by major release. |
 | openSUSE, SUSE | assessed | OSV. |
 | Red Hat Enterprise Linux | assessed | OSV carries Red Hat's own advisories, keyed by package NVR (no release suffix). |
-| Windows | assessed differently | No OSV package ecosystem. Missing security updates are collected instead and mapped to CVEs through MSRC — see the section above. |
+| Windows | assessed differently | No OSV package ecosystem. Missing security updates are collected and mapped to CVEs through MSRC, and installed software is matched against NVD by CPE — see the sections above and below. |
 | CentOS | **not assessed** | No OSV ecosystem of its own. Its packages are deliberately **not** matched against Red Hat's advisories: the build strings differ, and a wrong fixed-in version is worse than an honest gap. |
 | Oracle Linux | **not assessed** | Publishes its own ELSA advisories, which OSV does not carry. |
 | Amazon Linux | **not assessed** | Publishes ALAS advisories, which OSV does not carry. |
 | Fedora | **not assessed** | Not carried by OSV. |
-| macOS | **not assessed** | No OSV ecosystem, and no open feed keys on `pkgutil` identifiers. Installed software is inventoried but not matched. |
+| macOS | assessed differently | No OSV ecosystem. Installed applications are matched against NVD by CPE — see the section below. |
 
 Application dependencies are matched on **any** operating system: the
 lockfile's ecosystem (npm, PyPI, Maven, Go, RubyGems, Packagist, crates.io,

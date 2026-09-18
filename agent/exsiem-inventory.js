@@ -49,8 +49,30 @@ function collectPackages() {
     return [];
   }
   if (PLATFORM === "darwin") {
-    const out = safeExec("pkgutil --pkgs 2>/dev/null");
-    return out.trim() ? out.trim().split("\n").map((name) => ({ name, version: null })) : [];
+    // Installed APPLICATIONS with their versions. `pkgutil --pkgs` lists bundle
+    // identifiers and no version at all, which is unmatchable: a vulnerability
+    // feed keys on product AND version, so an inventory without versions can
+    // only ever say "Chrome is installed", never "this Chrome is vulnerable".
+    const json = safeExec("system_profiler -json SPApplicationsDataType 2>/dev/null", 60000);
+    if (json.trim()) {
+      try {
+        const parsed = JSON.parse(json);
+        const apps = Array.isArray(parsed && parsed.SPApplicationsDataType) ? parsed.SPApplicationsDataType : [];
+        const out = [];
+        for (const app of apps) {
+          const name = app && typeof app._name === "string" ? app._name.trim() : "";
+          if (!name) continue;
+          const version = typeof app.version === "string" && app.version.trim() ? app.version.trim() : null;
+          out.push({ name, version });
+          if (out.length >= 2000) break;
+        }
+        if (out.length > 0) return out;
+      } catch {
+        // Fall through to the identifier list rather than reporting nothing.
+      }
+    }
+    const pkgs = safeExec("pkgutil --pkgs 2>/dev/null");
+    return pkgs.trim() ? pkgs.trim().split("\n").map((name) => ({ name, version: null })) : [];
   }
   if (PLATFORM === "win32") {
     const out = safeExec(

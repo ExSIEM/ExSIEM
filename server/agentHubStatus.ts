@@ -206,17 +206,19 @@ export function assembleAgentVulnerabilityStatus(input: {
     if (f) claimed.add(f.hostname);
     if (inv) fleet.inventoryReported++;
 
-    // Windows has no OSV package ecosystem but IS assessed, through its missing
-    // security updates; every other uncovered OS is genuinely unassessed and must
-    // not read as a clean host.
+    // Windows and macOS have no OSV package ecosystem but ARE assessed —
+    // Windows through its missing security updates, both through their installed
+    // software matched against NVD. Every other uncovered OS is genuinely
+    // unassessed and must not read as a clean host.
     const isWindows = /\bwin(?:dows|32|64)/i.test(a.operatingSystem ?? "");
+    const isMac = /\b(darwin|macos|mac os|osx)\b/i.test(a.operatingSystem ?? "");
     const coverage = osvCoverage(a.operatingSystem);
     let assessment: AssessmentState;
     let assessmentReason: string | null = null;
     if (conn === "never") assessment = "never-connected";
     else if (!enabled && !inv && !f) assessment = "inventory-off";
     else if (!inv && !f) assessment = "not-reported";
-    else if (!f && !coverage.covered && !isWindows) {
+    else if (!f && !coverage.covered && !isWindows && !isMac) {
       assessment = "os-unsupported";
       assessmentReason = coverage.reason;
     } else assessment = "assessed";

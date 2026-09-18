@@ -661,6 +661,8 @@ jobs:
         run: npx tsx tests/vulnerability-alerts.test.ts
       - name: OSV distribution coverage (RHEL assessed, rebuilds not silently matched against it, uncovered hosts never look clean)
         run: npx tsx tests/osv-distro-coverage.test.ts
+      - name: NVD software matching (curated CPE map, version ranges, no guessing, incomplete scans resolve nothing)
+        run: npx tsx tests/nvd-software-matching.test.ts
       - name: Dependency + Windows-update scanning (SCA lockfiles, ecosystem grouping)
         run: npx tsx tests/dep-scan.test.ts
       - name: Microsoft parsers

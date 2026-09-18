@@ -74,8 +74,8 @@ section("2. Windows and macOS report the right reason, not a generic one");
   ok(/missing security updates/.test((win as any).reason) && /MSRC/.test((win as any).reason),
     "…and the reason points at the path that DOES assess it, so nobody reads it as a gap");
   const mac = osvCoverage("Darwin 23.1.0");
-  ok(/macOS/.test((mac as any).reason) && /inventoried but not matched/.test((mac as any).reason),
-    "macOS says its software is inventoried but unmatched");
+  ok(/macOS/.test((mac as any).reason) && /matched against NVD by CPE/.test((mac as any).reason),
+    "macOS names the path that DOES assess it: its applications matched against NVD");
   ok(/has not reported an operating system/.test((osvCoverage("") as any).reason), "an unknown OS says the agent has not reported one");
   ok(/no OSV package ecosystem is known/.test((osvCoverage("Plan 9") as any).reason), "anything else gets an honest catch-all");
 }
@@ -89,6 +89,7 @@ section("3. the Agent Hub marks such a host 'OS not covered' instead of clean");
     { id: "a3", name: "rhel-01", hostname: "rhel-01", operatingSystem: "Red Hat Enterprise Linux 9.3", agentVersion: "2.1", status: "active", healthStatus: "healthy", lastHeartbeatAt: NOW, lastSeen: NOW, groupId: null },
     { id: "a4", name: "win-01", hostname: "win-01", operatingSystem: "Windows_NT 10.0.20348", agentVersion: "2.1", status: "active", healthStatus: "healthy", lastHeartbeatAt: NOW, lastSeen: NOW, groupId: null },
     { id: "a5", name: "amzn-01", hostname: "amzn-01", operatingSystem: "Amazon Linux 2", agentVersion: "2.1", status: "active", healthStatus: "healthy", lastHeartbeatAt: NOW, lastSeen: NOW, groupId: null },
+    { id: "a6", name: "mac-01", hostname: "mac-01", operatingSystem: "Darwin 23.1.0", agentVersion: "2.1", status: "active", healthStatus: "healthy", lastHeartbeatAt: NOW, lastSeen: NOW, groupId: null },
   ];
   const inv = (h: string): HostInventorySummary => ({ hostname: h, assetId: `as-${h}`, collectedAt: NOW, packages: 500, dependencies: 0, pendingUpdates: 0, pendingAvailable: h === "win-01" ? true : null });
   const inventoryByHost = agents.map((a) => inv(a.hostname));
@@ -102,13 +103,14 @@ section("3. the Agent Hub marks such a host 'OS not covered' instead of clean");
   const row = (id: string) => out.agents.find((r) => r.id === id)!;
   eq(row("a1").assessment, "assessed", "an Ubuntu host with inventory and no findings is genuinely clean");
   eq(row("a3").assessment, "assessed", "…and so is a RHEL host, now that its packages are matched");
-  eq(row("a4").assessment, "assessed", "a Windows host is assessed through its missing updates, not marked uncovered");
+  eq(row("a4").assessment, "assessed", "a Windows host is assessed through its missing updates and its software, not marked uncovered");
   eq(row("a2").assessment, "os-unsupported", "a CentOS host with inventory and no findings is NOT called clean");
   eq(row("a5").assessment, "os-unsupported", "…nor is an Amazon Linux host");
   ok(/build strings differ/.test(row("a2").assessmentReason ?? ""), "…and the row carries the reason for the operator");
   eq(row("a1").assessmentReason, null, "a covered host carries no reason");
+  eq(row("a6").assessment, "assessed", "…and neither is a macOS host, whose applications are matched against NVD");
   eq(out.fleet.osUnsupported, 2, "the fleet counts the uncovered hosts");
-  eq(out.fleet.assessed, 3, "…and does not count them as assessed");
+  eq(out.fleet.assessed, 4, "…and does not count them as assessed");
 
   // A host WITH findings is assessed whatever its OS: something did assess it.
   const withFinding = assembleAgentVulnerabilityStatus({
