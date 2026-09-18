@@ -130,6 +130,12 @@ interface AgentConfig {
   enableSyslog?: boolean;
   syslogPort?: number;
   enableWinEventLog?: boolean;
+  enableOsLog?: boolean;
+  osLogPriority?: number;
+  osLogUnits?: string[];
+  osLogPollSecs?: number;
+  osLogMaxEventsPerPoll?: number;
+  osLogMaxEventsPerSec?: number;
   winlogChannels?: string[];
   winlogPollSecs?: number;
   winlogMaxEventsPerPoll?: number;

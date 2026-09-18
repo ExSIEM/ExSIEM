@@ -128,6 +128,12 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     os: ["windows"], module: "exsiem-winlog.js", configKey: "enableWinEventLog", defaultOn: true,
   },
   {
+    id: "oslog", label: "System journal", group: "Visibility",
+    what: "Reads the operating system's own log store — journald on Linux, the unified log on macOS — from a saved position, for hosts that keep no syslog files to tail.",
+    sends: "Warning-and-worse entries, plus anything from sshd, sudo, systemd, cron and the firewall.",
+    os: NIX, module: "exsiem-oslog.js", configKey: "enableOsLog", defaultOn: true,
+  },
+  {
     id: "syslog", label: "Syslog receiver", group: "Visibility",
     what: "Listens on a local syslog port so nearby appliances can relay through this host.",
     sends: "Relayed syslog messages, attributed to this agent.",

@@ -1266,6 +1266,47 @@ For end-to-end authenticity — not just integrity — set
 `UPDATE_VERIFY_TOKEN`. Without it the agent refuses unsigned delivery unless the
 operator has locally set `allowUnsignedUpgrade`.
 
+## Linux journald and macOS unified log (agent)
+
+The agent tails **files**. A host with rsyslog has the files to tail; Fedora,
+RHEL and most minimal cloud images do not, so the agent logged "Custom log path
+not found" once at boot and then shipped no operating-system logs at all —
+sshd accepting and refusing logins, sudo granting root, systemd restarting
+units, none of it. macOS collected nothing general either.
+
+`exsiem-oslog.js` reads the OS's own store from a saved position:
+
+- **journald** has a cursor, an opaque string identifying one entry, and
+  `--after-cursor` resumes exactly after it. No overlap, no gap. The position
+  is saved to `agent-oslog-state.json`; a host with none starts at *now* rather
+  than replaying the journal.
+- **macOS** has no cursor, so the unified log is read over a time window taken
+  from the last entry's own timestamp, re-read with a one-second overlap, with
+  entries de-duplicated by content so the overlap ships nothing twice.
+
+Two journald queries run, not one, and the reason matters: `journalctl` **ANDs**
+`-u` with `-p`, so a single query filtered to warning-and-worse would drop
+`Accepted publickey for root` — a notice. The priority query catches everything
+serious; the unit query catches the authentication and privilege units at any
+priority. Their overlap is de-duplicated by cursor, which also means two
+identical lines with different cursors are still two events: dropping the
+second is what turns a brute force into a single failed login.
+
+| Variable | Default | Description |
+|---|---|---|
+| `ENABLE_OS_LOG` | `true` | Collect journald (Linux) or the unified log (macOS). A no-op on Windows, and on a host with no `journalctl` or `log` binary — where it says so once and leaves file tailing alone. Config key `enableOsLog`, centrally pushable. |
+| `OS_LOG_PRIORITY` | `4` | syslog severity floor for the priority query: 0 emergency … 7 debug. 4 is warning. |
+| `OS_LOG_UNITS` | the list below | JSON array replacing the units collected at **any** priority. Names are whitelisted, not escaped. |
+| `OS_LOG_POLL_SECS` | `60` | Seconds between passes. Floored at 15. |
+| `OS_LOG_MAX_EVENTS_PER_POLL` | `500` | Per query, per pass. |
+| `OS_LOG_MAX_EVENTS_PER_SEC` | `50` | Shipping ceiling. Entries above it are dropped and counted, and the cursor stops at the last one shipped so the rest is re-read. |
+
+Default units: `sshd`, `ssh`, `sudo`, `systemd-logind`, `cron`/`crond`,
+`auditd`, `firewalld`, `ufw`, `systemd`, `polkit`.
+
+Everything collected goes through the edge log pipeline, so a noisy unit can be
+sampled or redacted on the endpoint before it ships.
+
 ## Windows Event Log channels (agent)
 
 The agent's Security-log collectors read specific event ids: logons and account

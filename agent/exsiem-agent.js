@@ -50,6 +50,7 @@ const { createCredGuard } = require("./exsiem-credguard");
 const { createPersist } = require("./exsiem-persist");
 const { createIdentity } = require("./exsiem-identity");
 const { createWinLog } = require("./exsiem-winlog");
+const { createOsLog } = require("./exsiem-oslog");
 const { createUsbMon } = require("./exsiem-usbmon");
 const { createAiClientCollector } = require("./exsiem-aiclient");
 const { createFwMon } = require("./exsiem-fwmon");
@@ -175,6 +176,18 @@ function loadConfig() {
     winlogPollSecs: parseInt(get("WINLOG_POLL_SECS", "winlogPollSecs", "60"), 10),
     winlogMaxEventsPerPoll: parseInt(get("WINLOG_MAX_EVENTS_PER_POLL", "winlogMaxEventsPerPoll", "400"), 10),
     winlogMaxEventsPerSec: parseInt(get("WINLOG_MAX_EVENTS_PER_SEC", "winlogMaxEventsPerSec", "50"), 10),
+    // Linux journald / macOS unified-log collection (see exsiem-oslog.js). The
+    // agent tails FILES, and a host without rsyslog — Fedora, RHEL, most minimal
+    // cloud images — has none of the files to tail, so it shipped no OS logs at
+    // all. ON by default, at warning-and-worse plus an allowlist of units where
+    // any priority matters (sshd, sudo, systemd, cron, the firewall). A no-op on
+    // Windows, and on a host with no journalctl.
+    enableOsLog: getBool("ENABLE_OS_LOG", "enableOsLog", true),
+    osLogPriority: parseInt(get("OS_LOG_PRIORITY", "osLogPriority", "4"), 10),
+    osLogUnits: getList("OS_LOG_UNITS", "osLogUnits"),
+    osLogPollSecs: parseInt(get("OS_LOG_POLL_SECS", "osLogPollSecs", "60"), 10),
+    osLogMaxEventsPerPoll: parseInt(get("OS_LOG_MAX_EVENTS_PER_POLL", "osLogMaxEventsPerPoll", "500"), 10),
+    osLogMaxEventsPerSec: parseInt(get("OS_LOG_MAX_EVENTS_PER_SEC", "osLogMaxEventsPerSec", "50"), 10),
     // Embedded OpenTelemetry (OTLP/HTTP) receiver (see exsiem-otlp.js). Turns the
     // agent into a local OTLP collector: apps/SDKs on this host POST native OTLP
     // (JSON or protobuf) to /v1/{logs,metrics,traces} and it rides the agent's
@@ -639,6 +652,8 @@ const REMOTE_CONFIG_KEYS = [
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableWinEventLog", "winlogChannels", "winlogPollSecs",
   "winlogMaxEventsPerPoll", "winlogMaxEventsPerSec",
+  "enableOsLog", "osLogPriority", "osLogUnits", "osLogPollSecs",
+  "osLogMaxEventsPerPoll", "osLogMaxEventsPerSec",
   "enableDepScan", "depScanPaths",
   "enableRootcheck", "rootcheckIntervalSecs", "rootcheckPaths",
   "enableWhodata", "registryPaths",
@@ -2151,6 +2166,73 @@ function winLogTick() {
   try { winLog.poll(); } catch (err) { stats.lastError = `winlog: ${err.message}`; }
 }
 
+// ── Linux journald / macOS unified log (see exsiem-oslog.js) ─────────────────
+// File tailing covers hosts that HAVE the files. journald and the macOS unified
+// log are where the rest of the estate keeps the same events, each with a
+// position that survives a restart: journald's own cursor, and for macOS a time
+// window re-read with a one-second overlap and de-duplicated by content.
+function osLogOptions() {
+  return {
+    platform: PLATFORM,
+    priority: config.osLogPriority,
+    units: config.osLogUnits,
+    maxEventsPerPoll: config.osLogMaxEventsPerPoll,
+    maxEventsPerSec: config.osLogMaxEventsPerSec,
+    statePath: path.join(process.cwd(), "agent-oslog-state.json"),
+    log: (m) => console.warn("[oslog] " + m),
+    emit: (ev) => enqueue(ev),
+  };
+}
+let osLog = createOsLog(osLogOptions());
+let osLogStarted = false;
+
+function osLogPollMs() {
+  return Math.max(15, parseInt(config.osLogPollSecs, 10) || 60) * 1000;
+}
+
+function syncOsLog() {
+  try {
+    if (PLATFORM !== "linux" && PLATFORM !== "darwin") return;
+    if (config.enableOsLog) {
+      if (!osLogStarted) {
+        const ok = osLog.start();
+        osLogStarted = true;
+        if (ok) console.log(`[oslog] Started (${PLATFORM === "darwin" ? "unified log" : "journald"})`);
+      }
+      // A host whose tool is missing stays "started" but unavailable: poll() is a
+      // no-op, so no interval is armed and nothing retries a tool that is not there.
+      if (osLog.isAvailable()) setManagedInterval("oslog", osLogTick, osLogPollMs());
+    } else {
+      if (managedIntervals.has("oslog")) {
+        clearInterval(managedIntervals.get("oslog"));
+        managedIntervals.delete("oslog");
+      }
+      if (osLogStarted) { try { osLog.stop(); } catch { /* position is best-effort */ } osLogStarted = false; }
+    }
+  } catch (e) {
+    console.warn("[oslog] sync failed (continuing):", e.message);
+  }
+}
+
+// The unit list and priority are resolved when the collector is built, so a
+// pushed change needs a new one. The position survives: it lives in the state
+// file, not the instance.
+function rebuildOsLog() {
+  try {
+    if (PLATFORM !== "linux" && PLATFORM !== "darwin") return;
+    if (osLogStarted) { try { osLog.stop(); } catch { /* best effort */ } osLogStarted = false; }
+    osLog = createOsLog(osLogOptions());
+  } catch (e) {
+    console.warn("[oslog] rebuild failed (continuing with the previous settings):", e.message);
+  }
+  syncOsLog();
+}
+
+function osLogTick() {
+  if (shuttingDown || !config.enableOsLog) return;
+  try { osLog.poll(); } catch (err) { stats.lastError = `oslog: ${err.message}`; }
+}
+
 // ── Removable-media / USB storage monitoring (MITRE T1091/T1200/T1025/ ─────────
 // T1052.001) ──────────────────────────────────────────────────────────────────
 // exsiem-usbmon.js enumerates the removable-storage devices (Linux /sys/block
@@ -3299,6 +3381,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js",
   "exsiem-identity.js",
   "exsiem-winlog.js",
+  "exsiem-oslog.js",
   "exsiem-usbmon.js",
   "exsiem-fwmon.js",
   "exsiem-kmod.js",
@@ -4366,6 +4449,7 @@ async function register() {
     if (config.enableOtlp) capabilities.push("otlp-receiver");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (PLATFORM === "win32" && config.enableWinEventLog) capabilities.push("windows-eventlog");
+    if (PLATFORM !== "win32" && config.enableOsLog && osLog.isAvailable()) capabilities.push("os-log");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
     if (config.enableSca && config.scaPolicies.length > 0) capabilities.push("compliance-sca");
     if (config.enableInventory) capabilities.push("asset-inventory");
@@ -4551,6 +4635,11 @@ async function pullRemoteConfig() {
     if (changedKeys.some((k) => ["enableWinEventLog", "winlogChannels", "winlogPollSecs",
       "winlogMaxEventsPerPoll", "winlogMaxEventsPerSec"].includes(k))) {
       rebuildWinLog();
+    }
+    // journald / unified log: the same rebuild rule, for the same reason.
+    if (changedKeys.some((k) => ["enableOsLog", "osLogPriority", "osLogUnits", "osLogPollSecs",
+      "osLogMaxEventsPerPoll", "osLogMaxEventsPerSec"].includes(k))) {
+      rebuildOsLog();
     }
     // USB monitor: a change to the toggle or poll interval (dis)arms the monitor live.
     if (changedKeys.some((k) => ["enableUsbMonitor", "usbMonPollSecs"].includes(k))) {
@@ -5089,6 +5178,7 @@ async function main() {
   syncPersist();
   syncIdentity();
   syncWinLog();
+  syncOsLog();
   syncUsbMon();
   syncAiClient();
   syncDecoy();
@@ -5108,6 +5198,8 @@ async function main() {
   console.log(`  Log files: ${config.logSources.length > 0 ? config.logSources.join(", ") : "none"}`);
   if (PLATFORM === "win32") {
     console.log(`  Windows channels: ${config.enableWinEventLog ? winLog.channels().join(", ") : "disabled"}`);
+  } else {
+    console.log(`  OS log: ${!config.enableOsLog ? "disabled" : osLog.isAvailable() ? (PLATFORM === "darwin" ? "unified log" : `journald (priority <= ${config.osLogPriority}, ${osLog.units().length} unit(s))`) : "unavailable on this host"}`);
   }
   console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
   console.log(`  Whodata  : ${PLATFORM === "linux" && config.enableFim && config.enableWhodata ? "enabled (auditd attribution, key exsiem_fim)" : "disabled"}`);

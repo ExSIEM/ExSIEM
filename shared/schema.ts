@@ -2743,6 +2743,14 @@ export const updateAgentConfigSchema = z.object({
   winlogPollSecs: z.number().int().min(15).max(86400).optional(),
   winlogMaxEventsPerPoll: z.number().int().min(1).max(5000).optional(),
   winlogMaxEventsPerSec: z.number().int().min(1).max(10000).optional(),
+  // Linux journald / macOS unified-log collection (agent/exsiem-oslog.js), in
+  // REMOTE_CONFIG_KEYS, so this .strict() schema has to accept them.
+  enableOsLog: z.boolean().optional(),
+  osLogPriority: z.number().int().min(0).max(7).optional(),
+  osLogUnits: z.array(z.string().max(160)).max(40).optional(),
+  osLogPollSecs: z.number().int().min(15).max(86400).optional(),
+  osLogMaxEventsPerPoll: z.number().int().min(1).max(5000).optional(),
+  osLogMaxEventsPerSec: z.number().int().min(1).max(10000).optional(),
   enableProcessMonitor: z.boolean().optional(),
   // OTLP/HTTP receiver on the agent (an `otlphttp` exporter target for local
   // apps/collectors). OFF BY DEFAULT — opt-in per agent. Binds loopback by default
