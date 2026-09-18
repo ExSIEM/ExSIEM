@@ -50,6 +50,10 @@ const logger = (await import(${JSON.stringify(join(ROOT, "server", "logger.ts"))
 const transports = logger.transports.filter((t) => typeof t.filename === "string");
 const report = {
   pid: process.pid,
+  // The directory each transport actually writes into: the collision this gate
+  // once saw was two processes with identical filenames in DIFFERENT
+  // directories (a raced writability probe sent one of them elsewhere).
+  logDirs: [...new Set(transports.map((t) => t.dirname))],
   filenames: transports.map((t) => t.filename),
   symlinks: transports.filter((t) => t.options?.createSymlink).map((t) => t.options.symlinkName),
 };
@@ -119,6 +123,12 @@ try {
 
   if (reports.every(Boolean)) {
     const [a, b] = reports;
+    // Both must be writing into the directory they were given. A process that
+    // fell through to /var/log/exsiem or ./logs would own slot 0 there — and
+    // this gate would report "both own the symlinks" with the lock blameless.
+    const dirsOk = [a, b].every((r: any) => r.logDirs.length === 1 && r.logDirs[0] === workdir);
+    ok(dirsOk, "both processes log into the directory they were given (EXSIEM_LOG_DIR), neither fell through elsewhere",
+      JSON.stringify([a.logDirs, b.logDirs]));
     const overlap = a.filenames.filter((f: string) => b.filenames.includes(f));
     ok(overlap.length === 0,
       "no log filename is claimed by both processes",

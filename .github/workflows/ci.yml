@@ -487,6 +487,8 @@ jobs:
         run: npx tsx tests/self-healing-observability.test.ts
       - name: Logger multi-process rotation (N workers must not blow past maxSize or lose each other's rotations)
         run: npx tsx tests/logger-multiprocess-rotation.test.ts
+      - name: Logger writability probe is per-process (two starters sharing a directory never send one of them elsewhere)
+        run: npx tsx tests/logger-writable-probe-race.test.ts
       - name: Parser gate reachability (mutually-exclusive gates make a parser dead code that looks alive)
         run: npx tsx tests/parser-gate-reachability.test.ts
       - name: HEC universal formats (any HTTP body ingests — HEC envelopes, bare JSON, PAN-OS CSV of every record type)

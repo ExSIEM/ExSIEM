@@ -18,27 +18,41 @@ const LOCAL_LOG_DIR = path.join(process.cwd(), 'logs');
 // fixed to /var/log/exsiem or ./logs with no way to separate two processes on
 // one host. An override that cannot be created falls through to the normal
 // resolution rather than leaving the process with nowhere to log.
+/**
+ * Can this process create and write a file in `dir`? Creates the directory if
+ * it is missing. The probe file is named per PROCESS, and a probe that is
+ * already gone when we go to remove it still counts as success: the write is
+ * what proves the directory usable, the unlink is only tidying up.
+ *
+ * Both of those matter. The probe used to be one shared name, and two
+ * processes started together — cluster workers at boot, or two nodes told to
+ * share a directory — would each write it and then each try to delete it; the
+ * second unlink failed ENOENT, the whole probe was taken as "not usable", and
+ * that process silently fell through to /var/log/exsiem or ./logs. It then
+ * took writer slot 0 THERE, legitimately, and kept the canonical filenames and
+ * the symlinks — so two processes wrote the same file names into different
+ * directories and nobody's collector saw the second one. The multi-process
+ * gate caught it as "both processes own the symlinks" about one run in
+ * twenty; the slot lock was never at fault.
+ */
+export function _probeWritableDir(dir: string): boolean {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const probe = path.join(dir, `.exsiem-write-test.${process.pid}`);
+    fs.writeFileSync(probe, '');
+    try { fs.unlinkSync(probe); } catch { /* already gone — the write succeeded, that is the answer */ }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function resolveLogDir(): string {
   const override = (process.env.EXSIEM_LOG_DIR ?? '').trim();
-  if (override) {
-    try {
-      fs.mkdirSync(override, { recursive: true });
-      const probe = path.join(override, '.exsiem-write-test');
-      fs.writeFileSync(probe, '');
-      fs.unlinkSync(probe);
-      return override;
-    } catch { /* not usable — fall through */ }
-  }
-  try {
-    fs.mkdirSync(VAR_LOG_DIR, { recursive: true });
-    const testFile = path.join(VAR_LOG_DIR, '.exsiem-write-test');
-    fs.writeFileSync(testFile, '');
-    fs.unlinkSync(testFile);
-    return VAR_LOG_DIR;
-  } catch {
-    try { fs.mkdirSync(LOCAL_LOG_DIR, { recursive: true }); } catch {}
-    return LOCAL_LOG_DIR;
-  }
+  if (override && _probeWritableDir(override)) return override;
+  if (_probeWritableDir(VAR_LOG_DIR)) return VAR_LOG_DIR;
+  try { fs.mkdirSync(LOCAL_LOG_DIR, { recursive: true }); } catch { /* the transports report the failure */ }
+  return LOCAL_LOG_DIR;
 }
 
 const LOG_DIR = resolveLogDir();
