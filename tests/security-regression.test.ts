@@ -6837,9 +6837,20 @@ function goCaseWords(src: string, probe: string): string[] {
   // the `existing` active set it reconciles against — so on a host with >1000 active findings,
   // overflow rows were never flipped to resolved when patched (permanent false positives) and
   // still-present matches beyond the window were re-inserted as duplicates (no unique key).
-  // Both reconcile reads must pass limit:0 (unbounded), and storage must honor it.
-  ok((vs.match(/status: "active",\s*\n\s*source: [^\n]*,\s*\n\s*(?:\/\/[^\n]*\n\s*)*limit: 0,/g) || []).length === 2,
-    "vulnScanner: both reconcile reads (osv + dep) must request the full active set via limit:0");
+  // EVERY reconcile read must pass limit:0 (unbounded), and storage must honor it.
+  //
+  // This assertion said 2 and named "osv + dep" because those were the only two
+  // scan paths when it was written. Two more landed since — windows-update and
+  // nvd (installed software) — and windows-update shipped WITHOUT limit:0, so a
+  // Windows host with over 1000 active update findings would never have its
+  // overflow rows flipped to resolved. The count is derived from the scan paths
+  // now rather than hard-coded at the number that happened to exist, so the next
+  // scan path is held to the same rule instead of quietly relaxing it.
+  const reconcileReads = (vs.match(/status: "active",\s*\n\s*source: [^\n]*,\s*\n\s*(?:\/\/[^\n]*\n\s*)*limit: 0,/g) || []).length;
+  const scanPaths = (vs.match(/await storage\.getVulnerabilityFindings\(/g) || []).length;
+  ok(scanPaths >= 4, `vulnScanner: found ${scanPaths} reconcile read(s) — the four scan paths (osv, osv-dep, windows-update, nvd) each need one`);
+  ok(reconcileReads === scanPaths,
+    `vulnScanner: EVERY reconcile read must request the full active set via limit:0 (${reconcileReads} of ${scanPaths} do)`);
   // Paging (offset) was added for the vulnerabilities page in 2.710.0; the
   // limit:0 → UNBOUNDED contract the reconcile depends on must survive it, so the
   // `max > 0` branch caps and the fallthrough returns the query with no .limit().

@@ -848,6 +848,8 @@ export async function runWindowsUpdateScan(
     hostname: input.hostname,
     status: "active",
     source: WINDOWS_UPDATE_SOURCE,
+    limit: 0, // read the FULL host-scoped active set (see runAssetScan) — avoid the
+              // 1000-row display cap that left overflow findings unresolved/duplicated.
   });
 
   const now = opts.now ?? new Date();
