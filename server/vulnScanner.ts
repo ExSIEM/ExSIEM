@@ -24,6 +24,7 @@
 
 import { createChildLogger } from "./logger";
 import { lookupKbs, type MsrcFetchLike } from "./msrcFeed";
+import { raiseVulnerabilityAlerts, type NewFinding } from "./vulnerabilityAlerts";
 import type { VulnerabilityFinding, InsertVulnerabilityFinding } from "@shared/schema";
 
 const vulnLog = createChildLogger("vuln-scanner");
@@ -63,6 +64,12 @@ export interface VulnFindingStore {
   ): Promise<VulnerabilityFinding[]>;
   createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding>;
   updateVulnerabilityFinding(id: string, data: Partial<VulnerabilityFinding>): Promise<VulnerabilityFinding>;
+  /**
+   * Optional so a scan test can pass a three-method mock. The real
+   * DatabaseStorage has it, and server/vulnerabilityAlerts.ts is a no-op
+   * without it — a scan still records everything it found either way.
+   */
+  createAlert?(alert: any): Promise<any>;
 }
 
 export interface AssetScanInput {
@@ -479,6 +486,8 @@ export async function runAssetScan(
   const keyOf = (vulnId: string, packageName: string) => `${vulnId}|${packageName}`;
   const existingByKey = new Map(existing.map((f) => [keyOf(f.vulnId, f.packageName), f]));
   const matchedKeys = new Set<string>();
+  // Findings this scan CREATES, for server/vulnerabilityAlerts.ts.
+  const created: NewFinding[] = [];
 
   for (const m of matches) {
     const key = keyOf(m.vulnId, m.packageName);
@@ -516,6 +525,10 @@ export async function runAssetScan(
         fixedIn: m.fixedIn,
         status: "active",
       });
+      // NEW findings only: a finding seen again on the next inventory is the
+      // same finding and must not alert again.
+      created.push({ vulnId: m.vulnId, severity: m.severity, cveIds: m.cveIds, cvssScore: m.cvssScore,
+        packageName: m.packageName, packageVersion: m.packageVersion, fixedIn: m.fixedIn, source: "osv", summary: m.summary });
     }
   }
 
@@ -525,6 +538,10 @@ export async function runAssetScan(
       await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
     }
   }
+
+  await raiseVulnerabilityAlerts(storage as any, {
+    tenantId: input.tenantId, hostname: input.hostname, assetId: input.assetId ?? null, agentId: input.agentId ?? null,
+  }, created, now);
 
   vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): ${matchedKeys.size} active finding(s), ${existing.length - [...existingByKey.keys()].filter((k) => matchedKeys.has(k)).length} resolved`);
   return matchedKeys.size;
@@ -610,6 +627,8 @@ export async function runDependencyScan(
     existing.map((f) => [keyOf(f.vulnId, f.packageName, (f as any).packageEcosystem ?? ""), f]),
   );
   const matchedKeys = new Set<string>();
+  // Findings this scan CREATES, for server/vulnerabilityAlerts.ts.
+  const created: NewFinding[] = [];
 
   for (const m of tagged) {
     const key = keyOf(m.vulnId, m.packageName, m.ecosystem);
@@ -647,6 +666,8 @@ export async function runDependencyScan(
         fixedIn: m.fixedIn,
         status: "active",
       });
+      created.push({ vulnId: m.vulnId, severity: m.severity, cveIds: m.cveIds, cvssScore: m.cvssScore,
+        packageName: m.packageName, packageVersion: m.packageVersion, fixedIn: m.fixedIn, source: DEP_SOURCE, summary: m.summary });
     }
   }
 
@@ -669,6 +690,10 @@ export async function runDependencyScan(
       await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
     }
   }
+
+  await raiseVulnerabilityAlerts(storage as any, {
+    tenantId: input.tenantId, hostname: input.hostname, assetId: input.assetId ?? null, agentId: input.agentId ?? null,
+  }, created, now);
 
   vulnLog.info(`Dependency scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${byEcosystem.size} ecosystem(s)`);
   return matchedKeys.size;
@@ -781,6 +806,8 @@ export async function runWindowsUpdateScan(
   const PKG = "windows-update";
   const existingByKey = new Map(existing.map((f) => [f.vulnId, f]));
   const matchedKeys = new Set<string>();
+  // Findings this scan CREATES, for server/vulnerabilityAlerts.ts.
+  const created: NewFinding[] = [];
 
   for (const u of updates) {
     if (matchedKeys.has(u.vulnId)) continue;
@@ -835,6 +862,8 @@ export async function runWindowsUpdateScan(
         fixedIn: isKb ? u.vulnId : null,
         status: "active",
       });
+      created.push({ vulnId: u.vulnId, severity, cveIds, cvssScore, packageName: PKG,
+        fixedIn: isKb ? u.vulnId : null, source: WINDOWS_UPDATE_SOURCE, summary });
     }
   }
 
@@ -843,6 +872,10 @@ export async function runWindowsUpdateScan(
       await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
     }
   }
+
+  await raiseVulnerabilityAlerts(storage as any, {
+    tenantId: input.tenantId, hostname: input.hostname, assetId: input.assetId ?? null, agentId: input.agentId ?? null,
+  }, created, now);
 
   vulnLog.info(`Missing-update scan for ${input.hostname}: ${matchedKeys.size} pending update finding(s), ${msrc.size} mapped to CVEs via MSRC`);
   return matchedKeys.size;

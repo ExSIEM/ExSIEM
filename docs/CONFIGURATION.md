@@ -1313,6 +1313,37 @@ Everything collected goes through the edge log pipeline
 (`enableLogPipeline`), so a noisy channel can be sampled, filtered or redacted
 on the endpoint before anything is shipped or spooled.
 
+## Alerting on new vulnerabilities
+
+A scan that discovered a remotely exploitable 9.8 on a production host used to
+change a row and do nothing else — no alert, no notification, no offense — so
+the finding waited until somebody opened the Vulnerabilities page. The scanner
+now raises an alert for the findings it has just **created**, one per host per
+scan: forty new criticals after a missed patch window is one thing to act on,
+not forty pages.
+
+| Variable | Default | Description |
+|---|---|---|
+| `VULN_ALERT_ENABLED` | `true` | Set `false` to record findings without alerting. The scan itself is unaffected. |
+| `VULN_ALERT_MIN_SEVERITY` | `high` | The least severe finding worth an alert: `critical`, `high`, `medium` or `low`. Anything below is recorded and reported, never alerted. An unrecognised value falls back to `high` rather than alerting on everything. |
+
+What it deliberately does not do:
+
+- **Alert twice for the same thing.** Only rows a scan creates are considered,
+  and the same vulnerability on the same host is suppressed for 24 hours, so a
+  package that keeps being re-inventoried, or a finding that resolves and
+  returns, does not page anyone repeatedly. The suppression is in memory, so a
+  restart or a second worker can repeat one alert — it fails toward telling you
+  twice rather than not at all.
+- **Claim an attack.** The alert body says the vulnerability is present on the
+  host and that this is not evidence anything exploited it, and it carries **no
+  MITRE technique**: mapping an unexploited finding to "Exploit Public-Facing
+  Application" would put it into technique coverage it did not earn.
+
+The alert lands in triage like any other, with `metadata.source` set to
+`vulnerability-scan`, the host, the identifiers (capped, with a count when
+truncated), the top CVSS score and how many findings have a published fix.
+
 ## Windows missing updates → CVEs (MSRC)
 
 A Windows host's vulnerability findings start as the security updates the
