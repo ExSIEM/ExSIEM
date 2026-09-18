@@ -22,6 +22,7 @@
  * #StumpIndustriesLLC;)
  */
 import { agentConnectionState, type AgentConnLevel } from "@shared/agentConnection";
+import { osvCoverage } from "./vulnScanner";
 
 export interface HubAgentInput {
   id: string;
@@ -71,7 +72,8 @@ export type AssessmentState =
   | "assessed"            // inventory enabled, reported, findings evaluated (possibly zero)
   | "inventory-off"       // the capability is off: nothing to assess
   | "not-reported"        // enabled but no inventory snapshot has arrived yet
-  | "never-connected";    // the agent has never checked in at all
+  | "never-connected"     // the agent has never checked in at all
+  | "os-unsupported";     // inventory arrived, but no feed covers this OS's packages
 
 export interface AgentVulnerabilityRow {
   id: string;
@@ -95,6 +97,8 @@ export interface AgentVulnerabilityRow {
     pendingAvailable: boolean | null;
   } | null;
   assessment: AssessmentState;
+  /** Why the OS-package path cannot assess this host, when that is the reason. */
+  assessmentReason: string | null;
   findings: {
     total: number;
     critical: number;
@@ -125,6 +129,7 @@ export interface AgentVulnerabilityStatus {
     inventoryEnabled: number;
     inventoryReported: number;
     assessed: number;
+    osUnsupported: number;
     withFindings: number;
     hostsCritical: number;
     findings: { total: number; critical: number; high: number; medium: number; low: number; unknown: number; withCve: number; withFix: number };
@@ -184,7 +189,7 @@ export function assembleAgentVulnerabilityStatus(input: {
   const fleet: AgentVulnerabilityStatus["fleet"] = {
     total: Math.max(input.totalAgents, input.agents.length),
     online: 0, stale: 0, offline: 0, never: 0,
-    inventoryEnabled: 0, inventoryReported: 0, assessed: 0, withFindings: 0, hostsCritical: 0,
+    inventoryEnabled: 0, inventoryReported: 0, assessed: 0, osUnsupported: 0, withFindings: 0, hostsCritical: 0,
     findings: { total: 0, critical: 0, high: 0, medium: 0, low: 0, unknown: 0, withCve: 0, withFix: 0 },
     lastScanAt: null,
   };
@@ -201,12 +206,22 @@ export function assembleAgentVulnerabilityStatus(input: {
     if (f) claimed.add(f.hostname);
     if (inv) fleet.inventoryReported++;
 
+    // Windows has no OSV package ecosystem but IS assessed, through its missing
+    // security updates; every other uncovered OS is genuinely unassessed and must
+    // not read as a clean host.
+    const isWindows = /\bwin(?:dows|32|64)/i.test(a.operatingSystem ?? "");
+    const coverage = osvCoverage(a.operatingSystem);
     let assessment: AssessmentState;
+    let assessmentReason: string | null = null;
     if (conn === "never") assessment = "never-connected";
     else if (!enabled && !inv && !f) assessment = "inventory-off";
     else if (!inv && !f) assessment = "not-reported";
-    else assessment = "assessed";
+    else if (!f && !coverage.covered && !isWindows) {
+      assessment = "os-unsupported";
+      assessmentReason = coverage.reason;
+    } else assessment = "assessed";
     if (assessment === "assessed") fleet.assessed++;
+    if (assessment === "os-unsupported") fleet.osUnsupported++;
 
     const findings: AgentVulnerabilityRow["findings"] = {
       total: n(f?.total), critical: n(f?.critical), high: n(f?.high), medium: n(f?.medium), low: n(f?.low), unknown: n(f?.unknown),
@@ -244,6 +259,7 @@ export function assembleAgentVulnerabilityStatus(input: {
         pendingAvailable: inv.pendingAvailable ?? null,
       } : null,
       assessment,
+      assessmentReason,
       findings,
     };
   });

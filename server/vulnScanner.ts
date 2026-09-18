@@ -128,8 +128,55 @@ export function mapOsToEcosystem(os: string | null | undefined): string | null {
   }
   if (lower.includes("opensuse")) return "openSUSE";
   if (lower.includes("suse")) return "SUSE";
+  // Red Hat Enterprise Linux. OSV carries Red Hat's own OSV-format advisories,
+  // keyed by the package NVR rather than by release, so the ecosystem has no
+  // version suffix (unlike Ubuntu and Debian).
+  if (/\brhel\b/.test(lower) || (lower.includes("red hat") && lower.includes("enterprise"))) return "Red Hat";
 
   return null;
+}
+
+/**
+ * Whether the OS-package path can assess this host at all, and why not when it
+ * cannot. The scanner used to return 0 for an unmappable OS and log a line
+ * nobody reads, so a RHEL-derivative box with inventory reporting showed the
+ * same "no findings" as a genuinely clean Ubuntu host. A host nothing assessed
+ * has to LOOK different from a host that was assessed and came back clean.
+ *
+ * The distributions below are named rather than guessed at. Where a
+ * distribution has no OSV ecosystem, this says so instead of pointing the scan
+ * at a near neighbour: matching CentOS or Oracle Linux packages against Red
+ * Hat's advisories compares build strings that are deliberately different, and
+ * a wrong "fixed in" version is worse than an honest gap.
+ */
+export type OsvCoverage =
+  | { covered: true; ecosystem: string }
+  | { covered: false; ecosystem: null; reason: string };
+
+export function osvCoverage(os: string | null | undefined): OsvCoverage {
+  const ecosystem = mapOsToEcosystem(os);
+  if (ecosystem) return { covered: true, ecosystem };
+  const lower = String(os ?? "").toLowerCase();
+  if (!lower.trim()) return { covered: false, ecosystem: null, reason: "the agent has not reported an operating system yet" };
+  if (/\b(windows|win32|win64)/.test(lower)) {
+    return { covered: false, ecosystem: null, reason: "Windows has no OSV package ecosystem; this host is assessed through its missing security updates instead (source \"windows-update\", mapped to CVEs via MSRC)" };
+  }
+  if (/\b(darwin|macos|mac os|osx)\b/.test(lower)) {
+    return { covered: false, ecosystem: null, reason: "macOS has no OSV package ecosystem, and no open feed keys on pkgutil identifiers — installed software on this host is inventoried but not matched" };
+  }
+  if (lower.includes("centos")) {
+    return { covered: false, ecosystem: null, reason: "CentOS has no OSV ecosystem of its own. Its packages are NOT matched against Red Hat advisories: the build strings differ on purpose, and a wrong fixed-in version is worse than an honest gap" };
+  }
+  if (lower.includes("oracle")) {
+    return { covered: false, ecosystem: null, reason: "Oracle Linux publishes its own ELSA advisories, which OSV does not carry" };
+  }
+  if (lower.includes("amazon") || lower.includes("amzn")) {
+    return { covered: false, ecosystem: null, reason: "Amazon Linux publishes ALAS advisories, which OSV does not carry" };
+  }
+  if (lower.includes("fedora")) {
+    return { covered: false, ecosystem: null, reason: "Fedora advisories are not carried by OSV" };
+  }
+  return { covered: false, ecosystem: null, reason: `no OSV package ecosystem is known for "${String(os).slice(0, 80)}"` };
 }
 
 // ── CVSS v3 vector parsing ───────────────────────────────────────────────────
@@ -456,7 +503,7 @@ export async function runAssetScan(
 ): Promise<number> {
   const ecosystem = mapOsToEcosystem(input.operatingSystem);
   if (!ecosystem) {
-    vulnLog.info(`Vuln scan skipped for ${input.hostname}: OS "${input.operatingSystem ?? "unknown"}" has no OSV ecosystem`);
+    vulnLog.info(`Vuln scan skipped for ${input.hostname}: ${osvCoverage(input.operatingSystem).covered ? "no ecosystem" : (osvCoverage(input.operatingSystem) as any).reason}`);
     return 0;
   }
 

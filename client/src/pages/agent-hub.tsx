@@ -38,7 +38,7 @@ import {
 
 // ── Wire shape (mirrors server/agentHubStatus.ts; the server is the source of truth) ──
 
-type Assessment = "assessed" | "inventory-off" | "not-reported" | "never-connected";
+type Assessment = "assessed" | "inventory-off" | "not-reported" | "never-connected" | "os-unsupported";
 
 interface HubRow {
   id: string;
@@ -52,6 +52,7 @@ interface HubRow {
   inventoryEnabled: boolean;
   inventory: { assetId: string; collectedAt: string | null; packages: number; dependencies: number; pendingUpdates: number; pendingAvailable: boolean | null } | null;
   assessment: Assessment;
+  assessmentReason: string | null;
   findings: {
     total: number; critical: number; high: number; medium: number; low: number; unknown: number;
     withCve: number; withFix: number; maxCvss: number | null; lastScanAt: string | null; newLast7d: number;
@@ -65,7 +66,7 @@ interface HubStatus {
   truncated: boolean;
   fleet: {
     total: number; online: number; stale: number; offline: number; never: number;
-    inventoryEnabled: number; inventoryReported: number; assessed: number; withFindings: number; hostsCritical: number;
+    inventoryEnabled: number; inventoryReported: number; assessed: number; osUnsupported: number; withFindings: number; hostsCritical: number;
     findings: { total: number; critical: number; high: number; medium: number; low: number; unknown: number; withCve: number; withFix: number };
     lastScanAt: string | null;
   };
@@ -88,6 +89,7 @@ const ASSESSMENT: Record<Assessment, { label: string; hint: string; tone: string
   "inventory-off":   { label: "Inventory off",   hint: "The asset-inventory capability is disabled for this agent (it is off by default) — nothing is assessed until it is enabled in the agent's or its group's config", tone: "text-amber-700 dark:text-amber-400" },
   "not-reported":    { label: "Not reported",    hint: "Inventory is enabled but no snapshot has arrived yet — the first one comes on the agent's next inventory interval", tone: "text-amber-700 dark:text-amber-400" },
   "never-connected": { label: "Never connected", hint: "This agent has never checked in, so nothing about the host is known", tone: "text-muted-foreground" },
+  "os-unsupported":  { label: "OS not covered",   hint: "Inventory arrived, but no vulnerability feed covers this operating system's packages — the host is NOT assessed, which is why it is not shown as clean", tone: "text-amber-700 dark:text-amber-400" },
 };
 
 function relTime(iso: string | null | undefined, nowMs: number): string {
@@ -260,7 +262,9 @@ function AgentHubPage() {
             sub={`${fleet.inventoryEnabled} enabled · ${fleet.inventoryReported} reported`}
             tone={fleet.inventoryEnabled === 0 && fleet.total > 0 ? "text-amber-600 dark:text-amber-400" : undefined} />
           <Stat testId="stat-assessed" label="Assessed" value={`${fleet.assessed}/${fleet.total}`}
-            sub={`${fleet.withFindings} with findings`} />
+            sub={fleet.osUnsupported > 0
+              ? <span>{fleet.withFindings} with findings · <span className="text-amber-600 dark:text-amber-400">{fleet.osUnsupported} OS not covered</span></span>
+              : `${fleet.withFindings} with findings`} />
           <Stat testId="stat-findings" label="Active findings" value={fleet.findings.total}
             sub={<SeverityChips f={fleet.findings} compact />}
             tone={fleet.findings.critical > 0 ? "text-red-600 dark:text-red-400" : undefined} />
@@ -422,7 +426,7 @@ function AgentHubPage() {
                               </div>
                             </div>
                           ) : (
-                            <span className={cn("text-xs", a.tone)} title={a.hint} data-testid={`assessment-${r.assessment}`}>{a.label}</span>
+                            <span className={cn("text-xs", a.tone)} title={r.assessmentReason ?? a.hint} data-testid={`assessment-${r.assessment}`}>{a.label}</span>
                           )}
                         </TableCell>
                         <TableCell className="text-right font-mono tabular-nums">

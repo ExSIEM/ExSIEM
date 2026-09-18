@@ -1313,6 +1313,34 @@ Everything collected goes through the edge log pipeline
 (`enableLogPipeline`), so a noisy channel can be sampled, filtered or redacted
 on the endpoint before anything is shipped or spooled.
 
+## Which hosts the vulnerability scanner can assess
+
+Agent inventory is matched against [OSV.dev](https://osv.dev), which carries a
+fixed set of distribution ecosystems. A host whose operating system is not one
+of them is **not assessed by the OS-package path**, and the console says so
+rather than showing it as clean: the Agent Hub marks it "OS not covered" with
+the reason, counts it separately from assessed hosts, and the vulnerability
+report's *Coverage and method* section names the gap.
+
+| Operating system | OS packages | How |
+|---|---|---|
+| Ubuntu, Debian, Alpine | assessed | OSV, keyed by release (`Ubuntu:22.04`, `Debian:12`, `Alpine:v3.18`). |
+| Rocky Linux, AlmaLinux | assessed | OSV, keyed by major release. |
+| openSUSE, SUSE | assessed | OSV. |
+| Red Hat Enterprise Linux | assessed | OSV carries Red Hat's own advisories, keyed by package NVR (no release suffix). |
+| Windows | assessed differently | No OSV package ecosystem. Missing security updates are collected instead and mapped to CVEs through MSRC — see the section above. |
+| CentOS | **not assessed** | No OSV ecosystem of its own. Its packages are deliberately **not** matched against Red Hat's advisories: the build strings differ, and a wrong fixed-in version is worse than an honest gap. |
+| Oracle Linux | **not assessed** | Publishes its own ELSA advisories, which OSV does not carry. |
+| Amazon Linux | **not assessed** | Publishes ALAS advisories, which OSV does not carry. |
+| Fedora | **not assessed** | Not carried by OSV. |
+| macOS | **not assessed** | No OSV ecosystem, and no open feed keys on `pkgutil` identifiers. Installed software is inventoried but not matched. |
+
+Application dependencies are matched on **any** operating system: the
+lockfile's ecosystem (npm, PyPI, Maven, Go, RubyGems, Packagist, crates.io,
+NuGet) is what OSV keys on, not the host's distribution. So a CentOS host still
+gets dependency findings, and a host with findings is never marked "OS not
+covered" — something did assess it.
+
 ## Alerting on new vulnerabilities
 
 A scan that discovered a remotely exploitable 9.8 on a production host used to

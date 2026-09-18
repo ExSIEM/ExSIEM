@@ -659,6 +659,8 @@ jobs:
         run: npx tsx tests/msrc-kb-cve-enrichment.test.ts
       - name: Vulnerability alerting (new findings only, one alert per host, suppressed, no invented MITRE, all three scan paths)
         run: npx tsx tests/vulnerability-alerts.test.ts
+      - name: OSV distribution coverage (RHEL assessed, rebuilds not silently matched against it, uncovered hosts never look clean)
+        run: npx tsx tests/osv-distro-coverage.test.ts
       - name: Dependency + Windows-update scanning (SCA lockfiles, ecosystem grouping)
         run: npx tsx tests/dep-scan.test.ts
       - name: Microsoft parsers
