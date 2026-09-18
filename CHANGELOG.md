@@ -3,6 +3,121 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1310.0] - 2026-09-18
+
+### Added — Agent Hub, one live screen for the fleet
+
+Agent state was spread across four pages keyed three different ways. The new
+**AGENT HUB** section leads with a per-agent vulnerability screen that refreshes
+every 30 seconds: connection, inventory, findings by severity, and what each
+agent can be asked to do.
+
+It is honest about what it does not know. "No findings" is a clean bill of
+health only when inventory is enabled AND has been reported; otherwise the row
+says why the host was not assessed — capability off, never reported, never
+connected, or an OS no feed covers. Findings whose hostname matches no enrolled
+agent are counted and listed rather than dropped.
+
+### Added — vulnerability assessment on three surfaces that reported nothing
+
+- **Red Hat family** (RHEL, CentOS, Oracle, Amazon, Fedora) packages resolve
+  against their OSV ecosystem. Hosts that genuinely cannot be assessed now say
+  so instead of rendering as clean.
+- **Windows missing updates carry the CVEs they fix**, enriched from Microsoft's
+  MSRC feed. A KB-shaped id maps; a titled update with no KB stays a named patch
+  gap rather than being invented.
+- **Third-party software on Windows and macOS** is matched against NVD by CPE.
+  Nothing reaches NVD that is not in a curated map, a CVE is recorded only when
+  the affected-version range contains the version actually installed, and an
+  incomplete scan resolves nothing — an unreachable feed is not evidence a host
+  was patched.
+
+A new critical or high finding now raises an alert instead of waiting to be
+noticed, suppressed per finding for 24 hours.
+
+### Added — agents collect what they previously could not
+
+- **Windows Event Log channels** (System, Application, PowerShell, Defender,
+  Task Scheduler, WinRM) with bookmark cursors that advance only past shipped
+  events, so a capped batch is re-read rather than lost.
+- **journald and the macOS unified log**, for hosts with no syslog files at all.
+  journald runs two queries, not one, because `journalctl` ANDs `-u` with `-p`
+  and a single warning-and-worse query drops "Accepted publickey for root".
+- **Realtime file integrity**: the OS says which path changed, debounced per
+  path, through the same per-file processing the periodic walk uses. The walk
+  stays as the reconciliation pass — only it can report a deletion or catch what
+  changed while the agent was down.
+- **A resource budget.** The heavy scans pace themselves against measured CPU
+  time (not wall clock, so an I/O-bound loop is never slowed) and skip rather
+  than start when RSS is over budget. Default 40% CPU, 512MB.
+
+### Fixed — the data-field catalog never reached an install
+
+The Data Fields page on a long-running install showed **82** fields. The catalog
+ships **1,065**. Both numbers were correct, and nothing in the product compared
+them.
+
+Nothing ever installed the catalog except a button on the page: no startup
+seeder, no migration, no seeder module. A fresh install had zero built-in fields
+until somebody pressed it, and an install that pressed it once was frozen at
+that day's catalog — 82 being the size of the inline array the catalog replaced,
+before it grew to 594 and then 1,065. The button made it worse, reading "Update
+Standard Fields" the moment one built-in row existed, so 82 of 1,065 looked
+finished.
+
+The catalog now installs itself on boot: additive, global scope so every tenant
+sees it, and under an advisory lock so several nodes starting together install
+it once rather than several times. **Upgrading installs whatever you are
+missing on the first restart.** The Built-in Fields tile reads installed over
+shipped, and the button names the number missing.
+
+### Fixed — the lint ratchet was recording a floor, not a total
+
+`server/netflowRoutes.ts` reported 2 findings in the ratchet run and 8 linted
+alone; the six missing were all async Express handlers. typescript-eslint stops
+reporting type-aware rules once a batch outgrows the host, silently, and the
+ratchet read the shortfall as progress and offered to write it into the
+baseline.
+
+The chunk size was measured safe at 251 files when it was chosen and had rotted
+below 102 as the tree reached 1,616 files, with no single file to blame — only
+cumulative weight. A count below the baseline is now re-linted in a small batch,
+and if that finds more, the chunk is re-linted in halves.
+
+The baseline itself had been written from an under-counting run:
+`server/nodeRegistry.ts` was recorded as clean while carrying ten findings, and
+`server/otlpGrpc.ts` two. Twelve real findings the linter had been hiding, now
+recorded at their true count.
+
+### Fixed — the Windows Update reconcile read was capped at 1000
+
+Every vulnerability scan reconciles against the host's active findings, and that
+read must be unbounded: past the 1000-row display cap, overflow rows are never
+flipped to resolved when the update is installed, and still-missing updates
+beyond the window are re-inserted as duplicates. The OSV and dependency paths
+had passed `limit:0` since 2.710.0; the Windows Update path shipped without it.
+
+The gate that should have caught it counted to exactly 2 and named "osv + dep",
+because those were the only scan paths when it was written. It derives the count
+from the code now, so a fifth path is held to the rule automatically.
+
+### Measured
+
+CI, first green run after an eight-hour GitHub runner outage: 16 jobs green, 2
+skipped. Security-regression gate **11,872** assertions. Lint ratchet gate step
+512s, `typecheck-and-tests` 1258s — both replacing estimates that had been
+written into the workflow as if measured.
+
+New gates: `agent-hub`, `agent-winlog-channels`, `agent-oslog-collection`,
+`agent-resource-budget`, `agent-fim-realtime`, `nvd-software-matching`,
+`vulnerability-alerts`, `osv-distro-coverage`, `msrc-kb-cve-enrichment`,
+`data-field-catalog-installed`, `logger-writable-probe-race`.
+
+Two of those red-proofs found defects in the **gate** rather than the code: an
+assertion that matched a disabled call and stayed green, and one that sliced
+from an interface declaration instead of the implementation so it could never
+fail. Both are fixed. An assertion that cannot fail is not protection.
+
 ## [2.1309.0] - 2026-09-17
 
 ### Changed — the prose audit's first real use, and the measurement chose the outcomes
