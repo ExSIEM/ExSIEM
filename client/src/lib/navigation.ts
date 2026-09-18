@@ -70,6 +70,8 @@ export interface NavItem {
    * gallery renders the same list — one flag, two surfaces, no drift.
    */
   agentHub?: true;
+  /** Belongs to the VULNERABILITIES section's page gallery (vulnerability-overview.tsx). */
+  vulnerability?: true;
 }
 
 export interface NavSection {
@@ -337,25 +339,44 @@ export const NAV_SECTIONS: NavSection[] = [
     ],
   },
   {
+    // Vulnerability detection is its own module in every product an operator
+    // has used before (Wazuh calls it exactly that), and for a reason: the
+    // findings table answers "what is wrong with this host", while the
+    // questions people actually open the module for — which CVE is everywhere,
+    // which package to patch first, is it getting better — are estate-wide and
+    // live on the overview. It led nowhere while it was a single item filed
+    // under the agents section.
+    label: "VULNERABILITIES",
+    items: [
+      {
+        icon: ShieldAlert, label: "Vulnerability Overview", href: "/vulnerability-overview", requires: "analyst",
+        description: "Estate-wide exposure: most widespread CVEs, most exposed packages, worst hosts, and the trend",
+        keywords: ["vulnerability overview", "vulnerability dashboard", "cve dashboard", "exposure", "most widespread",
+          "top cves", "patch priority", "vulnerability detection", "wazuh", "trend", "fixable"],
+      },
+      {
+        icon: ListChecks, label: "Vulnerabilities", href: "/vulnerabilities", requires: "analyst", vulnerability: true,
+        description: "Every finding: CVE, package, host, severity and remediation state",
+        keywords: ["vulnerability", "cve", "patch", "cvss", "scan", "remediation", "exposure", "nessus", "qualys", "findings"],
+      },
+    ],
+  },
+  {
     // ONE agent section, like the dashboards: the Agent Hub (every enrolled
     // agent with its connection, inventory coverage and vulnerability posture,
     // live) leads, and every page about ExSIEM's OWN endpoint agents lives
-    // beneath it — enrolment, groups, identity, live query, health, the findings
-    // table, the rules the agents evaluate. Each carries `agentHub: true`, which
-    // is also what the hub's page gallery renders, so the two cannot drift.
-    // Third-party EDR, deception decoys and server-side file tailing are not
-    // agents and stay in their own sections.
+    // beneath it — enrolment, groups, identity, live query, health, the rules
+    // the agents evaluate. Each carries `agentHub: true`, which is also what
+    // the hub's page gallery renders, so the two cannot drift. Third-party EDR,
+    // deception decoys and server-side file tailing are not agents and stay in
+    // their own sections; the findings table is about the ESTATE rather than
+    // about the agents, and leads the VULNERABILITIES section above.
     label: "AGENT HUB",
     items: [
       {
         icon: Laptop, label: "Agent Hub", href: "/agent-hub", requires: "analyst",
         description: "Every agent with its connection, inventory coverage and vulnerability posture — live",
         keywords: ["agent hub", "hub", "agents overview", "fleet overview", "vulnerability status", "per agent", "endpoint posture", "inventory coverage", "cve per host", "which hosts are vulnerable", "wazuh"],
-      },
-      {
-        icon: ShieldAlert, label: "Vulnerabilities", href: "/vulnerabilities", requires: "analyst", agentHub: true,
-        description: "CVEs, exposure and remediation state",
-        keywords: ["vulnerability", "cve", "patch", "cvss", "scan", "remediation", "exposure", "nessus", "qualys"],
       },
       {
         icon: Laptop, label: "Agents", href: "/agents", requires: "admin", agentHub: true,
@@ -741,6 +762,9 @@ export const DASHBOARD_CATALOG: CatalogEntry[] = CATALOG.filter((e) => e.dashboa
  * the hub. Role-gate with `effectiveRole` before rendering.
  */
 export const AGENT_HUB_CATALOG: CatalogEntry[] = CATALOG.filter((e) => e.agentHub);
+
+/** The VULNERABILITIES section's pages, for the overview's own gallery. */
+export const VULNERABILITY_CATALOG: CatalogEntry[] = CATALOG.filter((e) => e.vulnerability);
 
 /**
  * The tab strip rendered across the top of every dashboard page (see

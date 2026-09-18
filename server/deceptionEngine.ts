@@ -575,7 +575,7 @@ const SPA_CLIENT_ROOTS = new Set([
   "scheduled-reports", "security-audit-logs", "security-dashboard", "siem-alerts", "sigma-rules", "sla-config",
   "soar-playbooks", "soc-command-center", "soc-metrics", "sso-config", "storage-settings", "supply-chain",
   "support", "suppression-rules", "system-health", "tenants", "threat-hunting", "threat-intel",
-  "threat-rules", "ueba", "update-center", "users", "vulnerabilities", "zero-trust",
+  "threat-rules", "ueba", "update-center", "users", "vulnerabilities", "vulnerability-overview", "zero-trust",
 ]);
 
 // Exposed for the fail-closed drift gate (test reads these to compare against App.tsx).

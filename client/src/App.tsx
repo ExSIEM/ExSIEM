@@ -97,6 +97,7 @@ const ZeroTrust           = lazyWithReload(() => import("@/pages/zero-trust"));
 const ClusterManagement   = lazyWithReload(() => import("@/pages/cluster-management"));
 const FleetDashboard      = lazyWithReload(() => import("@/pages/fleet-dashboard"));
 const AgentHub            = lazyWithReload(() => import("@/pages/agent-hub"));
+const VulnerabilityOverview = lazyWithReload(() => import("@/pages/vulnerability-overview"));
 const UpdateCenter        = lazyWithReload(() => import("@/pages/update-center"));
 const SupportPage         = lazyWithReload(() => import("@/pages/support"));
 const PurpleTeam          = lazyWithReload(() => import("@/pages/purple-team"));
@@ -276,6 +277,7 @@ function Router() {
       <Route path="/cluster-management" component={ClusterManagement} />
       <Route path="/fleet-dashboard" component={FleetDashboard} />
       <Route path="/agent-hub" component={AgentHub} />
+      <Route path="/vulnerability-overview" component={VulnerabilityOverview} />
       <Route path="/sigma-rules" component={SigmaRules} />
       <Route path="/suppression-rules" component={SuppressionRules} />
       <Route path="/sso-config" component={SsoConfig} />

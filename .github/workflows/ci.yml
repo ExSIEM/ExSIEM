@@ -166,6 +166,8 @@ jobs:
         run: npx tsx tests/dashboard-section-nav.test.ts
       - name: Agent Hub (one AGENT HUB sidebar section with every agent page beneath the hub, the live per-agent posture endpoint assembled honestly and analyst-gated, the hub page offers every agent page)
         run: npx tsx tests/agent-hub.test.ts
+      - name: Vulnerabilities section (its own sidebar section led by the overview, the aggregate endpoint analyst-gated and aggregated in SQL, coverage stated beside every count, one axis on the trend)
+        run: npx tsx tests/vulnerability-section.test.ts
       - name: Fleet node-stats poll (every fleet poll target exists and answers the cluster-key credential; manager stats are in-process)
         run: npx tsx tests/fleet-node-stats-poll.test.ts
       - name: Client routes resolve (every /api path the frontend/agent references is a registered route; widget dataSources served; ai-regenerate persists)

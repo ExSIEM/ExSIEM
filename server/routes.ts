@@ -4896,7 +4896,11 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // Registered before GET /api/agents/:id so the literal path is not eaten by
   // the parameter route. Analyst-gated like /api/vulnerabilities: the counts
   // are the findings table in summary.
-  async function agentVulnerabilityStatus(req: any, res: any): Promise<void> {
+  // Returns the assembled status rather than writing it, so the vulnerability
+  // overview can reuse the SAME definition of "assessed" for its coverage
+  // figures. Two copies of that rule would drift, and the whole point of the
+  // coverage block is that it agrees with the Agent Hub.
+  async function computeAgentVulnerabilityStatus(req: any) {
     const tenantId = req.tenantId as string;
     const staleSecs = parseInt(req.query.staleAfterSecs as string, 10);
     let staleAfterSecs = Number.isFinite(staleSecs) && staleSecs > 0 ? staleSecs : 0;
@@ -4938,6 +4942,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       })),
       inventoryEnabled, inventoryByHost, findingsByHost, now: new Date(), staleAfterSecs, totalAgents: Number(totalAgents) || list.length,
     });
+    return body;
+  }
+  async function agentVulnerabilityStatus(req: any, res: any): Promise<void> {
+    const body = await computeAgentVulnerabilityStatus(req);
     res.set("Cache-Control", "no-store, private");
     res.json(body);
   }
@@ -11690,6 +11698,59 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error fetching vulnerabilities: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch vulnerabilities" });
+    }
+  });
+
+  // The overview that leads the VULNERABILITIES section — the estate-wide
+  // questions the findings table cannot answer, because they are group-bys over
+  // the whole tenant rather than anything visible in a page of rows: which CVE
+  // is on the most machines, which package carries the most exposure, which
+  // hosts are worst, is the number going up or down, which detector found what,
+  // and how much of it has a published fix.
+  //
+  // It carries COVERAGE next to the counts, from the same assembly the Agent Hub
+  // uses. Every number below is a count of findings, and a host nothing ever
+  // scanned produces none — so an overview built from aggregates alone would
+  // render an unscanned fleet as a clean one. That is the failure mode this
+  // whole module exists to avoid, and it is a worse lie on a dashboard than on
+  // a table, because a dashboard is what somebody screenshots.
+  app.get('/api/vulnerabilities/overview', apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const rawDays = parseInt(String(req.query.days ?? ""), 10);
+      const days = Number.isFinite(rawDays) ? Math.min(Math.max(rawDays, 1), 365) : 30;
+      const rawTop = parseInt(String(req.query.topN ?? ""), 10);
+      const topN = Number.isFinite(rawTop) ? Math.min(Math.max(rawTop, 1), 50) : 10;
+
+      const [overview, summary, status] = await Promise.all([
+        storage.getVulnerabilityOverview(tenantId, { days, topN }),
+        storage.getVulnerabilityFindingSummary(tenantId, { status: "active" }),
+        // Never fail the whole screen because the fleet read failed; the
+        // aggregates are still true, and coverage says it could not be read.
+        computeAgentVulnerabilityStatus(req).catch((e: any) => {
+          routeLog.warn(`vulnerability overview: coverage unavailable: ${e?.message ?? String(e)}`);
+          return null;
+        }),
+      ]);
+
+      const fleet = status?.fleet;
+      const coverage = fleet
+        ? {
+            agents: fleet.total,
+            assessed: fleet.assessed,
+            notAssessed: Math.max(0, fleet.total - fleet.assessed),
+            neverConnected: fleet.never,
+            inventoryOff: Math.max(0, fleet.total - fleet.inventoryEnabled),
+            notReported: Math.max(0, fleet.inventoryEnabled - fleet.inventoryReported),
+            osUnsupported: fleet.osUnsupported,
+          }
+        : { agents: 0, assessed: 0, notAssessed: 0, neverConnected: 0, inventoryOff: 0, notReported: 0, osUnsupported: 0 };
+
+      res.set("Cache-Control", "no-store, private");
+      res.json({ generatedAt: new Date().toISOString(), periodDays: days, summary, coverage, ...overview });
+    } catch (error: any) {
+      routeLog.error(`Error building vulnerability overview: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to build vulnerability overview" });
     }
   });
 

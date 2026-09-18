@@ -1,6 +1,7 @@
 import { createChildLogger } from "./logger";
 import { rmSync } from "fs";
 import { invalidateIngestAuthCache } from "./ingestAuthCache";
+import type { VulnerabilityOverview } from "@shared/vulnerabilityOverview";
 const dbLog = createChildLogger("db");
 
 import { 
@@ -446,6 +447,7 @@ export interface IStorage {
   /** Active findings rolled up per hostname — the Agent Hub's per-agent posture (server/agentHubStatus.ts). */
   getVulnerabilityFindingsByHost(tenantId: string): Promise<import("./agentHubStatus").HostFindingSummary[]>;
   /** The newest inventory snapshot per hostname, summarised (counts and timestamps, never the package list). */
+  getVulnerabilityOverview(tenantId: string, opts?: { days?: number; topN?: number }): Promise<VulnerabilityOverview>;
   getNetworkAssetInventoryByHostnames(tenantId: string, hostnames: string[]): Promise<import("./agentHubStatus").HostInventorySummary[]>;
   createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding>;
   updateVulnerabilityFinding(id: string, finding: Partial<VulnerabilityFinding>): Promise<VulnerabilityFinding>;
@@ -3110,6 +3112,168 @@ export class DatabaseStorage implements IStorage {
       newLast7d: Number(r.newLast7d) || 0,
       osv: Number(r.osv) || 0, osvDep: Number(r.osvDep) || 0, windowsUpdate: Number(r.windowsUpdate) || 0,
     }));
+  }
+
+  /**
+   * Estate-wide vulnerability aggregates for the overview screen.
+   *
+   * The findings TABLE answers "what is wrong with this host". None of the
+   * questions an operator opens the module for are answerable from a paginated
+   * list: which CVE is on the most machines, which package carries the most
+   * exposure, is the number going up or down, and how much of it can be fixed
+   * today. Those are group-bys over the whole tenant, so they run in SQL rather
+   * than folding a capped page in the browser — the mistake the severity
+   * summary already had to be moved out of.
+   *
+   * Counts are over ACTIVE findings, except the trend, which needs resolved
+   * rows to show anything going down.
+   *
+   * What this deliberately does NOT do is say the estate is clean. It counts
+   * findings, and a host nothing ever scanned produces none, so the route pairs
+   * it with the assessment state — "no findings" and "never assessed" must not
+   * render as the same thing.
+   */
+  async getVulnerabilityOverview(
+    tenantId: string,
+    opts?: { days?: number; topN?: number },
+  ): Promise<VulnerabilityOverview> {
+    const vf = vulnerabilityFindings;
+    const days = Math.min(Math.max(opts?.days ?? 30, 1), 365);
+    const topN = Math.min(Math.max(opts?.topN ?? 10, 1), 50);
+    const active = and(eq(vf.tenantId, tenantId), eq(vf.status, "active"));
+
+    // cveIds is a jsonb array of aliases; one finding can carry several and the
+    // same CVE lands on many hosts. Unnest so "hosts" counts machines rather
+    // than rows — a CVE on one host across four packages is one host, and
+    // ranking by rows would put it above a CVE on three machines.
+    const topCves: any = await db.execute(sql`
+      SELECT alias AS cve,
+             COUNT(DISTINCT hostname)::int AS hosts,
+             COUNT(*)::int AS findings,
+             (ARRAY_AGG(severity ORDER BY CASE severity
+                WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
+                WHEN 'low' THEN 3 ELSE 4 END))[1] AS severity,
+             MAX(cvss_score) AS max_cvss
+        FROM vulnerability_findings, LATERAL jsonb_array_elements_text(
+               CASE WHEN jsonb_typeof(cve_ids) = 'array' THEN cve_ids ELSE '[]'::jsonb END) AS alias
+       WHERE tenant_id = ${tenantId} AND status = 'active'
+       GROUP BY alias
+       ORDER BY hosts DESC, findings DESC, alias
+       LIMIT ${topN}
+    `);
+
+    const topPackages = await db.select({
+      packageName: vf.packageName,
+      ecosystem: sql<string | null>`max(${vf.packageEcosystem})`,
+      hosts: sql<number>`count(DISTINCT ${vf.hostname})::int`,
+      findings: sql<number>`count(*)::int`,
+      critical: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'critical')::int`,
+      high: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'high')::int`,
+    }).from(vf).where(active)
+      .groupBy(vf.packageName)
+      .orderBy(sql`count(DISTINCT ${vf.hostname}) DESC, count(*) DESC`)
+      .limit(topN);
+
+    const topHosts = await db.select({
+      hostname: vf.hostname,
+      total: sql<number>`count(*)::int`,
+      critical: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'critical')::int`,
+      high: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'high')::int`,
+      maxCvss: sql<number | null>`max(${vf.cvssScore})`,
+    }).from(vf).where(active)
+      .groupBy(vf.hostname)
+      .orderBy(sql`count(*) FILTER (WHERE ${vf.severity} = 'critical') DESC, count(*) FILTER (WHERE ${vf.severity} = 'high') DESC, count(*) DESC`)
+      .limit(topN);
+
+    const bySource = await db.select({
+      source: vf.source,
+      findings: sql<number>`count(*)::int`,
+      hosts: sql<number>`count(DISTINCT ${vf.hostname})::int`,
+      critical: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'critical')::int`,
+      high: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'high')::int`,
+    }).from(vf).where(active).groupBy(vf.source).orderBy(sql`count(*) DESC`);
+
+    // Discovered and resolved per day. A finding is discovered at first_seen and
+    // resolved at last_seen once its status flipped, so the two series come from
+    // different columns and cannot be one group-by. The day spine is generated
+    // so a quiet day is a zero rather than a gap the chart interpolates over.
+    const trend: any = await db.execute(sql`
+      WITH d AS (
+        SELECT generate_series(
+          (now() AT TIME ZONE 'UTC')::date - (${days}::int - 1),
+          (now() AT TIME ZONE 'UTC')::date, '1 day')::date AS day
+      ),
+      disc AS (
+        SELECT first_seen::date AS day, COUNT(*)::int AS n FROM vulnerability_findings
+         WHERE tenant_id = ${tenantId} AND first_seen >= now() - (${days}::int || ' days')::interval
+         GROUP BY 1
+      ),
+      res AS (
+        SELECT last_seen::date AS day, COUNT(*)::int AS n FROM vulnerability_findings
+         WHERE tenant_id = ${tenantId} AND status = 'resolved'
+           AND last_seen >= now() - (${days}::int || ' days')::interval
+         GROUP BY 1
+      )
+      SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
+             COALESCE(disc.n, 0)::int AS discovered,
+             COALESCE(res.n, 0)::int AS resolved
+        FROM d LEFT JOIN disc ON disc.day = d.day LEFT JOIN res ON res.day = d.day
+       ORDER BY d.day
+    `);
+
+    // "Fixable" belongs next to the severity tiles: a critical with a published
+    // fixed version is work someone can do this afternoon; one without is a risk
+    // decision. Collapsing both into "criticals" hides which is which.
+    const [fix] = await db.select({
+      withFix: sql<number>`count(*) FILTER (WHERE ${vf.fixedIn} IS NOT NULL AND ${vf.fixedIn} <> '')::int`,
+      withoutFix: sql<number>`count(*) FILTER (WHERE ${vf.fixedIn} IS NULL OR ${vf.fixedIn} = '')::int`,
+      criticalWithFix: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'critical' AND ${vf.fixedIn} IS NOT NULL AND ${vf.fixedIn} <> '')::int`,
+      highWithFix: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'high' AND ${vf.fixedIn} IS NOT NULL AND ${vf.fixedIn} <> '')::int`,
+    }).from(vf).where(active);
+
+    // Age is what a severity count hides: ten criticals found this morning is a
+    // different estate from ten open since spring.
+    const oldest = await db.select({
+      hostname: vf.hostname, vulnId: vf.vulnId, packageName: vf.packageName,
+      severity: vf.severity, firstSeen: vf.firstSeen,
+    }).from(vf)
+      .where(and(active, sql`${vf.severity} IN ('critical','high')`))
+      .orderBy(sql`${vf.firstSeen} ASC NULLS LAST`)
+      .limit(topN);
+
+    const rowsOf = (r: any): any[] => Array.isArray(r) ? r : (r?.rows ?? []);
+    return {
+      topCves: rowsOf(topCves).map((r: any) => ({
+        cve: String(r.cve), hosts: Number(r.hosts) || 0, findings: Number(r.findings) || 0,
+        severity: String(r.severity ?? "unknown"), maxCvss: r.max_cvss == null ? null : Number(r.max_cvss),
+      })),
+      topPackages: topPackages.map((r: any) => ({
+        packageName: String(r.packageName ?? ""), ecosystem: r.ecosystem ?? null,
+        hosts: Number(r.hosts) || 0, findings: Number(r.findings) || 0,
+        critical: Number(r.critical) || 0, high: Number(r.high) || 0,
+      })),
+      topHosts: topHosts.map((r: any) => ({
+        hostname: String(r.hostname ?? ""), total: Number(r.total) || 0,
+        critical: Number(r.critical) || 0, high: Number(r.high) || 0,
+        maxCvss: r.maxCvss == null ? null : Number(r.maxCvss),
+      })),
+      bySource: bySource.map((r: any) => ({
+        source: String(r.source ?? "unknown"), findings: Number(r.findings) || 0,
+        hosts: Number(r.hosts) || 0, critical: Number(r.critical) || 0, high: Number(r.high) || 0,
+      })),
+      trend: rowsOf(trend).map((r: any) => ({
+        day: String(r.day), discovered: Number(r.discovered) || 0, resolved: Number(r.resolved) || 0,
+      })),
+      fixability: {
+        withFix: Number(fix?.withFix) || 0, withoutFix: Number(fix?.withoutFix) || 0,
+        criticalWithFix: Number(fix?.criticalWithFix) || 0, highWithFix: Number(fix?.highWithFix) || 0,
+      },
+      oldest: oldest.map((r: any) => ({
+        hostname: String(r.hostname ?? ""), vulnId: String(r.vulnId ?? ""),
+        packageName: String(r.packageName ?? ""), severity: String(r.severity ?? "unknown"),
+        firstSeen: r.firstSeen ?? null,
+      })),
+    };
   }
 
   async getNetworkAssetInventoryByHostnames(tenantId: string, hostnames: string[]): Promise<import("./agentHubStatus").HostInventorySummary[]> {
@@ -8832,6 +8996,9 @@ export class MemStorage implements IStorage {
   async getVulnerabilityFindings(_tenantId: string, _filters?: any): Promise<any[]> { return []; }
   async getVulnerabilityFindingSummary(_tenantId: string, _filters?: any): Promise<any> { return { total: 0, critical: 0, high: 0, medium: 0, low: 0, hostsAffected: 0 }; }
   async getVulnerabilityFindingsByHost(_tenantId: string): Promise<any[]> { return []; }
+  async getVulnerabilityOverview(_tenantId: string): Promise<VulnerabilityOverview> {
+    return { topCves: [], topPackages: [], topHosts: [], bySource: [], trend: [], fixability: { withFix: 0, withoutFix: 0, criticalWithFix: 0, highWithFix: 0 }, oldest: [] };
+  }
   async getNetworkAssetInventoryByHostnames(_tenantId: string, _hostnames: string[]): Promise<any[]> { return []; }
   async createVulnerabilityFinding(_f: any): Promise<any> { throw new Error("Not implemented"); }
   async updateVulnerabilityFinding(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }

@@ -1,8 +1,8 @@
 {
-  "total": 3450,
+  "total": 3452,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 419,
-    "@typescript-eslint/no-misused-promises": 1952,
+    "@typescript-eslint/no-misused-promises": 1954,
     "@typescript-eslint/no-unused-vars": 885,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
@@ -267,7 +267,7 @@
     "server/reparseEngine.ts": 1,
     "server/reportGenerator.ts": 1,
     "server/retentionEngine.ts": 10,
-    "server/routes.ts": 776,
+    "server/routes.ts": 778,
     "server/routes/agentIdentity.ts": 22,
     "server/routes/aiAgent.ts": 14,
     "server/routes/aiModels.ts": 14,

@@ -147,7 +147,10 @@ section("sidebar: one AGENT HUB section, hub first, every agentHub page beneath 
   const inSection = new Set(visible.filter((i) => i.agentHub).map((i) => i.href));
   const inCatalog = new Set(AGENT_HUB_CATALOG.map((e) => e.href));
   ok(inSection.size === inCatalog.size && [...inCatalog].every((h) => inSection.has(h)), `the section and AGENT_HUB_CATALOG agree (${inCatalog.size} pages)`);
-  for (const href of ["/vulnerabilities", "/agents", "/agent-groups", "/agent-identity", "/fleet-query", "/fleet-health", "/agent-detection-rules"]) {
+  // /vulnerabilities is deliberately NOT here: the findings table is a page about the
+  // estate, not about ExSIEM's agents, and now leads the VULNERABILITIES section.
+  // tests/vulnerability-section.test.ts pins it there and out of this section.
+  for (const href of ["/agents", "/agent-groups", "/agent-identity", "/fleet-query", "/fleet-health", "/agent-detection-rules"]) {
     ok(inSection.has(href), `${href} lives under AGENT HUB`);
     const elsewhere = NAV_SECTIONS.filter((s) => s.label !== "AGENT HUB" && s.items.some((i) => i.href === href)).map((s) => s.label);
     ok(elsewhere.length === 0, `…and nowhere else${elsewhere.length ? ` (also in ${elsewhere.join(", ")})` : ""}`);
