@@ -138,6 +138,8 @@ async function main() {
     "…and the clone is declared disposable to tests/_destructive-guard.ts unless the operator decided otherwise");
   ok(/pg_terminate_backend\(pid\) FROM pg_stat_activity WHERE datname = \$1 AND pid <> pg_backend_pid\(\)/.test(code),
     "stray backends on a clone are terminated before the drop");
+  ok(/FROM pg_stat_activity WHERE datname = \$1 AND pid <> pg_backend_pid\(\) AND backend_type <> 'autovacuum worker'/.test(code),
+    "the busy-template pre-check does not count autovacuum workers (PostgreSQL stops those itself for the clone; counting one aborted CI with a phantom second session)");
   ok(/DROP DATABASE IF EXISTS \$\{qi\(db\)\}\$\{force \? " WITH \(FORCE\)" : ""\}/.test(code) && /serverVersionNum >= 130000/.test(code),
     "…and the clone is dropped WITH (FORCE) on PG ≥ 13 (plain drop with retries below that)");
   ok(/for \(const maint of \["postgres", "template1"\]\)/.test(code) && /urlForDb\(process\.env\.DATABASE_URL, maint\)/.test(code),
@@ -260,8 +262,9 @@ async function main() {
   await holder.connect();
   try {
     const busy = runRunner(["--isolate", "--filter", ".isolation-trivial"], { RUN_TESTS_TEMPLATE_GRACE_MS: "1500" }, 60_000);
+    const refusal = busy.out.split("\n").filter((l) => /cannot clone|^\[run-tests\]\s+pid /.test(l)).join(" | ");
     ok(busy.code === 1 && new RegExp(`cannot clone "${baseDb}" — it has 1 other session\\(s\\)`).test(busy.out),
-      `a template with another session is refused non-zero (exit ${busy.code})`);
+      `a template with another session is refused non-zero (exit ${busy.code}; ${refusal || "no refusal line printed"})`);
     ok(/app=isolation-gate-holder/.test(busy.out) && /pg_terminate_backend/.test(busy.out),
       "…naming the session and how to clear it");
     ok(!/PASS  \.isolation-trivial/.test(busy.out), "…and nothing ran against a template it could not clone");

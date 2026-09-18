@@ -51,7 +51,8 @@
  *      on one server cannot race the same template either), and a template
  *      that is still busy after a 10 s grace — a server someone left running,
  *      a psql in another terminal — is reported with its sessions and the run
- *      is aborted. It is never worked around.
+ *      is aborted. It is never worked around. (Autovacuum workers are not
+ *      "busy": PostgreSQL stops them itself for the clone.)
  *   2. The file is spawned with DATABASE_URL rewritten to the clone. That is
  *      the only handle any test, or any server a test boots, has on the
  *      database: the server-booting tests pass `...process.env` to their child
@@ -325,9 +326,15 @@ async function openAdmin() {
   }
 }
 
+// Sessions that would make CREATE DATABASE … TEMPLATE fail. Autovacuum
+// workers are excluded on purpose: PostgreSQL terminates them itself when it
+// counts the template's backends (CountOtherDBBackends), so one that happens
+// to be analysing a churned catalog is not a session an operator can or
+// should clear — but it lingered past the grace often enough to abort a CI run
+// with "1 other session(s)" that named the operator's own holder and it.
 async function otherSessions(db) {
   const { rows } = await adminQuery(
-    "SELECT pid, application_name, state, backend_start, client_addr FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid() ORDER BY backend_start",
+    "SELECT pid, application_name, backend_type, state, backend_start, client_addr FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid() AND backend_type <> 'autovacuum worker' ORDER BY backend_start",
     [db],
   );
   return rows;
@@ -336,7 +343,8 @@ async function otherSessions(db) {
 async function templateBusy(others) {
   await abortIsolate([
     `--isolate: cannot clone "${templateDb}" — it has ${others.length} other session(s), and CREATE DATABASE … TEMPLATE needs it idle:`,
-    ...others.map((s) => `    pid ${s.pid}  app=${s.application_name || "-"}  state=${s.state || "-"}  from=${s.client_addr || "local"}  since ${s.backend_start?.toISOString?.() ?? s.backend_start}`),
+    ...others.map((s) => `    pid ${s.pid}  app=${s.application_name || "-"}  type=${s.backend_type || "-"}  state=${s.state || "-"}  from=${s.client_addr || "local"}  since ${s.backend_start?.toISOString?.() ?? s.backend_start}`),
+    ...(others.length ? [] : ["    (no client session is on it now — PostgreSQL refused the clone at that instant; re-run)"]),
     "A server left running? A psql open in another terminal? Stop it, or point DATABASE_URL at a template nobody is using.",
     `To clear them by hand: SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${templateDb.replace(/'/g, "''")}';`,
   ]);
