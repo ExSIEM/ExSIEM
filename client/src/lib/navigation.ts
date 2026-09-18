@@ -64,6 +64,12 @@ export interface NavItem {
    * visible in the hub by marking its catalog entry — one list, no drift.
    */
   dashboard?: true;
+  /**
+   * A page about ExSIEM's own endpoint agents. The AGENT HUB section lists
+   * exactly the items carrying this flag beneath the hub, and the hub page's
+   * gallery renders the same list — one flag, two surfaces, no drift.
+   */
+  agentHub?: true;
 }
 
 export interface NavSection {
@@ -314,11 +320,6 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["community", "shared", "crowdsourced", "sharing", "isac", "contribute"],
       },
       {
-        icon: ShieldAlert, label: "Vulnerabilities", href: "/vulnerabilities", requires: "analyst",
-        description: "CVEs, exposure and remediation state",
-        keywords: ["vulnerability", "cve", "patch", "cvss", "scan", "remediation", "exposure", "nessus", "qualys"],
-      },
-      {
         icon: Lock, label: "Zero Trust", href: "/zero-trust", requires: "analyst",
         description: "Zero-trust posture, policy and access verification",
         keywords: ["zero trust", "ztna", "policy", "least privilege", "verify", "segmentation"],
@@ -332,6 +333,59 @@ export const NAV_SECTIONS: NavSection[] = [
         icon: ClipboardCheck, label: "Compliance", href: "/compliance", minRole: "analyst", requires: "analyst",
         description: "Framework coverage and audit evidence",
         keywords: ["compliance", "pci", "hipaa", "soc2", "iso 27001", "nist", "gdpr", "audit", "control", "framework", "evidence"],
+      },
+    ],
+  },
+  {
+    // ONE agent section, like the dashboards: the Agent Hub (every enrolled
+    // agent with its connection, inventory coverage and vulnerability posture,
+    // live) leads, and every page about ExSIEM's OWN endpoint agents lives
+    // beneath it — enrolment, groups, identity, live query, health, the findings
+    // table, the rules the agents evaluate. Each carries `agentHub: true`, which
+    // is also what the hub's page gallery renders, so the two cannot drift.
+    // Third-party EDR, deception decoys and server-side file tailing are not
+    // agents and stay in their own sections.
+    label: "AGENT HUB",
+    items: [
+      {
+        icon: Laptop, label: "Agent Hub", href: "/agent-hub", requires: "analyst",
+        description: "Every agent with its connection, inventory coverage and vulnerability posture — live",
+        keywords: ["agent hub", "hub", "agents overview", "fleet overview", "vulnerability status", "per agent", "endpoint posture", "inventory coverage", "cve per host", "which hosts are vulnerable", "wazuh"],
+      },
+      {
+        icon: ShieldAlert, label: "Vulnerabilities", href: "/vulnerabilities", requires: "analyst", agentHub: true,
+        description: "CVEs, exposure and remediation state",
+        keywords: ["vulnerability", "cve", "patch", "cvss", "scan", "remediation", "exposure", "nessus", "qualys"],
+      },
+      {
+        icon: Laptop, label: "Agents", href: "/agents", requires: "admin", agentHub: true,
+        description: "Deployed endpoint agents and their status",
+        keywords: ["agent", "endpoint", "install", "deploy", "enrol", "enroll", "offline", "heartbeat", "version"],
+      },
+      {
+        icon: Layers, label: "Agent Groups", href: "/agent-groups", minRole: "admin", requires: "admin", agentHub: true,
+        description: "Group agents for policy and rollout targeting",
+        keywords: ["group", "policy", "targeting", "rollout", "tag", "fleet group"],
+      },
+      {
+        icon: Fingerprint, label: "Agent Identity", href: "/agent-identity", minRole: "analyst", requires: "analyst", agentHub: true,
+        description: "Agent enrolment identity, certificates and trust",
+        keywords: ["agent", "identity", "certificate", "mtls", "enrolment", "enrollment", "trust", "fingerprint"],
+      },
+      {
+        icon: Search, label: "Fleet Query", href: "/fleet-query", minRole: "admin", requires: "admin", agentHub: true,
+        description: "Run a live query across the whole agent fleet",
+        keywords: ["fleet query", "osquery", "live query", "ask agents", "remote query"],
+      },
+      {
+        icon: HeartPulse, label: "Fleet Health", href: "/fleet-health", minRole: "admin", requires: "admin", agentHub: true,
+        description: "Agent connectivity, lag and resource health",
+        keywords: ["health", "connectivity", "offline agents", "lag", "cpu", "memory", "status"],
+      },
+      {
+        icon: Crosshair, label: "Agent Detection Rules", href: "/agent-detection-rules", minRole: "content_developer", requires: "content_developer", agentHub: true,
+        description: "Detections that run on the endpoint itself",
+        keywords: ["endpoint rule", "local detection", "agent rule", "edr rule", "on host"],
       },
     ],
   },
@@ -372,11 +426,6 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["yara", "scan", "threat rule", "endpoint scan", "malware rule", "signature"],
       },
       {
-        icon: Crosshair, label: "Agent Detection Rules", href: "/agent-detection-rules", minRole: "content_developer", requires: "content_developer",
-        description: "Detections that run on the endpoint itself",
-        keywords: ["endpoint rule", "local detection", "agent rule", "edr rule", "on host"],
-      },
-      {
         icon: Filter, label: "Log Pipeline", href: "/log-pipeline-rules", minRole: "content_developer", requires: "content_developer",
         description: "Parse, enrich, route and drop events in flight",
         keywords: ["pipeline", "parse", "transform", "route", "drop", "enrich", "normalise", "normalize", "regex", "grok"],
@@ -400,8 +449,9 @@ export const NAV_SECTIONS: NavSection[] = [
   },
   {
     // Getting data in and keeping the estate observed: sources, fields,
-    // inventory and the endpoint fleet.
-    label: "ENGINEERING · DATA & FLEET",
+    // assets, network shape, third-party EDR, decoys and file tailing. The
+    // endpoint agents themselves live under AGENT HUB.
+    label: "ENGINEERING · DATA",
     items: [
       {
         icon: Database, label: "Log Sources", href: "/log-sources", requires: "analyst",
@@ -430,31 +480,6 @@ export const NAV_SECTIONS: NavSection[] = [
         icon: Waypoints, label: "Network Hierarchy", href: "/network-hierarchy", requires: "admin",
         description: "Network zones, subnets and trust boundaries",
         keywords: ["network", "subnet", "cidr", "zone", "segment", "topology", "vlan", "hierarchy"],
-      },
-      {
-        icon: Laptop, label: "Agents", href: "/agents", requires: "admin",
-        description: "Deployed endpoint agents and their status",
-        keywords: ["agent", "endpoint", "install", "deploy", "enrol", "enroll", "offline", "heartbeat", "version"],
-      },
-      {
-        icon: Layers, label: "Agent Groups", href: "/agent-groups", minRole: "admin", requires: "admin",
-        description: "Group agents for policy and rollout targeting",
-        keywords: ["group", "policy", "targeting", "rollout", "tag", "fleet group"],
-      },
-      {
-        icon: Fingerprint, label: "Agent Identity", href: "/agent-identity", minRole: "analyst", requires: "analyst",
-        description: "Agent enrolment identity, certificates and trust",
-        keywords: ["agent", "identity", "certificate", "mtls", "enrolment", "enrollment", "trust", "fingerprint"],
-      },
-      {
-        icon: Search, label: "Fleet Query", href: "/fleet-query", minRole: "admin", requires: "admin",
-        description: "Run a live query across the whole agent fleet",
-        keywords: ["fleet query", "osquery", "live query", "ask agents", "remote query"],
-      },
-      {
-        icon: HeartPulse, label: "Fleet Health", href: "/fleet-health", minRole: "admin", requires: "admin",
-        description: "Agent connectivity, lag and resource health",
-        keywords: ["health", "connectivity", "offline agents", "lag", "cpu", "memory", "status"],
       },
       {
         icon: Bug, label: "Deception", href: "/deception", requires: "admin",
@@ -709,6 +734,13 @@ export const CATALOG: CatalogEntry[] = (() => {
  * "Access Restricted" (the same contract the sidebar and search honor).
  */
 export const DASHBOARD_CATALOG: CatalogEntry[] = CATALOG.filter((e) => e.dashboard);
+
+/**
+ * The Agent Hub's page gallery: every catalog entry flagged `agentHub: true`,
+ * in catalog order — the same list the AGENT HUB sidebar section shows beneath
+ * the hub. Role-gate with `effectiveRole` before rendering.
+ */
+export const AGENT_HUB_CATALOG: CatalogEntry[] = CATALOG.filter((e) => e.agentHub);
 
 /**
  * The tab strip rendered across the top of every dashboard page (see

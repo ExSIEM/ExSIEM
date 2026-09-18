@@ -244,6 +244,7 @@ import { clientCertFingerprint, evaluateAgentCertPin, normalizeFingerprint, isVa
 import { assembleThreatScanBlock, validateThreatRuleDefinition, VALID_SEVERITIES } from './threatScan';
 import { annotateRejectedRules, assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
 import { resolveAgentConfig, effectiveConfigUpdatedAt, isLiveQueryEnabled } from './agentConfig';
+import { assembleAgentVulnerabilityStatus } from "./agentHubStatus";
 import { buildAgentVersionManifest, buildAgentSeaManifest } from './agentVersion';
 import { genericExeIfReady as seaExeIfReady, ensureGenericWindowsExe } from './agentExe';
 import { buildAgentAddonsManifest, ADDON_DOWNLOADABLES } from './agentAddons';
@@ -4887,6 +4888,64 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       routeLog.error(`GET /api/agents/summary failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch agent summary" });
     }
+  });
+
+  // Agent Hub — one row per enrolled agent: connection state, inventory
+  // coverage and the vulnerability posture the scanner holds for its hostname
+  // (server/agentHubStatus.ts assembles it; this route only gathers inputs).
+  // Registered before GET /api/agents/:id so the literal path is not eaten by
+  // the parameter route. Analyst-gated like /api/vulnerabilities: the counts
+  // are the findings table in summary.
+  async function agentVulnerabilityStatus(req: any, res: any): Promise<void> {
+    const tenantId = req.tenantId as string;
+    const staleSecs = parseInt(req.query.staleAfterSecs as string, 10);
+    let staleAfterSecs = Number.isFinite(staleSecs) && staleSecs > 0 ? staleSecs : 0;
+    if (!staleAfterSecs) {
+      try {
+        const policy = await storage.getAgentHealthPolicy(tenantId);
+        const p = Number((policy as any)?.staleAfterSecs);
+        staleAfterSecs = Number.isFinite(p) && p > 0 ? p : 300;
+      } catch { staleAfterSecs = 300; }
+    }
+    const [agentRows, totalAgents] = await Promise.all([
+      storage.getAgents(tenantId, { limit: 1000 }),
+      storage.getAgentCount(tenantId),
+    ]);
+    const list = Array.isArray(agentRows) ? (agentRows as any[]) : [];
+    const hostnames = [...new Set(list.map((a) => (typeof a.hostname === "string" ? a.hostname.trim() : "")).filter(Boolean))];
+    const [findingsByHost, inventoryByHost] = await Promise.all([
+      storage.getVulnerabilityFindingsByHost(tenantId),
+      storage.getNetworkAssetInventoryByHostnames(tenantId, hostnames),
+    ]);
+    // The inventory capability is resolved from the same group-template +
+    // agent-override merge the agent itself pulls (never the agent's partial
+    // config alone) — the same rule resolveLiveQueryFlags follows.
+    const groupIds = [...new Set(list.map((a) => a?.groupId).filter(Boolean))];
+    const groupConfigs = new Map<string, any>();
+    await Promise.all(groupIds.map(async (gid: any) => {
+      try { groupConfigs.set(gid, (await storage.getAgentGroupById(gid))?.config ?? null); } catch { groupConfigs.set(gid, null); }
+    }));
+    const inventoryEnabled = new Map<string, boolean>();
+    for (const a of list) {
+      if (!a?.id) continue;
+      inventoryEnabled.set(a.id, resolveAgentConfig(a.groupId ? groupConfigs.get(a.groupId) : null, a.config).enableInventory === true);
+    }
+    const body = assembleAgentVulnerabilityStatus({
+      agents: list.map((a) => ({
+        id: a.id, name: a.name ?? null, hostname: a.hostname ?? null, operatingSystem: a.operatingSystem ?? null,
+        agentVersion: a.agentVersion ?? null, status: a.status ?? null, healthStatus: a.healthStatus ?? null,
+        lastHeartbeatAt: a.lastHeartbeatAt ?? null, lastSeen: a.lastSeen ?? null, groupId: a.groupId ?? null,
+      })),
+      inventoryEnabled, inventoryByHost, findingsByHost, now: new Date(), staleAfterSecs, totalAgents: Number(totalAgents) || list.length,
+    });
+    res.set("Cache-Control", "no-store, private");
+    res.json(body);
+  }
+  app.get("/api/agents/vulnerability-status", isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, (req, res) => {
+    agentVulnerabilityStatus(req, res).catch((error: any) => {
+      routeLog.error(`GET /api/agents/vulnerability-status failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      if (!res.headersSent) res.status(500).json({ message: "Failed to compute agent vulnerability status" });
+    });
   });
 
   app.post("/api/agents", isAuthenticated, apiLimiter, requireContentDev, enforceTenantIsolation, async (req, res) => {

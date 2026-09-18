@@ -443,6 +443,10 @@ export interface IStorage {
   // Vulnerability finding operations (agent-inventory CVE correlation)
   getVulnerabilityFindings(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string; source?: string; limit?: number; offset?: number }): Promise<VulnerabilityFinding[]>;
   getVulnerabilityFindingSummary(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string; source?: string }): Promise<{ total: number; critical: number; high: number; medium: number; low: number; hostsAffected: number }>;
+  /** Active findings rolled up per hostname — the Agent Hub's per-agent posture (server/agentHubStatus.ts). */
+  getVulnerabilityFindingsByHost(tenantId: string): Promise<import("./agentHubStatus").HostFindingSummary[]>;
+  /** The newest inventory snapshot per hostname, summarised (counts and timestamps, never the package list). */
+  getNetworkAssetInventoryByHostnames(tenantId: string, hostnames: string[]): Promise<import("./agentHubStatus").HostInventorySummary[]>;
   createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding>;
   updateVulnerabilityFinding(id: string, finding: Partial<VulnerabilityFinding>): Promise<VulnerabilityFinding>;
 
@@ -3071,6 +3075,81 @@ export class DatabaseStorage implements IStorage {
       low: Number(row?.low ?? 0),
       hostsAffected: Number(row?.hostsAffected ?? 0),
     };
+  }
+
+  async getVulnerabilityFindingsByHost(tenantId: string): Promise<import("./agentHubStatus").HostFindingSummary[]> {
+    const vf = vulnerabilityFindings;
+    const rows = await db.select({
+      hostname: vf.hostname,
+      total: sql<number>`count(*)::int`,
+      critical: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'critical')::int`,
+      high: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'high')::int`,
+      medium: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'medium')::int`,
+      low: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'low')::int`,
+      unknown: sql<number>`count(*) FILTER (WHERE ${vf.severity} = 'unknown')::int`,
+      withCve: sql<number>`count(*) FILTER (WHERE jsonb_typeof(${vf.cveIds}) = 'array' AND jsonb_array_length(${vf.cveIds}) > 0)::int`,
+      withFix: sql<number>`count(*) FILTER (WHERE ${vf.fixedIn} IS NOT NULL)::int`,
+      maxCvss: sql<number | null>`max(${vf.cvssScore})`,
+      lastScanAt: sql<Date | null>`max(${vf.lastSeen})`,
+      newLast7d: sql<number>`count(*) FILTER (WHERE ${vf.firstSeen} >= now() - interval '7 days')::int`,
+      osv: sql<number>`count(*) FILTER (WHERE ${vf.source} = 'osv')::int`,
+      osvDep: sql<number>`count(*) FILTER (WHERE ${vf.source} = 'osv-dep')::int`,
+      windowsUpdate: sql<number>`count(*) FILTER (WHERE ${vf.source} = 'windows-update')::int`,
+    }).from(vf)
+      .where(and(eq(vf.tenantId, tenantId), eq(vf.status, "active")))
+      .groupBy(vf.hostname)
+      .orderBy(sql`count(*) DESC`)
+      .limit(5000);
+    return rows.map((r: any) => ({
+      hostname: String(r.hostname ?? ""),
+      total: Number(r.total) || 0, critical: Number(r.critical) || 0, high: Number(r.high) || 0,
+      medium: Number(r.medium) || 0, low: Number(r.low) || 0, unknown: Number(r.unknown) || 0,
+      withCve: Number(r.withCve) || 0, withFix: Number(r.withFix) || 0,
+      maxCvss: r.maxCvss == null ? null : Number(r.maxCvss),
+      lastScanAt: r.lastScanAt ?? null,
+      newLast7d: Number(r.newLast7d) || 0,
+      osv: Number(r.osv) || 0, osvDep: Number(r.osvDep) || 0, windowsUpdate: Number(r.windowsUpdate) || 0,
+    }));
+  }
+
+  async getNetworkAssetInventoryByHostnames(tenantId: string, hostnames: string[]): Promise<import("./agentHubStatus").HostInventorySummary[]> {
+    const wanted = [...new Set(hostnames.filter((h) => typeof h === "string" && h.trim()))];
+    if (wanted.length === 0) return [];
+    const na = networkAssets;
+    const arr = (path: ReturnType<typeof sql>) => sql<number>`CASE WHEN jsonb_typeof(${path}) = 'array' THEN jsonb_array_length(${path}) ELSE 0 END`;
+    const out: import("./agentHubStatus").HostInventorySummary[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < wanted.length; i += 500) {
+      const rows = await db.select({
+        hostname: na.hostname,
+        assetId: na.id,
+        collectedAt: sql<string | null>`${na.metadata}->>'collectedAt'`,
+        packages: arr(sql`${na.metadata}->'packages'`),
+        dependencies: arr(sql`${na.metadata}->'dependencies'`),
+        pendingUpdates: arr(sql`${na.metadata}->'patches'->'pending'`),
+        pendingAvailable: sql<boolean | null>`CASE ${na.metadata}->'patches'->>'pendingAvailable' WHEN 'true' THEN true WHEN 'false' THEN false ELSE NULL END`,
+        createdAt: na.createdAt,
+      }).from(na)
+        .where(and(eq(na.tenantId, tenantId), inArray(na.hostname, wanted.slice(i, i + 500))))
+        .orderBy(desc(na.createdAt))
+        .limit(2000);
+      // Newest row per hostname wins — the same choice getNetworkAssetByHostname makes.
+      for (const r of rows as any[]) {
+        const h = String(r.hostname ?? "");
+        if (!h || seen.has(h)) continue;
+        seen.add(h);
+        out.push({
+          hostname: h,
+          assetId: String(r.assetId),
+          collectedAt: r.collectedAt ?? null,
+          packages: Number(r.packages) || 0,
+          dependencies: Number(r.dependencies) || 0,
+          pendingUpdates: Number(r.pendingUpdates) || 0,
+          pendingAvailable: typeof r.pendingAvailable === "boolean" ? r.pendingAvailable : null,
+        });
+      }
+    }
+    return out;
   }
 
   async createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding> {
@@ -8752,6 +8831,8 @@ export class MemStorage implements IStorage {
   async deleteNetworkAsset(_id: string, _tenantId?: string): Promise<void> {}
   async getVulnerabilityFindings(_tenantId: string, _filters?: any): Promise<any[]> { return []; }
   async getVulnerabilityFindingSummary(_tenantId: string, _filters?: any): Promise<any> { return { total: 0, critical: 0, high: 0, medium: 0, low: 0, hostsAffected: 0 }; }
+  async getVulnerabilityFindingsByHost(_tenantId: string): Promise<any[]> { return []; }
+  async getNetworkAssetInventoryByHostnames(_tenantId: string, _hostnames: string[]): Promise<any[]> { return []; }
   async createVulnerabilityFinding(_f: any): Promise<any> { throw new Error("Not implemented"); }
   async updateVulnerabilityFinding(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
   async createNetworkSegment(_s: any): Promise<any> { throw new Error("Not implemented"); }

@@ -1,0 +1,498 @@
+/**
+ * Agent Hub — every enrolled agent on one live screen: is it talking to us, is
+ * it reporting inventory, and what does the scanner hold against its host.
+ *
+ * The landing page of the AGENT HUB sidebar section, the way the Dashboard Hub
+ * leads the dashboards: a fleet strip, one row per agent with its connection,
+ * inventory coverage and vulnerability posture (from
+ * GET /api/agents/vulnerability-status, refreshed every 30 s), the actions that
+ * follow from a row (open its findings, download its report, rescan its stored
+ * inventory), and a gallery of every agent page — rendered from the same
+ * catalog flag the sidebar section uses, so the two cannot drift.
+ *
+ * What it will not do is call a host clean because it has no findings: a row
+ * says "inventory off", "not reported" or "never connected" until the agent
+ * has actually been assessed.
+ *
+ * #StumpIndustriesLLC;)
+ */
+import { useEffect, useMemo, useState } from "react";
+import { useLocation } from "wouter";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { RoleGuard } from "@/components/RoleGuard";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useToast } from "@/hooks/use-toast";
+import { useRole } from "@/hooks/useRole";
+import { apiDownload, apiJson, apiRequest } from "@/lib/queryClient";
+import { AGENT_HUB_CATALOG } from "@/lib/navigation";
+import { cn } from "@/lib/utils";
+import type { AgentConnLevel } from "@shared/agentConnection";
+import {
+  AlertTriangle, FileDown, Laptop, PackageSearch, RefreshCw, ScanSearch, Search, ShieldAlert, ShieldCheck,
+} from "lucide-react";
+
+// ── Wire shape (mirrors server/agentHubStatus.ts; the server is the source of truth) ──
+
+type Assessment = "assessed" | "inventory-off" | "not-reported" | "never-connected";
+
+interface HubRow {
+  id: string;
+  name: string;
+  hostname: string | null;
+  operatingSystem: string | null;
+  agentVersion: string | null;
+  status: string | null;
+  connection: AgentConnLevel;
+  lastHeartbeatAt: string | null;
+  inventoryEnabled: boolean;
+  inventory: { assetId: string; collectedAt: string | null; packages: number; dependencies: number; pendingUpdates: number; pendingAvailable: boolean | null } | null;
+  assessment: Assessment;
+  findings: {
+    total: number; critical: number; high: number; medium: number; low: number; unknown: number;
+    withCve: number; withFix: number; maxCvss: number | null; lastScanAt: string | null; newLast7d: number;
+    bySource: { osv: number; "osv-dep": number; "windows-update": number };
+  };
+}
+
+interface HubStatus {
+  generatedAt: string;
+  staleAfterSecs: number;
+  truncated: boolean;
+  fleet: {
+    total: number; online: number; stale: number; offline: number; never: number;
+    inventoryEnabled: number; inventoryReported: number; assessed: number; withFindings: number; hostsCritical: number;
+    findings: { total: number; critical: number; high: number; medium: number; low: number; unknown: number; withCve: number; withFix: number };
+    lastScanAt: string | null;
+  };
+  agents: HubRow[];
+  unmatchedHosts: { hostname: string; total: number; critical: number; high: number }[];
+  unmatchedFindings: number;
+}
+
+// ── Presentation helpers ─────────────────────────────────────────────────────
+
+const CONN: Record<AgentConnLevel, { dot: string; badge: string; label: string }> = {
+  online:  { dot: "bg-green-500 animate-pulse", badge: "border-green-400 text-green-700 dark:text-green-400", label: "Online" },
+  stale:   { dot: "bg-amber-500",               badge: "border-amber-400 text-amber-700 dark:text-amber-400", label: "Stale" },
+  offline: { dot: "bg-red-500",                 badge: "border-red-400 text-red-700 dark:text-red-400",       label: "Offline" },
+  never:   { dot: "bg-gray-400",                badge: "border-gray-300 text-gray-500 dark:text-gray-400",    label: "Never connected" },
+};
+
+const ASSESSMENT: Record<Assessment, { label: string; hint: string; tone: string }> = {
+  "assessed":        { label: "Assessed",        hint: "Inventory reported and matched against the vulnerability feeds", tone: "text-muted-foreground" },
+  "inventory-off":   { label: "Inventory off",   hint: "The asset-inventory capability is disabled for this agent (it is off by default) — nothing is assessed until it is enabled in the agent's or its group's config", tone: "text-amber-700 dark:text-amber-400" },
+  "not-reported":    { label: "Not reported",    hint: "Inventory is enabled but no snapshot has arrived yet — the first one comes on the agent's next inventory interval", tone: "text-amber-700 dark:text-amber-400" },
+  "never-connected": { label: "Never connected", hint: "This agent has never checked in, so nothing about the host is known", tone: "text-muted-foreground" },
+};
+
+function relTime(iso: string | null | undefined, nowMs: number): string {
+  if (!iso) return "never";
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return "never";
+  const s = Math.max(0, Math.round((nowMs - t) / 1000));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86_400)}d ago`;
+}
+
+function osLabel(os: string | null): string {
+  if (!os) return "—";
+  if (/windows/i.test(os)) return "Windows";
+  if (/darwin|mac ?os/i.test(os)) return "macOS";
+  if (/ubuntu|debian|alpine|rocky|alma|suse|rhel|red hat|centos|fedora|linux/i.test(os)) return os.replace(/\s+\d[\d.]*.*$/, "").slice(0, 24);
+  return os.slice(0, 24);
+}
+
+function SeverityChips({ f, compact = false }: { f: HubRow["findings"] | HubStatus["fleet"]["findings"]; compact?: boolean }) {
+  const cells: { k: "critical" | "high" | "medium" | "low"; v: number; variant: "critical" | "high" | "medium" | "low" }[] = [
+    { k: "critical", v: f.critical, variant: "critical" },
+    { k: "high", v: f.high, variant: "high" },
+    { k: "medium", v: f.medium, variant: "medium" },
+    { k: "low", v: f.low, variant: "low" },
+  ];
+  return (
+    <div className={cn("flex items-center gap-1", compact ? "" : "flex-wrap")}>
+      {cells.map((c) => (
+        <Badge
+          key={c.k}
+          variant={c.v > 0 ? c.variant : "ghost"}
+          className={cn("font-mono tabular-nums px-1.5", c.v === 0 && "opacity-50")}
+          title={`${c.v} ${c.k}`}
+          data-testid={`chip-${c.k}`}
+        >
+          {c.k[0].toUpperCase()} {c.v}
+        </Badge>
+      ))}
+    </div>
+  );
+}
+
+function Stat({ label, value, sub, tone, testId }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: string; testId: string }) {
+  return (
+    <Card data-testid={testId}>
+      <CardContent className="p-4">
+        <div className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</div>
+        <div className={cn("text-2xl font-semibold tabular-nums mt-1", tone)}>{value}</div>
+        {sub && <div className="text-xs text-muted-foreground mt-1">{sub}</div>}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ── Page ─────────────────────────────────────────────────────────────────────
+
+type ConnFilter = "all" | AgentConnLevel;
+type PostureFilter = "all" | "findings" | "critical" | "clean" | "unassessed";
+type SortKey = "posture" | "name" | "scan" | "connection";
+
+function AgentHubPage() {
+  const [, navigate] = useLocation();
+  const { toast } = useToast();
+  const { canAccess } = useRole();
+  const queryClient = useQueryClient();
+
+  const [search, setSearch] = useState("");
+  const [conn, setConn] = useState<ConnFilter>("all");
+  const [posture, setPosture] = useState<PostureFilter>("all");
+  const [sort, setSort] = useState<SortKey>("posture");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 5_000);
+    return () => clearInterval(t);
+  }, []);
+
+  const status = useQuery<HubStatus>({
+    queryKey: ["/api/agents/vulnerability-status"],
+    queryFn: () => apiJson<HubStatus>("/api/agents/vulnerability-status"),
+    // Live: the fleet strip and every row follow heartbeats and scans as they land.
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
+  });
+
+  const rescan = useMutation({
+    mutationFn: async (row: HubRow) => {
+      if (!row.inventory?.assetId) throw new Error("No inventory snapshot is stored for this host yet");
+      const res = await apiRequest(`/api/assets/${row.inventory.assetId}/vuln-scan`, "POST");
+      return (await res.json()) as { findings?: number; depFindings?: number; updateFindings?: number };
+    },
+    onSuccess: (r, row) => {
+      toast({ title: `Rescanned ${row.hostname ?? row.name}`, description: `${r.findings ?? 0} package, ${r.depFindings ?? 0} dependency and ${r.updateFindings ?? 0} missing-update finding(s) now active.` });
+      void queryClient.invalidateQueries({ queryKey: ["/api/agents/vulnerability-status"] });
+    },
+    onError: (e: unknown, row) => toast({ title: `Rescan failed for ${row.hostname ?? row.name}`, description: e instanceof Error ? e.message : String(e), variant: "destructive" }),
+  });
+
+  const downloadReport = (hostname: string | null) => {
+    const params = new URLSearchParams({ format: "pdf", periodDays: "30" });
+    if (hostname) params.set("hostname", hostname);
+    // Through the transport helper, never a navigation: a navigation carries no
+    // selected-tenant header (tests/client-tenant-transport.test.ts).
+    void apiDownload(`/api/vulnerabilities/report?${params.toString()}`, `vulnerability-report${hostname ? `-${hostname}` : ""}.pdf`)
+      .catch((e: unknown) => toast({ title: "Report failed", description: e instanceof Error ? e.message : String(e), variant: "destructive" }));
+  };
+
+  const rows = useMemo(() => {
+    const all = status.data?.agents ?? [];
+    const q = search.trim().toLowerCase();
+    const filtered = all.filter((r) => {
+      if (conn !== "all" && r.connection !== conn) return false;
+      if (posture === "findings" && r.findings.total === 0) return false;
+      if (posture === "critical" && r.findings.critical === 0) return false;
+      if (posture === "clean" && !(r.assessment === "assessed" && r.findings.total === 0)) return false;
+      if (posture === "unassessed" && r.assessment === "assessed") return false;
+      if (q && !`${r.name} ${r.hostname ?? ""} ${r.operatingSystem ?? ""} ${r.agentVersion ?? ""}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const order: Record<AgentConnLevel, number> = { online: 0, stale: 1, offline: 2, never: 3 };
+    const sorted = [...filtered];
+    if (sort === "name") sorted.sort((a, b) => a.name.localeCompare(b.name));
+    else if (sort === "scan") sorted.sort((a, b) => (b.findings.lastScanAt ?? "").localeCompare(a.findings.lastScanAt ?? "") || a.name.localeCompare(b.name));
+    else if (sort === "connection") sorted.sort((a, b) => order[a.connection] - order[b.connection] || a.name.localeCompare(b.name));
+    // "posture" is the server's order: worst first.
+    return sorted;
+  }, [status.data, search, conn, posture, sort]);
+
+  const fleet = status.data?.fleet;
+  const updatedAgo = status.dataUpdatedAt ? relTime(new Date(status.dataUpdatedAt).toISOString(), nowMs) : "—";
+  const pages = AGENT_HUB_CATALOG
+    .filter((e) => e.href !== "/agent-hub")
+    .filter((e) => !e.effectiveRole || canAccess(e.effectiveRole));
+
+  return (
+    <div className="p-6 space-y-6" data-testid="agent-hub-page">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+            <Laptop className="h-6 w-6 text-blue-600" />
+            Agent Hub
+          </h1>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+            Every enrolled agent — is it talking to us, is it reporting inventory, and what the scanner holds against its host
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="agent-hub-live" title={status.data ? `Server time ${status.data.generatedAt}` : undefined}>
+            <span className={cn("h-2 w-2 rounded-full", status.isError ? "bg-red-500" : status.isFetching ? "bg-sky-500 animate-pulse" : "bg-green-500")} />
+            {status.isError ? "Not updating" : `Live · updated ${updatedAgo}`}
+          </span>
+          <Button variant="outline" size="sm" onClick={() => void status.refetch()} disabled={status.isFetching} data-testid="button-hub-refresh">
+            <RefreshCw className={cn("h-4 w-4 mr-1", status.isFetching && "animate-spin")} /> Refresh
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => downloadReport(null)} data-testid="button-hub-fleet-report">
+            <FileDown className="h-4 w-4 mr-1" /> Fleet report
+          </Button>
+        </div>
+      </div>
+
+      {/* Fleet strip */}
+      {fleet && (
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3" data-testid="agent-hub-fleet">
+          <Stat testId="stat-agents" label="Agents" value={fleet.total}
+            sub={<span><span className="text-green-600 dark:text-green-400">{fleet.online} online</span> · {fleet.stale} stale · {fleet.offline} offline{fleet.never ? ` · ${fleet.never} never` : ""}</span>} />
+          <Stat testId="stat-inventory" label="Inventory" value={`${fleet.inventoryReported}/${fleet.total}`}
+            sub={`${fleet.inventoryEnabled} enabled · ${fleet.inventoryReported} reported`}
+            tone={fleet.inventoryEnabled === 0 && fleet.total > 0 ? "text-amber-600 dark:text-amber-400" : undefined} />
+          <Stat testId="stat-assessed" label="Assessed" value={`${fleet.assessed}/${fleet.total}`}
+            sub={`${fleet.withFindings} with findings`} />
+          <Stat testId="stat-findings" label="Active findings" value={fleet.findings.total}
+            sub={<SeverityChips f={fleet.findings} compact />}
+            tone={fleet.findings.critical > 0 ? "text-red-600 dark:text-red-400" : undefined} />
+          <Stat testId="stat-critical-hosts" label="Hosts with critical" value={fleet.hostsCritical}
+            sub={`${fleet.findings.withCve} findings carry CVE ids · ${fleet.findings.withFix} have a fix`}
+            tone={fleet.hostsCritical > 0 ? "text-red-600 dark:text-red-400" : "text-green-600 dark:text-green-400"} />
+          <Stat testId="stat-last-scan" label="Last scan" value={relTime(fleet.lastScanAt, nowMs)}
+            sub={fleet.lastScanAt ? new Date(fleet.lastScanAt).toLocaleString() : "no inventory has been assessed yet"} />
+        </div>
+      )}
+
+      {/* Notices: what the numbers do not cover */}
+      {status.data && fleet && fleet.total > 0 && fleet.inventoryEnabled === 0 && (
+        <div className="flex items-start gap-2 rounded-md border border-amber-300/60 bg-amber-50 dark:bg-amber-950/30 p-3 text-sm" data-testid="notice-inventory-off">
+          <AlertTriangle className="h-4 w-4 mt-0.5 text-amber-600 shrink-0" />
+          <div>
+            <strong>No agent has asset inventory enabled</strong>, so no host is assessed for vulnerabilities. The capability is off by default;
+            enable it in an agent's config or its group template (Agents → configure), and findings appear after the next inventory interval.
+          </div>
+        </div>
+      )}
+      {status.data?.truncated && (
+        <div className="text-xs text-muted-foreground" data-testid="notice-truncated">
+          Showing the first {status.data.agents.length} of {fleet?.total} agents; the fleet figures cover all of them. Use the Agents page to search the rest.
+        </div>
+      )}
+      {status.data && status.data.unmatchedHosts.length > 0 && (
+        <div className="flex items-start gap-2 rounded-md border border-border p-3 text-sm" data-testid="notice-unmatched">
+          <ShieldAlert className="h-4 w-4 mt-0.5 text-muted-foreground shrink-0" />
+          <div>
+            <strong>{status.data.unmatchedFindings} active finding(s) belong to {status.data.unmatchedHosts.length} host(s) with no enrolled agent</strong>
+            {" "}(a renamed host or a removed agent):{" "}
+            {status.data.unmatchedHosts.slice(0, 5).map((h, i) => (
+              <span key={h.hostname}>
+                {i > 0 && ", "}
+                <button type="button" className="underline decoration-dotted" onClick={() => navigate(`/vulnerabilities?hostname=${encodeURIComponent(h.hostname)}`)}>
+                  {h.hostname}
+                </button>
+                {" "}({h.critical} critical / {h.total})
+              </span>
+            ))}
+            {status.data.unmatchedHosts.length > 5 && ` and ${status.data.unmatchedHosts.length - 5} more`}.
+          </div>
+        </div>
+      )}
+
+      {/* Filters */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative">
+          <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <Input className="pl-9 w-[240px]" placeholder="Filter by name, host, OS…" value={search} onChange={(e) => setSearch(e.target.value)} data-testid="input-hub-search" />
+        </div>
+        <Select value={conn} onValueChange={(v) => setConn(v as ConnFilter)}>
+          <SelectTrigger className="w-[160px]" data-testid="select-hub-connection"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All connections</SelectItem>
+            <SelectItem value="online">Online</SelectItem>
+            <SelectItem value="stale">Stale</SelectItem>
+            <SelectItem value="offline">Offline</SelectItem>
+            <SelectItem value="never">Never connected</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={posture} onValueChange={(v) => setPosture(v as PostureFilter)}>
+          <SelectTrigger className="w-[190px]" data-testid="select-hub-posture"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Any posture</SelectItem>
+            <SelectItem value="critical">With critical findings</SelectItem>
+            <SelectItem value="findings">With any findings</SelectItem>
+            <SelectItem value="clean">Assessed, no findings</SelectItem>
+            <SelectItem value="unassessed">Not assessed</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={sort} onValueChange={(v) => setSort(v as SortKey)}>
+          <SelectTrigger className="w-[170px]" data-testid="select-hub-sort"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="posture">Worst posture first</SelectItem>
+            <SelectItem value="connection">Connection</SelectItem>
+            <SelectItem value="scan">Most recent scan</SelectItem>
+            <SelectItem value="name">Name</SelectItem>
+          </SelectContent>
+        </Select>
+        <span className="text-xs text-muted-foreground ml-auto" data-testid="hub-row-count">
+          {rows.length} of {status.data?.agents.length ?? 0} agents
+        </span>
+      </div>
+
+      {/* Rows */}
+      <Card>
+        <CardContent className="p-0">
+          {status.isLoading ? (
+            <div className="p-8 text-center text-sm text-muted-foreground">Loading agents…</div>
+          ) : status.isError ? (
+            <div className="p-8 text-center text-sm text-red-600" data-testid="hub-error">
+              Could not load the agent status{status.error instanceof Error ? `: ${status.error.message}` : ""}.
+            </div>
+          ) : (status.data?.agents.length ?? 0) === 0 ? (
+            <div className="p-10 text-center space-y-3" data-testid="hub-empty">
+              <PackageSearch className="h-8 w-8 mx-auto text-muted-foreground" />
+              <div className="text-sm text-muted-foreground">No agents are enrolled in this workspace yet.</div>
+              <Button onClick={() => navigate("/agents")} data-testid="button-hub-go-agents">Enrol an agent</Button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <Table data-testid="agent-hub-rows">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Agent</TableHead>
+                    <TableHead>Connection</TableHead>
+                    <TableHead>Inventory</TableHead>
+                    <TableHead>Findings</TableHead>
+                    <TableHead className="text-right">Max CVSS</TableHead>
+                    <TableHead>Last scan</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.length === 0 && (
+                    <TableRow><TableCell colSpan={7} className="text-center text-sm text-muted-foreground py-8">No agent matches these filters.</TableCell></TableRow>
+                  )}
+                  {rows.map((r) => {
+                    const c = CONN[r.connection];
+                    const a = ASSESSMENT[r.assessment];
+                    const assessed = r.assessment === "assessed";
+                    return (
+                      <TableRow key={r.id} data-testid={`row-agent-${r.id}`} className={cn(r.findings.critical > 0 && "bg-red-50/40 dark:bg-red-950/10")}>
+                        <TableCell>
+                          <div className="font-medium">{r.name}</div>
+                          <div className="text-xs text-muted-foreground font-mono">{r.hostname ?? "no hostname yet"}</div>
+                          <div className="text-xs text-muted-foreground">{osLabel(r.operatingSystem)}{r.agentVersion ? ` · v${r.agentVersion}` : ""}</div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className={cn("gap-1.5", c.badge)} title={r.lastHeartbeatAt ? `Last heartbeat ${new Date(r.lastHeartbeatAt).toLocaleString()}` : "Never checked in"}>
+                            <span className={cn("h-1.5 w-1.5 rounded-full", c.dot)} />{c.label}
+                          </Badge>
+                          <div className="text-xs text-muted-foreground mt-1">{relTime(r.lastHeartbeatAt, nowMs)}</div>
+                        </TableCell>
+                        <TableCell>
+                          {r.inventory ? (
+                            <div className="text-xs">
+                              <div>{r.inventory.packages} packages · {r.inventory.dependencies} deps</div>
+                              <div className="text-muted-foreground">
+                                collected {relTime(r.inventory.collectedAt, nowMs)}
+                                {r.inventory.pendingAvailable === true && ` · ${r.inventory.pendingUpdates} pending update(s)`}
+                                {!r.inventoryEnabled && " · capability now off"}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className={cn("text-xs", a.tone)} title={a.hint}>{r.inventoryEnabled ? "Enabled, not reported yet" : "Off"}</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {assessed ? (
+                            <div className="space-y-1">
+                              <SeverityChips f={r.findings} compact />
+                              <div className="text-xs text-muted-foreground">
+                                {r.findings.total === 0
+                                  ? <span className="inline-flex items-center gap-1 text-green-600 dark:text-green-400"><ShieldCheck className="h-3 w-3" /> no active findings</span>
+                                  : <>{r.findings.total} active · {r.findings.withCve} with CVE · {r.findings.withFix} with fix{r.findings.newLast7d ? ` · ${r.findings.newLast7d} new this week` : ""}</>}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className={cn("text-xs", a.tone)} title={a.hint} data-testid={`assessment-${r.assessment}`}>{a.label}</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right font-mono tabular-nums">
+                          {r.findings.maxCvss == null ? <span className="text-muted-foreground">—</span> : r.findings.maxCvss.toFixed(1)}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground" title={r.findings.lastScanAt ? new Date(r.findings.lastScanAt).toLocaleString() : undefined}>
+                          {relTime(r.findings.lastScanAt, nowMs)}
+                        </TableCell>
+                        <TableCell className="text-right whitespace-nowrap">
+                          <Button variant="ghost" size="sm" onClick={() => navigate(`/vulnerabilities?hostname=${encodeURIComponent(r.hostname ?? "")}`)} disabled={!r.hostname} title="Open this host's findings" data-testid={`button-hub-findings-${r.id}`}>
+                            <ShieldAlert className="h-4 w-4" />
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => downloadReport(r.hostname)} disabled={!r.hostname} title="Download this host's vulnerability report (PDF, last 30 days)" data-testid={`button-hub-report-${r.id}`}>
+                            <FileDown className="h-4 w-4" />
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => rescan.mutate(r)} disabled={!r.inventory?.assetId || rescan.isPending} title={r.inventory?.assetId ? "Rescan the stored inventory snapshot now" : "No inventory snapshot to rescan"} data-testid={`button-hub-rescan-${r.id}`}>
+                            <ScanSearch className={cn("h-4 w-4", rescan.isPending && rescan.variables?.id === r.id && "animate-spin")} />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Agent pages — the same list the sidebar section shows beneath the hub */}
+      {pages.length > 0 && (
+        <div className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Agent pages</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4" data-testid="agent-hub-gallery">
+            {pages.map((d) => {
+              const Icon = d.icon;
+              return (
+                <Card
+                  key={d.href}
+                  role="link"
+                  tabIndex={0}
+                  aria-label={`Open ${d.label}`}
+                  className="hover:shadow-md hover:border-blue-500/40 transition-all cursor-pointer"
+                  onClick={() => navigate(d.href)}
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate(d.href); } }}
+                  data-testid={`card-agent-page${d.href.replace(/\//g, "-")}`}
+                >
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <Icon className="h-4 w-4 text-blue-600 flex-shrink-0" />
+                      <span className="truncate">{d.label}</span>
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 line-clamp-2">{d.description}</p>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function AgentHub() {
+  return (
+    <RoleGuard minimum="analyst" fallback="page">
+      <AgentHubPage />
+    </RoleGuard>
+  );
+}
