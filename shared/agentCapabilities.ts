@@ -122,6 +122,12 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     os: ALL, module: "exsiem-logpipe.js", configKey: "logSources", defaultOn: true,
   },
   {
+    id: "winlog", label: "Windows event channels", group: "Visibility",
+    what: "Tails whole Windows Event Log channels — System and Application at Warning and worse, PowerShell script blocks, Defender, Task Scheduler and WinRM — from a saved position that survives a restart.",
+    sends: "Each event with its channel, id, provider, level and named fields.",
+    os: ["windows"], module: "exsiem-winlog.js", configKey: "enableWinEventLog", defaultOn: true,
+  },
+  {
     id: "syslog", label: "Syslog receiver", group: "Visibility",
     what: "Listens on a local syslog port so nearby appliances can relay through this host.",
     sends: "Relayed syslog messages, attributed to this agent.",

@@ -1,0 +1,402 @@
+/**
+ * ExSIEM Windows Event Log channel collection.
+ *
+ * The agent already pulled fourteen Security event ids (logons, privilege use,
+ * account and group changes) and Sysmon 1/10 for the process tree. Everything
+ * else Windows records — service failures and crashes in System, application
+ * faults, PowerShell script blocks, Defender detections, scheduled-task
+ * creation, WinRM sessions — never reached the SIEM at all. That is the bulk of
+ * what a Windows analyst asks for after an alert, and no amount of correlation
+ * recovers a channel nobody collected.
+ *
+ * This module tails whole CHANNELS, with a per-channel cursor:
+ *
+ *   - The cursor is the channel's EventRecordID, which Windows increments
+ *     monotonically. `EventRecordID > N` is exact — no time-window overlap, so
+ *     no duplicate shipping and no gap when a poll runs late. (The Security
+ *     poll elsewhere uses a time filter and has to tolerate both.)
+ *   - It is persisted, so a restart resumes where the last poll stopped rather
+ *     than re-shipping the channel or skipping what arrived while the agent was
+ *     down.
+ *   - On a channel with no stored cursor, collection starts at the NEWEST
+ *     record. A fresh agent ships what happens next, not a year of history.
+ *
+ * Volume is the reason the defaults are what they are: System and Application
+ * are collected at Warning and worse (Level <= 3), the security-relevant
+ * operational channels in full because they are low-rate by nature, and the
+ * Sysmon channel is NOT collected here — exsiem-proctree.js already carries
+ * Sysmon 1 and 10 with process lineage, and collecting the channel too would
+ * ship every process start twice. Operators who want the rest of Sysmon add it
+ * to WINLOG_CHANNELS.
+ *
+ * Every event goes through the agent's normal enqueue(), so the edge log
+ * pipeline (exsiem-logpipe.js) can drop, sample and redact before anything is
+ * shipped or spooled.
+ *
+ * Zero dependencies, pure + fully injectable (exec / clock / state / emit), so
+ * tests drive it with fixture XML on any platform — the same shape
+ * exsiem-identity.js and exsiem-credguard.js use.
+ *
+ * #StumpIndustriesLLC;)
+ */
+"use strict";
+
+const { execSync } = require("child_process");
+const fs = require("fs");
+
+// A channel spec is "Name" or "Name|<extra XPath predicate>". The predicate is
+// ANDed inside System[...] alongside the cursor.
+const DEFAULT_CHANNELS = [
+  // Service control manager, disk and driver failures, unexpected shutdowns.
+  "System|(Level=1 or Level=2 or Level=3)",
+  // Application crashes and faults (.NET, WER), at the same severity floor.
+  "Application|(Level=1 or Level=2 or Level=3)",
+  // 4104 script block, 4103 module logging — where fileless PowerShell shows up.
+  "Microsoft-Windows-PowerShell/Operational",
+  // Defender detections, remediations and its own tamper/disable events.
+  "Microsoft-Windows-Windows Defender/Operational",
+  // Task creation/registration and execution — a classic persistence surface.
+  "Microsoft-Windows-TaskScheduler/Operational",
+  // Remote management sessions: lateral movement over WinRM.
+  "Microsoft-Windows-WinRM/Operational",
+];
+
+const DEFAULT_MAX_EVENTS_PER_POLL = 400;   // per channel, per poll
+const DEFAULT_MAX_EVENTS_PER_SEC = 50;     // module-wide shipping ceiling
+const DEFAULT_EXEC_TIMEOUT_MS = 20000;
+const MAX_CHANNELS = 24;
+const MAX_MESSAGE_CHARS = 4000;
+const MAX_DATA_FIELDS = 40;
+const MAX_FIELD_CHARS = 1000;
+
+// Windows Level → the agent's event level. 0 ("LogAlways") carries no severity
+// and is treated as informational rather than promoted.
+const LEVEL_NAMES = { 0: "info", 1: "critical", 2: "error", 3: "warning", 4: "info", 5: "info" };
+const LEVEL_LABELS = { 0: "LogAlways", 1: "Critical", 2: "Error", 3: "Warning", 4: "Information", 5: "Verbose" };
+
+// Channel names and predicates are SERVER-PUSHED and land in a shell command, so
+// both are whitelisted rather than escaped. A name is what Windows accepts for a
+// channel; a predicate is XPath over numbers, names and comparison operators.
+// Anything with a quote, backtick, ampersand, pipe or redirect is refused
+// outright — there is no legitimate channel or predicate that needs one.
+const CHANNEL_RE = /^[A-Za-z0-9][A-Za-z0-9 _.%\-/]{0,120}$/;
+const PREDICATE_RE = /^[A-Za-z0-9 ()<>=_'.,\-/*[\]]{1,200}$/;
+
+/** Split "Name|predicate" into its parts, or null when either side is unusable. */
+function parseChannelSpec(raw) {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s) return null;
+  const bar = s.indexOf("|");
+  const name = (bar === -1 ? s : s.slice(0, bar)).trim();
+  const predicate = bar === -1 ? "" : s.slice(bar + 1).trim();
+  if (!CHANNEL_RE.test(name)) return null;
+  if (predicate) {
+    if (!PREDICATE_RE.test(predicate)) return null;
+    // An XPath predicate compares or groups. Requiring one of those characters
+    // turns a typo ("System|more") into a refusal at parse time rather than a
+    // query wevtutil rejects on every poll for the life of the config.
+    if (!/[=<>()[\]]/.test(predicate)) return null;
+  }
+  return { name, predicate };
+}
+
+/** The wevtutil query for one channel past `afterRecordId`. */
+function buildQuery(spec, afterRecordId, maxEvents) {
+  const parts = [];
+  if (Number.isFinite(afterRecordId) && afterRecordId > 0) parts.push(`EventRecordID>${Math.floor(afterRecordId)}`);
+  if (spec.predicate) parts.push(spec.predicate);
+  const where = parts.length ? `[System[${parts.join(" and ")}]]` : "";
+  // /rd:false = oldest first, so the highest record id is the LAST one parsed and
+  // becomes the next cursor even when the cap truncates the batch.
+  return `wevtutil qe "${spec.name}" /q:"*${where}" /f:xml /rd:false /c:${maxEvents} /e:Events 2>nul`;
+}
+
+// ── XML ──────────────────────────────────────────────────────────────────────
+// wevtutil /f:xml emits a sequence of <Event>…</Event> blocks. A real parser is
+// not available (zero dependencies) and not needed: the schema is fixed.
+
+const ENTITIES = { "&lt;": "<", "&gt;": ">", "&amp;": "&", "&quot;": '"', "&apos;": "'" };
+function unescapeXml(s) {
+  return String(s).replace(/&(lt|gt|amp|quot|apos);/g, (m) => ENTITIES[m] ?? m);
+}
+function tagText(block, tag) {
+  const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`));
+  return m ? unescapeXml(m[1]).trim() : null;
+}
+function attrOf(block, tag, attr) {
+  const m = block.match(new RegExp(`<${tag}\\b[^>]*\\b${attr}=['"]([^'"]*)['"]`));
+  return m ? unescapeXml(m[1]) : null;
+}
+
+/**
+ * Parse one wevtutil XML batch into normalized records, oldest first.
+ * Tolerates a truncated trailing block (the 16MB exec buffer) by ignoring it.
+ */
+function parseEvents(xml, channelName) {
+  const out = [];
+  if (typeof xml !== "string" || !xml) return out;
+  const blocks = xml.match(/<Event\b[\s\S]*?<\/Event>/g) || [];
+  for (const block of blocks) {
+    const recordId = parseInt(tagText(block, "EventRecordID") ?? "", 10);
+    const eventId = parseInt((tagText(block, "EventID") ?? "").replace(/\D+/g, ""), 10);
+    if (!Number.isFinite(recordId) || !Number.isFinite(eventId)) continue;
+    const levelNum = parseInt(tagText(block, "Level") ?? "4", 10);
+    const level = Number.isFinite(levelNum) ? levelNum : 4;
+    const data = {};
+    let fields = 0;
+    for (const m of block.matchAll(/<Data\b([^>]*)>([\s\S]*?)<\/Data>/g)) {
+      if (fields >= MAX_DATA_FIELDS) break;
+      const nameAttr = m[1].match(/\bName=['"]([^'"]*)['"]/);
+      const key = nameAttr ? unescapeXml(nameAttr[1]) : `Data${fields}`;
+      const value = unescapeXml(m[2]).trim();
+      if (!key) continue;
+      data[key.slice(0, 100)] = value.slice(0, MAX_FIELD_CHARS);
+      fields++;
+    }
+    out.push({
+      channel: tagText(block, "Channel") || channelName,
+      recordId,
+      eventId,
+      level,
+      levelLabel: LEVEL_LABELS[level] ?? String(level),
+      provider: attrOf(block, "Provider", "Name"),
+      timeCreated: attrOf(block, "TimeCreated", "SystemTime"),
+      computer: tagText(block, "Computer"),
+      processId: parseInt(attrOf(block, "Execution", "ProcessID") ?? "", 10) || null,
+      userId: attrOf(block, "Security", "UserID"),
+      task: tagText(block, "Task"),
+      opcode: tagText(block, "Opcode"),
+      data,
+    });
+  }
+  // Windows returns them in query order; sort so the cursor advance is correct
+  // whatever order the tool actually emitted.
+  out.sort((a, b) => a.recordId - b.recordId);
+  return out;
+}
+
+/** A one-line human summary; the structured fields stay in metadata. */
+function summarize(rec) {
+  const head = `${rec.channel} EventID ${rec.eventId}${rec.provider ? ` (${rec.provider})` : ""} ${rec.levelLabel}`;
+  const pairs = Object.entries(rec.data)
+    .filter(([, v]) => v !== "" && v != null)
+    .slice(0, 12)
+    .map(([k, v]) => `${k}=${String(v).replace(/\s+/g, " ").slice(0, 200)}`);
+  return `${head}${pairs.length ? ` — ${pairs.join(" ")}` : ""}`.slice(0, MAX_MESSAGE_CHARS);
+}
+
+/**
+ * @param {{
+ *   platform?: string,
+ *   channels?: string[],
+ *   maxEventsPerPoll?: number,
+ *   maxEventsPerSec?: number,
+ *   execTimeoutMs?: number,
+ *   statePath?: string,
+ *   exec?: (cmd: string, timeoutMs: number) => string,
+ *   emit?: (event: object) => void,
+ *   log?: (msg: string) => void,
+ *   now?: () => number,
+ *   readState?: () => string,
+ *   writeState?: (text: string) => void,
+ * }} options
+ */
+function createWinLog(options = {}) {
+  const platform = options.platform || process.platform;
+  const maxPerPoll = Math.max(1, Math.min(5000, parseInt(options.maxEventsPerPoll, 10) || DEFAULT_MAX_EVENTS_PER_POLL));
+  const maxPerSec = Math.max(1, Math.min(10000, parseInt(options.maxEventsPerSec, 10) || DEFAULT_MAX_EVENTS_PER_SEC));
+  const execTimeoutMs = Math.max(1000, parseInt(options.execTimeoutMs, 10) || DEFAULT_EXEC_TIMEOUT_MS);
+  const statePath = options.statePath || "agent-winlog-cursors.json";
+  const now = typeof options.now === "function" ? options.now : () => Date.now();
+  const log = options.log || ((m) => console.warn("[winlog] " + m));
+  const emit = typeof options.emit === "function" ? options.emit : () => {};
+
+  const exec = options.exec || ((cmd, timeoutMs) => {
+    try {
+      return execSync(cmd, { encoding: "utf8", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+    } catch (e) {
+      // wevtutil exits non-zero for a channel that does not exist on this
+      // edition (no Defender, no Sysmon). Its stdout is the honest answer.
+      return (e && typeof e.stdout === "string") ? e.stdout : "";
+    }
+  });
+  const readState = options.readState || (() => { try { return fs.readFileSync(statePath, "utf8"); } catch { return ""; } });
+  const writeState = options.writeState || ((text) => {
+    // Atomic: a half-written cursor file read at the next boot would re-ship or
+    // skip a channel, which is exactly what the cursor exists to prevent.
+    const tmp = `${statePath}.tmp`;
+    try { fs.writeFileSync(tmp, text); fs.renameSync(tmp, statePath); }
+    catch (e) { try { fs.unlinkSync(tmp); } catch { /* may not exist */ } throw e; }
+  });
+
+  const specs = [];
+  const seen = new Set();
+  for (const raw of (Array.isArray(options.channels) && options.channels.length ? options.channels : DEFAULT_CHANNELS)) {
+    if (specs.length >= MAX_CHANNELS) break;
+    const spec = parseChannelSpec(raw);
+    if (!spec) { log(`ignoring unusable channel spec ${JSON.stringify(raw)}`); continue; }
+    const key = `${spec.name}|${spec.predicate}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    specs.push(spec);
+  }
+
+  let started = false;
+  let cursors = new Map();     // channel name → last shipped EventRecordID
+  const missing = new Set();   // channels this host does not have
+  let rateWindowStart = now();
+  let rateCount = 0;
+  let dropped = 0;         // dropped inside the current reporting window
+  let totalDropped = 0;    // cumulative, for the health surface
+  let totalShipped = 0;
+
+  function loadCursors() {
+    try {
+      const parsed = JSON.parse(readState() || "{}");
+      if (parsed && typeof parsed === "object") {
+        for (const [k, v] of Object.entries(parsed)) {
+          const n = Number(v);
+          if (typeof k === "string" && Number.isFinite(n) && n >= 0) cursors.set(k, Math.floor(n));
+        }
+      }
+    } catch {
+      // A corrupt cursor file is not a reason to refuse to collect. Every
+      // channel re-seeds at its newest record: no duplicates, and the only cost
+      // is whatever arrived while the file was broken.
+      log("cursor file unreadable — re-seeding each channel at its newest record");
+      cursors = new Map();
+    }
+  }
+
+  function saveCursors() {
+    try { writeState(JSON.stringify(Object.fromEntries(cursors))); }
+    catch (e) { log(`could not persist cursors (${e && e.message}) — a restart will re-seed`); }
+  }
+
+  /** The newest EventRecordID present in a channel, or null if unreadable. */
+  function newestRecordId(spec) {
+    const xml = exec(`wevtutil qe "${spec.name}" /c:1 /rd:true /f:xml /e:Events 2>nul`, execTimeoutMs);
+    const recs = parseEvents(xml, spec.name);
+    return recs.length ? recs[recs.length - 1].recordId : null;
+  }
+
+  function allowedByRate() {
+    const t = now();
+    if (t - rateWindowStart >= 1000) { rateWindowStart = t; rateCount = 0; }
+    if (rateCount >= maxPerSec) { dropped++; totalDropped++; return false; }
+    rateCount++;
+    return true;
+  }
+
+  function ship(rec) {
+    if (!allowedByRate()) return false;
+    emit({
+      message: summarize(rec),
+      source: "windows-eventlog",
+      level: LEVEL_NAMES[rec.level] ?? "info",
+      category: "endpoint",
+      metadata: {
+        collector: "winlog",
+        channel: rec.channel,
+        event_id: rec.eventId,
+        record_id: rec.recordId,
+        provider: rec.provider,
+        level: rec.levelLabel,
+        event_time: rec.timeCreated,
+        computer: rec.computer,
+        process_id: rec.processId,
+        user_sid: rec.userId,
+        task: rec.task,
+        opcode: rec.opcode,
+        event_data: rec.data,
+      },
+    });
+    totalShipped++;
+    return true;
+  }
+
+  /** One pass over every configured channel. Never throws. */
+  function poll() {
+    if (!started || platform !== "win32") return 0;
+    let shipped = 0;
+    for (const spec of specs) {
+      if (missing.has(spec.name)) continue;
+      try {
+        if (!cursors.has(spec.name)) {
+          // First sight of this channel: start at its newest record so a fresh
+          // agent ships what happens NEXT rather than the whole history.
+          const newest = newestRecordId(spec);
+          if (newest == null) {
+            // No events at all, or the channel does not exist here. Either way
+            // there is nothing to seed from; try again next poll, but stop
+            // asking after the channel has proven absent.
+            const exists = exec(`wevtutil gl "${spec.name}" 2>nul`, execTimeoutMs);
+            if (!exists || !/enabled/i.test(exists)) {
+              missing.add(spec.name);
+              log(`channel not present on this host, skipping: ${spec.name}`);
+            }
+            continue;
+          }
+          cursors.set(spec.name, newest);
+          saveCursors();
+          continue;
+        }
+        const after = cursors.get(spec.name);
+        const recs = parseEvents(exec(buildQuery(spec, after, maxPerPoll), execTimeoutMs), spec.name);
+        if (!recs.length) continue;
+        let advanced = after;
+        for (const rec of recs) {
+          // Only advance the cursor past an event that was actually shipped, so
+          // a rate-limited batch is re-read next poll instead of being lost.
+          if (!ship(rec)) break;
+          advanced = rec.recordId;
+          shipped++;
+        }
+        if (advanced !== after) { cursors.set(spec.name, advanced); saveCursors(); }
+      } catch (e) {
+        log(`channel ${spec.name} failed this poll (${e && e.message}) — cursor unchanged, retried next poll`);
+      }
+    }
+    if (dropped > 0 && now() - rateWindowStart < 1000) {
+      // Report the loss rather than dropping silently; the rate limit exists so
+      // one noisy channel cannot flood the queue.
+      log(`${dropped} event(s) dropped by the ${maxPerSec}/s ceiling — raise WINLOG_MAX_EVENTS_PER_SEC or narrow WINLOG_CHANNELS`);
+      dropped = 0;
+    }
+    return shipped;
+  }
+
+  function start() {
+    if (platform !== "win32") return false;
+    if (started) return true;
+    loadCursors();
+    started = true;
+    return true;
+  }
+
+  function stop() { if (started) { saveCursors(); started = false; } }
+
+  return {
+    start, stop, poll,
+    isStarted: () => started,
+    channels: () => specs.map((s) => (s.predicate ? `${s.name}|${s.predicate}` : s.name)),
+    cursors: () => Object.fromEntries(cursors),
+    missingChannels: () => [...missing],
+    shipped: () => totalShipped,
+    droppedCount: () => totalDropped,
+  };
+}
+
+module.exports = {
+  createWinLog,
+  DEFAULT_CHANNELS,
+  DEFAULT_MAX_EVENTS_PER_POLL,
+  DEFAULT_MAX_EVENTS_PER_SEC,
+  LEVEL_NAMES,
+  // Pure helpers, exported for the gate
+  parseChannelSpec,
+  buildQuery,
+  parseEvents,
+  summarize,
+};

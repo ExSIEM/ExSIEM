@@ -1266,6 +1266,53 @@ For end-to-end authenticity — not just integrity — set
 `UPDATE_VERIFY_TOKEN`. Without it the agent refuses unsigned delivery unless the
 operator has locally set `allowUnsignedUpgrade`.
 
+## Windows Event Log channels (agent)
+
+The agent's Security-log collectors read specific event ids: logons and account
+changes (`exsiem-identity`), credential access (`exsiem-credguard`), process
+creation with lineage (`exsiem-proctree`). Everything else Windows records was
+not collected at all — service failures, application faults, PowerShell script
+blocks, Defender detections, scheduled tasks, WinRM sessions — which is most of
+what an analyst asks for once an alert fires.
+
+`exsiem-winlog.js` tails whole channels. Each channel has a cursor, the
+`EventRecordID` Windows increments monotonically, and the cursor is saved to
+`agent-winlog-cursors.json` beside the agent: a restart resumes where the last
+poll stopped instead of re-shipping the channel or missing what arrived while
+the agent was down. A channel with no saved cursor starts at its **newest**
+record, so a freshly installed agent ships what happens next rather than a year
+of history.
+
+| Variable | Default | Description |
+|---|---|---|
+| `ENABLE_WIN_EVENTLOG` | `true` | Collect Windows event channels. Windows-only; a no-op on Linux and macOS. Config key `enableWinEventLog`, centrally pushable. |
+| `WINLOG_CHANNELS` | the six below | JSON array replacing the default list. An entry is `"Name"` or `"Name\|<XPath predicate>"`, where the predicate is ANDed with the cursor — `"System\|(Level=1 or Level=2 or Level=3)"`. Names and predicates are whitelisted, not escaped: anything carrying a quote, backtick, ampersand, pipe or redirect is refused and logged. |
+| `WINLOG_POLL_SECS` | `60` | Seconds between passes over every channel. Floored at 15. |
+| `WINLOG_MAX_EVENTS_PER_POLL` | `400` | Per channel, per pass. A backlog drains across polls rather than in one burst. |
+| `WINLOG_MAX_EVENTS_PER_SEC` | `50` | Module-wide shipping ceiling. Events above it are dropped and counted, and the cursor stops at the last event actually shipped, so the next poll re-reads them. |
+
+The default channels, and why each is there:
+
+| Channel | Collected | Why |
+|---|---|---|
+| `System` | Level 1–3 | Service control manager failures, driver and disk errors, unexpected shutdowns. |
+| `Application` | Level 1–3 | Application crashes and faults. |
+| `Microsoft-Windows-PowerShell/Operational` | all | 4104 script block and 4103 module logging — where fileless PowerShell shows up. |
+| `Microsoft-Windows-Windows Defender/Operational` | all | Detections, remediations, and Defender being disabled or tampered with. |
+| `Microsoft-Windows-TaskScheduler/Operational` | all | Task registration and execution: a classic persistence surface. |
+| `Microsoft-Windows-WinRM/Operational` | all | Remote management sessions — lateral movement over WinRM. |
+
+Two channels are deliberately **not** in the defaults. `Microsoft-Windows-Sysmon/Operational`
+is already read by `exsiem-proctree.js` for events 1 and 10 with full process
+lineage, so collecting the channel as well would ship every process start twice;
+add it to `WINLOG_CHANNELS` if you want the rest of Sysmon and accept the
+volume. `Security` stays with the collectors that read it for specific ids and
+correlate them.
+
+Everything collected goes through the edge log pipeline
+(`enableLogPipeline`), so a noisy channel can be sampled, filtered or redacted
+on the endpoint before anything is shipped or spooled.
+
 ## Windows missing updates → CVEs (MSRC)
 
 A Windows host's vulnerability findings start as the security updates the

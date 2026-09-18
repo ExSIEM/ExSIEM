@@ -49,6 +49,7 @@ const { createProcTree } = require("./exsiem-proctree");
 const { createCredGuard } = require("./exsiem-credguard");
 const { createPersist } = require("./exsiem-persist");
 const { createIdentity } = require("./exsiem-identity");
+const { createWinLog } = require("./exsiem-winlog");
 const { createUsbMon } = require("./exsiem-usbmon");
 const { createAiClientCollector } = require("./exsiem-aiclient");
 const { createFwMon } = require("./exsiem-fwmon");
@@ -161,6 +162,19 @@ function loadConfig() {
     logSources,
     syslogPort: parseInt(get("SYSLOG_PORT", "syslogPort", "514"), 10),
     enableSyslog: getBool("ENABLE_SYSLOG", "enableSyslog", false),
+    // Windows Event Log CHANNEL collection (see exsiem-winlog.js). Distinct from
+    // the Security-log polls the identity/credguard/proctree modules run: this
+    // tails whole channels — System and Application at Warning and worse,
+    // PowerShell, Defender, Task Scheduler and WinRM in full — against a
+    // persisted per-channel EventRecordID cursor. Windows-only; a no-op
+    // elsewhere. ON by default: the channels it ships are the ones a Windows
+    // analyst asks for after an alert, and the level floor keeps the volume
+    // honest. WINLOG_CHANNELS replaces the list ("Name" or "Name|<XPath>").
+    enableWinEventLog: getBool("ENABLE_WIN_EVENTLOG", "enableWinEventLog", true),
+    winlogChannels: getList("WINLOG_CHANNELS", "winlogChannels"),
+    winlogPollSecs: parseInt(get("WINLOG_POLL_SECS", "winlogPollSecs", "60"), 10),
+    winlogMaxEventsPerPoll: parseInt(get("WINLOG_MAX_EVENTS_PER_POLL", "winlogMaxEventsPerPoll", "400"), 10),
+    winlogMaxEventsPerSec: parseInt(get("WINLOG_MAX_EVENTS_PER_SEC", "winlogMaxEventsPerSec", "50"), 10),
     // Embedded OpenTelemetry (OTLP/HTTP) receiver (see exsiem-otlp.js). Turns the
     // agent into a local OTLP collector: apps/SDKs on this host POST native OTLP
     // (JSON or protobuf) to /v1/{logs,metrics,traces} and it rides the agent's
@@ -623,6 +637,8 @@ const REMOTE_CONFIG_KEYS = [
   "enableKernelTelemetry", "kernelTelemetryEvents",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
+  "enableWinEventLog", "winlogChannels", "winlogPollSecs",
+  "winlogMaxEventsPerPoll", "winlogMaxEventsPerSec",
   "enableDepScan", "depScanPaths",
   "enableRootcheck", "rootcheckIntervalSecs", "rootcheckPaths",
   "enableWhodata", "registryPaths",
@@ -2068,6 +2084,73 @@ async function identityTick() {
   try { identity.poll(); } catch (err) { stats.lastError = `identity: ${err.message}`; }
 }
 
+// ── Windows Event Log channels (see exsiem-winlog.js) ─────────────────────────
+// Whole-channel collection against a persisted per-channel EventRecordID
+// cursor: System and Application at Warning and worse, PowerShell, Defender,
+// Task Scheduler and WinRM in full. Windows-only and a no-op elsewhere; the
+// Security channel stays with the identity/credguard/proctree collectors, which
+// read it for specific event ids with their own lineage and correlation.
+function winLogOptions() {
+  return {
+    platform: PLATFORM,
+    channels: config.winlogChannels,
+    maxEventsPerPoll: config.winlogMaxEventsPerPoll,
+    maxEventsPerSec: config.winlogMaxEventsPerSec,
+    statePath: path.join(process.cwd(), "agent-winlog-cursors.json"),
+    log: (m) => console.warn("[winlog] " + m),
+    emit: (ev) => enqueue(ev),
+  };
+}
+let winLog = createWinLog(winLogOptions());
+let winLogStarted = false;
+
+function winLogPollMs() {
+  return Math.max(15, parseInt(config.winlogPollSecs, 10) || 60) * 1000;
+}
+
+// Bring channel collection in line with the current config — called at startup
+// and whenever a push touches one of the winlog keys. Idempotent.
+function syncWinLog() {
+  try {
+    if (PLATFORM !== "win32") return;
+    if (config.enableWinEventLog) {
+      if (!winLogStarted) {
+        winLogStarted = winLog.start();
+        if (winLogStarted) console.log(`[winlog] Started (${winLog.channels().length} channel(s))`);
+      }
+      if (winLogStarted) setManagedInterval("winlog", winLogTick, winLogPollMs());
+    } else {
+      if (managedIntervals.has("winlog")) {
+        clearInterval(managedIntervals.get("winlog"));
+        managedIntervals.delete("winlog");
+      }
+      if (winLogStarted) { try { winLog.stop(); } catch { /* cursors are best-effort */ } winLogStarted = false; }
+    }
+  } catch (e) {
+    console.warn("[winlog] sync failed (continuing):", e.message);
+  }
+}
+
+// The channel list is resolved once when the collector is built, so a pushed
+// change to it needs a NEW collector — re-running sync alone would keep reading
+// the old list. Cursors survive: they live in the state file, not the instance.
+function rebuildWinLog() {
+  try {
+    if (PLATFORM !== "win32") return;
+    if (winLogStarted) { try { winLog.stop(); } catch { /* cursors are best-effort */ } winLogStarted = false; }
+    winLog = createWinLog(winLogOptions());
+  } catch (e) {
+    console.warn("[winlog] rebuild failed (continuing with the previous channels):", e.message);
+  }
+  syncWinLog();
+}
+
+// One pass over every configured channel. Never throws into the interval.
+function winLogTick() {
+  if (shuttingDown || !config.enableWinEventLog) return;
+  try { winLog.poll(); } catch (err) { stats.lastError = `winlog: ${err.message}`; }
+}
+
 // ── Removable-media / USB storage monitoring (MITRE T1091/T1200/T1025/ ─────────
 // T1052.001) ──────────────────────────────────────────────────────────────────
 // exsiem-usbmon.js enumerates the removable-storage devices (Linux /sys/block
@@ -3199,6 +3282,14 @@ async function upgradeCheckTick() {
 const SELFPROTECT_BASELINE_PATH = path.join(process.cwd(), "agent-selfprotect-baseline.json");
 const SELFPROTECT_CLEAN_MARKER_PATH = path.join(process.cwd(), "agent-selfprotect-clean.marker");
 const SELFPROTECT_CONFIG_PATH = path.join(process.cwd(), "agent-config.json");
+// Every module the agent require()s belongs here: self-protection hashes these
+// at boot and reports a mismatch, so a module left OUT is one an attacker can
+// rewrite silently. Nine were missing — including exsiem-mtls.js (the transport
+// identity), exsiem-files.js and exsiem-persist-remove.js (the response modules
+// that delete and quarantine) and exsiem-watchdog.js (the thing that restarts
+// the agent). tests/agent-winlog-channels.test.ts now derives the require list
+// from this file and fails on any that is not covered, so the two cannot drift
+// apart again. A name that is not present on disk is skipped, not an error.
 const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js",
   "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js",
@@ -3207,12 +3298,22 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-livequery.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js",
   "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js",
   "exsiem-identity.js",
+  "exsiem-winlog.js",
   "exsiem-usbmon.js",
   "exsiem-fwmon.js",
   "exsiem-kmod.js",
   "exsiem-dnsmon.js",
   "exsiem-cryptomine.js",
   "exsiem-ktelemetry.js",
+  "exsiem-ktelfetch.js",
+  "exsiem-mtls.js",
+  "exsiem-otlp.js",
+  "exsiem-proxy.js",
+  "exsiem-watchdog.js",
+  "exsiem-files.js",
+  "exsiem-persist-remove.js",
+  "exsiem-decoy.js",
+  "exsiem-aiclient.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -4264,6 +4365,7 @@ async function register() {
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.enableOtlp) capabilities.push("otlp-receiver");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
+    if (PLATFORM === "win32" && config.enableWinEventLog) capabilities.push("windows-eventlog");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
     if (config.enableSca && config.scaPolicies.length > 0) capabilities.push("compliance-sca");
     if (config.enableInventory) capabilities.push("asset-inventory");
@@ -4441,6 +4543,14 @@ async function pullRemoteConfig() {
     // Identity: a change to the toggle or poll interval (dis)arms the monitor live.
     if (changedKeys.some((k) => ["enableIdentity", "identityPollSecs"].includes(k))) {
       syncIdentity();
+    }
+    // Windows channels: a change to the toggle, the channel list, the poll
+    // interval or either cap (dis)arms or re-arms collection live. The channel
+    // list is rebuilt from scratch, so a removed channel stops being read and a
+    // newly added one seeds at its newest record rather than replaying history.
+    if (changedKeys.some((k) => ["enableWinEventLog", "winlogChannels", "winlogPollSecs",
+      "winlogMaxEventsPerPoll", "winlogMaxEventsPerSec"].includes(k))) {
+      rebuildWinLog();
     }
     // USB monitor: a change to the toggle or poll interval (dis)arms the monitor live.
     if (changedKeys.some((k) => ["enableUsbMonitor", "usbMonPollSecs"].includes(k))) {
@@ -4978,6 +5088,7 @@ async function main() {
   syncCredGuard();
   syncPersist();
   syncIdentity();
+  syncWinLog();
   syncUsbMon();
   syncAiClient();
   syncDecoy();
@@ -4995,6 +5106,9 @@ async function main() {
   console.log(`  Syslog   : ${config.enableSyslog ? `enabled (UDP :${config.syslogPort})` : "disabled"}`);
   console.log(`  OTLP     : ${config.enableOtlp ? `enabled (HTTP ${config.otlpBind}:${config.otlpPort})` : "disabled"}`);
   console.log(`  Log files: ${config.logSources.length > 0 ? config.logSources.join(", ") : "none"}`);
+  if (PLATFORM === "win32") {
+    console.log(`  Windows channels: ${config.enableWinEventLog ? winLog.channels().join(", ") : "disabled"}`);
+  }
   console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
   console.log(`  Whodata  : ${PLATFORM === "linux" && config.enableFim && config.enableWhodata ? "enabled (auditd attribution, key exsiem_fim)" : "disabled"}`);
   console.log(`  ProcExec : ${config.enableProcessExec ? `enabled (exec telemetry + lineage, source: ${procExecStarted ? procTree.getSource() : "pending"}${procTree.isPollDriven() ? `, poll every ${Math.round(procExecPollMs() / 1000)}s` : ""})` : "disabled"}`);

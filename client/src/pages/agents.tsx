@@ -129,6 +129,11 @@ interface AgentConfig {
   logSources?: string[];
   enableSyslog?: boolean;
   syslogPort?: number;
+  enableWinEventLog?: boolean;
+  winlogChannels?: string[];
+  winlogPollSecs?: number;
+  winlogMaxEventsPerPoll?: number;
+  winlogMaxEventsPerSec?: number;
   enableProcessMonitor?: boolean;
   enableSca?: boolean;
   scaIntervalSecs?: number;

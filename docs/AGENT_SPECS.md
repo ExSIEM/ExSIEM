@@ -88,6 +88,7 @@ matching one).
 | File Integrity Monitoring | `exsiem-regfim` / `exsiem-whodata` | directory-recursive FIM with auditd/SACL who-data attribution | T1547, T1543, T1546, T1565, T1070.004, T1112 |
 | Rootkit / anomaly checks | `exsiem-rootcheck` | hidden processes & ports, SUID baseline (cross-view) | T1014, T1564, T1548.001 |
 | Kernel-module / driver load | `exsiem-kmod` | new kernel modules/drivers; unsigned/out-of-tree → error (rootkit/BYOVD) | T1547.006, T1014, T1068 |
+| Windows event channels | `exsiem-winlog` | whole-channel collection (System, Application, PowerShell, Defender, Task Scheduler, WinRM) from a saved per-channel cursor | — (visibility) |
 | Account & identity monitor | `exsiem-identity` | new users/UID-0 backdoors, sudo/SSH-key/admin-group changes, Windows 47xx/4672 | T1136, T1098, T1078.003, T1548.003 |
 | Removable-media / USB | `exsiem-usbmon` | newly-attached USB/removable storage (insider-threat / malware-via-USB) | T1091, T1200, T1025, T1052 |
 | Process-exec lineage | `exsiem-proctree` | every process exec with parent→child lineage & cmdline | T1059, T1055, T1053, T1543, T1036 |
@@ -149,7 +150,8 @@ Representative knobs: `enableFim`/`fimPaths`, `enableProcessExec`, `enableIdenti
 `enableDnsMonitor`/`dnsQueryLogPath`/`dnsBlocklist`, `enableCryptominerMonitor`/
 `cryptoCpuThreshold`/`minerSignatures`, `enableNetworkMonitor`,
 `enableCredentialGuard`, `enableThreatScan`, `enableLocalDetection`,
-`enableActiveResponse`, `enableLiveQuery`, `queueMaxDiskMb`.
+`enableActiveResponse`, `enableLiveQuery`, `queueMaxDiskMb`,
+`enableWinEventLog`/`winlogChannels`.
 
 ---
 

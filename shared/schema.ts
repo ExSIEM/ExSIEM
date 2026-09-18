@@ -2733,6 +2733,16 @@ export const updateAgentConfigSchema = z.object({
   logSources: z.array(z.string()).max(100).optional(),
   enableSyslog: z.boolean().optional(),
   syslogPort: z.number().int().min(1).max(65535).optional(),
+  // Windows Event Log channel collection (agent/exsiem-winlog.js). These are in
+  // the agent's REMOTE_CONFIG_KEYS, so this .strict() schema has to accept them
+  // or the console cannot change the channel list it advertises. The channel
+  // STRINGS are whitelisted again inside the agent before they reach a command
+  // line — the length caps here bound the payload, not the syntax.
+  enableWinEventLog: z.boolean().optional(),
+  winlogChannels: z.array(z.string().max(320)).max(24).optional(),
+  winlogPollSecs: z.number().int().min(15).max(86400).optional(),
+  winlogMaxEventsPerPoll: z.number().int().min(1).max(5000).optional(),
+  winlogMaxEventsPerSec: z.number().int().min(1).max(10000).optional(),
   enableProcessMonitor: z.boolean().optional(),
   // OTLP/HTTP receiver on the agent (an `otlphttp` exporter target for local
   // apps/collectors). OFF BY DEFAULT — opt-in per agent. Binds loopback by default
