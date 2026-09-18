@@ -27,8 +27,9 @@
  *   node tools/lint-ratchet.mjs --write         # npm run lint:baseline
  *   node tools/lint-ratchet.mjs --changed       # npm run lint (changed files, readable output)
  *   node tools/lint-ratchet.mjs --json-out FILE # keep the raw eslint json
- *   LINT_RATCHET_CHUNK=150 node tools/lint-ratchet.mjs  # files per eslint process (see the full run:
- *                                                # one process over the whole tree loses findings)
+ *   LINT_RATCHET_CHUNK=60 node tools/lint-ratchet.mjs  # files per eslint process to START with; a
+ *                                                # chunk that comes back under-counted is relinted
+ *                                                # in halves until it does not (see lintChecked)
  *   node tools/lint-ratchet.mjs --from-json FILE # compare a saved eslint json instead of running
  *                                                # eslint (tests/lint-ratchet.test.ts proves the
  *                                                # comparison goes red with it)
@@ -48,6 +49,13 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const BASELINE = join(ROOT, "tests", "fixtures", "lint-baseline.json");
 const ESLINT_BIN = join(ROOT, "node_modules", "eslint", "bin", "eslint.js");
 const LINTABLE = /\.(?:[cm]?[jt]s|tsx)$/;
+
+/**
+ * How many files to re-lint at once when checking a suspected under-count.
+ * Small enough that it has never lost type information on any host measured:
+ * the smallest batch that ever did was 102 files.
+ */
+const VERIFY_BATCH = 8;
 
 const argv = process.argv.slice(2);
 const has = (f) => argv.includes(f);
@@ -125,6 +133,91 @@ async function enumerateTargets(roots) {
 }
 
 /**
+ * Lint a batch, then prove the batch actually had type information — narrowing
+ * it until it does.
+ *
+ * typescript-eslint's type-aware rules go quiet — no error, no warning, no
+ * parse failure — once a single eslint process is given more files than the
+ * host can hold a program for. The file comes back with its syntactic findings
+ * only. The ratchet then reads the smaller number as PROGRESS ("6 fewer
+ * findings — tighten the baseline") and `--write` records the fraction, which
+ * is how server/netflowRoutes.ts came to read 2 in a full run and 8 alone: its
+ * six no-misused-promises had vanished and nothing said so.
+ *
+ * The limit is not a constant. It sat above 251 files when this tool was
+ * written and had fallen below 102 by the time the tree reached 1,616 files,
+ * with no single file to blame — only the cumulative weight. A fixed chunk size
+ * is a number that silently rots, so the chunk is a starting point and THIS is
+ * the check.
+ *
+ * WHAT IT CHECKS, AND WHY IT IS THE BASELINE RATHER THAN A FIXTURE. A planted
+ * sentinel file was tried first and does not work: eslint's project service
+ * assigns each file to its NEAREST tsconfig, so a fixture under tests/ lives in
+ * the tests project and stays perfectly healthy while the root project — the
+ * one holding server/ and client/src — is the one that lost its types. Measured,
+ * not reasoned: at a 150-file chunk the fixture reported both its findings while
+ * netflowRoutes.ts, in the same eslint process, reported 2 of 8.
+ *
+ * So the check reads ground truth instead. A file whose count came in BELOW the
+ * baseline either got fixed or got lost, and those two look identical from
+ * here. Each one is relinted in a batch of VERIFY_BATCH — far below any size
+ * that has ever lost anything — and if the smaller batch finds more than the
+ * chunk did, the chunk was degraded and is relinted in halves. A drop the small
+ * batch agrees with is a real fix and costs one tiny lint.
+ *
+ * Its blind spot, stated plainly: a file the baseline holds at zero cannot drop
+ * below it, so a NEW file whose findings are lost in a degraded chunk is not
+ * caught here. `npm run lint` (--changed) lints exactly the files a branch
+ * touched, in a batch of a handful, which is where new code is read.
+ */
+let narrowed = 0;
+function lintChecked(files, extraArgs, label, baseline) {
+  const raw = lintToJson(files, extraArgs);
+  if (!baseline) return raw;
+
+  const errs = (f) => f.messages.filter((m) => m.severity === 2).length;
+  const seen = new Map(raw.map((f) => [rel(f.filePath), errs(f)]));
+  const suspects = [];
+  for (const [file, n] of seen) {
+    const base = baseline.byFile[file] ?? 0;
+    if (base > 0 && n < base) suspects.push(file);
+  }
+  if (suspects.length === 0) return raw;
+
+  const verified = new Map();
+  for (let i = 0; i < suspects.length; i += VERIFY_BATCH) {
+    for (const f of lintToJson(suspects.slice(i, i + VERIFY_BATCH), extraArgs)) verified.set(rel(f.filePath), errs(f));
+  }
+  const lost = suspects
+    .map((f) => ({ file: f, chunk: seen.get(f) ?? 0, alone: verified.get(f) ?? 0 }))
+    .filter((d) => d.alone > d.chunk);
+  if (lost.length === 0) return raw;
+
+  // Nothing left to halve. At one file the batch IS the verification lint, so
+  // the two disagreeing means eslint answered differently about the same file
+  // twice — not a batch too big, which is the one thing narrowing can fix.
+  if (files.length <= 1) {
+    console.error(`\n\u2717 ${label}: ${lost[0].file} linted alone reported ${lost[0].chunk} finding(s) once and`
+      + ` ${lost[0].alone} the next time.`);
+    console.error("  eslint is not answering deterministically on this host, so every count it produces is a");
+    console.error("  floor rather than a total, and a smaller batch cannot help. That is a tool failure, not a");
+    console.error("  lint result. Give the child more heap (LINT_RATCHET_HEAP_MB, currently"
+      + ` ${process.env.LINT_RATCHET_HEAP_MB ?? 6144}) and check the install:`);
+    console.error(`      npx eslint ${lost[0].file}`);
+    process.exit(2);
+  }
+  narrowed++;
+  const mid = Math.ceil(files.length / 2);
+  console.log(`[lint-ratchet]   \u26a0 ${label}: ${lost.length} file(s) under-counted — ${lost[0].file} read`
+    + ` ${lost[0].chunk} here and ${lost[0].alone} in a batch of ${VERIFY_BATCH}. ${files.length} files is past this`
+    + ` host's type-aware limit; relinting as ${mid} + ${files.length - mid}`);
+  return [
+    ...lintChecked(files.slice(0, mid), extraArgs, `${label}a`, baseline),
+    ...lintChecked(files.slice(mid), extraArgs, `${label}b`, baseline),
+  ];
+}
+
+/**
  * Count ERRORS per rule and per file. Warnings are not counted: no rule in
  * eslint.config.js is at "warn", so the only warnings are unused
  * eslint-disable directives, which are worth seeing in `npm run lint` output
@@ -196,27 +289,46 @@ if (changed) {
 
 // ── Full run ────────────────────────────────────────────────────────────────
 const t0 = Date.now();
+// The baseline is read BEFORE the run, not after: lintChecked compares each
+// chunk's counts against it to tell a fix from a lost checker, and a malformed
+// baseline should fail in a second rather than ten minutes.
+const baseline = readBaseline();
+// eslint's worker concurrency is OFF on purpose. Workers each hold a smaller
+// program, so `--concurrency auto` happens to dodge the type-loss below (the
+// 150-file chunk that lost 18 findings single-process reported all of them
+// across 4 workers, and faster) — but it splits the batch by a rule this tool
+// does not control and by however many cores the runner has, so the same
+// commit can be measured differently on two machines and the narrowing has no
+// fixed unit to narrow. A gate whose accuracy varies with the host is not a
+// gate. One process per batch, one answer.
+const concurrency = process.env.LINT_CONCURRENCY ?? "off";
 let results;
 if (fromJson) {
   console.log(`[lint-ratchet] comparing saved eslint output ${fromJson} (eslint not run)`);
   results = JSON.parse(readFileSync(fromJson, "utf8"));
 } else {
-  const concurrency = process.env.LINT_CONCURRENCY ?? "off";
-  // ONE eslint process per chunk of files, never one over the whole tree.
+  // ONE eslint process per chunk of files, never one over the whole tree, and
+  // every chunk is checked against the baseline so a chunk that lost its types
+  // says so instead of reporting a smaller number (see lintChecked).
   //
   // Measured on this tree (typescript-eslint 8.69, eslint 10, TS 5.6): a single
-  // invocation over ~250 files or more silently loses the TYPE-AWARE findings
-  // for the files it reaches later — no error, no parse failure, the file just
+  // invocation past the host's limit silently loses the TYPE-AWARE findings for
+  // the files it reaches later — no error, no parse failure, the file just
   // comes back with its syntactic findings only. server/routes.ts reported 54
   // findings inside the whole-tree run and 771 linted on its own; ssoLogin.ts 0
   // and 5; the per-rule total for no-misused-promises read 290 across the repo
-  // when routes.ts alone carries 718. Every subset of ≤251 files kept its
-  // counts; 300 lost them; which files were in the batch did not matter. The
-  // ratchet had been comparing against a baseline that recorded a fraction of
-  // what is there. Chunks stay well under the cliff, and
-  // tests/lint-ratchet.test.ts holds the tool to it: a file's count in the
-  // ratchet run must equal its count linted alone.
-  const chunk = parseInt(process.env.LINT_RATCHET_CHUNK ?? "", 10) || 150;
+  // when routes.ts alone carries 718.
+  //
+  // That limit MOVES. It sat above 251 files when this tool was written; at
+  // 1,616 files in scope, a 150-file chunk lost server/netflowRoutes.ts's six
+  // no-misused-promises (2 in the run, 8 alone) while a 52-file batch of the
+  // same files kept them — and bisecting showed no single file to blame, only
+  // the cumulative weight. So the chunk size below is a STARTING POINT, not the
+  // guarantee: lintChecked halves any chunk whose counts a small batch
+  // disagrees with, and tests/lint-ratchet.test.ts holds the whole thing to the
+  // only definition that matters — a file's count in the ratchet run equals its
+  // count linted alone.
+  const chunk = parseInt(process.env.LINT_RATCHET_CHUNK ?? "", 10) || 60;
   const targets = await enumerateTargets(LINT_ROOTS);
   const parts = Math.ceil(targets.length / chunk);
   console.log(`[lint-ratchet] eslint over ${LINT_ROOTS.join(", ")}: ${targets.length} files in ${parts} chunk(s) of ≤${chunk} (concurrency ${concurrency}) …`);
@@ -224,16 +336,15 @@ if (fromJson) {
   for (let i = 0; i < targets.length; i += chunk) {
     const part = targets.slice(i, i + chunk);
     const tc = Date.now();
-    results.push(...lintToJson(part, ["--concurrency", concurrency]));
+    results.push(...lintChecked(part, ["--concurrency", concurrency], `chunk ${i / chunk + 1}/${parts}`, baseline));
     console.log(`[lint-ratchet]   chunk ${i / chunk + 1}/${parts}: ${part.length} files, ${((Date.now() - tc) / 1000).toFixed(1)}s`);
   }
+  if (narrowed) console.log(`[lint-ratchet] ${narrowed} chunk(s) were relinted in halves after coming back under-counted.`);
   if (jsonOut) writeFileSync(jsonOut, JSON.stringify(results, null, 2));
 }
 const actual = tally(results);
 const secs = ((Date.now() - t0) / 1000).toFixed(1);
 console.log(`[lint-ratchet] ${results.length} files, ${actual.total} finding(s) in ${Object.keys(actual.byFile).length} file(s), ${secs}s`);
-
-const baseline = readBaseline();
 
 if (write) {
   if (baseline && actual.total > baseline.total && !allowIncrease) {

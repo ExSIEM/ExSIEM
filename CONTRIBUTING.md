@@ -154,7 +154,7 @@ rules and no Prettier — nothing reformats the tree.
 
 ```bash
 npm run lint            # the files your branch changed, readable output
-npm run lint:ratchet    # what CI runs: the whole tree against the baseline (~3 min)
+npm run lint:ratchet    # what CI runs: the whole tree against the baseline (~10 min)
 npm run lint:baseline   # rewrite the baseline — only after you have FIXED findings
 ```
 
@@ -178,10 +178,42 @@ is not in the baseline has a baseline of zero. So:
   comment's proof that someone decided. `.catch(() => {})` is not the same
   thing; it swallows.
 
+**Why the run is chopped into batches.** `typescript-eslint` stops reporting the
+type-aware rules once a single eslint process is given more files than the host
+can hold a program for — no error, no warning, no parse failure. The file simply
+comes back with its syntactic findings only, and the ratchet reads the smaller
+number as progress. That is how `server/netflowRoutes.ts` came to report 2
+findings in a full run and 8 linted alone, its six `no-misused-promises` gone.
+
+The limit is not a constant: it was measured above 250 files when the ratchet was
+written and had fallen below 102 by the time the tree reached 1,616 files, with
+no single file to blame — only the cumulative weight. So `LINT_RATCHET_CHUNK`
+(default 60) is a starting point, not the guarantee. The check is the baseline
+itself: a file whose count comes in BELOW what the baseline records either got
+fixed or got lost, and those look identical from inside the run, so each one is
+relinted in a batch of eight. If the small batch finds more, the chunk was
+degraded and is relinted in halves; if it agrees, the drop is a real fix and
+cost one tiny lint. A single file that still loses is a tool failure — raise
+`LINT_RATCHET_HEAP_MB` — not a lint result.
+
+A planted sentinel file was tried first and does not work, which is worth
+knowing before anyone tries it again: eslint's project service assigns each file
+to its nearest `tsconfig.json`, so a fixture under `tests/` lives in the tests
+project and reports perfect health while the root project — the one holding
+`server/` and `client/src/` — is the one that lost its types.
+
+Leave `LINT_CONCURRENCY` off. eslint's worker threads dodge the problem by
+accident, because each worker holds a smaller program, but they split the batch
+by a rule this tool does not control and by however many cores the runner has,
+so the same commit can measure differently on two machines.
+
 `tests/lint-ratchet.test.ts` is the gate CI runs (`typecheck-and-tests`, after
 `tsc`). Before the full run it proves the rule is live: a copy of a small server
 file with one unawaited call must be reported by `no-floating-promises`, and the
-ratchet must exit 1 on a saved result carrying that one extra finding.
+ratchet must exit 1 on a saved result carrying that one extra finding. It also
+holds the finished run to a solo lint of `server/routes.ts`,
+`server/netflowRoutes.ts` and `server/nodeRegistry.ts` — if any count disagrees,
+the baseline is a fraction of reality and the gate says so.
 
 `tests/tsconfig.json` and `tools/tsconfig.json` exist only so the TypeScript
 project service can type files the root `tsconfig.json` excludes; `npx tsc`
