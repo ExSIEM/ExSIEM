@@ -131,6 +131,8 @@ interface AgentConfig {
   syslogPort?: number;
   enableWinEventLog?: boolean;
   enableOsLog?: boolean;
+  agentCpuPercent?: number;
+  agentMaxMemoryMb?: number;
   osLogPriority?: number;
   osLogUnits?: string[];
   osLogPollSecs?: number;

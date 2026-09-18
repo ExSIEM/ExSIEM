@@ -274,6 +274,12 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
 
   // ── Operations ───────────────────────────────────────────────────────────
   {
+    id: "budget", label: "Resource budget", group: "Operations",
+    what: "Paces the heavy scans against the CPU time they actually use, and stands a scan down when memory is already over budget.",
+    sends: "Nothing of its own; it changes how hard the other capabilities work.",
+    os: ALL, module: "exsiem-budget.js", configKey: "agentCpuPercent", defaultOn: true,
+  },
+  {
     id: "spool", label: "Durable spooling", group: "Operations",
     what: "Buffers events to disk when the server is unreachable, and replays them on reconnect.",
     sends: "Nothing extra — it is what stops events being lost during an outage.",

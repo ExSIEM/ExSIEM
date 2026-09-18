@@ -1266,6 +1266,31 @@ For end-to-end authenticity — not just integrity — set
 `UPDATE_VERIFY_TOKEN`. Without it the agent refuses unsigned delivery unless the
 operator has locally set `allowUnsignedUpgrade`.
 
+## Agent resource budget
+
+Only the agent's disk spool was capped. A file-integrity walk over a large tree
+— hashing every watched file — an inventory enumerating every installed
+package, and a configuration assessment all ran flat out. On a build server or
+a database host that is a core pinned for a minute, and the first thing an
+operator does about an agent that costs them a core is uninstall it.
+
+| Variable | Default | Description |
+|---|---|---|
+| `AGENT_CPU_PERCENT` | `40` | Target duty cycle for the heavy scans, 1–100. The scan sleeps between work items when it is over target. `100` disables pacing. Measured against the CPU time the process **actually used**, so a loop waiting on disk or network is never slowed. Centrally pushable. |
+| `AGENT_MAX_MEMORY_MB` | `512` | A heavy scan does not start when the agent's RSS is already over this. `0` disables the check. Centrally pushable. |
+| `AGENT_NICENESS` | `0` | Lower the agent's scheduling priority (1–19). `0` leaves it alone. **Local only, never pushable**: a server that could deprioritise the agent could also delay its own alerts. Only lowering is possible without privilege, so a negative value is refused. A platform that rejects the call is logged and the agent carries on. |
+
+Two things worth knowing:
+
+- **Standing down beats being killed.** Over the memory budget the scan is
+  skipped, not attempted. A file-integrity walk killed halfway leaves the
+  baseline holding files it never re-saw, and the deletion sweep reports those
+  as deletions — a page of phantom "file removed" events.
+- **This is not a hard limit.** Node cannot bound its own CPU share, and a heap
+  cap can only be set when the process starts. This is what the agent can
+  enforce from inside itself; the duty cycle it reports is measured, not
+  assumed.
+
 ## Linux journald and macOS unified log (agent)
 
 The agent tails **files**. A host with rsyslog has the files to tail; Fedora,

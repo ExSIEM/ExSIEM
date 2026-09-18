@@ -918,6 +918,8 @@ jobs:
         run: npx tsx tests/agent-winlog-channels.test.ts
       - name: journald + macOS unified log (cursor resume, two queries because -u ANDs -p, overlap de-duplicated, absent tool is quiet)
         run: npx tsx tests/agent-oslog-collection.test.ts
+      - name: Agent resource budget (CPU pacing on measured CPU time, memory shedding, niceness only lowers, scheduling not pushable)
+        run: npx tsx tests/agent-resource-budget.test.ts
       - name: GeoIP archive reader (only the CSVs are decompressed; an oversized entry is refused before decompression)
         env:
           DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only

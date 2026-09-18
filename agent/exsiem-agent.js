@@ -51,6 +51,7 @@ const { createPersist } = require("./exsiem-persist");
 const { createIdentity } = require("./exsiem-identity");
 const { createWinLog } = require("./exsiem-winlog");
 const { createOsLog } = require("./exsiem-oslog");
+const { createBudget, applyNiceness } = require("./exsiem-budget");
 const { createUsbMon } = require("./exsiem-usbmon");
 const { createAiClientCollector } = require("./exsiem-aiclient");
 const { createFwMon } = require("./exsiem-fwmon");
@@ -188,6 +189,17 @@ function loadConfig() {
     osLogPollSecs: parseInt(get("OS_LOG_POLL_SECS", "osLogPollSecs", "60"), 10),
     osLogMaxEventsPerPoll: parseInt(get("OS_LOG_MAX_EVENTS_PER_POLL", "osLogMaxEventsPerPoll", "500"), 10),
     osLogMaxEventsPerSec: parseInt(get("OS_LOG_MAX_EVENTS_PER_SEC", "osLogMaxEventsPerSec", "50"), 10),
+    // Resource budget (see exsiem-budget.js). Only the disk spool was capped:
+    // a file-integrity walk over a large tree, an inventory enumeration or a
+    // configuration assessment ran flat out, which on a busy host is a core
+    // pinned for a minute. agentCpuPercent paces those scans against MEASURED
+    // CPU time (100 = no pacing); agentMaxMemoryMb skips a heavy scan rather
+    // than have it killed halfway, which would read as a set of deletions;
+    // agentNiceness lowers scheduling priority (0 = leave it alone, and only
+    // LOWERING is possible without privilege).
+    agentCpuPercent: parseInt(get("AGENT_CPU_PERCENT", "agentCpuPercent", "40"), 10),
+    agentMaxMemoryMb: parseInt(get("AGENT_MAX_MEMORY_MB", "agentMaxMemoryMb", "512"), 10),
+    agentNiceness: parseInt(get("AGENT_NICENESS", "agentNiceness", "0"), 10),
     // Embedded OpenTelemetry (OTLP/HTTP) receiver (see exsiem-otlp.js). Turns the
     // agent into a local OTLP collector: apps/SDKs on this host POST native OTLP
     // (JSON or protobuf) to /v1/{logs,metrics,traces} and it rides the agent's
@@ -654,6 +666,7 @@ const REMOTE_CONFIG_KEYS = [
   "winlogMaxEventsPerPoll", "winlogMaxEventsPerSec",
   "enableOsLog", "osLogPriority", "osLogUnits", "osLogPollSecs",
   "osLogMaxEventsPerPoll", "osLogMaxEventsPerSec",
+  "agentCpuPercent", "agentMaxMemoryMb",
   "enableDepScan", "depScanPaths",
   "enableRootcheck", "rootcheckIntervalSecs", "rootcheckPaths",
   "enableWhodata", "registryPaths",
@@ -2166,6 +2179,27 @@ function winLogTick() {
   try { winLog.poll(); } catch (err) { stats.lastError = `winlog: ${err.message}`; }
 }
 
+// ── Resource budget (see exsiem-budget.js) ───────────────────────────────────
+// Heavy scans pace themselves against measured CPU time and stand down when
+// memory is already over budget. Rebuilt when a push changes either number.
+let budget = createBudget({
+  cpuPercent: config.agentCpuPercent,
+  memMb: config.agentMaxMemoryMb,
+  log: (m) => console.warn("[budget] " + m),
+});
+function rebuildBudget() {
+  try {
+    budget = createBudget({
+      cpuPercent: config.agentCpuPercent,
+      memMb: config.agentMaxMemoryMb,
+      log: (m) => console.warn("[budget] " + m),
+    });
+    console.log(`[budget] CPU target ${budget.cpuPercent()}%, memory cap ${budget.memMb() || "none"}${budget.memMb() ? "MB" : ""}`);
+  } catch (e) {
+    console.warn("[budget] rebuild failed (continuing with the previous budget):", e.message);
+  }
+}
+
 // ── Linux journald / macOS unified log (see exsiem-oslog.js) ─────────────────
 // File tailing covers hosts that HAVE the files. journald and the macOS unified
 // log are where the rest of the estate keeps the same events, each with a
@@ -3382,6 +3416,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-identity.js",
   "exsiem-winlog.js",
   "exsiem-oslog.js",
+  "exsiem-budget.js",
   "exsiem-usbmon.js",
   "exsiem-fwmon.js",
   "exsiem-kmod.js",
@@ -3655,6 +3690,11 @@ function processFimFile(filePath, stat, isInitial) {
 
 async function scanFim(isInitial) {
   if (!config.enableFim || config.fimPaths.length === 0) return;
+  // Over the memory budget, this cycle does not run at all. A walk that is
+  // killed halfway leaves the baseline holding files it never re-saw, which the
+  // deletion sweep below would report as deletions.
+  if (!budget.withinMemory("File-integrity scan")) return;
+  budget.begin();
 
   // Reset the threat-scanner's per-cycle event cap so a burst of matches in
   // one FIM scan can't flood the queue.
@@ -3681,6 +3721,9 @@ async function scanFim(isInitial) {
     }
     if (!stat.isFile()) continue;
     processFimFile(filePath, stat, isInitial);
+    // Hashing every watched file is the agent's hottest loop. Pacing it against
+    // measured CPU makes the walk take longer and leaves the host usable.
+    await budget.pace();
   }
 
   // Anything in the baseline we didn't see this cycle was removed (a deleted
@@ -4641,6 +4684,10 @@ async function pullRemoteConfig() {
       "osLogMaxEventsPerPoll", "osLogMaxEventsPerSec"].includes(k))) {
       rebuildOsLog();
     }
+    // Budget: a pushed CPU or memory number takes effect on the next scan.
+    if (changedKeys.some((k) => ["agentCpuPercent", "agentMaxMemoryMb"].includes(k))) {
+      rebuildBudget();
+    }
     // USB monitor: a change to the toggle or poll interval (dis)arms the monitor live.
     if (changedKeys.some((k) => ["enableUsbMonitor", "usbMonPollSecs"].includes(k))) {
       syncUsbMon();
@@ -4967,6 +5014,7 @@ async function fimTick() {
 
 async function scaTick() {
   if (shuttingDown || !config.enableSca) return;
+  if (!budget.withinMemory("Configuration assessment")) return;
   try {
     await scanSca();
     await flushQueue();
@@ -4977,6 +5025,7 @@ async function scaTick() {
 
 async function inventoryTick() {
   if (shuttingDown || !config.enableInventory) return;
+  if (!budget.withinMemory("Inventory scan")) return;
   try {
     await scanInventory();
     await flushQueue();
@@ -5179,6 +5228,10 @@ async function main() {
   syncIdentity();
   syncWinLog();
   syncOsLog();
+  // Scheduling priority is a local decision (it is not remotely pushable): a
+  // server that could deprioritise the agent could also delay its own alerts.
+  const nice = applyNiceness(config.agentNiceness, { log: (m) => console.warn("[budget] " + m) });
+  if (nice !== null) console.log(`[budget] process priority lowered to ${nice}`);
   syncUsbMon();
   syncAiClient();
   syncDecoy();
@@ -5198,7 +5251,9 @@ async function main() {
   console.log(`  Log files: ${config.logSources.length > 0 ? config.logSources.join(", ") : "none"}`);
   if (PLATFORM === "win32") {
     console.log(`  Windows channels: ${config.enableWinEventLog ? winLog.channels().join(", ") : "disabled"}`);
+    console.log(`  Budget: CPU target ${budget.cpuPercent()}%, memory cap ${budget.memMb() || "none"}${budget.memMb() ? "MB" : ""}`);
   } else {
+    console.log(`  Budget: CPU target ${budget.cpuPercent()}%, memory cap ${budget.memMb() || "none"}${budget.memMb() ? "MB" : ""}`);
     console.log(`  OS log: ${!config.enableOsLog ? "disabled" : osLog.isAvailable() ? (PLATFORM === "darwin" ? "unified log" : `journald (priority <= ${config.osLogPriority}, ${osLog.units().length} unit(s))`) : "unavailable on this host"}`);
   }
   console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
