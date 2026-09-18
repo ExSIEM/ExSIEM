@@ -435,12 +435,15 @@ jobs:
   typecheck-and-tests:
     runs-on: ubuntu-latest
     # 20 before the lint ratchet was added, 25 when the type-aware full run took
-    # ~3 min on a 4-core box. It takes ~10 min there now: the run is chopped into
-    # batches small enough to keep type information (150 files per eslint process
-    # had started losing it silently — see CONTRIBUTING.md → Linting), which pays
-    # the TypeScript program's start-up cost 27 times instead of 11. Add the
-    # red-proof's own eslint start and the two solo probe lints and the gate step
-    # alone is ~13 min, so the job needs the headroom.
+    # ~3 min. The run is chopped into batches small enough to keep type
+    # information now (150 files per eslint process had started losing it
+    # silently — see CONTRIBUTING.md → Linting), which pays the TypeScript
+    # program's start-up cost 27 times instead of 11.
+    #
+    # MEASURED on this runner rather than estimated: the lint-ratchet gate step
+    # — the full run plus its red-proof and three solo probe lints — takes 512s,
+    # and the whole job 1258s (~21 min). 45 leaves room for a slower runner
+    # without letting a genuine hang sit for an hour.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -457,7 +460,7 @@ jobs:
       # with one unawaited call must be reported), and proves the run still had
       # type information at all — a chunk whose counts come in under the
       # baseline is relinted in a small batch and, if that finds more, in
-      # halves — before the ~10-minute full run.
+      # halves — before the full run. The whole step measures ~8.5 min here.
       # Fix what you touch; `npm run lint:baseline` only ever tightens.
       - name: Lint ratchet (no rule and no file above its baseline; red-proof that no-floating-promises is live)
         run: npx tsx tests/lint-ratchet.test.ts

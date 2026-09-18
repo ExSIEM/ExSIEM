@@ -155,6 +155,7 @@ rules and no Prettier — nothing reformats the tree.
 ```bash
 npm run lint            # the files your branch changed, readable output
 npm run lint:ratchet    # what CI runs: the whole tree against the baseline (~10 min)
+                        # CI's whole gate step, incl. red-proof + probes: ~8.5 min
 npm run lint:baseline   # rewrite the baseline — only after you have FIXED findings
 ```
 
