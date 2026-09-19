@@ -107,6 +107,12 @@ ok(parseFeedBody({ type: "abusech", url: "https://feodotracker.abuse.ch/ipblockl
 console.log("\n=== the API key is actually SENT, shaped per provider ===");
 ok(feedAuthHeaders("otx", "K")["X-OTX-API-KEY"] === "K", "OTX uses X-OTX-API-KEY");
 ok(feedAuthHeaders("misp", "K")["Authorization"] === "K", "MISP takes the raw key in Authorization");
+// abuse.ch authenticates with its own header. This line is the one the unit
+// block was missing, and the live exercise below asserted Bearer for an
+// abusech feed for three weeks after the Auth-Key branch landed — green the
+// whole time, because the live half was skipping in CI.
+ok(feedAuthHeaders("abusech", "K")["Auth-Key"] === "K", "abuse.ch uses its own Auth-Key header");
+ok(feedAuthHeaders("abusech", "K")["Authorization"] === undefined, "…and NOT Authorization: a Bearer token abuse.ch ignores looks exactly like no key at all");
 ok(feedAuthHeaders("taxii", "K")["Authorization"] === "Bearer K", "everything else uses Bearer");
 ok(feedAuthHeaders("taxii", undefined)["Authorization"] === undefined, "no key → no Authorization header");
 
@@ -125,11 +131,11 @@ const { sql } = await import("drizzle-orm");
 const { isEncrypted, decryptField } = await import("../server/security");
 
 // ── A real feed server ───────────────────────────────────────────────────────
-let seenAuth: string | undefined;
+let seenHeaders: Record<string, string | string[] | undefined> = {};
 let hits = 0;
 const server: Server = createServer((req, res) => {
   hits++;
-  seenAuth = req.headers["authorization"] as string | undefined;
+  seenHeaders = req.headers;
   if (req.url === "/empty") { res.writeHead(200, { "content-type": "text/csv" }); res.end("# nothing\n"); return; }
   if (req.url === "/boom") { res.writeHead(500); res.end("nope"); return; }
   res.writeHead(200, { "content-type": "text/csv" });
@@ -267,9 +273,17 @@ console.log("\n=== live: the API key is encrypted at rest and sent on the wire =
   ok(feed.apiKey === KEY, "the returned feed object still exposes the usable key to the caller");
 
   // The key must actually reach the wire — it never left the database before.
-  seenAuth = undefined;
+  // Asserted against feedAuthHeaders rather than a literal: a copy of the
+  // contract is what went stale here when abusech gained its own header.
+  seenHeaders = {};
   await hub.pollFeed({ ...feed, url: FEED_URL } as any, T, DEPS);
-  ok(seenAuth === `Bearer ${KEY}`, `the key is sent on the wire (got ${seenAuth})`);
+  const expected = feedAuthHeaders("abusech", KEY);
+  const carried = Object.entries(expected)
+    .filter(([h]) => h.toLowerCase() !== "accept")
+    .every(([h, v]) => seenHeaders[h.toLowerCase()] === v);
+  ok(carried, `the key is sent on the wire, in the header abuse.ch reads (expected ${JSON.stringify(expected)}, saw auth-key=${seenHeaders["auth-key"]} authorization=${seenHeaders["authorization"]})`);
+  ok(seenHeaders["authorization"] === undefined,
+    "…and no Bearer token is sent alongside it");
 }
 
 console.log("\n=== live: a legacy PLAINTEXT key is migrated in place on read ===");
