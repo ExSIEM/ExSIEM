@@ -3154,6 +3154,13 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "a-gate-of-mine-tested-the-helper-while-claiming-the-column",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A gate of my own could not fail. tests/the-asset-column-names-the-emitter imported only extractHostname and never called parseLogLine, so it tested the helper in isolation while its title claimed something about the hostname COLUMN. Measured, not argued: with parseLogLine replaced by a throw, it passed 21/0 while the other nine gates of the same family all went red (9, 4, 1, 4, 11, 21, 4, 1 and 19 failures). Both live regressions it was meant to catch would have left it green \u2014 the dispatcher backfilling hostname from the message body again, or a parser filling the column from its own scan instead of the helper. A section now asserts the parsed record's hostname through the real dispatcher for nine lines, five of them real corpus samples routing to five different vendor parsers. Shown to fail three ways: parseLogLine throwing, the dispatcher letting the body win again, and the helper reverted to body-first. Note what does NOT work as a check for this class: grepping a gate for the string parseLogLine. This file mentioned it twice in prose while never calling it, so that test would have passed before the fix and is decoration."
     }
   ]
 }

@@ -14154,9 +14154,16 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   // trusts for syslog3164-bsd — HOST followed by a program TAG THAT ENDS IN A
   // COLON — rather than "the token after the timestamp". Without the colon a
   // tag-only line (`Aug  8 14:22:31 dhcpd DHCPACK on …`) hands back `dhcpd` as
-  // a hostname. The shared extractHostname() is not used for the same reason:
-  // on a WatchGuard line it returns `invoice-payments-secure.example`, a domain
-  // out of the message body, not the device.
+  // a hostname.
+  //
+  // This used to add that the shared extractHostname() could not be called here
+  // because on a WatchGuard line it returned `invoice-payments-secure.example`,
+  // a domain out of the message body. That is no longer true — the helper now
+  // reads these same three patterns first and falls back to `host=` only when
+  // there is no header — and the two share the patterns rather than keeping
+  // separate copies. What is still true is narrower: this branch declines a
+  // candidate equal to `result.source` (see below), which the helper has no
+  // `source` to compare against, so it is not a drop-in substitute here.
   if (result && (result.hostname == null || result.hostname === "")) {
     const h = (_SYSLOG_HOST_BSD.exec(line) ?? _SYSLOG_HOST_5424.exec(line) ?? _SYSLOG_HOST_ISO.exec(line))?.[1];
     // A relay that writes `2026-08-01T10:00:00 suricata Classification: …` puts
