@@ -26,6 +26,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { requireLiveDb } from "./_require-live-db";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -71,8 +72,13 @@ console.log("\n=== 2. the collector replays every registrar boot calls ===");
     `every route registrar in server/index.ts is replayed by the collector${missing.length ? ` — missing: ${missing.join(", ")}` : ` (${called.size})`}`);
 }
 
-if (!process.env.DATABASE_URL) {
-  console.log("\n(skipping the live comparison — DATABASE_URL not set)");
+// The source half above runs anywhere. The live half below is gated through
+// requireLiveDb rather than a bare DATABASE_URL check: in CI a missing database
+// is a broken job, so it exits non-zero instead of reporting a pass for work it
+// did not do. (Spelling the exit `process.exit(failed > 0 ? 1 : 0)` happened to
+// slip past tests/db-gates-fail-closed.test.ts's detector — evading a check by
+// accident is not the same as satisfying it.)
+if (!requireLiveDb("the reference-vs-route-table comparison")) {
   console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }

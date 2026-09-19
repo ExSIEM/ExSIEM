@@ -37,6 +37,7 @@ import { execFileSync } from "child_process";
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { requireLiveDb } from "./_require-live-db";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -79,8 +80,13 @@ console.log("\n=== 2. a lock timeout is judged on output, not on the exit code =
     "…and refuses before it records the push as applied, or the next upgrade skips the repair");
 }
 
-if (!process.env.DATABASE_URL) {
-  console.log("\n(skipping the live sections — DATABASE_URL not set)");
+// The source half above runs anywhere. The live half below is gated through
+// requireLiveDb rather than a bare DATABASE_URL check: in CI a missing database
+// is a broken job, so it exits non-zero instead of reporting a pass for work it
+// did not do. (Spelling the exit `process.exit(failed > 0 ? 1 : 0)` happened to
+// slip past tests/db-gates-fail-closed.test.ts's detector — evading a check by
+// accident is not the same as satisfying it.)
+if (!requireLiveDb("the live migration behaviour")) {
   console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }

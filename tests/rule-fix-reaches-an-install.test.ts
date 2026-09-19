@@ -29,10 +29,13 @@ function ok(cond: unknown, msg: string): void {
   else { failed++; failures.push(msg); console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-if (!process.env.DATABASE_URL) {
-  console.log("(skipping — DATABASE_URL not set; this test needs a database with seeded rules)");
-  process.exit(0);
-}
+// Not a bare `if (!DATABASE_URL) exit 0`. CI HAS a database, so a missing one
+// there is a broken job, not a reason to report a pass for a verification that
+// never ran — requireLiveDb exits non-zero in CI and prints NOT VERIFIED on a
+// laptop. tests/db-gates-fail-closed.test.ts enforces this, and caught this
+// file doing the naive thing.
+import { requireLiveDb } from "./_require-live-db";
+if (!requireLiveDb("the rule-refresh path")) process.exit(0);
 
 const { db } = await import("../server/db");
 const { sql } = await import("drizzle-orm");
