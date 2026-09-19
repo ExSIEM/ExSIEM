@@ -1987,4 +1987,10 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1562.006", desc: "MySQL's general log switched off from a client session", line: "<86>Sep 29 09:20:09 db01 mysqld: [Note] Query: SET GLOBAL general_log = 'OFF' by user 'root'@'203.0.113.7'" },
   { technique: "T1562.006", desc: "\u2026Oracle's audit trail set to NONE", line: "<86>Sep 29 09:20:10 ora01 oracle: ALTER SYSTEM SET audit_trail=NONE SCOPE=SPFILE issued by SYS" },
   { technique: "T1562.002", desc: "\u2026and the Windows Security log shrunk to 20KB so it rolls over before anyone reads it", line: "<13>Sep 29 09:20:06 WS01 Sysmon: Registry value set: TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Services\\EventLog\\Security\\MaxSize Details: DWORD (0x00005000) Image: C:\\Windows\\System32\\reg.exe User: CORP\\attacker" },
+
+  // Consent phishing on Google. Azure's side of this technique was covered
+  // twice over; the Google `authorize` event with full Gmail and Drive scopes
+  // raised nothing anywhere in the library.
+  { technique: "T1098.003", desc: "A user granting a marketplace app full Gmail and Drive", line: "{\"kind\": \"admin#reports#activity\", \"id\": {\"applicationName\": \"token\", \"time\": \"2026-09-30T09:20:00Z\"}, \"actor\": {\"email\": \"jdoe@corp.com\"}, \"ipAddress\": \"203.0.113.7\", \"events\": [{\"type\": \"auth\", \"name\": \"authorize\", \"parameters\": [{\"name\": \"client_id\", \"value\": \"9912.apps.googleusercontent.com\"}, {\"name\": \"app_name\", \"value\": \"Free PDF Merge\"}, {\"name\": \"scope\", \"value\": \"https://mail.google.com/ https://www.googleapis.com/auth/drive\"}]}]}" },
+  { technique: "T1098.003", desc: "…and the same app added to the domain from the Marketplace", line: "{\"kind\": \"admin#reports#activity\", \"id\": {\"applicationName\": \"admin\", \"time\": \"2026-09-30T09:20:01Z\"}, \"actor\": {\"email\": \"admin@corp.com\"}, \"events\": [{\"type\": \"DOMAIN_SETTINGS\", \"name\": \"ADD_APPLICATION\", \"parameters\": [{\"name\": \"APPLICATION_NAME\", \"value\": \"Free PDF Merge\"}]}]}" },
 ];

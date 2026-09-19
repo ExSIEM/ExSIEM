@@ -264,7 +264,31 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects installation of third-party OAuth apps by users that may exfiltrate data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Google.*Workspace.*OAuth.*app.*install|GSuite.*third.*party.*app.*authori[sz]e|GWS.*OAuth.*consent.*suspicious|Google.*app.*script.*install.*unauth|workspace.*marketplace.*install.*flag)" },
+      // WHAT THIS REPLACED: five prose chains that each needed the log to name
+      // the product AND reach the conclusion — `GWS.*OAuth.*consent.*suspicious`,
+      // `Google.*app.*script.*install.*unauth`,
+      // `workspace.*marketplace.*install.*flag`. A Workspace admin-report record
+      // names a client id, an app name and a scope list. It says nothing about
+      // suspicion, and it does not write the words "Google Workspace" either.
+      //
+      // MEASURED GAP, not a tidy-up. Azure's side of this technique is covered
+      // twice over — `Azure AD OAuth Application Consent Granted` raised a real
+      // `Consent to application.` record in the same probe run — while Google's
+      // `authorize` event with FULL Gmail and Drive scopes raised NOTHING
+      // anywhere in the library. Consent phishing is the same attack on both
+      // platforms, and half of it was uncovered.
+      { field: "message", operator: "regex", value: "(?i)(apps\\.googleusercontent\\.com|oauth2::authorize|\\bADD_APPLICATION\\b|AUTHORIZE_API_CLIENT_ACCESS|\"applicationName\"[\\s:\"]{1,4}token)" },
+      // THE SCOPE IS THE WHOLE QUESTION. Every Workspace sign-in raises an
+      // `authorize` event — `userinfo.email openid` is what SSO asks for — so
+      // the grant alone is not evidence of anything. What matters is a third
+      // party being handed the mailbox, the drive or the directory, or
+      // `AUTHORIZE_API_CLIENT_ACCESS`, which is domain-wide delegation and
+      // reads every mailbox in the tenant without prompting anyone again.
+      { field: "message", operator: "regex", value: "(?i)(mail\\.google\\.com|auth/(drive|gmail|admin\\.directory|contacts|calendar)\\b|\\bADD_APPLICATION\\b|AUTHORIZE_API_CLIENT_ACCESS|domain[\\s_-]?wide[\\s_-]?delegation)" },
+      // A revoke carries the same client id, app name and scope list as the
+      // grant; only the verb differs. Without this, cleaning up after a consent
+      // phish raises the alert for the consent phish.
+      { field: "message", operator: "not_regex", value: "(?i)(\\brevoke\\b|REMOVE_APPLICATION|REVOKE_API_CLIENT_ACCESS|\\bunauthori[sz]e\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

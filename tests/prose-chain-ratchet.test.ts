@@ -23,8 +23,9 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of 2.1309.0. Four more rules left the class in that release: two rewritten onto real statements, two withdrawn.
-const BASELINE = 350;
+// The count as of 2.1312.0. Two more rules left the class: the Google Workspace
+// OAuth rule rewritten onto the scope list, and a measured duplicate withdrawn.
+const BASELINE = 348;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

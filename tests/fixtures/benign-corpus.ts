@@ -2404,4 +2404,23 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<86>Sep 29 09:30:4{i} db0{i} mysqld: [Note] Query: SET GLOBAL general_log = 'ON' by user 'root'@'10.0.0.9'` },
   { id: "postgres-reads-audit-table", bucket: "clean", why: "Somebody READING the audit table — a report, not a truncation.",
     line: `<86>Sep 29 09:30:5{i} db0{i} postgres[441{i}]: LOG: statement: SELECT count(*) FROM audit_log WHERE ts > now() - interval '1 day'` },
+
+  // The Google OAuth events that are not consent phishing, and the Azure
+  // operation that is not APT29.
+  { id: "gws-oauth-signin-scope-only", bucket: "clean", why: "A plain sign-in grant — `userinfo.email openid`, which is what every SSO login asks for. Every Workspace login raises an authorize event, so the grant alone is not evidence of anything; the scope is.",
+    line: `{"kind": "admin#reports#activity", "id": {"applicationName": "token", "time": "2026-09-30T09:30:0{i}Z"}, "actor": {"email": "jdoe@corp.com"}, "ipAddress": "10.0.0.5", "events": [{"type": "auth", "name": "authorize", "parameters": [{"name": "client_id", "value": "77{i}.apps.googleusercontent.com"}, {"name": "app_name", "value": "Corp SSO"}, {"name": "scope", "value": "https://www.googleapis.com/auth/userinfo.email openid"}]}]}` },
+  { id: "gws-oauth-grant-revoked", bucket: "clean", why: "The SAME grant being revoked. It carries the client id, the app name and the full scope list — only the verb differs, which is what the negation is for.",
+    line: `{"kind": "admin#reports#activity", "id": {"applicationName": "token", "time": "2026-09-30T09:30:1{i}Z"}, "actor": {"email": "jdoe@corp.com"}, "ipAddress": "10.0.0.5", "events": [{"type": "auth", "name": "revoke", "parameters": [{"name": "client_id", "value": "991{i}.apps.googleusercontent.com"}, {"name": "app_name", "value": "Free PDF Merge"}, {"name": "scope", "value": "https://mail.google.com/ https://www.googleapis.com/auth/drive"}]}]}` },
+  // BUCKETED `policy`, and measured into it. As a clean line it took the
+  // false-positive rate from 0.00% to 0.11%: `Service Principal / App
+  // Registration Abuse` reads `Add service principal credential` at HIGH,
+  // threshold 1, with no qualifier — and every app credential expires and gets
+  // rotated, so it fires on the rotation as well as the persistence. That is
+  // genuinely dual-use, the same way `net use \\host\\ADMIN$` is, and this
+  // bucket exists for exactly that choice. Worth a future session's attention:
+  // the rule could require a non-administrator actor or an external address and
+  // keep the technique while losing the rotation. Not changed here, because
+  // narrowing a PROVEN rule on one observation is how coverage gets lost.
+  { id: "entra-service-principal-secret-rotated", bucket: "policy", why: "An administrator rotating a client secret — Entra's own operation name is `Add service principal credentials`, and an APT29 attribution rule matched it at CRITICAL until that branch was removed.",
+    line: `{"category": "AuditLogs", "operationName": "Add service principal credentials", "resultType": "Success", "initiatedBy": {"user": {"userPrincipalName": "admin@corp.com", "ipAddress": "10.0.0.{i}"}}, "targetResources": [{"displayName": "Corp Reporting App", "type": "ServicePrincipal"}]}` },
 ];

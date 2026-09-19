@@ -22377,6 +22377,121 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 899. Consent phishing on Google, and an actor name on routine admin ───
+//
+// Three cloud-identity rules came out of `rules:prose`. Seven real records were
+// probed against the whole library first, and the measurement decided each one.
+//
+//   · `Additional Cloud Credentials Added to Identity` fired on NONE of the four
+//     credential-addition records — Entra certificates-and-secrets, Entra
+//     add-service-principal-credentials, AWS CreateAccessKey, GCP
+//     CreateServiceAccountKey — while five other rules covered all four.
+//     WITHDRAWN.
+//   · `Google Workspace OAuth App Installed by User` covered a GENUINE gap:
+//     Azure's side of consent phishing is covered twice over, and the Google
+//     `authorize` event with full Gmail and Drive scopes raised nothing at all.
+//   · And the probe turned up an actor-attribution rule firing on routine
+//     tenant administration — see below.
+{
+  const compile899 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `899: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `899: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const gws = compile899("server/rules/pack07-mobile-security-advanced.ts",
+    "Google Workspace OAuth App Installed by User");
+  const apt = compile899("server/rules/pack13-kubernetes-container-advanced.ts",
+    "APT29 Cozy Bear TTPs Detected");
+
+  ok(gws.pos.length === 2,
+    `899: the Workspace rule asks for the GRANT and the SCOPE as separate conditions  [${gws.pos.length}]`);
+
+  const SIGNIN = 'authorize by jdoe@corp.com clientId=77.apps.googleusercontent.com app="Corp SSO" scope=https://www.googleapis.com/auth/userinfo.email openid';
+  const REVOKE = 'revoke by jdoe@corp.com clientId=9912.apps.googleusercontent.com app="Free PDF Merge" scope=https://mail.google.com/ https://www.googleapis.com/auth/drive';
+  for (const [line, want, why] of [
+    ['authorize by jdoe@corp.com clientId=9912.apps.googleusercontent.com app="Free PDF Merge" scope=https://mail.google.com/ https://www.googleapis.com/auth/drive', true,
+      "a user handing a marketplace app FULL Gmail and Drive — consent phishing, and it raised nothing before"],
+    ['{"applicationName":"token"} authorize client_id=9912.apps.googleusercontent.com scope=https://www.googleapis.com/auth/admin.directory.user', true,
+      "a grant over the whole directory"],
+    ['ADD_APPLICATION by admin@corp.com APPLICATION_NAME="Free PDF Merge"', true, "the app added to the domain from the Marketplace"],
+    ['AUTHORIZE_API_CLIENT_ACCESS by admin@corp.com CLIENT_ID=9912 API_SCOPES=https://mail.google.com/', true,
+      "domain-wide delegation, which reads every mailbox in the tenant without prompting anyone again"],
+    // …and the SAME grant to an ordinary scope. This line is here because the
+    // one above does not discriminate: it carries `mail.google.com`, so the
+    // scope condition matches through the mailbox branch and dropping the
+    // delegation branch left the suite green. Domain-wide delegation is
+    // tenant-wide impersonation whatever the scope, so this must fire on the
+    // delegation marker alone.
+    ['AUTHORIZE_API_CLIENT_ACCESS by admin@corp.com CLIENT_ID=9912 API_SCOPES=https://www.googleapis.com/auth/spreadsheets', true,
+      "domain-wide delegation to an ORDINARY scope — the delegation itself is the finding"],
+
+    [SIGNIN, false,
+      "a plain sign-in grant — every Workspace login raises an authorize event, so the grant alone is not evidence"],
+    [REVOKE, false,
+      "the SAME grant being revoked: same client, same app, same scope list, only the verb differs"],
+    ['REVOKE_API_CLIENT_ACCESS by admin@corp.com CLIENT_ID=9912 API_SCOPES=https://mail.google.com/', false,
+      "domain-wide delegation being withdrawn"],
+    ["login_success by jdoe@corp.com from 10.0.0.5", false, "an ordinary Workspace login"],
+  ] as Array<[string, boolean, string]>) {
+    ok(gws.fires(line) === want, `899: the Workspace OAuth rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // Each condition must be the SOLE reason some line is quiet.
+  if (gws.pos.length === 2) {
+    ok(gws.pos[0].test(SIGNIN) && !gws.pos[1].test(SIGNIN),
+      "899: …the SCOPE condition is what rejects an ordinary sign-in grant, which passes the grant condition");
+    ok(gws.pos.every((r) => r.test(REVOKE)) && gws.neg.some((r) => r.test(REVOKE)),
+      "899: …and the revoke passes BOTH positives, so the negation is what holds it rather than an accident");
+  }
+
+  // ── THE ACTOR NAME ON ROUTINE ADMINISTRATION. `APT29 Cozy Bear TTPs Detected`
+  // carried `add…service…principal…credential`, which is Entra's own operation
+  // name `Add service principal credentials` — what an administrator does every
+  // time they rotate a client secret. At CRITICAL, naming a nation-state.
+  ok(!apt.fires("Add service principal credentials Success target=Corp Reporting App"),
+    "899: the APT29 rule no longer fires on Entra's routine `Add service principal credentials`, which it did at CRITICAL");
+  for (const [line, why] of [
+    ["Sysmon: Image: C:\\Users\\Public\\SUNBURST.dll loaded", "SUNBURST, which only this actor's tooling produces"],
+    ["proxy: CONNECT avsvmcloud.com:443", "the SolarWinds implant's own C2 domain"],
+    ["edr: NOBELIUM activity detected on WS01", "a product that genuinely names the campaign"],
+  ] as Array<[string, string]>) {
+    ok(apt.fires(line), `899: …while the unambiguous named artefacts still fire — ${why}`);
+  }
+  // The operation must still be read by the rule that owns it at its own severity.
+  ok(readRuleSource().includes('name: "Service Principal / App Registration Abuse"'),
+    "899: …and `Service Principal / App Registration Abuse` still reads that operation, so the ground is not given up");
+
+  // The withdrawal, and the five rules that made it a duplicate.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const lib = readRuleSource();
+    ok(/"Additional Cloud Credentials Added to Identity"\s*:\s*null/.test(oob),
+      "899: the duplicate is declared withdrawn, so the row is deleted rather than orphaned");
+    ok(!lib.includes('name: "Additional Cloud Credentials Added to Identity"'),
+      "899: …and it is gone from the library");
+    for (const owner of ["Service Principal / App Registration Abuse", "AWS IAM Access Key Created",
+                         "GCP Service Account Key Exfiltration", "Azure AD OAuth Application Consent Granted"]) {
+      ok(lib.includes(`name: "${owner}"`),
+        `899: …and "${owner}" still holds its share of the ground, which is what made the withdrawal safe`);
+    }
+  }
+
+  // The ratchet came down again.
+  {
+    const m = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(m !== null && Number(m[1]) <= 348,
+      `899: the prose-chain baseline came down with this batch  [${m?.[1] ?? "absent"}]`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

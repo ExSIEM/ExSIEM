@@ -1060,7 +1060,20 @@ export const RULES_PACK13: SeedRule[] = [
       // SUNBURST detection raised two identical criticals (B52-DET-001). Every
       // indicator it carried that this pattern did not already reach is folded
       // in here, so the merge costs no coverage — only the duplicate alert.
-      { field: "message", operator: "regex", value: "(?i)(\\bsunburst\\b|\\bteardrop\\b|\\bsunspot\\b|\\braindrop\\b|\\benvyscout\\b|\\bbeatdrop\\b|\\bboombox\\b|\\bgoldfish\\b|avsvmcloud\\.com|solarwinds[^\\n]{0,40}orion|\\bapt\\s?29\\b|cozy[^\\n]{0,20}bear|midnight[^\\n]{0,20}blizzard|\\bnobelium\\b|\\.iso\\b[^\\n]{0,120}\\.lnk\\b|add[^\\n]{0,40}service[^\\n]{0,40}principal[^\\n]{0,40}credential|\\bunc2452\\b|dark[\\s_-]?halo|\\bmagicweb\\b|\\bfoggyweb\\b|\\bgoldmax\\b|\\bgoldfinder\\b)" },
+      // ONE BRANCH CAME OUT, and it was the only generic one.
+      // `add…service…principal…credential` matched Azure's own operation name
+      // `Add service principal credentials` — which is what an administrator
+      // does every time they rotate a client secret. At CRITICAL, naming a
+      // nation-state actor, on routine tenant administration. Measured in a
+      // probe run against a real Entra audit record, not reasoned about.
+      //
+      // Everything left is an unambiguous named artefact: the SolarWinds
+      // implants, avsvmcloud.com, the campaign names. Those are evidence
+      // because only this actor's tooling produces them. A behaviour any
+      // tenant admin performs weekly is not, however well it fits the
+      // narrative — and `Service Principal / App Registration Abuse` already
+      // reads that operation at its own severity.
+      { field: "message", operator: "regex", value: "(?i)(\\bsunburst\\b|\\bteardrop\\b|\\bsunspot\\b|\\braindrop\\b|\\benvyscout\\b|\\bbeatdrop\\b|\\bboombox\\b|\\bgoldfish\\b|avsvmcloud\\.com|solarwinds[^\\n]{0,40}orion|\\bapt\\s?29\\b|cozy[^\\n]{0,20}bear|midnight[^\\n]{0,20}blizzard|\\bnobelium\\b|\\.iso\\b[^\\n]{0,120}\\.lnk\\b|\\bunc2452\\b|dark[\\s_-]?halo|\\bmagicweb\\b|\\bfoggyweb\\b|\\bgoldmax\\b|\\bgoldfinder\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

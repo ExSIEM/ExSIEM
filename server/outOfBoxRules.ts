@@ -136,6 +136,15 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1312.0 ─────────────────────────────────────────────────────────────
+  // "Additional Cloud Credentials Added to Identity" — WITHDRAWN as a measured
+  // duplicate. Probed against four real credential-addition records (Entra
+  // certificates-and-secrets, Entra add-service-principal-credentials, AWS
+  // CreateAccessKey, GCP CreateServiceAccountKey) it fired on NONE of them,
+  // while five other rules between them covered all four. Its branches each
+  // wanted the log to name the cloud and narrate the action; CloudTrail writes
+  // an eventName and Entra writes an operationName.
+  "Additional Cloud Credentials Added to Identity": null,
   // ── 2.1309.0 ─────────────────────────────────────────────────────────────
   // "Audit Log Configuration Changed" — WITHDRAWN as a pure duplicate, measured
   // rather than assumed. Probed against six real Windows audit-tampering lines

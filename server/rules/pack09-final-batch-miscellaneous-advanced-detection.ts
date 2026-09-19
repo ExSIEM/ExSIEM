@@ -1682,21 +1682,21 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1098.004"],
   },
-  {
-    name: "Additional Cloud Credentials Added to Identity",
-    description: "Detects addition of new API keys or credentials to cloud identities.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud.*identity.*new.*credential.*add|AWS.*IAM.*new.*access.*key.*add|Azure.*AD.*new.*secret.*credential|GCP.*service.*account.*new.*key|cloud.*user.*additional.*credential)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Additional Cloud Credentials Added to Identity",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1098.001"],
-  },
+  // NOT A RULE: "Additional Cloud Credentials Added to Identity" was WITHDRAWN
+  // in 2.1312.0 as a measured duplicate. Four real credential-addition records
+  // were probed against the whole library — an Entra `Update application –
+  // Certificates and secrets management`, an Entra `Add service principal
+  // credentials`, an AWS `CreateAccessKey`, and a GCP
+  // `CreateServiceAccountKey` — and this rule fired on NONE of them, while four
+  // other rules fired on all four: `Service Principal / App Registration
+  // Abuse`, `AWS IAM Access Key Created`, `AWS Access Key Created`,
+  // `GCP Service Account Key Exfiltration` and `GCP IAM Service Account Key
+  // Created`.
+  //
+  // Its five branches each required the log to name the cloud AND narrate the
+  // action (`AWS.*IAM.*new.*access.*key.*add`, `cloud.*user.*additional
+  // .*credential`). CloudTrail writes an eventName; Entra writes an
+  // operationName. Neither writes a sentence. See RETIRED_RULE_NAMES.
   {
     name: "Device Registration for MFA Bypass",
     description: "Detects attacker registering new MFA device to bypass authentication.",
