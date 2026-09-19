@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1315.0] - 2026-09-19
+
+### Fixed
+- **A gate of ours could not fail.** `tests/the-asset-column-names-the-emitter` imported only `extractHostname` and never called `parseLogLine`, so it verified the helper in isolation while its title claimed something about the hostname *column*. Neither regression it exists to catch would have turned it red: the dispatcher backfilling `hostname` from the message body again, or a parser filling the column from its own scan instead of the helper. Found by sabotage — with `parseLogLine` replaced by a `throw`, nine gates of the same family failed loudly (9, 4, 1, 4, 11, 21, 4, 1 and 19 failures) and this one passed 21/0.
+- The gate now asserts the parsed record's `hostname` through the real dispatcher for nine lines: three where the message body names a different host than the syslog header, F5's host-severity-tag framing, and five real corpus samples routing to five different vendor parsers — all PRI-prefixed, the framing the helper's original anchored header branch could never match. A tag-only line is checked not to reach a record with its program name in the asset column. 21 → 31 assertions, each shown to fail by reintroducing a defect three different ways.
+- Corrected a stale comment in the dispatcher's hostname backfill, which still asserted that `extractHostname` returns a domain out of the message body on a WatchGuard line. That stopped being true when the helper was made header-first and the two were made to share the same syslog patterns.
+
+### Notes
+- No behaviour changed this release. `server/logParsers.ts` is comment-only, and the blast radius against a control worktree is 0 records across the corpus.
+
 ## [2.1314.0] - 2026-09-19
 
 ### Fixed — a rule named "Secret Accessed" was watching writes
