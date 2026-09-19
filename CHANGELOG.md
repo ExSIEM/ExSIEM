@@ -3,6 +3,143 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1312.0] - 2026-09-19
+
+### Fixed — half of consent phishing was uncovered
+
+Three cloud-identity rules came out of `rules:prose` together. Seven real
+records were probed against the **whole library** first, and the measurement
+decided what happened to each — the same order as the last release, and it again
+produced a different answer for every rule.
+
+**`Google Workspace OAuth App Installed by User` was the genuine gap.** Azure's
+side of consent phishing is covered twice over — `Azure AD OAuth Application
+Consent Granted` raised a real `Consent to application.` record in the same
+probe run. Google's side raised **nothing anywhere in the library**:
+
+```
+events[0].name = "authorize"
+  client_id = 9912.apps.googleusercontent.com
+  app_name  = "Free PDF Merge"
+  scope     = https://mail.google.com/ https://www.googleapis.com/auth/drive
+```
+
+That is a user handing a third party their entire mailbox and drive. It is the
+same attack on both platforms and half of it was missing.
+
+Its five branches wanted the log to name the product *and* reach the conclusion
+— `GWS.*OAuth.*consent.*suspicious`, `workspace.*marketplace.*install.*flag`. A
+Workspace admin-report record names a client id, an app name and a scope list.
+
+It reads the grant and the **scope** as two conditions, and the second is the
+whole question: every Workspace sign-in raises an `authorize` event, and
+`userinfo.email openid` is what SSO asks for. What matters is a third party
+being handed the mailbox, the drive or the directory — or
+`AUTHORIZE_API_CLIENT_ACCESS`, domain-wide delegation, which reads every mailbox
+in the tenant without prompting anyone again.
+
+A revoke carries the same client id, app name and scope list as the grant; only
+the verb differs. Without the negation, cleaning up after a consent phish raises
+the alert for the consent phish.
+
+### Fixed — a nation-state name on routine tenant administration
+
+`APT29 Cozy Bear TTPs Detected` carried one generic branch among its named
+artefacts:
+
+```
+add[^\n]{0,40}service[^\n]{0,40}principal[^\n]{0,40}credential
+```
+
+That is Entra's own operation name, `Add service principal credentials` — what
+an administrator does every time they rotate a client secret. At **CRITICAL**,
+attributing it to a nation-state. Found by probing a real Entra audit record
+while measuring the duplicate below, not by looking for it.
+
+The branch is gone. Everything left is an unambiguous named artefact — the
+SolarWinds implants, `avsvmcloud.com`, the campaign names — which are evidence
+precisely because only this actor's tooling produces them. A behaviour any
+tenant admin performs weekly is not, however well it fits the narrative, and
+`Service Principal / App Registration Abuse` already reads that operation at its
+own severity.
+
+### Removed — `Additional Cloud Credentials Added to Identity`
+
+Withdrawn as a measured duplicate. Four real credential-addition records were
+probed and this rule fired on **none** of them:
+
+| record | what caught it instead |
+|---|---|
+| Entra `Update application – Certificates and secrets management` | `Service Principal / App Registration Abuse` |
+| Entra `Add service principal credentials` | the same |
+| AWS `CreateAccessKey` | `AWS IAM Access Key Created`, `AWS Access Key Created` |
+| GCP `CreateServiceAccountKey` | `GCP Service Account Key Exfiltration`, `GCP IAM Service Account Key Created` |
+
+Its branches each wanted the log to name the cloud and narrate the action
+(`AWS.*IAM.*new.*access.*key.*add`). CloudTrail writes an `eventName`; Entra
+writes an `operationName`. Neither writes a sentence. Declared in
+`RETIRED_RULE_NAMES`, and the gate asserts the five rules that inherit the
+ground are still present.
+
+### Changed — one benign template moved to `policy`, measured into it
+
+Adding `Add service principal credentials` to the corpus as a **clean** line
+took the false-positive rate from 0.00% to **0.11%**: `Service Principal / App
+Registration Abuse` reads it at HIGH, threshold 1, with no qualifier — and every
+app credential expires and gets rotated, so the rule fires on the rotation as
+well as on the persistence.
+
+That is genuinely dual-use, the same way `net use \\host\ADMIN$` is, and the
+`policy` bucket exists for exactly that choice. The alert stays **visible** in
+the policy section rather than hidden.
+
+Recorded for a future session rather than acted on here: the rule could require
+a non-administrator actor or an external address and keep the technique while
+losing the rotation. Narrowing a PROVEN rule on one observation is how coverage
+gets lost.
+
+### Fixed — a ninth non-discriminating assertion, caught by its mutation
+
+The domain-wide-delegation test line was
+`AUTHORIZE_API_CLIENT_ACCESS … API_SCOPES=https://mail.google.com/` — which also
+carries `mail.google.com`, so the scope condition matched through the mailbox
+branch and **dropping the delegation branch left the suite green**.
+
+Domain-wide delegation is tenant-wide impersonation whatever the scope, so a
+delegation grant to an *ordinary* scope (`auth/spreadsheets`) is asserted now,
+and the branch is load-bearing.
+
+### Measured
+
+Prose chains **350 → 348**, baseline lowered in the same commit.
+
+Detection efficacy 1337 → **1339/1339**. False positives **0.00%**.
+Threshold-bench false positives **0** (two policy alerts, reported separately).
+Alert multiplicity **1.38** with coverage 1216 → **1218**. PROVEN 737 →
+**738**; UNTESTED 599 → **597** of 1,338. `rules:verify`, `rules:reachable`,
+`rules:collide`, `rules:deadbranch`, `rules:healthy`, `parsers:claims`,
+`category-fidelity`, `log-category-canonical` and `repo-integrity` clean.
+Security-regression gate 11,896 assertions. `tsc` clean.
+
+Eight mutations were reintroduced and shown to turn the suite red, then
+restored: dropping the scope condition, dropping the revoke negation, dropping
+the domain-wide-delegation branch (after the assertion was made to discriminate),
+restoring the Workspace rule's prose pattern, putting the generic branch back
+into APT29, stripping APT29's named artefacts, undeclaring the withdrawal, and
+raising the prose baseline instead of lowering it.
+
+### Not acted on
+
+- **`Cloud Service Principal Secret Rotation Disabled`** is still a prose chain,
+  and its premise is only partly serviceable: Entra has no rotation feature to
+  disable, so `service.*principal.*rotation.*disabled` can never match anything.
+  AWS Secrets Manager does — `CancelRotateSecret` is a real CloudTrail event —
+  so the rule could be retargeted there rather than withdrawn. Named with the
+  evidence rather than guessed at in this batch.
+- **`Service Principal / App Registration Abuse` fires on a `resultType:
+  "Failure"`** — a refused attempt to add credentials. Arguably correct, arguably
+  noise on a portal validation error. Observed, not changed.
+
 ## [2.1311.0] - 2026-09-19
 
 ### Fixed
