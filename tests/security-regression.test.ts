@@ -22492,6 +22492,130 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 900. The key material, and a branch that made a read-rule watch writes ──
+//
+// Three cloud secret/key rules came out of `rules:prose`. Ten real records were
+// probed against the whole library first, and seven of them raised NOTHING —
+// every Azure Key Vault export operation, and the two AWS KMS control-plane
+// calls that matter most.
+//
+// The probe also found why `CancelRotateSecret` appeared to be covered: it was
+// not. `AWS Secrets Manager Secret Accessed` carried a `secretId.*prod` branch,
+// which matches any secretsmanager record whose secret id contains "prod" — so
+// a rule named "Secret Accessed" fired at HIGH on every MANAGEMENT call against
+// a production secret, `RotateSecret` by an administrator included.
+{
+  const compile900 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `900: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `900: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const kv = compile900("server/rules/pack08-data-discovery-classification.ts", "Azure Key Vault Certificate Export");
+  const km = compile900("server/rules/pack08-data-discovery-classification.ts", "AWS KMS Key Compromise Indicator");
+  const sr = compile900("server/rules/pack06-supply-chain-third-party-risk.ts", "Cloud Service Principal Secret Rotation Disabled");
+  const sa = compile900("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts", "AWS Secrets Manager Secret Accessed");
+
+  const KV_FORBIDDEN = '"operationName": "CertificateGet", "resultSignature": "Forbidden"';
+  for (const [line, want, why] of [
+    ['"operationName": "CertificateGet", "resultSignature": "OK"', true,
+      "a Key Vault certificate READ — for a certificate the GET returns the private key, so the read IS the export"],
+    ['"operationName": "CertificateBackup", "resultSignature": "OK"', true, "a certificate backed up, which is an export by another name"],
+    ['"operationName": "KeyExport", "resultSignature": "OK"', true, "a key exported outright"],
+    ['"operationName": "SecretBackup", "resultSignature": "OK"', true, "a secret backed up"],
+    // THE PARSED SHAPE, and it is here because the mutation that deleted the
+    // bare-token alternative left the suite green. Every line above carries
+    // `operationName:`, which the FIRST alternative matches — but the probe
+    // showed the parser reduces a Key Vault record to the operation name alone
+    // (`CertificateBackup`), and on that path only the second alternative
+    // matches. Asserting the raw JSON shape alone tested half the pattern.
+    ["CertificateBackup", true, "the compact message the parser produces, which is the operation name and nothing else"],
+    ["KeyExport", true, "…and the same for an exported key"],
+    ['"operationName": "CertificateCreate", "resultSignature": "OK"', false, "a certificate being CREATED, which is the vault doing its job"],
+    [KV_FORBIDDEN, false, "a read the vault REFUSED — the export operation, and nothing left"],
+    ['"operationName": "VaultGet", "resultSignature": "OK"', false, "reading the vault's own metadata"],
+  ] as Array<[string, boolean, string]>) {
+    ok(kv.fires(line) === want, `900: the Key Vault export rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(kv.pos.every((r) => r.test(KV_FORBIDDEN)) && kv.neg.some((r) => r.test(KV_FORBIDDEN)),
+    "900: …and the refused read passes every positive, so the negation is what holds it");
+
+  for (const [line, want, why] of [
+    ['"eventSource": "kms.amazonaws.com", "eventName": "PutKeyPolicy", "requestParameters": {"keyId": "abc"}', true,
+      "the key policy rewritten, which can hand the key to every principal on the internet in one call"],
+    ['"eventSource": "kms.amazonaws.com", "eventName": "DisableKey", "requestParameters": {"keyId": "abc"}', true,
+      "the key disabled, which makes everything it ever encrypted unreadable"],
+    ['"eventSource": "kms.amazonaws.com", "eventName": "DisableKeyRotation", "requestParameters": {"keyId": "abc"}', true,
+      "automatic rotation switched off"],
+    ['"eventSource": "kms.amazonaws.com", "eventName": "Decrypt", "requestParameters": {"keyId": "abc"}', false,
+      "an ordinary decrypt — the thing the key exists for, and what the rule used to count"],
+    ['"eventSource": "kms.amazonaws.com", "eventName": "ScheduleKeyDeletion", "requestParameters": {"keyId": "abc"}', false,
+      "key deletion, which two PROVEN rules already own"],
+    ['"eventSource": "iam.amazonaws.com", "eventName": "PutUserPolicy"', false,
+      "an IAM policy — rejected by the operation list, which is the only condition this rule has"],
+  ] as Array<[string, boolean, string]>) {
+    ok(km.fires(line) === want, `900: the KMS control-plane rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(readRuleSource().includes('name: "AWS KMS Key Deletion Scheduled"'),
+    "900: …and AWS KMS Key Deletion Scheduled still owns the deletion case this rule leaves alone");
+
+  for (const [line, want, why] of [
+    ['"eventName": "CancelRotateSecret", "requestParameters": {"secretId": "prod/db/master"}', true,
+      "rotation cancelled, so the credential stops changing"],
+    ['"eventName": "UpdateSecret", "requestParameters": {"secretId": "prod/db/master", "rotationEnabled": false}', true,
+      "rotation switched off in place"],
+    ['"eventName": "RotateSecret", "requestParameters": {"secretId": "prod/db/master"}', false,
+      "the secret actually being rotated, which is the opposite event"],
+    ['"eventName": "GetSecretValue", "requestParameters": {"secretId": "prod/db/master"}', false, "reading the secret"],
+  ] as Array<[string, boolean, string]>) {
+    ok(sr.fires(line) === want, `900: the rotation-disabled rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // Entra has no rotation feature to disable, so the branches that waited for
+  // one could never match. Asserted absent so they are not reinstated.
+  {
+    const src = read("server/rules/pack06-supply-chain-third-party-risk.ts");
+    const at = src.indexOf('name: "Cloud Service Principal Secret Rotation Disabled"');
+    const m = /operator: "regex", value: "((?:[^"\\]|\\.)*)"/.exec(src.slice(at, src.indexOf("ruleLogic", at)));
+    const body = JSON.parse('"' + (m?.[1] ?? "") + '"') as string;
+    ok(!/service.*principal.*rotation.*disabled/.test(body),
+      "900: …and the Entra branch is gone, because Entra has no secret rotation to disable and so writes no such event");
+  }
+
+  // ── THE BRANCH THAT MADE A READ-RULE WATCH WRITES.
+  for (const [line, want, why] of [
+    ['"eventName": "GetSecretValue", "requestParameters": {"secretId": "prod/db/master"}', true,
+      "the secret actually being read, which is what the rule is named for"],
+    ['"eventName": "RotateSecret", "requestParameters": {"secretId": "prod/db/master"}', false,
+      "an administrator ROTATING a production secret — `secretId.*prod` fired on this at HIGH"],
+    ['"eventName": "CancelRotateSecret", "requestParameters": {"secretId": "prod/db/master"}', false,
+      "rotation cancelled, which the rotation rule now owns cleanly"],
+    ['"eventName": "UpdateSecret", "requestParameters": {"secretId": "prod/db/master"}', false, "the secret being written"],
+  ] as Array<[string, boolean, string]>) {
+    ok(sa.fires(line) === want, `900: the Secrets Manager read rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  {
+    const src = read("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts");
+    const at = src.indexOf('name: "AWS Secrets Manager Secret Accessed"');
+    const m = /operator: "regex", value: "((?:[^"\\]|\\.)*)"/.exec(src.slice(at, src.indexOf("ruleLogic", at)));
+    const body = JSON.parse('"' + (m?.[1] ?? "") + '"') as string;
+    ok(!body.includes("secretId"),
+      "900: …and `secretId.*prod` is gone, so the rule reads the ACCESS rather than every call naming a production secret");
+  }
+
+  {
+    const m = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(m !== null && Number(m[1]) <= 345,
+      `900: the prose-chain baseline came down with this batch  [${m?.[1] ?? "absent"}]`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

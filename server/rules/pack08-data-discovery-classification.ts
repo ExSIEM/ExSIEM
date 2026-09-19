@@ -184,7 +184,35 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects indicators of AWS KMS key compromise including unusual decrypt patterns.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(KMS.*key.*decrypt.*unusual.*volume|AWS.*KMS.*unusual.*caller|KMS.*decrypt.*external.*region|KMS.*key.*policy.*change.*unauth|KMS.*key.*compromise.*indicator)" },
+      // WHAT THIS REPLACED: five prose chains, every one asking CloudTrail to
+      // describe the situation — `KMS.*key.*compromise.*indicator`,
+      // `AWS.*KMS.*unusual.*caller`, `KMS.*key.*decrypt.*unusual.*volume`.
+      // CloudTrail writes an eventName and request parameters. It has no
+      // opinion about whether a caller is unusual.
+      //
+      // RETARGETED FROM DECRYPT VOLUME TO THE CONTROL PLANE, and that is the
+      // substantive change. A busy application decrypts thousands of times a
+      // day, so counting decrypts is a measure of business hours; what a
+      // compromise actually looks like on a key is somebody changing who may
+      // use it or switching it off. `PutKeyPolicy` can hand the key to every
+      // principal on the internet in one call; `DisableKey` makes everything it
+      // ever encrypted unreadable.
+      //
+      // `ScheduleKeyDeletion` is deliberately absent — `AWS KMS Key Deletion
+      // Scheduled` and `AWS KMS Key Deleted` already read it, and both are
+      // PROVEN. Measured in the same probe run rather than assumed.
+      { field: "message", operator: "regex", value: "(?i)(\"?eventName\"?[\"'\\s:=]{1,4}(PutKeyPolicy|DisableKey|DisableKeyRotation|CancelKeyDeletion)\\b|\\bPutKeyPolicy\\b|\\bDisableKeyRotation\\b)" },
+      // THERE IS DELIBERATELY NO SECOND CONDITION, and one was written before
+      // it was removed. `(kms\.amazonaws\.com|\bkeyId\b|\bKMS\b)` sat here
+      // to stop an IAM or S3 record naming a key becoming a KMS finding — and
+      // the mutation that deleted it left the suite GREEN, because every branch
+      // above is an AWS KMS API name. `PutKeyPolicy`, `DisableKeyRotation` and
+      // `CancelKeyDeletion` exist in no other service, and no real line could
+      // be found that passes condition 1 and would need rejecting here.
+      //
+      // Rather than prop it up with an invented line, it is gone. This is the
+      // same call made for the hypervisor and appliance-admin negations: a
+      // condition that cannot be exercised reads as protection and is not.
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -199,7 +227,23 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects export of certificates from Azure Key Vault indicating credential theft.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Key.*Vault.*certificate.*export|Azure.*KeyVault.*cert.*backup|AKV.*certificate.*download.*unauth|Key.*Vault.*secret.*bulk.*export|azure.*keyvault.*cert.*steal)" },
+      // WHAT THIS REPLACED: five prose chains needing the log to name the
+      // product AND the intent — `azure.*keyvault.*cert.*steal`,
+      // `AKV.*certificate.*download.*unauth`. A Key Vault audit record is an
+      // `operationName` and a `resultSignature`, and it does not spell "Azure
+      // Key Vault" at all: the vault is in the resource id.
+      //
+      // Measured MISS against the whole library on all three real export
+      // operations — CertificateGet, CertificateBackup and KeyExport — while
+      // `Azure Key Vault Key Deleted` covers only the destruction case.
+      //
+      // `CertificateGet` is in here because for a Key Vault certificate the
+      // GET returns the private key: reading it out IS the export.
+      { field: "message", operator: "regex", value: "(?i)(operationName[\"'\\s:=]{1,4}(Certificate(Get|Backup|Download)|Secret(Get|Backup)|Key(Export|Backup))\\b|\\b(CertificateBackup|CertificateGet|SecretBackup|KeyExport|KeyBackup)\\b)" },
+      // A vault that CREATES or updates material is doing its job, and a read
+      // the vault REFUSED took nothing with it. Both carry the same operation
+      // vocabulary as the export.
+      { field: "message", operator: "not_regex", value: "(?i)(operationName[\"'\\s:=]{1,4}(Certificate|Secret|Key)(Create|Update|Import|Set|Delete|Recover)|resultSignature[\"'\\s:=]{1,4}(Forbidden|Unauthorized|BadRequest))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
