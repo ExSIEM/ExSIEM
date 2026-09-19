@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1310.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,351 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1311.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,351 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
