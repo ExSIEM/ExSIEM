@@ -15,12 +15,85 @@
  * Usage: `node tools/db-push.cjs [--force]` (wired to `npm run db:push`).
  */
 const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
 
-/** Non-constraint indexes in `public`, name → CREATE INDEX definition. */
+const ROOT = path.join(__dirname, "..");
+
+/**
+ * How long a DDL statement may WAIT for its lock before giving up.
+ *
+ * Postgres queues lock requests in order and does not let later requests jump
+ * ahead of an incompatible one that is already waiting. So a DROP INDEX that
+ * parks behind a long-running SELECT (an ExQL search, a dashboard aggregate, a
+ * retention sweep) puts every subsequent INSERT on that table behind ITSELF —
+ * including the ingest path. Measured on a 477k-row security_logs: a one-row
+ * INSERT was stalled 22.5s by a DROP INDEX waiting on a 20s read, and the stall
+ * is unbounded because it lasts as long as the reader does. With lock_timeout
+ * set the same test released the INSERT in 4.0s and the DROP failed cleanly,
+ * which is the outcome we want: a migration that cannot get its lock quickly
+ * must lose, because the alternative is taking ingest down with it.
+ */
+const LOCK_TIMEOUT = process.env.MIGRATION_LOCK_TIMEOUT || "3s";
+
+/** Ingest keeps running during an upgrade, so every DDL session is bounded. */
+function urlWithLockTimeout(url) {
+  const opts = `-c lock_timeout=${LOCK_TIMEOUT}`;
+  return `${url}${url.includes("?") ? "&" : "?"}options=${encodeURIComponent(opts)}`;
+}
+
+/**
+ * The inputs drizzle-kit diffs against the live database. If neither has
+ * changed since the last successful push, the push has nothing to apply — but
+ * it still DROPS every index shared/schema.ts does not declare, and we then
+ * rebuild all of them. On this repo 12 of the last 200 commits touched
+ * shared/schema.ts, so ~94% of upgrades paid that cost for no schema change.
+ */
+const PUSH_INPUTS = ["shared/schema.ts", "drizzle.config.ts"];
+const PUSH_FINGERPRINT_KEY = "@drizzle-push/inputs";
+
+function pushFingerprint() {
+  const h = crypto.createHash("sha256");
+  for (const rel of PUSH_INPUTS) {
+    const full = path.join(ROOT, rel);
+    h.update(rel);
+    h.update("\0");
+    // A missing input is not a match with anything — hash the absence.
+    h.update(fs.existsSync(full) ? fs.readFileSync(full) : Buffer.from("<absent>"));
+    h.update("\0");
+  }
+  return h.digest("hex");
+}
+
+/** The ledger apply-sql-migrations.cjs owns; created here too so either may run first. */
+async function ensureLedger(client) {
+  await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+    filename TEXT PRIMARY KEY,
+    checksum TEXT NOT NULL,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`);
+}
+
+
+/**
+ * Non-constraint indexes in `public`, name → CREATE INDEX definition.
+ *
+ * Returns null when the catalogue could not be read, which is NOT the same as
+ * "there are no indexes": pushing on an empty snapshot would drop indexes with
+ * nothing recorded to restore them from.
+ *
+ * It needs the bounded URL like every other session here. pg_indexes calls
+ * pg_get_indexdef, which opens each index and so takes AccessShareLock on its
+ * table — caught by this file's own gate, where the snapshot sat waiting
+ * forever behind an ACCESS EXCLUSIVE lock while ingest queued up behind it.
+ * A catalogue read does not look like DDL, and blocked just as hard.
+ */
 async function snapshotIndexes(url) {
   const { Client } = require("pg");
-  const client = new Client({ connectionString: url });
+  const client = new Client({ connectionString: urlWithLockTimeout(url) });
   const out = new Map();
+  let failed = false;
   try {
     await client.connect();
     const r = await client.query(`
@@ -31,11 +104,12 @@ async function snapshotIndexes(url) {
     `);
     for (const row of r.rows) out.set(row.indexname, row.indexdef);
   } catch (err) {
-    console.warn(`[db:push] could not snapshot indexes (${err && err.message ? err.message : String(err)}) — dropped indexes will not be restored`);
+    failed = true;
+    console.warn(`[db:push] could not snapshot indexes: ${err && err.message ? err.message : String(err)}`);
   } finally {
     await client.end().catch(() => {});
   }
-  return out;
+  return failed ? null : out;
 }
 
 /** Re-create every snapshotted index that the push removed. Exported for the gate test. */
@@ -45,10 +119,12 @@ async function restoreDroppedIndexes(url, before) {
   const missing = [...before.entries()].filter(([name]) => !after.has(name));
   if (missing.length === 0) return 0;
   const { Client } = require("pg");
-  const client = new Client({ connectionString: url });
+  const client = new Client({ connectionString: urlWithLockTimeout(url) });
   let restored = 0;
+  const startedAt = Date.now();
   try {
     await client.connect();
+    console.log(`[db:push] rebuilding ${missing.length} index(es) the push dropped — searches and dashboards read without them until this finishes`);
     for (const [name, def] of missing) {
       // CONCURRENTLY: a plain CREATE INDEX holds a SHARE lock on the table for the
       // whole build — on security_logs that is every trigram/tsvector GIN over the
@@ -56,21 +132,56 @@ async function restoreDroppedIndexes(url, before) {
       // against a live service. pg's Client runs each query in its own implicit
       // transaction, which is what CONCURRENTLY requires.
       const stmt = def.replace(/^CREATE (UNIQUE )?INDEX /i, (m, u) => `CREATE ${u || ""}INDEX CONCURRENTLY IF NOT EXISTS `);
+      // A CONCURRENTLY build that fails leaves an INVALID index behind, and
+      // IF NOT EXISTS then skips it on every later run — so the index is gone
+      // for good while still being maintained on every write. Clear it first.
+      // (tools/apply-sql-migrations.cjs and server/dbOptimize.ts both already
+      // do this; this path was the one that did not.)
+      await sweepInvalidIndex(client, name);
       try {
         await client.query(stmt);
         restored++;
         console.log(`[db:push] restored index dropped by push: ${name}`);
       } catch (err) {
-        console.warn(`[db:push] could not restore index ${name}: ${err && err.message ? err.message : String(err)}`);
+        const msg = err && err.message ? err.message : String(err);
+        console.warn(`[db:push] could not restore index ${name}: ${msg}`);
+        if (/lock timeout/i.test(msg)) {
+          console.warn(`[db:push]   it could not get its lock within ${LOCK_TIMEOUT} — something long-running is holding the table. It will be rebuilt at the next boot by server/dbOptimize.ts, or re-run this command when the estate is quieter.`);
+        }
       }
     }
   } finally {
     await client.end().catch(() => {});
   }
-  if (restored) console.log(`[db:push] ${restored} index(es) re-created (drizzle-kit push drops every index shared/schema.ts does not declare)`);
+  if (restored) {
+    console.log(`[db:push] ${restored} index(es) re-created in ${((Date.now() - startedAt) / 1000).toFixed(1)}s (drizzle-kit push drops every index shared/schema.ts does not declare)`);
+  }
   return restored;
 }
-module.exports = { snapshotIndexes, restoreDroppedIndexes };
+
+/**
+ * Drop an index left INVALID by a failed CONCURRENTLY build, so the rebuild
+ * below is not skipped by IF NOT EXISTS. Scoped to the one name we are about to
+ * re-create: an index being built RIGHT NOW by a DBA is indistinguishable in
+ * the catalog, and we must not sabotage that.
+ */
+async function sweepInvalidIndex(client, name) {
+  try {
+    const r = await client.query(
+      `SELECT 1 FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid
+        WHERE i.relname = $1 AND NOT x.indisvalid`,
+      [name],
+    );
+    if (r.rowCount === 0) return false;
+    await client.query(`DROP INDEX CONCURRENTLY IF EXISTS "${name}"`);
+    console.warn(`[db:push] dropped INVALID index ${name} left by an earlier failed build — IF NOT EXISTS would have skipped it forever`);
+    return true;
+  } catch (err) {
+    console.warn(`[db:push] could not sweep invalid index ${name}: ${err && err.message ? err.message : String(err)}`);
+    return false;
+  }
+}
+module.exports = { snapshotIndexes, restoreDroppedIndexes, sweepInvalidIndex, pushFingerprint, urlWithLockTimeout };
 
 async function main() {
   const url = process.env.DATABASE_URL;
@@ -106,80 +217,185 @@ async function main() {
     await client.end().catch(() => {});
   }
 
-  // Snapshot every non-constraint index before the push. `drizzle-kit push`
-  // diffs the live catalogue against shared/schema.ts and DROPS anything the
-  // schema file does not declare — which is every index the SQL migrations in
-  // migrations/*.sql created (the ledger then skips them as "up-to-date", so
-  // they never come back) and every index server/dbOptimize.ts builds at boot
-  // (rebuilt only after a multi-hour CONCURRENTLY pass on a large table).
+  // Does the push have anything to do?
+  //
+  // drizzle-kit push diffs shared/schema.ts against the live database. When the
+  // schema file has not changed since the last successful push, that diff is
+  // empty of table and column work — but the push still DROPS every index the
+  // schema file does not declare (the ~125 from migrations/*.sql and the 92
+  // server/dbOptimize.ts builds at boot), and restoreDroppedIndexes then
+  // rebuilds all of them. Measured on a 477k-row / 599MB security_logs: a
+  // no-op upgrade dropped and rebuilt 41 indexes, 9 of them on security_logs,
+  // and the trigram index alone took 22.6s to come back. On a real estate that
+  // is the whole "upgrades take forever" complaint, and every one of those
+  // drops is another chance to park ingest behind a long-running query.
+  //
+  // 12 of the last 200 commits on this repo touched shared/schema.ts. So the
+  // overwhelmingly common upgrade pays that price for no schema change at all.
+  // Fingerprint the inputs, and when they match what the last successful push
+  // recorded, skip it: nothing to apply, nothing to drop, nothing to rebuild.
+  //
+  // EXSIEM_FORCE_DB_PUSH=1 pushes anyway — for a database someone has changed
+  // out of band, which no fingerprint of OUR files can see.
+  const fingerprint = pushFingerprint();
+  let pushNeeded = true;
+  let recorded = null;
+  {
+    const c = new Client({ connectionString: url });
+    try {
+      await c.connect();
+      await ensureLedger(c);
+      const r = await c.query("SELECT checksum FROM schema_migrations WHERE filename = $1", [PUSH_FINGERPRINT_KEY]);
+      recorded = r.rows[0] ? r.rows[0].checksum : null;
+    } catch (err) {
+      console.warn(`[db:push] could not read the push ledger (${err && err.message ? err.message : String(err)}) — pushing rather than assuming`);
+    } finally {
+      await c.end().catch(() => {});
+    }
+  }
+  if (process.env.EXSIEM_FORCE_DB_PUSH === "1") {
+    console.log("[db:push] EXSIEM_FORCE_DB_PUSH=1 — pushing regardless of the fingerprint");
+  } else if (recorded && recorded === fingerprint) {
+    pushNeeded = false;
+    console.log(`[db:push] ${PUSH_INPUTS.join(" and ")} are unchanged since the last successful push — skipping drizzle-kit.`);
+    console.log("[db:push]   Nothing to apply, so no index is dropped and none has to be rebuilt. Set EXSIEM_FORCE_DB_PUSH=1 to push anyway.");
+  }
+
+  // Snapshot every non-constraint index before the push. drizzle-kit DROPS
+  // anything shared/schema.ts does not declare — every index the SQL migrations
+  // in migrations/*.sql created (the ledger then skips them as "up-to-date", so
+  // they never come back) and every index server/dbOptimize.ts builds at boot.
   // Reproduced on a sandbox cluster: run 2 of db:push removed 42 migration
   // indexes, 13 of them for good (idx_alerts_unstitched, idx_agents_api_key,
   // idx_security_logs_dest_ip, …). Re-create whatever vanished, verbatim.
+  // Taken even when the push is skipped: it is one catalog query, and it keeps
+  // the restore honest if the skip decision is ever wrong.
   const before = await snapshotIndexes(url);
-
-  // Hand off to drizzle-kit. Forward extra args (e.g. --force) verbatim.
-  const args = ["drizzle-kit", "push", ...process.argv.slice(2)];
-
-  // STDIO MODE DECIDES WHETHER A HUMAN CAN ANSWER THE PROMPT AT ALL.
-  //
-  // Capturing stdout is what makes the abort detection below possible, because
-  // drizzle-kit signals that abort only in its text and still exits 0. But
-  // drizzle-kit's prompt renderer requires BOTH streams to be terminals:
-  //
-  //   if (!process.stdin.isTTY || !process.stdout.isTTY)   // bin.cjs render10
-  //
-  // so piping stdout made `process.stdout.isTTY` false IN THE CHILD on every
-  // run — including an operator sitting at a terminal. The prompt could
-  // therefore never be answered by anyone, and the abort message below told
-  // them to "re-run this command in an interactive terminal" to do the one
-  // thing this function had made impossible. Reported from a live install:
-  // three attempts, all by hand, all refused for want of a TTY that was there.
-  //
-  // So: inherit when there IS a terminal, and let the human answer. The
-  // detection is not lost — it is unnecessary in that mode, because the abort
-  // it detects happens only when no TTY is attached.
-  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  const res = spawnSync("npx", args, {
-    stdio: interactive ? "inherit" : ["inherit", "pipe", "pipe"],
-    encoding: "utf8",
-    env: process.env,
-  });
-  if (res.stdout) process.stdout.write(res.stdout);
-  if (res.stderr) process.stderr.write(res.stderr);
-  if (res.error) {
-    console.error(`[db:push] failed to launch drizzle-kit: ${res.error.message}`);
+  if (pushNeeded && before === null) {
+    console.error("[db:push] REFUSING TO PUSH: the index catalogue could not be read, so there is no record of what the push would drop.");
+    console.error("[db:push] Pushing anyway would remove every index shared/schema.ts does not declare with nothing to restore them from. Re-run when the database is reachable and not locked.");
     process.exit(1);
   }
-  if (res.status !== 0) {
-    process.exit(res.status == null ? 1 : res.status);
+
+  if (pushNeeded) {
+
+    // Hand off to drizzle-kit. Forward extra args (e.g. --force) verbatim.
+    const args = ["drizzle-kit", "push", ...process.argv.slice(2)];
+
+    // STDIO MODE DECIDES WHETHER A HUMAN CAN ANSWER THE PROMPT AT ALL.
+    //
+    // Capturing stdout is what makes the abort detection below possible, because
+    // drizzle-kit signals that abort only in its text and still exits 0. But
+    // drizzle-kit's prompt renderer requires BOTH streams to be terminals:
+    //
+    //   if (!process.stdin.isTTY || !process.stdout.isTTY)   // bin.cjs render10
+    //
+    // so piping stdout made `process.stdout.isTTY` false IN THE CHILD on every
+    // run — including an operator sitting at a terminal. The prompt could
+    // therefore never be answered by anyone, and the abort message below told
+    // them to "re-run this command in an interactive terminal" to do the one
+    // thing this function had made impossible. Reported from a live install:
+    // three attempts, all by hand, all refused for want of a TTY that was there.
+    //
+    // So: inherit when there IS a terminal, and let the human answer. The
+    // detection is not lost — it is unnecessary in that mode, because the abort
+    // it detects happens only when no TTY is attached.
+    const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    // drizzle-kit's own DROP/ALTER are the statements that can park ingest, so
+    // the child gets the bounded URL, not the raw one. node-postgres (which
+    // drizzle-kit runs on) does not read PGOPTIONS, but it does honour
+    // `options=` in the connection string — verified against this server:
+    // `SHOW lock_timeout` reports the value we pass.
+    // A bounded lock means the push can LOSE a race it would previously have
+    // won by making ingest wait. Losing is the right outcome for one attempt,
+    // not for the upgrade — install.sh only warns on a failed db:migrate and
+    // restarts the service on the old schema anyway, so giving up after one
+    // unlucky moment would be trading a stall for schema drift. push diffs the
+    // live database on every run, so retrying is idempotent: try again, a
+    // little later, and only then report failure.
+    const ATTEMPTS = Math.max(1, Number(process.env.MIGRATION_LOCK_RETRIES ?? 3));
+    let res;
+    for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+      res = spawnSync("npx", args, {
+        stdio: interactive ? "inherit" : ["inherit", "pipe", "pipe"],
+        encoding: "utf8",
+        env: { ...process.env, DATABASE_URL: urlWithLockTimeout(url) },
+      });
+      // drizzle-kit EXITS 0 ON A LOCK TIMEOUT. Observed here against a live
+      // table: the cancellation landed during "Pulling schema from database",
+      // it printed `error: canceling statement due to lock timeout`, applied
+      // nothing, and returned 0. The exit code cannot be trusted — the same
+      // lesson the TTY-abort check below already encodes — so the OUTPUT is
+      // what decides. Without this the fingerprint recorded below would mark an
+      // unapplied push as done and every later upgrade would skip the repair.
+      const out = `${res.stdout ?? ""}${res.stderr ?? ""}`;
+      const lockLost = res.status !== 0 || /canceling statement due to lock timeout|lock_timeout/i.test(out);
+      if (!lockLost || attempt === ATTEMPTS) break;
+      const waitMs = attempt * 5000;
+      console.warn(`[db:push] attempt ${attempt}/${ATTEMPTS} could not get a lock within ${LOCK_TIMEOUT} — something long-running is holding a table. Ingest was NOT made to wait for it. Retrying in ${waitMs / 1000}s.`);
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+    if (res.stdout) process.stdout.write(res.stdout);
+    if (res.stderr) process.stderr.write(res.stderr);
+    if (res.error) {
+      console.error(`[db:push] failed to launch drizzle-kit: ${res.error.message}`);
+      process.exit(1);
+    }
+    const finalOut = `${res.stdout ?? ""}${res.stderr ?? ""}`;
+    if (/canceling statement due to lock timeout/i.test(finalOut)) {
+      console.error(`[db:push] ABORTED: the schema push could not get its locks within ${LOCK_TIMEOUT}, ${ATTEMPTS} attempt(s) running. It applied NOTHING — and it still exited ${res.status}, which is why this is decided on its output, not its exit code.`);
+      console.error("[db:push] Ingest was never blocked, and the schema is unchanged. Re-run when the estate is quieter, or raise MIGRATION_LOCK_TIMEOUT (e.g. 30s) accepting that ingest waits that long per statement.");
+      process.exit(1);
+    }
+    if (res.status !== 0) {
+      process.exit(res.status == null ? 1 : res.status);
+    }
+
+    // drizzle-kit ABORTS — and still exits 0 — when a destructive change needs
+    // interactive confirmation but no TTY is attached (Docker, CI, `npm run`
+    // with piped output). It prints "Do you want to truncate <table>?", throws
+    // "Interactive prompts require a TTY terminal", and returns 0 having applied
+    // NOTHING. The sentinel probe below cannot catch this on an UPGRADE: the
+    // tables already exist, so it passes while the new COLUMNS are silently
+    // missing, `npm run db:push` reports success, and the app then dies at
+    // runtime with `column "..." does not exist`. Only a FRESH database is safe
+    // (no rows → no destructive prompt), which is why fresh installs look fine
+    // and upgrades silently drift. Detect the signature in the captured output
+    // and fail loudly instead of trusting the exit code.
+    const drizzleOut = `${res.stdout ?? ""}${res.stderr ?? ""}`;
+    if (/Interactive prompts require a TTY|prompts require a TTY terminal/i.test(drizzleOut)) {
+      console.error("[db:push] ABORTED: drizzle-kit needed interactive confirmation for a destructive schema change, but no TTY was attached — so it applied NOTHING (it still exited 0; that exit code cannot be trusted).");
+      console.error("[db:push] Your schema has NOT been updated. Run it again from a terminal — NOT piped, and not through a wrapper that redirects output — and answer the prompt:");
+      console.error("[db:push]   cd <install dir> && npm run db:migrate");
+      console.error("[db:push] A destructive proposal on a column the SERVER creates at boot is a bug, not a decision for you: answering 'no' is safe and keeps your data. Report the column named above.");
+      process.exit(1);
+    }
+    if (interactive) {
+      // Output went straight to the terminal, so there is nothing to scan. Say
+      // that rather than implying the absence of a detected abort is a pass.
+      console.log("[db:push] ran interactively — drizzle-kit's own output above is the record of what was applied.");
+    }
+
+    await restoreDroppedIndexes(url, before);
+
+    // Only NOW — a push that applied but whose indexes did not come back must
+    // not be recorded as done, or the next upgrade skips the repair.
+    const rec = new Client({ connectionString: url });
+    try {
+      await rec.connect();
+      await ensureLedger(rec);
+      await rec.query(
+        `INSERT INTO schema_migrations (filename, checksum, applied_at) VALUES ($1, $2, NOW())
+         ON CONFLICT (filename) DO UPDATE SET checksum = EXCLUDED.checksum, applied_at = NOW()`,
+        [PUSH_FINGERPRINT_KEY, fingerprint],
+      );
+    } catch (err) {
+      console.warn(`[db:push] could not record the push fingerprint (${err && err.message ? err.message : String(err)}) — the next upgrade will push again, which is safe, just slower`);
+    } finally {
+      await rec.end().catch(() => {});
+    }
   }
 
-  // drizzle-kit ABORTS — and still exits 0 — when a destructive change needs
-  // interactive confirmation but no TTY is attached (Docker, CI, `npm run`
-  // with piped output). It prints "Do you want to truncate <table>?", throws
-  // "Interactive prompts require a TTY terminal", and returns 0 having applied
-  // NOTHING. The sentinel probe below cannot catch this on an UPGRADE: the
-  // tables already exist, so it passes while the new COLUMNS are silently
-  // missing, `npm run db:push` reports success, and the app then dies at
-  // runtime with `column "..." does not exist`. Only a FRESH database is safe
-  // (no rows → no destructive prompt), which is why fresh installs look fine
-  // and upgrades silently drift. Detect the signature in the captured output
-  // and fail loudly instead of trusting the exit code.
-  const drizzleOut = `${res.stdout ?? ""}${res.stderr ?? ""}`;
-  if (/Interactive prompts require a TTY|prompts require a TTY terminal/i.test(drizzleOut)) {
-    console.error("[db:push] ABORTED: drizzle-kit needed interactive confirmation for a destructive schema change, but no TTY was attached — so it applied NOTHING (it still exited 0; that exit code cannot be trusted).");
-    console.error("[db:push] Your schema has NOT been updated. Run it again from a terminal — NOT piped, and not through a wrapper that redirects output — and answer the prompt:");
-    console.error("[db:push]   cd <install dir> && npm run db:migrate");
-    console.error("[db:push] A destructive proposal on a column the SERVER creates at boot is a bug, not a decision for you: answering 'no' is safe and keeps your data. Report the column named above.");
-    process.exit(1);
-  }
-  if (interactive) {
-    // Output went straight to the terminal, so there is nothing to scan. Say
-    // that rather than implying the absence of a detected abort is a pass.
-    console.log("[db:push] ran interactively — drizzle-kit's own output above is the record of what was applied.");
-  }
-
-  await restoreDroppedIndexes(url, before);
 
   // drizzle-kit push can CRASH and still exit 0 (observed: its interactive
   // rename-conflict prompt throws "Interactive prompts require a TTY" in

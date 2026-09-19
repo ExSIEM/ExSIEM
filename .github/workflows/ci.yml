@@ -1496,6 +1496,8 @@ jobs:
       # whether a warning was printed: the silent half prints nothing.
       - name: db:migrate deletes no column the server creates at boot (real drizzle-kit, real Postgres)
         run: npx tsx tests/db-push-drops-no-runtime-column.test.ts
+      - name: An upgrade neither redoes work nor stalls ingest (repeat migration drops no index; DDL that cannot get its lock loses instead of parking every INSERT behind it)
+        run: npx tsx tests/upgrade-does-not-stall-ingest.test.ts
       - name: Full install simulation (enterprise GPU scenario)
         run: npx tsx tests/full-install-simulation.ts
       - name: Cold-start DDL race (concurrent lazy-init of /api/backups + /api/community/stats tables — no boot 500)

@@ -159,6 +159,16 @@ async function main() {
 
   const client = new Client({ connectionString: url });
   await client.connect();
+  // Ingest keeps running through an upgrade. Postgres queues lock requests in
+  // order and does not let a later one jump an incompatible one already
+  // waiting, so a DDL statement that parks behind a long-running SELECT puts
+  // every INSERT on that table behind ITSELF. Measured: a one-row INSERT into
+  // security_logs stalled 22.5s behind a DROP INDEX waiting on a 20s read, and
+  // the stall lasts as long as the reader does. Bounded, the same test released
+  // the INSERT in 4.0s and the DDL failed cleanly — which is the right loser.
+  // Each file is idempotent IF NOT EXISTS DDL, so a timed-out statement simply
+  // re-runs on the next pass instead of being recorded as applied.
+  await client.query(`SET lock_timeout = '${(process.env.MIGRATION_LOCK_TIMEOUT || "3s").replace(/'/g, "")}'`);
   let failed = false;
   try {
     await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -190,6 +200,16 @@ async function main() {
         break;
       }
 
+      // A bounded lock_timeout means a statement can lose its race with a
+      // long-running query. That is the right loser — ingest keeps running —
+      // but not a reason to fail the upgrade: every file here is idempotent
+      // IF NOT EXISTS DDL and the ledger records only success, so the same
+      // file simply applies again. Retry before giving up.
+      const ATTEMPTS = Math.max(1, Number(process.env.MIGRATION_LOCK_RETRIES ?? 3));
+      let attempt = 0;
+      // eslint-disable-next-line no-constant-condition
+      while (true) {
+      attempt++;
       try {
         if (concurrent) {
           // CREATE INDEX CONCURRENTLY refuses to run inside a transaction
@@ -215,11 +235,24 @@ async function main() {
           [key, sum],
         );
         console.log(`[sql-migrations] applied: ${key}`);
+        break;
       } catch (err) {
-        console.error(`[sql-migrations] FAILED: ${key}: ${err && err.message ? err.message : String(err)}`);
+        const msg = err && err.message ? err.message : String(err);
+        if (/lock timeout/i.test(msg) && attempt < ATTEMPTS) {
+          const waitMs = attempt * 5000;
+          console.warn(`[sql-migrations] ${key}: could not get a lock within ${process.env.MIGRATION_LOCK_TIMEOUT || "3s"} (attempt ${attempt}/${ATTEMPTS}) — ingest was not made to wait. Retrying in ${waitMs / 1000}s.`);
+          await new Promise((r) => setTimeout(r, waitMs));
+          continue;
+        }
+        console.error(`[sql-migrations] FAILED: ${key}: ${msg}`);
+        if (/lock timeout/i.test(msg)) {
+          console.error(`[sql-migrations]   ${ATTEMPTS} attempts, all blocked by something long-running. Nothing was applied from this file and ingest was never blocked. Re-run when quieter, or raise MIGRATION_LOCK_TIMEOUT.`);
+        }
         failed = true;
         break;
       }
+      }
+      if (failed) break;
     }
   } finally {
     await client.end().catch(() => {});
