@@ -3,6 +3,81 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1313.0] - 2026-09-19
+
+### Fixed
+
+- **Five composers wrote the word `undefined` into the message column.**
+  `message` is what an analyst reads, and each of these built it by
+  interpolating a field with no guard:
+
+  | parser | what the message said |
+  |---|---|
+  | `cisco-catalyst` | `CISCO-undefined-undefined: Gi7/7 …` |
+  | `saltstack-json` | `SaltStack … result=undefined jid=…` |
+  | `tenable` | `[Sev-0] undefined — 203.0.113.5:` |
+  | `parseKICSJson` | `KICS: [undefined] IaC finding in ?:?` |
+  | `netflow-json` | `FLOW … proto=0 bytes=NaN` |
+
+  Every one is a *partial* guard rather than an absent one, which is how they
+  survived review: KICS guards four fields with `?? "?"` and misses `severity`;
+  cisco-catalyst guards `mod` with `|| "CISCO"` and misses the two beside it;
+  SaltStack drops `error` and `jid` when absent and interpolates `result`
+  regardless; netflow writes `|| 0`, which guards a falsy input and never fires
+  for one that is present but unparseable.
+
+  The `cisco-catalyst` case is not a corner. A well-formed Catalyst line routes
+  to `cisco`; what reaches that parser is the degraded shape a relay left
+  behind — precisely the case with no `%MOD-SEV-ID:` triple to read. The parser
+  that exists to handle malformed input was the one composing badly on it.
+
+  Where a value is missing the clause is dropped rather than defaulted, except
+  where the composer already had its own `"?"` marker and matching its
+  neighbours was worth more. `bytes=0` would be a claim about the flow;
+  "we could not read it" is a different claim.
+
+### Testing
+
+- `tests/a-missing-field-is-absent-not-the-word-undefined.test.ts` sweeps every
+  composed message in the corpus (3,227 probed, with a vacuity guard) for
+  `undefined`, `NaN` and `[object Object]`, so a composer added tomorrow is
+  covered. It asserts the two guards most likely to be got wrong by the fix
+  itself — SaltStack's is `!= null` rather than truthiness, because
+  `success: false` is a real result that must still print, and netflow guards
+  the parsed *result* rather than the input — and it pins that a PHP fatal
+  error keeps the words "undefined function", which is the vendor's own prose
+  and the opposite of the defect. Without that last one, "strip the word
+  undefined" would look like a fix and would be censorship of the log.
+- Each composer was reverted on its own and shown to turn the gate red.
+- Blast radius against a control worktree on the same base commit: **5 field
+  differences across 3,227 records**, each a message losing its artifact. Rule
+  firings identical to control at 746/175 and 698/175 — which is worth stating,
+  because rule conditions match on `message` and these edits changed message
+  text.
+
+### Lenses that came back clean, and are recorded as clean
+
+- **Syslog PRI decoding.** `parseSeverityFromPRI` was checked against RFC 5424
+  for all eight severities: `pri & 7` and `pri >> 3` are right, emerg/alert/crit/
+  err band to `error`, warning/notice to `warn`, info to `info`, debug to
+  `debug`, and `notice → warn` agrees with `normalizeLevel("notice")`. No defect.
+- **Category folding.** 183 distinct categories across the corpus, **0** outside
+  the house form (lowercase, separators folded to `_`).
+
+### Known, recorded, not fixed
+
+- The category vocabulary contains synonym pairs that split a filter:
+  `threat_intel` (25 records) against `threat_intelligence` (6), `dlp` (11)
+  against `data_loss_prevention` (1), `nac` (1) against
+  `network_access_control` (6), and a `pam`/`privileged_access`/
+  `privilege_management`/`privilege` cluster. A dashboard filtered on one misses
+  the others. No canonical log-category vocabulary is declared anywhere —
+  `_houseCategory` folds case and separators only, and the enums in
+  `shared/schema.ts` belong to other tables — so choosing one spelling over 183
+  values would be a judgement imposed without authority, which is the mistake
+  2.1305.0 was reverted for. Recorded with the counts until a convention exists
+  to appeal to.
+
 ## [2.1312.0] - 2026-09-19
 
 ### Fixed — half of consent phishing was uncovered
