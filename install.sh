@@ -3760,6 +3760,31 @@ log()  { echo -e "${GREEN}[UPDATE]${NC} $*"; }
 warn() { echo -e "${YELLOW}[WARN]${NC}  $*"; }
 die()  { echo -e "${RED}[FAIL]${NC}  $*" >&2; exit 1; }
 
+# ── Where the time goes ───────────────────────────────────────────────────────
+# An upgrade on a populated install runs for minutes and this script reported no
+# timings at all, so "is it faster now?" could not be answered from a real box —
+# only guessed at from a test database. It answers itself now. `set -e` is on,
+# so every one of these must return 0.
+_STEP_NAMES=(); _STEP_SECS=(); _STEP_CUR=""; _STEP_T0=0
+_step_end() {
+    if [[ -n "$_STEP_CUR" ]]; then
+        _STEP_NAMES+=("$_STEP_CUR"); _STEP_SECS+=("$(( SECONDS - _STEP_T0 ))"); _STEP_CUR=""
+    fi
+    return 0
+}
+_step() { _step_end; _STEP_CUR="$1"; _STEP_T0=$SECONDS; return 0; }
+_step_summary() {
+    _step_end
+    echo ""
+    log "Where the time went:"
+    local _i
+    for _i in "${!_STEP_NAMES[@]}"; do
+        printf '  %-32s %5ss\n' "${_STEP_NAMES[$_i]}" "${_STEP_SECS[$_i]}"
+    done
+    printf '  %-32s %5ss\n' "TOTAL" "$SECONDS"
+    return 0
+}
+
 [[ $EUID -ne 0 ]] && die "Run as root: sudo exsiem-update"
 [[ -d "$INSTALL_DIR" ]] || die "ExSIEM not found at $INSTALL_DIR"
 
@@ -3871,6 +3896,7 @@ echo "╚═══════════════════════�
 echo -e "${NC}"
 
 # ── Step 1: Create rollback point ─────────────────────────────────────────────
+_step "rollback point"
 log "Creating rollback point at $BACKUP_DIR..."
 mkdir -p "$BACKUP_DIR"
 
@@ -3990,6 +4016,7 @@ chown -R "$SVC_USER":"$SVC_USER" "$INSTALL_DIR" 2>/dev/null || true
 log ".env configuration preserved"
 
 # ── Step 3: Install dependencies (only what changed) ──────────────────────────
+_step "dependency prep"
 log "Updating dependencies..."
 # npm ci deletes and reinstalls node_modules from scratch. If the registry is
 # unreachable (air-gapped, proxy with self-signed cert, etc.) it leaves
@@ -4065,6 +4092,7 @@ _node_extra_ca=""
 # registry, a disk full, an engine mismatch) discarded. Keep the console quiet,
 # keep the evidence.
 _npm_log="$BACKUP_DIR/npm-update.log"
+_step "dependency install"
 log "Installing dependencies (log: $_npm_log)..."
 # PUPPETEER_SKIP_DOWNLOAD: puppeteer is a devDependency the server never loads,
 # but its postinstall downloads a browser, and a truncated download makes npm
@@ -4117,6 +4145,7 @@ rm -rf "$_nm_bak" 2>/dev/null || true
 unset _nm _nm_bak _nm_snapshot _npm_log
 
 # ── Step 4: Build ─────────────────────────────────────────────────────────────
+_step "build"
 log "Building application..."
 sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The running process keeps serving until the next restart, but the NEW source tree and node_modules are already on disk — run: sudo exsiem-rollback $TS  (or fix the build error and re-run the update)"
 
@@ -4166,6 +4195,7 @@ if [[ -x "$INSTALL_DIR/tools/fetch-agent-msi.sh" || -f "$INSTALL_DIR/tools/fetch
 fi
 
 # ── Step 5: DB migration (safe — additive only, never drops columns) ───────────
+_step "database migration"
 log "Running database migrations (additive only — no data loss)..."
 # db:migrate = extensions + drizzle-kit push + supplemental SQL migrations with a
 # schema_migrations ledger (audit F-002: the raw drizzle-kit push used before
@@ -4178,6 +4208,7 @@ if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run db:migrate; then
 fi
 
 # ── Step 6: Restart service ───────────────────────────────────────────────────
+_step "service restart"
 log "Restarting ExSIEM service..."
 # Detect systemd via /run/systemd/system (the canonical check) — same as
 # install.sh's _has_systemd. 'systemctl is-system-running' previously used
@@ -4230,6 +4261,7 @@ fi
 # anything. The version is then reported from the VERSION file as what was
 # INSTALLED, labelled as such, because that is the honest claim: we verified the
 # new process is up and healthy, not what number it reports about itself.
+_step "health check"
 log "Verifying health..."
 TARGET_VERSION="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo "")"
 if [[ -z "$TARGET_VERSION" ]]; then
@@ -4278,6 +4310,7 @@ if [[ "$STATUS" == "healthy" ]]; then
     echo -e "${GREEN}${BOLD}║   Rollback point: ${TIMESTAMP}     ║${NC}"
     echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
     echo ""
+    _step_summary
     # Post-update self-verification. Same auto-fix pass install.sh runs at
     # the end of a fresh install — catches the case where a new commit
     # added a column / extension / dir and the operator didn't rerun

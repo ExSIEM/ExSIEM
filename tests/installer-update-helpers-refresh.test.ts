@@ -21,7 +21,7 @@
  *   npx tsx tests/installer-update-helpers-refresh.test.ts
  */
 import { execFileSync } from "child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -94,6 +94,51 @@ try {
     "it repairs a missing msitools, for an install created before that was in the base tools");
   ok(/fetch-agent-msi\.sh/.test(update), "it refreshes the cached Windows MSI");
   ok(/validate-install\.sh/.test(update), "it runs the post-update validator");
+
+  console.log("\n3c. the update says where the time went");
+  {
+    // "Is the upgrade faster now?" was unanswerable from a real box: the script
+    // timed exactly one step (the node_modules snapshot) and reported nothing
+    // else, so the only numbers anyone had came from a test database. An
+    // upgrade that runs for minutes should be able to say which minutes.
+    ok(/_step_summary\(\)\s*\{/.test(update), "the generated updater defines a step-timing summary");
+    const STEPS = ["rollback point", "dependency prep", "dependency install", "build",
+                   "database migration", "service restart", "health check"];
+    const missing = STEPS.filter((n) => !update.includes(`_step "${n}"`));
+    ok(missing.length === 0,
+      `every long step is timed${missing.length ? ` — untimed: ${missing.join(", ")}` : ` (${STEPS.length})`}`);
+    // Declared before first use, or the first _step call is a command-not-found
+    // under `set -e` and the update dies at the rollback point.
+    ok(update.indexOf("_step_summary()") < update.indexOf('_step "rollback point"'),
+      "…with the helpers defined before the first step that uses them");
+    ok(update.indexOf('_step "health check"') < update.lastIndexOf("_step_summary"),
+      "…and the summary printed after the last step, where the operator sees it");
+
+    // SHAPE IS NOT ENOUGH HERE. These helpers push onto bash arrays inside a
+    // script running `set -euo pipefail`, where a function whose last command
+    // is a false test returns non-zero and kills the run. Extract them and
+    // execute them.
+    const from = update.indexOf("_STEP_NAMES=(");
+    // End at the close of _step_summary, not at the first step call — everything
+    // between them is ordinary script that needs the updater's own variables.
+    const totalAt = update.indexOf('"TOTAL"', from);
+    const to = totalAt > 0 ? update.indexOf("\n}", totalAt) + 2 : -1;
+    ok(from > 0 && to > from, "the timing helpers were located in the generated script");
+    const harness = join(sandbox, "timing-harness.sh");
+    writeFileSync(harness,
+      "#!/bin/bash\nset -euo pipefail\n" +
+      'GREEN=""; NC=""; log() { echo "$*"; }\n' +
+      update.slice(from, to) +
+      '\n_step "a"\n_step "b"\n_step_summary\n');
+    let ranClean = false, out = "";
+    try {
+      out = execFileSync("bash", [harness], { encoding: "utf8", stdio: "pipe" });
+      ranClean = true;
+    } catch (e: any) { out = String(e?.stdout ?? "") + String(e?.stderr ?? ""); }
+    ok(ranClean, `the helpers survive \`set -euo pipefail\` — a non-zero return here would abort a real upgrade${ranClean ? "" : `: ${out.slice(-200)}`}`);
+    ok(/\ba\b/.test(out) && /\bb\b/.test(out) && /TOTAL/.test(out),
+      "…and report each step plus a total");
+  }
 
   console.log("\n3b. the update does not go silent for minutes, or throw away why it failed");
   {
