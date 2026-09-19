@@ -1,0 +1,9 @@
+[
+  { "label": "a-domain-in-the-message-body-is-not-the-asset",
+    "line": "<134>Aug 18 02:14:33 fw-edge-02 WatchGuard: msg_id=\"3000-0148\" msg=\"ProxyDeny: blocked GET http://invoice-payments-secure.example/pay host=invoice-payments-secure.example\" src_ip=10.1.1.5 dst_ip=203.0.113.9 action=\"Denied by policy\"",
+    "wantFields": { "parserUsed": "watchguard", "hostname": "fw-edge-02", "sourceIp": "10.1.1.5" } },
+
+  { "label": "f5-writes-host-severity-tag-and-the-host-still-resolves",
+    "line": "Jul  2 14:35:00 bigip-ltm01 notice mcpd[5544]: 01070638:5: Pool /Common/web_pool member /Common/10.20.30.9:443 monitor status down",
+    "wantFields": { "parserUsed": "parseF5BigIpExtSyslog", "hostname": "bigip-ltm01", "sourceIp": "10.20.30.9" } }
+]

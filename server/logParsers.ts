@@ -20,7 +20,7 @@ import { foldLogCategory } from "@shared/logCategory";
 import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _restorePrimitiveCoercion, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
   normalizeAction, normalizeLevel, normalizeOutcomeFields, parseCsvLine, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
-  USER_PROSE_STOPWORDS,
+  USER_PROSE_STOPWORDS, _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO,
 } from "./parsers/common";
 import {
   parseAIControlPlaneJson, parseAuditd, parseAuthLog, AUTH_PROGRAM_RE, parseAzureLog, parseCEF, parseCiscoSyslog, parseCloudTrail, parseCloudflare,
@@ -14197,14 +14197,9 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   return result;
 }
 
-// Host slot of the three syslog framings, each requiring enough of the rest of
-// the header to be sure the token really is the host. See the note above.
-const _SYSLOG_HOST_BSD =
-  /^(?:<\d{1,3}>)?\s*\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+?(?:\[\d+\])?:\s/;
-const _SYSLOG_HOST_5424 =
-  /^<\d{1,3}>1\s+\S+\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+\s+\S+\s+\S+/;
-const _SYSLOG_HOST_ISO =
-  /^(?:<\d{1,3}>)?\s*\d{4}-\d{2}-\d{2}[T ][\d:.]{8,26}(?:Z|[+-]\d{2}:?\d{2})?\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+?(?:\[\d+\])?:\s/;
+// The three syslog host-slot patterns moved to server/parsers/common.ts so that
+// extractHostname() and this backfill read the SAME definition — they disagreed,
+// and the shared helper was the one that was wrong.
 
 // ── Bulk parser for file uploads ─────────────────────────────────────────────
 

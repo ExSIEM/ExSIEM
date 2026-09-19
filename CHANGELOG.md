@@ -3,6 +3,71 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1311.0] - 2026-09-19
+
+### Fixed
+
+- **The asset column took a hostname out of the message body.**
+  `extractHostname` is read by ~1,240 call sites across thirteen parser packs,
+  and it asked the wrong question first: it looked for `host=` or `Host:`
+  ANYWHERE in the line before looking at the syslog header. The body is where
+  the other party is named, so the other party won:
+
+  | line | filed as the asset | actually emitted by |
+  |---|---|---|
+  | WatchGuard `msg="… host=invoice-payments-secure.example"` | the attacker's domain | `fw-edge-02` |
+  | squid `denied request Host: malware-cdn.example.net` | the malware CDN | `proxy-07` |
+  | postfix `connect to host=mx.partner.example failed` | the peer | `relay-01` |
+
+  In every case the emitting device was sitting in the header, unread. This is
+  the same defect the auditd work fixed for one vendor — a machine is not the
+  party that connected to it — here in the helper a thousand parsers share.
+
+  Its header branch could not have helped anyway: anchored at `^` with no
+  allowance for a PRI, so `<134>Aug 18 …` matched nothing at all, and
+  PRI-prefixed RFC3164 is the default wire format for firewalls, VPN
+  concentrators and network gear.
+
+  The header is consulted first now, using the same three framing patterns the
+  dispatcher's own backfill uses. Those patterns moved into
+  `server/parsers/common.ts` so there is one definition rather than two that
+  disagreed — the dispatcher's comment already declined to call this helper,
+  naming the WatchGuard case, so the defect was known and routed around in
+  exactly one place while everything else still called it.
+
+  The BSD pattern also now allows a severity word between the host and the tag,
+  which is F5's framing (`bigip-ltm01 notice mcpd[5544]:`). Without it the
+  stricter pattern lost the device entirely — caught by blast-radius measurement
+  against the control before this shipped, not after.
+
+  No key was removed from the fallback: a headerless record stating
+  `host=<device>` resolves exactly as it did.
+
+### Testing
+
+- `tests/the-asset-column-names-the-emitter.test.ts` pins the three body-domain
+  cases to the emitter, eight framings with and without a PRI, F5's
+  host-severity-tag shape, and the headerless records that must not change. It
+  holds the line that matters in the other direction too: a tag-only line
+  (`Aug  8 14:22:31 dhcpd DHCPACK on …`) must not donate its program name to the
+  asset column, which is the obvious way to "fix" a parser reporting no host and
+  invents a machine instead. A source-level check fails if the framing patterns
+  are ever re-declared separately.
+- Each of the three changes was reverted alone and shown red: the ordering (3
+  failures), the severity-word allowance (1), re-declaring the patterns (3).
+- Blast radius against a control worktree on the same base commit: **3 field
+  differences across 3,225 records**, all improvements — ISO-framed Chef, Puppet
+  and Cisco Secure Endpoint records whose messages read `node=undefined` now
+  name the host. Rule firings identical to control at 746/175 and 698/175.
+
+### Known, recorded, not fixed
+
+- `extractHostname` does not read the JSON spelling `"hostname":"relay-01"`,
+  because its fallback wants `=` or `:` immediately after the key and the
+  closing quote intervenes. Verified identical at the control commit —
+  pre-existing, unrelated to the ordering change, and of little consequence to
+  the parsers that call it, which reject JSON documents before they reach it.
+
 ## [2.1310.0] - 2026-09-18
 
 ### Added — Agent Hub, one live screen for the fleet
