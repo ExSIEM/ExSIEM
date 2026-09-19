@@ -1849,6 +1849,8 @@ jobs:
       # the first time that job got far enough to run it.
       - name: 'Ransomware fan-out counts distinct hosts (drives the real fire path: 4 servers alerts, 4 writes to one server does not)'
         run: npx tsx tests/ransomware-fanout-counts-distinct-hosts.test.ts
+      - name: A shipped rule fix reaches an install that already has the rule (and a rule the customer tuned is left alone) — needs the seeded first-install database this lane boots
+        run: npx tsx tests/rule-fix-reaches-an-install.test.ts
       - name: List the set (what this lane is about to run)
         run: node tools/run-tests.cjs --unwired --list
       - name: Run every test file no other step names
