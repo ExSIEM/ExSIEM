@@ -89,10 +89,17 @@ const TENANT = "default";
     ["APT29 Cozy Bear TTPs Detected", "FOGGYWEB", "Midnight Blizzard Russia-Nexus Credential Attack (retired)"],
     ["APT29 Cozy Bear TTPs Detected", "GoldMax", "Midnight Blizzard Russia-Nexus Credential Attack (retired)"],
     ["APT29 Cozy Bear TTPs Detected", "GoldFinder", "Midnight Blizzard Russia-Nexus Credential Attack (retired)"],
-    // The behaviour-only leg the survivor already carried. The retired rule's
-    // name promised this, but an earlier fix had removed its OAuth conditions
-    // for firing on routine app consent — so the survivor is where it lives.
-    ["APT29 Cozy Bear TTPs Detected", "add service principal credential", "behaviour leg of the survivor"],
+    // Not the APT29 survivor any more, and deliberately so. 2.1312.0 took this
+    // branch out of it after measuring what it actually matched: Entra's own
+    // operation name `Add service principal credentials`, which is what an
+    // administrator does every time they rotate a client secret. At CRITICAL,
+    // naming a nation-state, on routine tenant administration.
+    //
+    // The indicator is still covered — that is what this table is for — just by
+    // the rule that means it, at its own severity. Moving the row rather than
+    // deleting it keeps the guarantee: no indicator a retired rule carried may
+    // stop firing ANYTHING.
+    ["Service Principal / App Registration Abuse", "add service principal credential", "behaviour leg, rehomed in 2.1312.0"],
     ["Cobalt Strike Beacon Indicator", "Cobalt Strike Beacon", "Cobalt Strike Beacon Detected (retired)"],
     ["Cobalt Strike Beacon Indicator", "cobaltstrike payload", "Cobalt Strike Beacon Activity (retired)"],
     ["Cobalt Strike Beacon Indicator", "artifact.exe", "Cobalt Strike Beacon Activity (retired)"],

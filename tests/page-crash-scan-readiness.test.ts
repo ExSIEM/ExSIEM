@@ -204,10 +204,29 @@ async function endToEnd() {
   // Every route "(missing)" means the scanner never got as far as a page —
   // a browser that would not launch on this runner, most likely. Say so with
   // the scanner's own words, or the failure below is nine identical mysteries.
-  if (routes.every((r) => tagOf(r) === "(missing)")) {
+  const noResults = routes.every((r) => tagOf(r) === "(missing)");
+  if (noResults) {
     console.log(`\n[scanner produced no route results] exit=${out.code} chromium=${chrome}`);
     console.log("  stdout tail: " + JSON.stringify(out.stdout.slice(-800)));
     console.log("  stderr tail: " + JSON.stringify(out.stderr.slice(-2000)));
+  }
+
+  // A browser that is PRESENT but will not start is the same fact as one that
+  // is absent: the scanner was never exercised. The skip above already says so
+  // for a missing binary, and this half of the check went in without it — so a
+  // runner whose /usr/bin/chromium stopped launching reported nine failures
+  // about scanner behaviour that never ran. Nine mysteries teach a reader to
+  // discount the colour, which costs more than the check is worth.
+  //
+  // Deliberately narrow: it needs BOTH no results at all AND puppeteer's own
+  // launch-failure words. A scanner that starts and then gets a route wrong
+  // still fails, loudly, as it must.
+  const launchFailed = /waiting for the WS endpoint URL|Failed to launch the browser process|spawn .* ENOENT/i.test(out.stderr);
+  if (noResults && launchFailed) {
+    console.log(`\n[skip] Chromium at ${chrome} would not start on this machine — the browser-driven half of this test did not run.`);
+    console.log("       This is an environment fault, not a scanner fault: nothing below was exercised, so nothing below is asserted.");
+    console.log("       Fix the browser (or set PUPPETEER_EXECUTABLE_PATH to one that starts) to get this coverage back.");
+    return;
   }
 
   check("6a a page that renders passes", tagOf("/good") === "ok", tagOf("/good"));
