@@ -90,16 +90,34 @@ const chainOf = (line: string) => {
   const m = /^(\S+) (\S+) \[(.*)\]$/.exec(line);
   return m ? { key: `${m[1]} ${m[2]}`, chain: m[3] } : null;
 };
-const fixChains = new Map<string, string>();
-for (const l of fixBody) { const p = chainOf(l); if (p) fixChains.set(p.key, p.chain); }
+// Guards are compared as a UNION PER KEY, not against one remembered chain.
+// Several layers legitimately share a `method path` key — `app.use("/api/siem",
+// apiLimiter)` and `app.use("/api/siem", router)` are two lines that both read
+// `USE /api/siem`, and a mounted router's own `router.use(...)` adds more. A
+// Map keyed by path keeps only the LAST of them, so every other line with that
+// key was then compared against a chain that was never its own and reported as
+// having "lost" a guard it never carried. Latent until the walk descended into
+// mounted routers, which multiplied the collisions.
+//
+// The union is the honest question anyway: the protection this section exists
+// to give is "the guards applied at this path did not disappear", and a guard
+// applied by ANY layer at that path is applied.
 const GUARDS = ["isAuthenticated", "enforceTenantIsolation", "requireAdmin", "apiLimiter", "authLimiter", "uploadLimiter", "agentLimiter", "enrollLimiter", "aiSearchLimiter", "exqlSearchLimiter"];
-const lostGuards: string[] = [];
-for (const l of liveBody) {
-  const p = chainOf(l); if (!p) continue;
-  const before = fixChains.get(p.key); if (before === undefined) continue;
-  for (const g of GUARDS) {
-    if (before.includes(g) && !p.chain.includes(g)) lostGuards.push(`${p.key} lost ${g}`);
+const guardUnion = (lines: string[]) => {
+  const m = new Map<string, Set<string>>();
+  for (const l of lines) {
+    const p = chainOf(l); if (!p) continue;
+    let s = m.get(p.key); if (!s) { s = new Set<string>(); m.set(p.key, s); }
+    for (const g of GUARDS) if (p.chain.includes(g)) s.add(g);
   }
+  return m;
+};
+const fixGuards = guardUnion(fixBody), liveGuards = guardUnion(liveBody);
+const lostGuards: string[] = [];
+for (const [key, before] of fixGuards) {
+  const now = liveGuards.get(key);
+  if (!now) continue;                      // the path itself is gone — section 1 owns that
+  for (const g of before) if (!now.has(g)) lostGuards.push(`${key} lost ${g}`);
 }
 ok(lostGuards.length === 0,
   `every route keeps the guards it was recorded with${lostGuards.length ? `:\n      ${lostGuards.slice(0, 12).join("\n      ")}` : ""}`);

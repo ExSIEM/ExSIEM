@@ -5,15 +5,24 @@
  * covering EVERY route the server serves — so the published docs can never
  * drift from reality.
  *
- * Route inventory (ground truth) comes from the running server's
- * `GET /api/meta/routes` (admin). Save it to a file and pass the path:
+ * Route inventory (ground truth) is the REAL Express stack, collected the same
+ * way tests/fixtures/route-inventory.json is — tools/route-inventory.ts builds
+ * the app and walks it, descending into mounted routers. No argument needed.
+ *
+ * It used to default to a regex scan of the source tree, and the document it
+ * produced said "generated from the live route table" regardless. That claim
+ * was false in the common case and the numbers showed it: the scan reported
+ * 1,172 endpoints against 1,032 the server actually registers, documenting ~140
+ * that do not exist. The header now states which source was used, so the
+ * document cannot claim an authority it does not have.
+ *
+ * A saved inventory may still be passed explicitly:
  *
  *   curl -s -b cookies.txt http://localhost:5000/api/meta/routes > inventory.json
  *   npx tsx scripts/generate-openapi.ts inventory.json
  *
- * With no argument it falls back to scanning the source tree (less complete for
- * dynamically-mounted routers, but needs no running server — used in CI as a
- * smoke check that the generator runs).
+ * The source scan survives only as a last resort for an environment with no
+ * database, where the app cannot be built — and it labels itself as such.
  *
  * Outputs:
  *   docs/openapi-spec.yaml      — OpenAPI 3.0, served at /docs/openapi-spec.yaml
@@ -29,15 +38,35 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 
 // ── 1. Obtain the route inventory ──────────────────────────────────────────
-function loadInventory(): Route[] {
+type Provenance = "a saved inventory" | "the live route table" | "a source scan (NOT the live route table)";
+
+async function loadInventory(): Promise<{ routes: Route[]; provenance: Provenance }> {
   const arg = process.argv[2];
   if (arg) {
     const raw = JSON.parse(readFileSync(arg, "utf8"));
     const routes: Route[] = Array.isArray(raw) ? raw : raw.routes;
-    return routes.filter((r) => r.path.startsWith("/api"));
+    return { routes: routes.filter((r) => r.path.startsWith("/api")), provenance: "a saved inventory" };
   }
-  // Fallback: scan source for app.METHOD('/api/..') + known-prefixed routers.
-  return scanSource();
+  try {
+    const { collectRouteInventory } = await import("../tools/route-inventory");
+    const inv = await collectRouteInventory();
+    const seen = new Set<string>();
+    const routes: Route[] = [];
+    for (const e of inv) {
+      if (e.kind !== "route" || !e.path.startsWith("/api")) continue;
+      for (const method of e.methods ?? []) {
+        const key = `${method} ${e.path}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        routes.push({ method, path: e.path });
+      }
+    }
+    return { routes, provenance: "the live route table" };
+  } catch (err: any) {
+    // No database, no app — the scan is all that is left, and the document says so.
+    console.warn(`[generate-openapi] could not build the app (${err?.message ?? String(err)}) — falling back to the source scan, which over-reports.`);
+    return { routes: scanSource(), provenance: "a source scan (NOT the live route table)" };
+  }
 }
 
 // ── 2. Heuristic summaries (+ curated overrides for key endpoints) ─────────
@@ -202,7 +231,7 @@ function toYaml(obj: any, indent = 0): string {
 }
 
 // ── 5. Markdown reference ──────────────────────────────────────────────────
-function toMarkdown(routes: Route[], version: string): string {
+function toMarkdown(routes: Route[], version: string, provenance: string): string {
   const byTag: Record<string, Route[]> = {};
   for (const r of routes) {
     const tag = r.path.split("/")[2] || "root";
@@ -211,7 +240,13 @@ function toMarkdown(routes: Route[], version: string): string {
   const lines: string[] = [];
   lines.push(`# ExSIEM API Reference`);
   lines.push("");
-  lines.push(`> Version ${version} · ${routes.length} endpoints · generated from the live route table.`);
+  lines.push(`> Version ${version} · ${routes.length} endpoints · generated from ${provenance}.`);
+  lines.push("");
+  lines.push(`> Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. ` +
+    `The \`/api/detection-coverage/*\` routes are reached through a closure that forwards to their router ` +
+    `(server/routes.ts mounts them that way on purpose, so the router's blanket \`isAuthenticated\` does not gate all of \`/api\`), ` +
+    `and nothing can enumerate a router held inside a closure. \`/api/login\`, \`/api/callback\` and \`/api/logout\` exist only ` +
+    `when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.`);
   lines.push("");
   lines.push(`Auth: session cookie (\`POST /api/auth/login\`) or \`X-API-Key\` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.`);
   lines.push("");
@@ -232,12 +267,17 @@ function toMarkdown(routes: Route[], version: string): string {
 }
 
 // ── main ───────────────────────────────────────────────────────────────────
-const routes = loadInventory().sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method));
+const { routes: collected, provenance } = await loadInventory();
+const routes = collected.sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method));
 const version = (() => { try { return readFileSync(join(ROOT, "VERSION"), "utf8").trim(); } catch { return "0.0.0"; } })();
 const spec = build(routes);
 const yaml = `# Generated by scripts/generate-openapi.ts — do not edit by hand.\n# Regenerate: curl -b cookies.txt /api/meta/routes > inv.json && npx tsx scripts/generate-openapi.ts inv.json\n${toYaml(spec)}\n`;
 writeFileSync(join(ROOT, "docs", "openapi-spec.yaml"), yaml);
-writeFileSync(join(ROOT, "docs", "API_DOCUMENTATION.md"), toMarkdown(routes, version));
-console.log(`Generated OpenAPI spec + Markdown for ${routes.length} endpoints across ${spec.tags.length} tags.`);
+writeFileSync(join(ROOT, "docs", "API_DOCUMENTATION.md"), toMarkdown(routes, version, provenance));
+console.log(`Generated OpenAPI spec + Markdown for ${routes.length} endpoints across ${spec.tags.length} tags, from ${provenance}.`);
 console.log(`  → docs/openapi-spec.yaml`);
 console.log(`  → docs/API_DOCUMENTATION.md`);
+// Building the app to read its route table also starts its timers and pools, so
+// nothing closes the event loop. A generator that writes its files and then
+// hangs forever is one no CI step can call.
+process.exit(0);

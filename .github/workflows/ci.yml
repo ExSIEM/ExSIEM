@@ -1500,6 +1500,8 @@ jobs:
         run: npx tsx tests/db-push-drops-no-runtime-column.test.ts
       - name: An upgrade neither redoes work nor stalls ingest (repeat migration drops no index; DDL that cannot get its lock loses instead of parking every INSERT behind it)
         run: npx tsx tests/upgrade-does-not-stall-ingest.test.ts
+      - name: The published API reference matches the live route table (every registered endpoint documented, every documented endpoint real, and the collector replays every registrar boot calls)
+        run: npx tsx tests/api-reference-matches-routes.test.ts
       - name: Full install simulation (enterprise GPU scenario)
         run: npx tsx tests/full-install-simulation.ts
       - name: Cold-start DDL race (concurrent lazy-init of /api/backups + /api/community/stats tables — no boot 500)

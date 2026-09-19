@@ -7983,11 +7983,20 @@ ExSIEM exposes a comprehensive REST API covering every function available in the
 > **Bundled documentation.** The full guide set and a complete, auto-generated
 > OpenAPI spec ship with the product and are served (authenticated) at **`/docs`**
 > (e.g. `/docs/openapi-spec.yaml`, `/docs/API_DOCUMENTATION.md`). The in-app
-> **API Documentation** page links straight to them. The spec covers **every**
-> route the server serves — it's generated from the live route table:
+> **API Documentation** page links straight to them. The spec is generated from
+> the **live route table** — the real Express stack, walked with its mounted
+> routers descended and every registrar boot calls replayed, so it describes
+> what the server registers rather than what a scan of the source guesses. It
+> says at the top which source produced it, and names the two things a stack
+> walk cannot see (the `/api/detection-coverage/*` router, which is reached
+> through a closure on purpose, and the OIDC login routes, which exist only when
+> OIDC SSO is configured). `tests/api-reference-matches-routes.test.ts` fails
+> the build if a registered endpoint goes undocumented or a documented endpoint
+> does not exist — both of which had happened, in the same published file.
 > ```bash
-> curl -s -b cookies.txt http://localhost:5000/api/meta/routes > inv.json   # admin
-> npx tsx scripts/generate-openapi.ts inv.json                              # → docs/
+> npx tsx scripts/generate-openapi.ts                                       # → docs/
+> curl -s -b cookies.txt http://localhost:5000/api/meta/routes > inv.json   # or from a running server
+> npx tsx scripts/generate-openapi.ts inv.json
 > ```
 > `GET /api/meta/routes` (admin) returns the live route inventory, so the docs
 > can never drift from what the server actually serves. `/docs` requires a

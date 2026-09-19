@@ -2,6 +2,16 @@
   {
     "shadowed": "GET /api/reports/history",
     "by": "GET /api/reports/:id",
-    "reason": "NOT actually shadowed: the :id handler declines it explicitly — `if (id === \"history\") return next()` — so control reaches the literal route registered later. An Express handler may refuse a match, which a stack-order analysis alone cannot see. If that next() is ever removed, this entry becomes a lie and the endpoint silently starts returning 'report not found' for a valid history request."
+    "reason": "NOT actually shadowed: the :id handler declines it explicitly \u2014 `if (id === \"history\") return next()` \u2014 so control reaches the literal route registered later. An Express handler may refuse a match, which a stack-order analysis alone cannot see. If that next() is ever removed, this entry becomes a lie and the endpoint silently starts returning 'report not found' for a valid history request."
+  },
+  {
+    "shadowed": "GET /api/agents/recent-logs",
+    "by": "GET /api/agents/:id",
+    "reason": "NOT actually shadowed: server/routes.ts's :id handler declines it explicitly \u2014 `if (id === \"recent-logs\" || id === \"config\" || id === \"actions\" || id === \"queries\") return next()` \u2014 so control reaches the literal route. Invisible until the inventory walk descended into mounted routers; the literal is registered inside one, which is why a pair this old had never needed an entry. If that next() is ever removed, the endpoint silently starts answering 'Agent not found' for a valid request."
+  },
+  {
+    "shadowed": "GET /api/iocs/export",
+    "by": "GET /api/iocs/:id",
+    "reason": "NOT actually shadowed: server/routes/iocs.ts's :id handler declines it explicitly \u2014 `if (req.params.id === \"export\") return next()` \u2014 and its own comment says why ('registered later in a mounted router'). The export route lives in a mounted router, so neither side of this pair was visible to the inventory until the walk descended. If that next() is ever removed, an IOC export silently becomes a 404 for an IOC whose id is 'export'."
   }
 ]
