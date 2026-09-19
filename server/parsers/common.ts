@@ -1384,11 +1384,61 @@ export function extractTimestamp(line: string): string {
   return new Date().toISOString();
 }
 
+// Host slot of the three syslog framings, each requiring enough of the rest of
+// the header to be sure the token really is the host — the trailing `tag:` is
+// what stops a tag-only line (`Aug  8 14:22:31 dhcpd DHCPACK on …`) handing
+// back `dhcpd`. These lived in server/logParsers.ts, where the dispatcher's own
+// hostname backfill used them correctly while `extractHostname` below used a
+// weaker pattern of its own. One definition now, read by both.
+// The optional severity word is F5's framing and several others': the host is
+// followed by `notice`/`err`/`warning` and THEN the tag — `Jul  2 14:35:00
+// bigip-ltm01 notice mcpd[5544]: …`. Without it the host slot did not match at
+// all and the device was lost. It is a fixed list of syslog severity words
+// rather than `\w+`, so the tag-only protection survives: in `Aug  8 14:22:31
+// dhcpd DHCPACK on 10.0.0.5` the word after the candidate is not a severity, and
+// nothing that follows ends in `tag:`, so `dhcpd` is still refused.
+export const _SYSLOG_HOST_BSD =
+  /^(?:<\d{1,3}>)?\s*\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+(?:(?:emerg|alert|crit|critical|err|error|warning|warn|notice|info|debug)\s+)?\S+?(?:\[\d+\])?:\s/i;
+export const _SYSLOG_HOST_5424 =
+  /^<\d{1,3}>1\s+\S+\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+\s+\S+\s+\S+/;
+export const _SYSLOG_HOST_ISO =
+  /^(?:<\d{1,3}>)?\s*\d{4}-\d{2}-\d{2}[T ][\d:.]{8,26}(?:Z|[+-]\d{2}:?\d{2})?\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+?(?:\[\d+\])?:\s/;
+
+/**
+ * The machine that EMITTED the line.
+ *
+ * ~1,240 call sites across thirteen parser packs read the asset column from
+ * this one helper, and it asked the wrong question first. It looked for
+ * `host=` or `Host:` ANYWHERE in the line before looking at the syslog header —
+ * so a value out of the MESSAGE BODY won, and the body is where the peer is
+ * named:
+ *
+ *   WatchGuard  …msg="blocked GET http://invoice-payments-secure.example/pay
+ *                     host=invoice-payments-secure.example"   -> the attacker's domain
+ *   squid       …denied request Host: malware-cdn.example.net -> the malware CDN
+ *   postfix     …connect to host=mx.partner.example failed    -> the peer
+ *
+ * In each case the device that wrote the line is sitting in the header, and the
+ * asset column got the other party instead. The dispatcher's own backfill in
+ * server/logParsers.ts already refused to use this helper for exactly that
+ * reason, in a comment naming the WatchGuard case — so the defect was known and
+ * routed around in one place while everything else still called it.
+ *
+ * Its second branch could not read the header anyway: anchored at `^` with no
+ * allowance for a PRI, so `<134>Aug 18 02:14:33 paw-01 …` returned nothing at
+ * all, and PRI-prefixed RFC3164 is the default wire format for firewalls, VPN
+ * concentrators and network gear. Same defect, and the same fix, as the
+ * `extractTimestamp` branch that steps over a PRI.
+ *
+ * The header is consulted FIRST now, using the same three patterns the
+ * dispatcher uses. No key was removed from the fallback: a headerless record
+ * that states `host=<device>` still resolves exactly as it did.
+ */
 export function extractHostname(line: string): string | undefined {
+  const header = (_SYSLOG_HOST_BSD.exec(line) ?? _SYSLOG_HOST_5424.exec(line) ?? _SYSLOG_HOST_ISO.exec(line))?.[1];
+  if (header) return header;
   const m = line.match(/\bhost(?:name)?[=:]\s*"?([A-Za-z0-9_.\-]+)"?/i);
   if (m) return m[1];
-  const rfc3164 = line.match(/^[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+([A-Za-z0-9_.\-]+)\s/);
-  if (rfc3164) return rfc3164[1];
   return undefined;
 }
 
