@@ -38,6 +38,7 @@ import { dirname, join } from "path";
 import { createServer, type Server } from "http";
 import type { AddressInfo } from "net";
 import { requireDisposableDatabase } from "./_destructive-guard";
+import { requireLiveDb } from "./_require-live-db";
 
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "K7x2mNp9vRt4wZs6yBc8dFg1hJl3nQ5aE0uY";
 process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || "c".repeat(64);
@@ -109,8 +110,12 @@ ok(feedAuthHeaders("misp", "K")["Authorization"] === "K", "MISP takes the raw ke
 ok(feedAuthHeaders("taxii", "K")["Authorization"] === "Bearer K", "everything else uses Bearer");
 ok(feedAuthHeaders("taxii", undefined)["Authorization"] === undefined, "no key → no Authorization header");
 
-if (!process.env.DATABASE_URL) {
-  console.log("\n(skipping the live section — DATABASE_URL not set)");
+// Gated through requireLiveDb rather than a bare DATABASE_URL check: CI has a
+// database, so a missing one there is a broken job, not a reason to report a
+// pass for a live exercise that never ran. The previous form ended the run
+// with `process.exit(failed > 0 ? 1 : 0)`, which tests/db-gates-fail-closed
+// could not see — it looked only for a literal exit(0).
+if (!requireLiveDb("the threat-intel feed fetch exercise")) {
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }

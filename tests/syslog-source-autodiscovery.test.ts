@@ -27,6 +27,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { requireLiveDb } from "./_require-live-db";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -71,8 +72,12 @@ ok(!/e\.hostname|parsedFields/.test(mod),
   "row identity comes from the socket peer only — never from message content");
 
 // ── DB-backed scenarios ─────────────────────────────────────────────────────
-if (!process.env.DATABASE_URL) {
-  console.log("\n⚠️  DATABASE_URL not set — static checks only; DB scenarios skipped.");
+// Gated through requireLiveDb rather than a bare DATABASE_URL check: CI has a
+// database, so a missing one there is a broken job, not a reason to report a
+// pass for a live exercise that never ran. The previous form ended the run
+// with `process.exit(failed > 0 ? 1 : 0)`, which tests/db-gates-fail-closed
+// could not see — it looked only for a literal exit(0).
+if (!requireLiveDb("the syslog auto-discovery scenarios")) {
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }

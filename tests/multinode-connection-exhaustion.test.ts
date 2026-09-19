@@ -22,10 +22,15 @@ import crypto from "crypto";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import pg from "pg";
+import { requireLiveDb } from "./_require-live-db";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL;
-if (!DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping (live two-node test needs a real PostgreSQL)."); process.exit(0); }
+// One variable of indirection used to hide this guard from
+// tests/db-gates-fail-closed: it matched only the literal
+// `process.env.DATABASE_URL` spelling. CI has a database, so a missing one
+// there fails rather than reporting a pass for a two-node test that never ran.
+if (!requireLiveDb("the live two-node connection-exhaustion test")) process.exit(0);
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

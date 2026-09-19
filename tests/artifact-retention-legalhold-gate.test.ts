@@ -37,6 +37,7 @@ import { requireDisposableDatabase } from "./_destructive-guard";
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { requireLiveDb } from "./_require-live-db";
 
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "K7x2mNp9vRt4wZs6yBc8dFg1hJl3nQ5aE0uY";
 process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || "b".repeat(64);
@@ -96,8 +97,12 @@ ok(/SET expires_at = created_at/.test(fn) && fn.indexOf("SET expires_at = create
   "stamping expires_at (non-destructive) still runs for every tenant");
 
 // ── Behavioural: real Postgres ───────────────────────────────────────────────
-if (!process.env.DATABASE_URL) {
-  console.log("\n(skipping the live-DB section — DATABASE_URL not set)");
+// Gated through requireLiveDb rather than a bare DATABASE_URL check: CI has a
+// database, so a missing one there is a broken job, not a reason to report a
+// pass for a live exercise that never ran. The previous form ended the run
+// with `process.exit(failed > 0 ? 1 : 0)`, which tests/db-gates-fail-closed
+// could not see — it looked only for a literal exit(0).
+if (!requireLiveDb("the legal-hold retention exercise")) {
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }

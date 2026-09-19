@@ -45,6 +45,7 @@ import { execFileSync } from "child_process";
 import { readdirSync, readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { requireLiveDb } from "./_require-live-db";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -72,9 +73,12 @@ function runtimeColumns(): Array<{ table: string; col: string; file: string }> {
 const cols = runtimeColumns();
 ok(cols.length > 20, `found ${cols.length} runtime ADD COLUMN statements to check`);
 
-if (!process.env.DATABASE_URL) {
-  console.log("\n(skipping the live section — DATABASE_URL not set)");
-  console.log("  This test needs a Postgres it can create a throwaway database on.");
+// Gated through requireLiveDb rather than a bare DATABASE_URL check: CI has a
+// database, so a missing one there is a broken job, not a reason to report a
+// pass for a live exercise that never ran. The previous form ended the run
+// with `process.exit(failed > 0 ? 1 : 0)`, which tests/db-gates-fail-closed
+// could not see — it looked only for a literal exit(0).
+if (!requireLiveDb("the db:migrate column-preservation check")) {
   console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }

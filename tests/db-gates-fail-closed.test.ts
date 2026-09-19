@@ -98,15 +98,57 @@ function allJobs(ci: string): Map<string, string> {
  *     assigns a placeholder so the import graph loads; it skips nothing.
  *   • a guard that already exits non-zero (`process.exit(2)`) — already closed.
  *   • `return false` out of a boolean helper — that is a value, not a skip.
- * What is left is a bare `return;`, `process.exit(0)` or `skip(…)`: a green
- * exit standing in for an exercise that never ran.
+ * What is left is a bare `return;`, an exit that can be zero, or `skip(…)`: a
+ * green exit standing in for an exercise that never ran.
+ *
+ * TWO HOLES THIS USED TO HAVE, both found by a file it DID catch. It matched
+ * only the literal `process.env.DATABASE_URL` spelling, and only the literal
+ * exits `process.exit(0)` and `process.exit(<1-9>)`. So:
+ *
+ *   • `process.exit(failed > 0 ? 1 : 0)` — the idiom this repo's own tests use
+ *     to end a partial run — matched neither the zero nor the non-zero branch,
+ *     and passed. Seven db-simulation tests were skipping silently through
+ *     exactly that gap, plus two I had just written.
+ *   • `const DATABASE_URL = process.env.DATABASE_URL; if (!DATABASE_URL) …` —
+ *     one variable of indirection and the guard was invisible.
+ *
+ * Evading a pattern is not the same as satisfying the invariant, and a detector
+ * that only recognises one spelling teaches people the spelling. So the guard
+ * is now found through any alias ACTUALLY ASSIGNED from the env (never a bare
+ * `if (!url)`, which would flag unrelated code), and an exit counts as closed
+ * only when it is a positive integer LITERAL — anything computed could be zero.
  */
+
+/** Local names that hold process.env.DATABASE_URL, so a guard on them counts. */
+function dbEnvAliases(src: string): string[] {
+  const names = new Set<string>();
+  for (const m of src.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*process\.env\.DATABASE_URL\b/g)) {
+    names.add(m[1]);
+  }
+  // `const { DATABASE_URL } = process.env`
+  if (/(?:const|let|var)\s*\{[^}]*\bDATABASE_URL\b[^}]*\}\s*=\s*process\.env\b/.test(src)) {
+    names.add("DATABASE_URL");
+  }
+  return [...names];
+}
+
 function silentlySkips(src: string): boolean {
-  for (const m of src.matchAll(/if\s*\(\s*!\s*process\.env\.DATABASE_URL\s*\)/g)) {
-    const blk = src.slice(m.index! + m[0].length, m.index! + m[0].length + 300);
-    if (/^\s*\{?\s*process\.env\.DATABASE_URL\s*=/.test(blk)) continue;
-    if (/process\.exit\(\s*[1-9]/.test(blk)) continue;
-    if (/\breturn\s*;|process\.exit\(\s*0|\bskip\(/.test(blk)) return true;
+  const guards: RegExp[] = [
+    /if\s*\(\s*!\s*process\.env\.DATABASE_URL\s*\)/g,
+    /if\s*\(\s*process\.env\.DATABASE_URL\s*===?\s*undefined\s*\)/g,
+    ...dbEnvAliases(src).map((n) => new RegExp(`if\\s*\\(\\s*!\\s*${n}\\s*\\)`, "g")),
+  ];
+  for (const re of guards) {
+    for (const m of src.matchAll(re)) {
+      const blk = src.slice(m.index! + m[0].length, m.index! + m[0].length + 400);
+      // Assigning a placeholder skips nothing.
+      if (/^\s*\{?\s*(?:process\.env\.)?DATABASE_URL\s*=/.test(blk)) continue;
+      // Already fails closed: a throw, or an exit on a positive integer LITERAL.
+      if (/\bthrow\b/.test(blk.slice(0, 200))) continue;
+      if (/process\.exit\(\s*[1-9]\d*\s*\)/.test(blk)) continue;
+      // Anything else that ends the run can end it green.
+      if (/\breturn\s*;|process\.exit\(|\bskip\(/.test(blk)) return true;
+    }
   }
   return false;
 }
