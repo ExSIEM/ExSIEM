@@ -3,6 +3,137 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1314.0] - 2026-09-19
+
+### Fixed — a rule named "Secret Accessed" was watching writes
+
+Three cloud secret/key rules came out of `rules:prose` together. Ten real
+records were probed against the **whole library** first, before anything was
+edited, and **seven of the ten raised nothing at all** — every Azure Key Vault
+export operation, and the two AWS KMS control-plane calls that matter most.
+
+**`Azure Key Vault Certificate Export` missed every real export.** Its five
+branches were `Key.*Vault.*certificate.*export`, `AKV.*certificate.*download.*unauth`,
+`azure.*keyvault.*cert.*steal` — the log asked to name the product *and* the
+intent. A Key Vault audit record does neither:
+
+```
+{"category": "AuditEvent", "operationName": "CertificateGet",
+ "resourceId": "/SUBSCRIPTIONS/A1/.../MICROSOFT.KEYVAULT/VAULTS/CORPVAULT",
+ "identity": {"claim": {"upn": "attacker@corp.com"}}, "resultSignature": "OK"}
+```
+
+The words "Azure Key Vault" appear nowhere — the vault is in the resource id,
+in capitals, as a path segment. What the record carries is an `operationName`.
+All three real export operations — `CertificateGet`, `CertificateBackup`,
+`KeyExport` — were measured MISS against the whole library; `Azure Key Vault
+Key Deleted` covers only the destruction case.
+
+`CertificateGet` is in the rewrite on purpose, and it is the branch that
+matters most: **for a Key Vault certificate the GET returns the private key.**
+Reading it out is the export. `SecretGet`, `SecretBackup` and `KeyBackup` are
+the same operation wearing different nouns.
+
+The rule has a negation because the same operation vocabulary covers the vault
+doing its job: `CertificateCreate`, `SecretSet`, `KeyImport`, and a read the
+vault **refused** (`resultSignature: Forbidden`) which took nothing with it.
+
+**`AWS KMS Key Compromise Indicator` was retargeted from decrypt volume to the
+control plane.** That is the substantive change, not the regex. It wanted
+`KMS.*key.*decrypt.*unusual.*volume` and `AWS.*KMS.*unusual.*caller` —
+CloudTrail writes an eventName and request parameters, and has no opinion about
+whether a caller is unusual. But a straight translation would have been wrong
+too: a busy application decrypts thousands of times a day, so counting decrypts
+is a measure of business hours. What a compromise looks like *on a key* is
+somebody changing who may use it, or switching it off:
+
+```
+"eventName": "PutKeyPolicy", "requestParameters": {"policy": "{\"Principal\":{\"AWS\":\"*\"}}"}
+"eventName": "DisableKey"
+"eventName": "DisableKeyRotation"
+```
+
+`PutKeyPolicy` can hand the key to every principal on the internet in one call.
+`DisableKey` makes everything it ever encrypted unreadable. Both raised nothing
+before. An ordinary `Decrypt` stays quiet.
+
+`ScheduleKeyDeletion` is **deliberately absent**: `AWS KMS Key Deletion
+Scheduled` and `AWS KMS Key Deleted` already read it and both are PROVEN,
+measured in the same probe run rather than assumed.
+
+**And the probe found why `CancelRotateSecret` looked covered when it was not.**
+`AWS Secrets Manager Secret Accessed` carried this branch:
+
+```
+secretId.*prod
+```
+
+which matches **any** Secrets Manager record whose secret id contains "prod" —
+`RotateSecret`, `UpdateSecret`, `DeleteSecret`, `CancelRotateSecret`. A rule
+named *Secret Accessed*, at **HIGH**, fired on an administrator rotating a
+production secret. It reads `GetSecretValue` now, which is what its name says.
+
+`Cloud Service Principal Secret Rotation Disabled` takes over the event that was
+being mis-attributed: AWS `CancelRotateSecret`, `rotationEnabled: false`, and
+`AutomaticallyAfterDays: 0`. Its Entra branches were dropped rather than
+rewritten — **Entra has no secret rotation feature to disable**, so no such
+event exists to match, and the gate asserts the branches stay gone so they are
+not reinstated on the same reasoning that put them there.
+
+### Changed — two mutations left the suite green, and both were real
+
+`CLAUDE.md` asks that every gate be shown to fail. Eight mutations were run
+against gate 900; six went red immediately and two did not.
+
+**Deleting the KMS rule's second condition changed nothing.** The condition was
+`(kms\.amazonaws\.com|\bkeyId\b|\bKMS\b)`, sitting there to stop an IAM or S3
+record naming a key becoming a KMS finding. It cannot do that: `PutKeyPolicy`,
+`DisableKeyRotation` and `CancelKeyDeletion` are AWS KMS API names that exist in
+no other service, so every line passing condition 1 passes condition 2 by
+construction. No real line could be found that would need rejecting. Rather
+than prop it up with an invented one, **the condition is gone**, with the
+reasoning recorded where it stood — the same call made for the hypervisor and
+appliance-admin negations earlier this session. A condition that cannot be
+exercised reads as protection and is not.
+
+**Deleting the Key Vault bare-token alternative also changed nothing**, and that
+one was a gap in the gate rather than in the rule. Every test line asserted the
+raw-JSON shape, which the `operationName[":=]` alternative matches — but the
+probe output shows what the parser actually produces:
+
+```
+HIT  CertificateBackup
+      → Azure Key Vault Certificate Export   [parsed+pushed]
+```
+
+The record is reduced to the operation name and nothing else, and on that path
+only the bare-token alternative matches. Asserting the JSON shape alone tested
+half the pattern. The compact form is asserted now, and the mutation goes red.
+
+The KMS rule's remaining condition was then mutated in both directions to
+confirm the gate holds without the deleted one: dropping `DisableKey` fails the
+"key disabled" assertion, and adding `Decrypt` back fails the "ordinary
+decrypt stays quiet" assertion.
+
+### Verified
+
+Probe: 7 hit / 3 miss, all as designed — five previously-missed attack lines
+now fire, and `RotateSecret` by an administrator is quiet.
+
+Efficacy 1339 → **1344/1344**. False positives **0.00%**. Threshold-bench
+false positives **0**. Multiplicity **1.38** with coverage 1218 → **1221**.
+PROVEN 738 → **741**, UNTESTED 597 → **594**. Prose chains **348 → 345**, and
+the ratchet baseline came down in the same commit. Security-regression gate
+**11,933 passed, 0 failed**. `rules:verify`, `rules:reachable`, `rules:collide`,
+`rules:deadbranch`, `rules:healthy`, `parsers:claims`, `repo-integrity`,
+`readme-claims-match-source`, `category-fidelity`, `parser-universe`,
+`log-category-canonical`, `first-run-docs-coverage` all green.
+
+Not exercised here: Docker, a live cloud provider, or a real Key Vault /
+CloudTrail feed. Every line above is a record shape written against published
+vendor formats and run through this repository's own ingest paths, both parsed
+and pushed — not traffic captured from a live tenant.
+
 ## [2.1313.0] - 2026-09-19
 
 ### Fixed

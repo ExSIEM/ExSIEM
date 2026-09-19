@@ -415,7 +415,22 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects disabling of automatic secret/credential rotation for cloud service principals.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(service.*principal.*rotation.*disabled|client.*secret.*expiry.*never|credential.*rotation.*off.*service.*account|API.*key.*rotation.*disabled|secret.*never.*expire.*service)" },
+      // WHAT THIS REPLACED, and the half of it that was never serviceable.
+      // Five prose chains, of which `service.*principal.*rotation.*disabled`
+      // and `client.*secret.*expiry.*never` could NEVER have matched anything:
+      // Entra has no secret-rotation feature to disable, so there is no event
+      // to write. A long-lived app secret is a posture finding somebody
+      // computes, not something the tenant logs.
+      //
+      // What IS an event is AWS Secrets Manager rotation being cancelled —
+      // `CancelRotateSecret` is a real CloudTrail eventName, and so is an
+      // `UpdateSecret` carrying `rotationEnabled: false`. Both were measured
+      // MISS against every rule that should own them: the only thing that fired
+      // was `AWS Secrets Manager Secret Accessed`, through a `secretId.*prod`
+      // branch that made it fire on every management call on a production
+      // secret. That branch is gone in the same release, so this rule now owns
+      // the ground cleanly rather than sharing it with a misfire.
+      { field: "message", operator: "regex", value: "(?i)(\\bCancelRotateSecret\\b|rotationEnabled[\"'\\s:=]{1,4}(false|0)\\b|RotationRules[^\\n]{0,60}AutomaticallyAfterDays[\"'\\s:=]{1,4}0\\b|\\bDisableKeyRotation\\b|rotation[\\s_-]?polic\\w{0,3}[^\\n]{0,20}(delet|remov|disabl))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,

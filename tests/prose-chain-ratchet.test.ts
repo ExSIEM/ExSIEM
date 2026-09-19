@@ -23,9 +23,9 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of 2.1312.0. Two more rules left the class: the Google Workspace
-// OAuth rule rewritten onto the scope list, and a measured duplicate withdrawn.
-const BASELINE = 348;
+// The count as of 2.1314.0. Three more rules left the class: Azure Key Vault
+// export, the AWS KMS control plane, and Secrets Manager rotation.
+const BASELINE = 345;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

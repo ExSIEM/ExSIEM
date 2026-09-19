@@ -1527,7 +1527,16 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects GetSecretValue API calls from unusual sources indicating credential theft.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GetSecretValue|aws.*secrets.*manager.*accessed|secretId.*prod|GetSecret.*secretsmanager|eventName.*GetSecretValue)" },
+      // `secretId.*prod` CAME OUT. It matched any secretsmanager record whose
+      // secret id contains "prod", so a rule named "Secret Accessed" fired at
+      // HIGH on every MANAGEMENT call against a production secret —
+      // `RotateSecret` by an administrator from an internal address included.
+      // Measured on real CloudTrail records while retargeting
+      // `Cloud Service Principal Secret Rotation Disabled`, which is the rule
+      // that should read the rotation events and now does.
+      //
+      // What is left names the read itself, which is what the rule is about.
+      { field: "message", operator: "regex", value: "(?i)(GetSecretValue|aws.*secrets.*manager.*accessed|GetSecret.*secretsmanager)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

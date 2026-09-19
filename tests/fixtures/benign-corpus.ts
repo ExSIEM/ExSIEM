@@ -2423,4 +2423,15 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // narrowing a PROVEN rule on one observation is how coverage gets lost.
   { id: "entra-service-principal-secret-rotated", bucket: "policy", why: "An administrator rotating a client secret — Entra's own operation name is `Add service principal credentials`, and an APT29 attribution rule matched it at CRITICAL until that branch was removed.",
     line: `{"category": "AuditLogs", "operationName": "Add service principal credentials", "resultType": "Success", "initiatedBy": {"user": {"userPrincipalName": "admin@corp.com", "ipAddress": "10.0.0.{i}"}}, "targetResources": [{"displayName": "Corp Reporting App", "type": "ServicePrincipal"}]}` },
+
+  // The vault and the key doing their jobs. The first is the line that made a
+  // rule named "Secret Accessed" fire at HIGH on routine administration.
+  { id: "aws-secretsmanager-rotate-routine", bucket: "clean", why: "An administrator ROTATING a production secret. `AWS Secrets Manager Secret Accessed` carried a `secretId.*prod` branch, so it fired at HIGH on every management call against a production secret — including the rotation it should want.",
+    line: `{"eventVersion": "1.08", "eventSource": "secretsmanager.amazonaws.com", "eventName": "RotateSecret", "userIdentity": {"userName": "admin"}, "requestParameters": {"secretId": "prod/db/master"}, "sourceIPAddress": "10.0.0.{i}"}` },
+  { id: "azure-keyvault-certificate-created", bucket: "clean", why: "A Key Vault certificate being CREATED — the vault doing its job, in the same operationName vocabulary as the export.",
+    line: `{"category": "AuditEvent", "operationName": "CertificateCreate", "resourceId": "/SUBSCRIPTIONS/A1/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/CORPVAULT", "identity": {"claim": {"upn": "admin@corp.com"}}, "callerIpAddress": "10.0.0.{i}", "resultSignature": "OK"}` },
+  { id: "azure-keyvault-get-forbidden", bucket: "clean", why: "A certificate read the vault REFUSED. The operation is the export operation; nothing left the vault.",
+    line: `{"category": "AuditEvent", "operationName": "CertificateGet", "resourceId": "/SUBSCRIPTIONS/A1/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/CORPVAULT", "identity": {"claim": {"upn": "jdoe@corp.com"}}, "callerIpAddress": "10.0.0.{i}", "resultSignature": "Forbidden"}` },
+  { id: "aws-kms-routine-decrypt", bucket: "clean", why: "An ordinary KMS decrypt — the thing the key exists for, thousands of times a day. The rule used to count these as a compromise indicator.",
+    line: `{"eventVersion": "1.08", "eventSource": "kms.amazonaws.com", "eventName": "Decrypt", "userIdentity": {"userName": "svc_app"}, "requestParameters": {"keyId": "abc-12{i}"}, "sourceIPAddress": "10.0.0.{i}"}` },
 ];
