@@ -2116,7 +2116,11 @@ export function parseTenable(obj: any): NormalizedLog | null {
     source: "tenable",
     level: sevId >= 4 ? "error" : sevId >= 3 ? "warn" : "info",
     category: "vulnerability",
-    message: `[${obj.severity?.name || `Sev-${sevId}`}] ${obj.pluginName || obj.name} — ${ip}:${obj.port || ""}`,
+    // Both spellings of the finding's name can be absent, and neither was
+    // guarded, so the message read `[Sev-0] undefined — 10.0.0.5:`. The plugin
+    // id is what Tenable itself keys on and is worth more than the word
+    // "undefined" to whoever reads the row.
+    message: `[${obj.severity?.name || `Sev-${sevId}`}] ${obj.pluginName || obj.name || (obj.pluginID != null ? `plugin ${obj.pluginID}` : "finding")} — ${ip}:${obj.port || ""}`,
     sourceIp: safeIp(typeof ip === "string" ? ip : undefined),
     port: safePort(obj.port),
     rawLine: JSON.stringify(obj).substring(0, 500),

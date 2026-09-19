@@ -2567,7 +2567,25 @@ export function parseCiscoCatalyst(line: string): NormalizedLog | null {
     source: "cisco-catalyst",
     level: sevNum <= 2 ? "error" : sevNum <= 4 ? "warn" : "info",
     category: "network",
-    message: `${mod || "CISCO"}-${severity}-${msgId}: ${line.substring(line.indexOf(": ") + 2, 300)}`,
+    // The prefix is made of the `%MOD-SEV-ID:` triple, and only `mod` was
+    // guarded — so a record naming its module without carrying the whole triple
+    // composed `CISCO-undefined-undefined:` into the column an analyst reads.
+    // That is not a corner: a well-formed Catalyst line routes to `cisco`, and
+    // what reaches THIS parser is the degraded shape a relay left behind, which
+    // is exactly the case with no triple to read. Verified against this tree —
+    // `… sw-core-01 STORM_CONTROL alert: %STORM_CONTROL reached threshold on
+    // Gi7/7` produced `CISCO-undefined-undefined: …`. With no triple there is no
+    // tag to state, so none is stated.
+    //
+    // `indexOf(": ")` returning -1 also made the body `substring(1, 300)`,
+    // silently dropping the line's first character. No line that reaches this
+    // parser without a colon could be constructed, so that one is guarded
+    // rather than demonstrated.
+    message: (() => {
+      const at = line.indexOf(": ");
+      const body = at >= 0 ? line.substring(at + 2, 300) : line.substring(0, 300);
+      return m ? `${mod}-${severity}-${msgId}: ${body}` : body;
+    })(),
     sourceIp: safeIp(ip),
     rawLine: line,
     parserUsed: "cisco-catalyst",

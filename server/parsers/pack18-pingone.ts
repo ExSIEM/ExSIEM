@@ -71,13 +71,17 @@ export function parseNetflowJson(obj: any): NormalizedLog | null {
   if (!obj?.src_port && !obj?.dst_port && !obj?.direction) return null;
   const protoNum = parseInt(obj.proto) || 0;
   const protoName = protoNum === 6 ? "TCP" : protoNum === 17 ? "UDP" : protoNum === 1 ? "ICMP" : String(protoNum);
+  // `|| 0` guards a FALSY input, not a non-numeric one, so a byte count that
+  // is present but unparseable yields NaN and the message read `bytes=NaN`.
+  // The clause is dropped rather than defaulted to 0, because "0 bytes" is a
+  // claim about the flow and "we could not read it" is not the same claim.
   const bytes = parseInt(obj.bytes || obj.in_bytes || 0);
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "netflow",
     level: "info",
     category: "network",
-    message: `FLOW ${obj.src_addr}:${obj.src_port || ""} -> ${obj.dst_addr}:${obj.dst_port || ""} proto=${protoName} bytes=${bytes}`,
+    message: `FLOW ${obj.src_addr}:${obj.src_port || ""} -> ${obj.dst_addr}:${obj.dst_port || ""} proto=${protoName}${Number.isFinite(bytes) ? ` bytes=${bytes}` : ""}`,
     sourceIp: safeIp(obj.src_addr),
     destinationIp: safeIp(obj.dst_addr),
     // safePort, not parseInt: collectors emit dst_port as "" or a service name

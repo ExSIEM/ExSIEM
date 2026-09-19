@@ -2498,7 +2498,11 @@ export function parseSaltStackJson(obj: any): NormalizedLog | null {
     source: "saltstack",
     level: failed ? "warn" : "info",
     category: "config-management",
-    message: `SaltStack ${func} on ${minion} result=${result}${error ? " error=" + error : ""}${jid ? " jid=" + jid : ""}`,
+    // `result=${result}` was the one clause with no guard, while `error` and
+    // `jid` beside it both drop out when absent — so a return carrying no
+    // result composed `result=undefined`. `!= null` rather than a truthiness
+    // test, because `false` is a real SaltStack result and must still print.
+    message: `SaltStack ${func} on ${minion}${result != null ? ` result=${result}` : ""}${error ? " error=" + error : ""}${jid ? " jid=" + jid : ""}`,
     hostname: minion || undefined,
     action: failed ? "fail" : "success",
     rawLine: JSON.stringify(obj),

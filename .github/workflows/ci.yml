@@ -1362,6 +1362,8 @@ jobs:
         run: npx tsx tests/a-dotted-number-is-not-always-an-address.test.ts
       - name: The hostname column names the emitter, not a domain from the message body (~1,240 parsers read one helper)
         run: npx tsx tests/the-asset-column-names-the-emitter.test.ts
+      - name: A missing field is absent, not the word undefined (five composers wrote it into the message an analyst reads)
+        run: npx tsx tests/a-missing-field-is-absent-not-the-word-undefined.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)

@@ -1916,7 +1916,10 @@ export function parseKICSJson(obj: any): NormalizedLog | null {
     source: "kics",
     level: sevMap[severity ?? "MEDIUM"] ?? "warn",
     category: "vulnerability",
-    message: `KICS: [${severity}] ${queryName ?? "IaC finding"} in ${file ?? "?"}:${line ?? "?"} (${queries?.length ?? "?"} findings)`,
+    // Four fields on this line carry `?? "?"` and `severity` alone did not, so
+    // a finding without one read `KICS: [undefined]`. Same `"?"` marker as its
+    // neighbours rather than a new convention.
+    message: `KICS: [${severity ?? "?"}] ${queryName ?? "IaC finding"} in ${file ?? "?"}:${line ?? "?"} (${queries?.length ?? "?"} findings)`,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseKICSJson",
   };
