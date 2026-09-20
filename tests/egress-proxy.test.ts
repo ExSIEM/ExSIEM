@@ -25,16 +25,22 @@ import { createServer as createHttpServer, request as httpRequest, type Incoming
 import { createServer as createHttpsServer } from "https";
 import { connect as netConnect } from "net";
 import { spawn, execFileSync } from "child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { createRequire } from "module";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails.push(msg); console.log("  ❌ " + msg); } }
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const TSX = join(ROOT, "node_modules", ".bin", "tsx");
+// tsx's real entry file, resolved through the package, not node_modules/.bin/tsx.
+// Under pnpm that .bin entry is a POSIX shell shim, and `node <shim>` dies on
+// its first line of shell ("SyntaxError: missing ) after argument list") — so
+// every child here "crashed" and 26 assertions read as failures of the proxy
+// code that never ran. The package entry is the same file on both layouts.
+const TSX = createRequire(import.meta.url).resolve("tsx/cli");
 
 // ───────────────────────── 1. which proxy, for which target — in process
 console.log("\n1. the proxy is chosen the way everything else on the box chooses one");

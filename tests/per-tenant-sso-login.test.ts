@@ -54,8 +54,19 @@ import { mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { generateKeyPairSync, randomBytes, randomUUID, sign as cryptoSign } from "crypto";
 import { inflateRawSync } from "zlib";
+import { createRequire } from "module";
 import pg from "pg";
-import { SignedXml } from "xml-crypto";
+
+// xml-crypto is what @node-saml/node-saml verifies signatures with, and it is
+// only THAT package's dependency: under pnpm's strict layout it is not
+// resolvable from the project root, so a top-level import failed at link time
+// ("Cannot find package 'xml-crypto'") before requireLiveDb above could even
+// say whether the run had a database. Resolving it FROM node-saml gives the
+// assertions exactly the xml-crypto the server verifies with — the property
+// the header promises — without declaring a dependency the product does not
+// have. (A direct devDependency would pin a second copy that could drift.)
+const nodeSamlRequire = createRequire(createRequire(import.meta.url).resolve("@node-saml/node-saml"));
+const { SignedXml } = nodeSamlRequire("xml-crypto") as { SignedXml: any };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL!;

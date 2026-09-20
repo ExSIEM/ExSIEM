@@ -4035,7 +4035,9 @@ export const userTenantGrants = pgTable("user_tenant_grants", {
   createdAt: timestamp("created_at").defaultNow(),
 }, (table) => [
   uniqueIndex("uq_user_tenant_grant").on(table.userId, table.tenantId),
-  index("idx_user_tenant_grants_user").on(table.userId),
+  // No separate (user_id) index: the unique key above leads on it, so a lookup
+  // by user walks that key. The 2.1313.0 audit found the old one prefix-
+  // redundant (L-03); migrations/0033 drops it on existing installs.
 ]);
 
 export const slaConfigurations = pgTable("sla_configurations", {
@@ -4750,8 +4752,11 @@ export const securityAuditEvents = pgTable("security_audit_events", {
 }, (table) => [
   index("idx_security_events_type").on(table.eventType),
   index("idx_security_events_severity").on(table.severity),
-  index("idx_security_events_tenant").on(table.tenantId),
-  index("idx_security_events_created").on(table.createdAt),
+  // No bare (tenant_id) or (created_at) index: each was a strict prefix of a
+  // composite below — (tenant_id, created_at, id) and (created_at, id) — so
+  // the planner walked the composite for those lookups anyway while every
+  // audit write maintained the prefix too. Found by the 2.1313.0 audit (L-03);
+  // migrations/0033 drops both on existing installs.
   index("idx_security_events_user").on(table.userId),
   // (created_at, id) — the exact order auditSeal.ts seals and verifies in.
   // Measured on 350k rows: with sparse timestamps the planner ignores this and
@@ -5185,7 +5190,10 @@ export const agentIdentities = pgTable("agent_identities", {
   revokedReason: text("revoked_reason"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
-  index("idx_agent_identities_tenant").on(table.tenantId),
+  // No bare (tenant_id) index: all three composites below lead on it. Found
+  // prefix-redundant by the 2.1313.0 audit (L-03); migrations/0033 drops it on
+  // existing installs (0016 still creates it first on a fresh one, deliberately
+  // unedited — its checksum would change and it would re-run everywhere).
   index("idx_agent_identities_status").on(table.tenantId, table.status),
   index("idx_agent_identities_type").on(table.tenantId, table.agentType),
   uniqueIndex("idx_agent_identities_instance_uniq").on(table.tenantId, table.instanceId),

@@ -169,6 +169,11 @@ jobs:
         run: npx tsx tests/compose-durable-and-proxy-trust.test.ts
       - name: The uninstaller finds the Compose stack by label and --keep-data is authoritative (M-07)
         run: npx tsx tests/uninstall-compose-volumes.test.ts
+      # L-03: no declared index may be a strict left-prefix of another btree on
+      # the same table (the audit's six prefix-redundant groups, four indexes,
+      # dropped by migrations/0033 and never re-declared).
+      - name: No prefix-redundant index is declared, and the dropped ones stay dropped (L-03)
+        run: npx tsx tests/schema-index-prefix-redundancy.test.ts
       # The documented first-run command, and the one this job just ran. An
       # override that names a direct dependency without matching its spec makes
       # `npm install` exit EOVERRIDE before installing anything — which shipped,
