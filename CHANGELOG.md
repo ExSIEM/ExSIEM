@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1333.0] - 2026-09-20
+
+### Fixed
+- **The generic JSON fallback read `source_ip` but not `sourceIp`.** Its key lists grew one spelling at a time and went ragged in both directions, with the schema's own canonical name among the casualties: `source_ip`, `SourceIP` and `sourceIPAddress` were read and **`sourceIp`** was not; `client_ip`, `ClientIP` and `clientIP` were read and `clientIp` was not; `remoteIp` was read and `remote_ip` was not; `remote_addr` was read and `remoteAddress` was not. Nested, `client.ip` and `client.ipAddress` were read and `client.ip_address` was not.
+- Any JSON product with no dedicated parser therefore reached storage with **no peer address at all** — which is what IP-keyed thresholds, geo enrichment, threat-intel matching and UEBA entity resolution all run on. Measured over 34 real-world spellings: **9 kept, 25 lost; now 16 kept.** The destination list was ragged the same way and got the same treatment.
+- `remoteAddress` is what MongoDB Atlas's admin API sends; `client.ip_address` is what 1Password's Events API sends.
+
+### Notes
+- Only **siblings of spellings already accepted** were added, which makes the existing policy consistent rather than widening it — the policy being the one already written above that code: a wrong value is worse than an empty one, because an empty field cannot be counted while a fabricated one is treated as real.
+- Still refused, and now pinned: `addr` and `address` (could be a MAC, an email or a street), `peerAddress`, `userIp`, `loginIp`, `deviceIp`, and `hostIp` — which names the *asset* rather than the peer. Accepting any of them turns the new gate red, so passing it can never become a reason to loosen the rule.
+- Blast radius over the corpus: **0**. No existing record uses these spellings, so the whole gain is for products the corpus does not yet carry.
+- **Two parsers that were not broken**, checked and recorded rather than changed: `1password` and `mongodb-atlas-json` looked unreachable under a first set of probe lines, and both were errors in the probe — 1Password events do carry `category`, and the MongoDB parser targets the database *audit* log (`atype`/`param`), not the Atlas admin-API event shape. Both parse their real formats correctly; corpus fixtures were added for them instead, which also removes two entries from the uncovered-parser list.
+
 ## [2.1332.0] - 2026-09-20
 
 ### Fixed
