@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { useRole } from "@/hooks/useRole";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -370,6 +371,13 @@ export default function UpdateCenter() {
 
   const logEndRef = useRef<HTMLDivElement>(null);
 
+  // The update log and the live update stream are the PLATFORM's installer
+  // output — paths, remotes, build output for the shared SIEM — and the server
+  // serves both to superadmins only, like the update trigger itself. Read the
+  // role here so a tenant admin never opens a request the server will refuse:
+  // a 403 on an EventSource is an onerror the browser would otherwise retry.
+  const { isSuperAdmin } = useRole();
+
   // ── Data fetching ─────────────────────────────────────────────────────────
   const {
     data: updateStatus,
@@ -400,7 +408,7 @@ export default function UpdateCenter() {
       const json = await res.json().catch(() => ({ log: "" }));
       return typeof json?.log === "string" ? json.log : "";
     },
-    enabled: historyOpen,
+    enabled: historyOpen && isSuperAdmin,
   });
 
   // ── Mutations ─────────────────────────────────────────────────────────────
@@ -442,7 +450,10 @@ export default function UpdateCenter() {
 
   // ── SSE connection ────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!isUpdating) return;
+    // isUpdating is only ever set by a successful (superadmin-only) trigger, so
+    // the role check is belt-and-braces; it keeps the stream from being opened
+    // by anyone the server would answer with a 403.
+    if (!isUpdating || !isSuperAdmin) return;
 
     if (typeof EventSource === "undefined") {
       setUpdateLog(["[SSE not supported] Please use the CLI to check update progress."]);
@@ -489,11 +500,13 @@ export default function UpdateCenter() {
         ...prev,
         `[${timestamp}] Connection to update stream lost.`,
       ].slice(-MAX_UPDATE_LOG_LINES));
+      // Close, never let the browser auto-reconnect: a refused stream (403)
+      // would otherwise be reopened in a loop for as long as the page is up.
       es.close();
     };
 
     return () => es.close();
-  }, [isUpdating]);
+  }, [isUpdating, isSuperAdmin]);
 
   // ── Auto-scroll ───────────────────────────────────────────────────────────
   useEffect(() => {
@@ -864,7 +877,11 @@ export default function UpdateCenter() {
               </CollapsibleTrigger>
               <CollapsibleContent>
                 <CardContent className="pt-0">
-                  {historyData === undefined && historyOpen ? (
+                  {!isSuperAdmin ? (
+                    <p className="text-sm text-muted-foreground py-4" data-testid="text-update-history-superadmin-only">
+                      The update log is the platform's installer output and is visible to superadmins only.
+                    </p>
+                  ) : historyData === undefined && historyOpen ? (
                     <div className="flex items-center gap-2 text-muted-foreground text-sm py-4">
                       <Loader2 className="w-4 h-4 animate-spin" />
                       Loading history...

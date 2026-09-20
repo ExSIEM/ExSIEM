@@ -248,10 +248,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 14. Privileged self-update read routes must be admin-gated ──────────────────
 {
   const upd = stripComments(read("server/updateService.ts"));
-  ok(/update\/stream"[\s\S]{0,200}roleAtLeast\([^,]+,\s*"admin"\)/.test(upd),
-    "updateService.ts: GET /api/system/update/stream must require admin (leaks build output)");
-  ok(/update\/history"[\s\S]{0,200}roleAtLeast\([^,]+,\s*"admin"\)/.test(upd),
-    "updateService.ts: GET /api/system/update/history must require admin (leaks build log)");
+  // Superadmin, as middleware, since the 2.1313.0 audit (M-05): the stream and
+  // the log are the PLATFORM's installer output, and the inline admin check
+  // they used to carry let a tenant admin in an MSSP deployment watch the
+  // shared SIEM rebuild itself.
+  ok(/update\/stream", isAuthenticated, requireSuperAdmin,/.test(upd),
+    "updateService.ts: GET /api/system/update/stream must require superadmin (platform installer output)");
+  ok(/update\/history", isAuthenticated, requireSuperAdmin,/.test(upd),
+    "updateService.ts: GET /api/system/update/history must require superadmin (platform build log)");
 }
 
 // ── 15. bulk-import must validate the CSV URL before the ACL side-effect ────────
@@ -10700,7 +10704,9 @@ function goCaseWords(src: string, probe: string): string[] {
   // (being a kill, not a drop) never reaches the drop counter either.
   ok(/MAX_BUFFER_TOTAL/.test(fw) && /function enforceGlobalCap/.test(fw),
     "ingestForwarder.ts: a cap bounds total residency across all tenants, not just within each one");
-  ok(/enforceGlobalCap\(\)/.test(fw.split("function capBuffer")[1] ?? ""),
+  // capBuffer passes its per-call shed account through (M-10: the shipper is told
+  // what accepting its batch cost), so the call carries an argument now.
+  ok(/enforceGlobalCap\((?:acct)?\)/.test(fw.split("function capBuffer")[1] ?? ""),
     "…enforced on the path that adds to the buffer, so it holds continuously");
   ok(/Math\.max\(\s*MAX_BUFFER,/.test(fw),
     "…and can never be configured BELOW the per-tenant cap (which would silently break single-tenant behaviour)");

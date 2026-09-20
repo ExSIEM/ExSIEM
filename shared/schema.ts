@@ -2378,7 +2378,10 @@ export const AGENT_ACTION_TYPES = [
   //                  its original path so the move is REVERSIBLE.
   // restore_file   put a quarantined file back. Recovery must always exist:
   //                every quarantine engine eventually quarantines something it
-  //                should not have.
+  //                should not have. The console names the quarantine record
+  //                (or sha256 + original path); the server resolves that into
+  //                the signed {sha256, path, quarantinePath?} the agent acts
+  //                on — canonicalRestoreParams in server/activeResponse.ts.
   "collect_file", "quarantine_file", "restore_file",
   // Run the diagnostics the agent already knows how to assemble and send it
   // back, so a support conversation does not start with "please email me the
@@ -2525,8 +2528,11 @@ export const agentArtifacts = pgTable("agent_artifacts", {
   actionId: varchar("action_id"),
   kind: text("kind").notNull(),            // file | diagnostics | quarantine
   sourcePath: text("source_path"),          // where it came from on the endpoint
-  // Where a quarantined file now sits ON THE ENDPOINT, so restore_file can put
-  // it back without the console having to remember.
+  // Where a quarantined file now sits ON THE ENDPOINT, as the agent reported it
+  // in its quarantine_file result (the result route writes this row). A
+  // restore_file that names this row is resolved from these columns into the
+  // signed {sha256, path, quarantinePath} the agent acts on, so the console
+  // never has to remember the locator.
   quarantinePath: text("quarantine_path"),
   filename: text("filename").notNull(),
   sizeBytes: integer("size_bytes").notNull().default(0),

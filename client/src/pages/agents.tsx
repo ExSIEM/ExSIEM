@@ -323,8 +323,9 @@ export default function AgentsPage() {
     actionType: string; ip: string; pid: string; processName: string;
     username: string; filePath: string; reason: string; ttlSecs: string;
     persistSurface: string; persistId: string; restartDelaySecs: string;
+    sha256: string; artifactId: string;
   }>({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", filePath: "", reason: "", ttlSecs: "900",
-       persistSurface: "", persistId: "", restartDelaySecs: "60" });
+       persistSurface: "", persistId: "", restartDelaySecs: "60", sha256: "", artifactId: "" });
   const [configForm, setConfigForm] = useState<{
     fimPaths: string; fimIntervalSecs: string; enableFim: boolean;
     intervalSecs: string; logSources: string; enableSyslog: boolean; syslogPort: string;
@@ -872,14 +873,14 @@ export default function AgentsPage() {
 
   const openResponseDialog = useCallback((agent: Agent) => {
     setResponseForm({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", filePath: "", reason: "", ttlSecs: "900",
-                      persistSurface: "", persistId: "", restartDelaySecs: "60" });
+                      persistSurface: "", persistId: "", restartDelaySecs: "60", sha256: "", artifactId: "" });
     setResponseAgent(agent);
   }, []);
 
   const submitAction = () => {
     if (!responseAgent) return;
     const { actionType, ip, pid, processName, username, filePath, reason, ttlSecs,
-            persistSurface, persistId, restartDelaySecs } = responseForm;
+            persistSurface, persistId, restartDelaySecs, sha256, artifactId } = responseForm;
     if (!reason.trim() || reason.trim().length < 3) {
       toast({ title: "Reason required", description: "Enter a reason (min 3 chars) for the audit trail.", variant: "destructive" });
       return;
@@ -892,7 +893,15 @@ export default function AgentsPage() {
       if (processName.trim()) (params as any).processName = processName.trim();
     } else if (actionType === "disable_user") params = { username: username.trim() };
     else if (actionType === "collect_file" || actionType === "quarantine_file") params = { path: filePath.trim() };
-    else if (actionType === "restore_file") params = { path: filePath.trim() };
+    else if (actionType === "restore_file") {
+      // The server signs { sha256, path, quarantinePath? }. Name the quarantine
+      // RECORD and it resolves the rest from what this agent reported when it
+      // quarantined; or give the hash and the original path yourself. Never
+      // both — see restore_file in server/activeResponse.ts.
+      params = artifactId.trim()
+        ? { artifactId: artifactId.trim() }
+        : { sha256: sha256.trim().toLowerCase(), path: filePath.trim() };
+    }
     else if (actionType === "restart_host") params = { delaySecs: parseInt(restartDelaySecs, 10) || 0 };
     else if (actionType === "remove_persistence") {
       // Both fields come from a persistence event the agent itself raised. They
@@ -1969,20 +1978,53 @@ export default function AgentsPage() {
                 </p>
               )}
 
-              {(responseForm.actionType === "collect_file" || responseForm.actionType === "quarantine_file" ||
-                responseForm.actionType === "restore_file") && (
+              {(responseForm.actionType === "collect_file" || responseForm.actionType === "quarantine_file") && (
                 <div>
-                  <Label className="text-xs text-muted-foreground">
-                    {responseForm.actionType === "restore_file"
-                      ? "Original path of the quarantined file"
-                      : "Absolute path on the endpoint"}
-                  </Label>
+                  <Label className="text-xs text-muted-foreground">Absolute path on the endpoint</Label>
                   <Input
                     value={responseForm.filePath}
                     onChange={(e) => setResponseForm({ ...responseForm, filePath: e.target.value })}
                     placeholder="C:\Users\jane\Downloads\invoice.pdf.exe"
                     data-testid="input-file-path"
                   />
+                </div>
+              )}
+
+              {responseForm.actionType === "restore_file" && (
+                <div className="space-y-3" data-testid="form-restore-file">
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Quarantine record id (the completed Quarantine File action, from Response history)</Label>
+                    <Input
+                      value={responseForm.artifactId}
+                      onChange={(e) => setResponseForm({ ...responseForm, artifactId: e.target.value })}
+                      placeholder="id of the quarantine to undo"
+                      data-testid="input-restore-artifact-id"
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground">…or name the file yourself, leaving the record id blank:</p>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">sha256 it was quarantined under</Label>
+                    <Input
+                      value={responseForm.sha256}
+                      onChange={(e) => setResponseForm({ ...responseForm, sha256: e.target.value })}
+                      placeholder="64-hex sha256 from the quarantine result"
+                      data-testid="input-restore-sha256"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Original path of the quarantined file</Label>
+                    <Input
+                      value={responseForm.filePath}
+                      onChange={(e) => setResponseForm({ ...responseForm, filePath: e.target.value })}
+                      placeholder="C:\Users\jane\Downloads\invoice.pdf.exe"
+                      data-testid="input-file-path"
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground rounded border p-3 bg-muted/50">
+                    Either form becomes the one signed instruction the agent executes: the hash locates the quarantined
+                    copy, the path is where it goes back. The agent refuses a copy outside its own quarantine directory,
+                    a symlink, and any destination the machine needs in order to boot.
+                  </p>
                 </div>
               )}
 
@@ -2139,6 +2181,25 @@ export default function AgentsPage() {
                     <p className="text-xs">Reason: {a.reason}</p>
                     {a.result?.message && <p className="text-xs text-muted-foreground">Result: {a.result.message}</p>}
                     <p className="text-xs text-muted-foreground">{formatDateTime(a.createdAt, "")}</p>
+                    {a.actionType === "quarantine_file" && a.status === "completed" && historyAgent && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        data-testid={`button-restore-${a.id}`}
+                        onClick={() => {
+                          // Undo THIS quarantine: the action's id is the record the
+                          // server resolves into the signed restore.
+                          const agent = historyAgent;
+                          setHistoryAgent(null);
+                          setResponseForm({ actionType: "restore_file", ip: "", pid: "", processName: "", username: "", filePath: "",
+                                            reason: "", ttlSecs: "900", persistSurface: "", persistId: "", restartDelaySecs: "60",
+                                            sha256: "", artifactId: a.id });
+                          setResponseAgent(agent);
+                        }}
+                      >
+                        Restore this file
+                      </Button>
+                    )}
                   </div>
                 ))
               )}

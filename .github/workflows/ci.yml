@@ -113,6 +113,14 @@ jobs:
         run: npx tsx tests/fetch-agent-msi-signer-check.test.ts
       - name: The pnpm build-script policy is one both supported majors read, and CI installs every admitted major (M-13)
         run: npx tsx tests/pnpm-build-script-policy.test.ts
+      # M-04/M-05: cluster status and the update stream/log are platform facts,
+      # superadmin only, as middleware an audit of chains can see; M-06: a
+      # restore_file is signed over the canonical {sha256, path} the endpoint
+      # can execute, and the endpoint refuses anything outside its quarantine.
+      - name: Cluster status and update output are platform-operator only (M-04, M-05)
+        run: npx tsx tests/platform-status-superadmin-only.test.ts
+      - name: restore_file is signed over what the endpoint can execute, and the endpoint contains it (M-06)
+        run: npx tsx tests/restore-file-contract.test.ts
       # The documented first-run command, and the one this job just ran. An
       # override that names a direct dependency without matching its spec makes
       # `npm install` exit EOVERRIDE before installing anything — which shipped,

@@ -10,7 +10,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
 import { apiLimiter } from "./security";
-import { roleAtLeast, requireAdmin, effectiveRoleFor } from "./rbac";
+import { requireAdmin, requireSuperAdmin, effectiveRoleFor } from "./rbac";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("update-service");
@@ -727,14 +727,15 @@ export function registerUpdateRoutes(app: Express): void {
   });
 
   // ── GET /api/system/update/stream ─────────────────────────────────────────
-  // Admin-only: streams the live output of a privileged self-update (git pull /
-  // npm build) which can surface filesystem paths, remote URLs, and build
-  // secrets. Matches the admin gate on the POST that triggers the update.
-  app.get("/api/system/update/stream", isAuthenticated, (req: any, res) => {
-    const streamRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
-    if (!roleAtLeast(streamRole, "admin")) {
-      return res.status(403).json({ error: "Admin access required to view update output" });
-    }
+  // Superadmin-only: streams the live output of a privileged self-update (git
+  // pull / npm build) which surfaces filesystem paths, remote URLs and build
+  // output for the WHOLE platform. The POST that triggers the update is
+  // superadmin-only on the effective role; the stream that shows what it did
+  // was gated one rung lower, on the stored role, so a tenant admin — or a
+  // switched MSSP admin — could watch the shared SIEM rebuild itself. Expressed
+  // as the middleware rather than an inline comparison so an audit of chains
+  // sees it (rbac.ts, requireSuperAdmin).
+  app.get("/api/system/update/stream", isAuthenticated, requireSuperAdmin, (req: any, res) => {
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
@@ -797,13 +798,11 @@ export function registerUpdateRoutes(app: Express): void {
   });
 
   // ── GET /api/system/update/history ────────────────────────────────────────
-  // Admin-only: returns the raw self-update/build log verbatim (internal paths,
-  // git remotes, build output). Same gate as the update trigger + live stream.
-  app.get("/api/system/update/history", isAuthenticated, (req: any, res) => {
-    const histRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
-    if (!roleAtLeast(histRole, "admin")) {
-      return res.status(403).json({ error: "Admin access required to view update history" });
-    }
+  // Superadmin-only: returns the raw self-update/build log verbatim (internal
+  // paths, git remotes, build output) — the platform's operational history,
+  // not a tenant's. Same gate as the update trigger and the live stream, for
+  // the same reason.
+  app.get("/api/system/update/history", isAuthenticated, requireSuperAdmin, (_req: any, res) => {
     const logPaths = [
       "/var/log/exsiem-installer/update.log",
       // (/tmp/exsiem-update.log is gone: any local user could plant it and the

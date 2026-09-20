@@ -9435,7 +9435,7 @@ Windows hosts report the security updates the Windows Update Agent says are miss
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/cluster/status` | Cluster health and node list |
+| `GET` | `/api/cluster/status` | Cluster rollup — mode, node totals, fleet EPS, manager address (superadmin; alias `/api/system/cluster-status`) |
 | `GET` | `/api/cluster/nodes` | List all cluster nodes |
 | `POST` | `/api/cluster/nodes/register` | Register a new ingest or manager node |
 | `POST` | `/api/cluster/nodes/heartbeat` | Node heartbeat (called by nodes automatically) |
@@ -9551,8 +9551,8 @@ Windows hosts report the security updates the Windows Update Agent says are miss
 | `GET` | `/api/system/update` | Admin | Check for available updates |
 | `GET` | `/api/system/update-status` | Admin | Current update status |
 | `POST` | `/api/system/update` | Admin | Apply available update |
-| `GET` | `/api/system/update/history` | Admin | Update history |
-| `GET` | `/api/system/update/stream` | Admin | SSE stream of live update progress |
+| `GET` | `/api/system/update/history` | Superadmin | The raw update log — platform installer output, not a tenant's |
+| `GET` | `/api/system/update/stream` | Superadmin | SSE stream of live update progress |
 | `POST` | `/api/system/cluster-update` | Admin | Trigger cluster-wide update |
 
 **Monitoring/Prometheus scrape config:**

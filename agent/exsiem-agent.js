@@ -4238,13 +4238,23 @@ async function runFileAction(action) {
     }
 
     if (action.actionType === "restore_file") {
-      // The console sends the quarantine path it recorded; the sidecar beside the
-      // file is the fallback, so a restore still works when the record is lost.
-      const qPath = String(p.quarantinePath || "") ||
-        (p.sha256 ? require("path").join(quarantineDir(INSTALL_DIR), `${p.sha256}.quarantined`) : "");
-      const r = restoreFile({ quarantinePath: qPath, originalPath: String(p.path || "") });
+      // The signed payload is { sha256, path, quarantinePath? }: the server has
+      // resolved whatever the console named into the hash this agent filed the
+      // copy under and the absolute path it came from. quarantinePath is the
+      // exact locator this agent reported when it quarantined; without it the
+      // copy is where quarantine_file always puts one, <quarantine>/<sha256>.
+      // The hash is checked as hex BEFORE it becomes a path component, and
+      // restoreFile() then refuses anything outside the quarantine directory,
+      // any symlink, and any destination the machine needs in order to boot.
+      const sha256 = String(p.sha256 || "");
+      if (p.quarantinePath !== undefined && typeof p.quarantinePath !== "string") return fail("params.quarantinePath must be a string");
+      if (!p.quarantinePath && !/^[0-9a-f]{64}$/.test(sha256)) {
+        return fail("restore_file needs the quarantine locator: a quarantinePath, or the sha256 the file was quarantined under");
+      }
+      const qPath = String(p.quarantinePath || "") || require("path").join(quarantineDir(INSTALL_DIR), `${sha256}.quarantined`);
+      const r = restoreFile({ quarantinePath: qPath, originalPath: String(p.path || ""), installDir: INSTALL_DIR, platform: PLATFORM });
       if (!r.ok) return fail(r.reason);
-      return done(`restored ${r.restoredTo}`, { restoredTo: r.restoredTo });
+      return done(`restored ${r.restoredTo}`, { restoredTo: r.restoredTo, ...(sha256 ? { sha256 } : {}) });
     }
 
     if (action.actionType === "collect_diagnostics") {

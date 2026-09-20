@@ -236,7 +236,7 @@ import { registerScheduledReportRoutes } from './routes/scheduledReports';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
-import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken } from './activeResponse';
+import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken, quarantineRecordFromResult, canonicalRestoreParams } from './activeResponse';
 import { rolloutTick, haltRollout } from './agentRollout';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
@@ -4682,7 +4682,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // still authenticate their forwarders on an identifier, and until when.
   // Platform-wide by construction, so superadmin only. Nothing here can hand
   // back a secret — the row is reduced to a mode and two dates.
-  app.get("/api/admin/forwarder-auth-inventory", isAuthenticated, apiLimiter, requireSuperAdmin, async (_req: any, res) => {
+  app.get("/api/admin/forwarder-auth-inventory", isAuthenticated, apiLimiter, requireSuperAdmin, enforceTenantIsolation, async (_req: any, res) => {
     try {
       const now = Date.now();
       const tenantsList = await storage.getTenants();
@@ -5406,6 +5406,59 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const result = (req.body?.result && typeof req.body.result === "object") ? req.body.result : {};
       const updated = await storage.updateAgentActionStatus(actionId, status, result);
       await storage.updateAgentLastSeen(agent.id, req.ip);
+
+      // The quarantine's RECORD. The agent reports where the copy went, what it
+      // hashed to and where it came from; that is what a later restore_file is
+      // built from, so it is written to agent_artifacts as the row the schema
+      // always described and nothing had been writing. Guarded on the action
+      // still having been in flight when this result arrived: a replayed report
+      // must not mint a second record for the same quarantine.
+      const wasInFlight = ["pending", "sent", "acknowledged"].includes(String(action.status));
+      if (wasInFlight && status === "completed" && action.actionType === "quarantine_file") {
+        const rec = quarantineRecordFromResult(result);
+        if (!rec) {
+          routeLog.warn(`quarantine_file ${actionId} completed but its result carries no restorable record (sha256/sourcePath) — restore by id will not be possible`);
+        } else {
+          try {
+            await storage.createAgentArtifact({
+              tenantId: action.tenantId,
+              agentId: agent.id,
+              actionId: action.id,
+              kind: "quarantine",
+              sourcePath: rec.sourcePath,
+              quarantinePath: rec.quarantinePath ?? null,
+              filename: rec.filename ?? (rec.sourcePath.split(/[\\/]+/).pop() || "quarantined"),
+              sizeBytes: rec.size ?? 0,
+              sha256: rec.sha256,
+              storagePath: null,
+              status: "quarantined",
+              reason: action.reason ?? null,
+              requestedBy: (action as any).requestedBy ?? null,
+            } as any);
+          } catch (e: any) {
+            // The file IS quarantined; only the index row failed. The action's own
+            // result still holds the record, and restore-by-id falls back to it.
+            routeLog.error(`quarantine record for action ${actionId} could not be written: ${e?.message ?? String(e)}`);
+          }
+        }
+      }
+      // A restored file is no longer in quarantine: close the record so the
+      // same id cannot be used to sign a second restore of a copy that is gone.
+      if (wasInFlight && status === "completed" && action.actionType === "restore_file") {
+        const sha = String((action.params as any)?.sha256 ?? "");
+        if (/^[0-9a-f]{64}$/.test(sha)) {
+          try {
+            const rows = await storage.getAgentArtifacts(action.tenantId, { agentId: agent.id, limit: 500 });
+            for (const r of rows) {
+              if (r.kind === "quarantine" && r.status === "quarantined" && r.sha256 === sha) {
+                await storage.updateAgentArtifactStatus(r.id, "restored");
+              }
+            }
+          } catch (e: any) {
+            routeLog.warn(`could not mark quarantine ${sha.slice(0, 12)}… restored for agent ${agent.id}: ${e?.message ?? String(e)}`);
+          }
+        }
+      }
 
       // The endpoint says it removed itself. Finish the job here rather than
       // leaving a row an operator has to notice and clean up: "Uninstall &
@@ -6181,6 +6234,49 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       }
       const ttl = Number.isInteger(ttlSecs) ? Math.min(Math.max(ttlSecs, 60), 86400) : 900;
 
+      // What gets signed is what the ENDPOINT executes, and for restore_file the
+      // two were never the same thing. The console names a quarantine by its
+      // record id (or by sha256 + original path); the agent locates the copy by
+      // hash under its quarantine directory and needs the original path to put
+      // it back. Resolve the console's form into that canonical shape HERE,
+      // from a record this tenant's own agent produced, and sign the result —
+      // a signature over a shape the agent cannot act on is a tamper-evident
+      // way of failing.
+      let signedParams: Record<string, any> = validated.params!;
+      if (validated.actionType === "restore_file") {
+        const p = validated.params as { artifactId?: string; sha256?: string; path?: string };
+        if (p.artifactId) {
+          // The quarantine record: the agent_artifacts row written from the
+          // agent's quarantine_file result, or — for quarantines recorded before
+          // that row existed — the completed quarantine_file action itself. Both
+          // must belong to THIS tenant and THIS agent; a foreign or missing id
+          // gets the same 404 so an id is not an oracle for other tenants' rows.
+          const owned = (row: any) => row && row.agentId === agent.id && row.tenantId === (agent as any).tenantId;
+          const art = await storage.getAgentArtifactById(p.artifactId);
+          let record: ReturnType<typeof quarantineRecordFromResult> = null;
+          if (art) {
+            if (!owned(art)) return res.status(404).json({ message: "No quarantine record with that id on this agent" });
+            if (art.kind !== "quarantine") return res.status(400).json({ message: `Artifact ${p.artifactId} is a ${art.kind} record, not a quarantine — only a quarantined file can be restored` });
+            if (art.status !== "quarantined") return res.status(400).json({ message: `That quarantine is already ${art.status} — there is nothing in quarantine to restore` });
+            record = quarantineRecordFromResult({ sha256: art.sha256, sourcePath: art.sourcePath, quarantinePath: art.quarantinePath, size: art.sizeBytes, filename: art.filename });
+          } else {
+            const qa = await storage.getAgentActionById(p.artifactId);
+            if (!owned(qa) || qa!.actionType !== "quarantine_file" || qa!.status !== "completed") {
+              return res.status(404).json({ message: "No completed quarantine with that id on this agent" });
+            }
+            record = quarantineRecordFromResult(qa!.result);
+          }
+          if (!record) return res.status(400).json({ message: "That quarantine record does not carry a restorable sha256 and original path" });
+          const canon = canonicalRestoreParams(record);
+          if (!canon.ok) return res.status(400).json({ message: `That quarantine record cannot be restored: ${canon.error}` });
+          signedParams = canon.params;
+        } else {
+          // Direct form, already validated: the hash locates the copy, the path is
+          // where it goes back. Rebuilt field by field so nothing else rides along.
+          signedParams = { sha256: p.sha256!, path: p.path! };
+        }
+      }
+
       // Active-response blast-radius breaker (default OFF). Destructive actions
       // (isolate_host / kill_process / disable_user / block_ip) disrupt endpoints;
       // a compromised or rogue admin session could mass-issue them across a tenant's
@@ -6220,7 +6316,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const signature = computeActionSignature({
         agentId: agent.id,
         actionType: validated.actionType!,
-        params: validated.params!,
+        params: signedParams,
         createdAt,
         ttlSecs: ttl,
       });
@@ -6229,7 +6325,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         tenantId: (agent as any).tenantId,
         agentId: agent.id,
         actionType: validated.actionType!,
-        params: validated.params!,
+        params: signedParams,
         status: "pending",
         reason: reason.trim().slice(0, 2000),
         requestedBy: userId,

@@ -81,7 +81,7 @@ Four layers protect ingested events from loss:
 
 - Nodes self-register (`POST /api/cluster/nodes/register`) and heartbeat (`/heartbeat`) into a **LOGGED `cluster_nodes`** table, authenticated by a shared `CLUSTER_KEY` (constant-time compare) **plus** a per-node issued secret.
 - **Stale-node reaper** — the leader-gated `startNodeHealthMonitor()` (`nodeRegistry.ts:489-518`) marks a node `offline` when `last_heartbeat < NOW() - 90s`, every 60s.
-- Fleet status: `GET /api/cluster/status` (alias `/api/system/cluster-status`); the per-node registry is superadmin-only.
+- Fleet status: `GET /api/cluster/status` (alias `/api/system/cluster-status`) and the per-node registry are both superadmin-only — node totals, fleet EPS and the manager's address are facts about the platform, not about a tenant.
 
 **Env:** `CLUSTER_KEY` (required for multi-node), `EXSIEM_MANAGER_URL` (ingest nodes).
 

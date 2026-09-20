@@ -1569,6 +1569,17 @@ still see with both fields matching exactly, and refuses `winlogon`, Windows
 `service`, `shell-profile` and `rc-local` outright — see
 [README → Removing what an attacker left behind](../README.md#removing-what-an-attacker-left-behind).
 
+`restore_file` takes `{ "artifactId" }` — the id of the quarantine record (the
+`agent_artifacts` row a completed `quarantine_file` produced, or that action's
+own id) — **or** `{ "sha256", "path" }`: the lowercase hex the file was
+quarantined under and its absolute original path. Never both. The server
+resolves either into the canonical signed params
+`{ "sha256", "path", "quarantinePath"? }` before it signs and stores the action
+— a record that is not a completed quarantine of this agent in this tenant is
+a `404`, an already-restored one a `400` — and that canonical shape is what the
+agent executes: it refuses a copy outside its own quarantine directory, a
+symlink, and any destination the machine needs in order to boot.
+
 **Staged rollouts (admin):** update a fleet in waves, releasing the next only
 once the previous one has checked back in *at the new version* — see
 [README → Staged rollout](../README.md#staged-rollout--the-canary-decides-whether-the-rest-gets-it).
@@ -1802,7 +1813,7 @@ POST   /api/cluster/logs/forward        — forward a log batch (written under t
 POST   /api/cluster/enrollment-tokens   — mint a single-use, expiring, tenant-bound token (superadmin): { "tenantId"?, "nodeType"?, "ttlMinutes"?: 1–10080 }
 GET    /api/cluster/nodes               — list nodes with heartbeat age (superadmin)
 DELETE /api/cluster/nodes/:id           — mark a node offline (superadmin)
-GET    /api/cluster/status              — rollup { "mode", "nodeCount", "onlineCount", "totalEps", "managerIp" } (admin; alias /api/system/cluster-status)
+GET    /api/cluster/status              — rollup { "mode", "nodeCount", "onlineCount", "totalEps", "managerIp" } (superadmin — platform-wide totals and the manager address; alias /api/system/cluster-status)
 GET    /api/cluster/ai-pool             — AI endpoint-pool health (admin)
 GET    /api/cluster/node-stats          — node-wide EPS / gate accepted / 24h alert counts / log-table size, for the fleet poller (CLUSTER_KEY)
 GET    /api/cluster/alerts              — recent local alerts for the fleet Unified Alert Feed fan-out: ?severity=critical,high&limit=20 (CLUSTER_KEY)
