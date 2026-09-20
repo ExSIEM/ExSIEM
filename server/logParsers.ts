@@ -14127,6 +14127,31 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     }
     result.message = (summarised && summarised.trim()) ? summarised : String(src ?? "").slice(0, 500);
   }
+  // ── The actor stated in PROSE ───────────────────────────────────────────
+  //
+  // A large family of products names the person in the sentence and in no
+  // field: Group Policy writes `… deleted by CORP\lowpriv`, vCenter writes
+  // `Finance-Daily deleted by CORP\lowpriv`, Veeam and the backup tools do the
+  // same. Those three lines reach three different parsers, so the fix belongs
+  // at this choke point rather than in any one of them.
+  //
+  // It has to run HERE and not in the normaliser, which was the first attempt:
+  // `user` is one of the six fields resolveEntryField reads from the SQL COLUMN
+  // and returns on immediately, so a user that exists only in the normalized
+  // payload is invisible to every groupBy — and the threshold recount narrows
+  // on that same column, so it would not have found the rows either.
+  //
+  // Deliberately narrow on both sides. A VERB of actorship is required, so
+  // `delivered by mail@relay` and `signed by ca.example` are not read as
+  // somebody doing something; and the principal must carry a domain separator
+  // (`CORP\user` or `user@corp`), because a bare word after "by" is as often a
+  // mechanism as a person. It runs only when the parser found no user at all,
+  // so no record changes meaning.
+  if (!result.user) {
+    const byActor = /\b(?:delet|creat|modif|chang|remov|disabl|enabl|stopp|start|initiat|perform|execut|request|revok|grant)\w{0,4}\s+by\s+([A-Za-z0-9._-]{1,64}(?:\\[A-Za-z0-9._-]{1,64}|@[A-Za-z0-9.-]{1,64}))/i
+      .exec(String(result.message ?? "") + "\n" + String(result.rawLine ?? line))?.[1];
+    if (byActor) result.user = byActor;
+  }
   // Post-parse IOC sweep so every parser auto-surfaces hashes / URLs / CVEs /
   // emails into a structured field instead of leaving them in `message`.
   // Trigger-gated to stay free for trivial events (auth lines, heartbeats).

@@ -23278,6 +23278,73 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 906. The actor is in the record; it was reaching no field ────────────────
+//
+// Five more pivot leads, and four of them had the same shape: the person IS in
+// the record, in a place nothing read. Google Workspace, Okta and Dropbox name
+// them in an `actor` object; Group Policy, vCenter and the backup tools name
+// them in the sentence. A proxy names neither, which is the other half of this.
+{
+  const rules = stripComments(readRuleSource());
+  const logicOf = (name: string) => {
+    const at = rules.indexOf(`name: "${name}"`);
+    ok(at >= 0, `906: the rule "${name}" is in the library`);
+    return rules.slice(at, rules.indexOf("timeWindowMinutes", at) + 40);
+  };
+
+  // A PROXY sees a client address and a URL. It has no process, and it writes
+  // `-` for the user unless the deployment authenticates — so both of these
+  // grouped every beacon and every paste-site upload in the estate into one
+  // empty bucket.
+  ok(/groupBy: "sourceIp"/.test(logicOf("C2 over a Cloud Storage or File-Sync API")),
+    "906: cloud-storage C2 is grouped by the client address, which a proxy record carries");
+  ok(!/groupBy: "process_name"/.test(logicOf("C2 over a Cloud Storage or File-Sync API")),
+    "906: …and not by a process, which a proxy never sees");
+  ok(/groupBy: "sourceIp"/.test(logicOf("Paste Site Data Upload")),
+    "906: paste-site uploads are grouped by the client address too");
+
+  // The actor family, in the normaliser: `actor.email` (Google Workspace),
+  // `actor.alternateId` (Okta), `actor.user.email` (Dropbox). Last in the list,
+  // so a record carrying an explicit `user` still prefers it.
+  {
+    const norm = read("server/logNormalizer.ts");
+    ok(/"actor\.email", "actor\.alternateId", "actor\.user\.email"/.test(norm),
+      "906: the normaliser reads the actor object those three products name the person in");
+    const i = norm.indexOf('"actor.email"');
+    const j = norm.indexOf('"SubjectUserName"');
+    ok(j >= 0 && i > j,
+      "906: …and reads it AFTER the explicit user fields, so no record changes meaning");
+  }
+
+  // The actor stated in prose, at the one place every parser passes through.
+  {
+    const lp = read("server/logParsers.ts");
+    ok(/const byActor = /.test(lp) && /if \(!result\.user\) \{/.test(lp),
+      "906: a record naming the actor only in its sentence still gets one, when the parser found none");
+    const at = lp.indexOf("const byActor = ");
+    const rx = lp.slice(at, lp.indexOf("\n", at));
+    // Both narrowings are the reason this is safe to run over every line.
+    ok(/delet\|creat\|modif/.test(rx),
+      "906: …gated on a VERB of actorship, so `delivered by mail@relay` is not read as a person doing something");
+    ok(/\[A-Za-z0-9\._-\]\{1,64\}\(\?:\\\\/.test(rx) || rx.includes("@[A-Za-z0-9.-]"),
+      "906: …and on a principal carrying a domain separator, because a bare word after `by` is as often a mechanism");
+    // It has to be HERE and not in the normaliser: `user` is resolved from the
+    // COLUMN and returns immediately, so a user that exists only in the
+    // normalized payload is invisible to every groupBy — and the threshold
+    // recount narrows on that same column.
+    ok(/resolveEntryField reads from the SQL COLUMN/.test(lp),
+      "906: …and the reason it lives at the parse choke point is written down");
+  }
+
+  // Two leads examined and deliberately not fixed. A lead generator that only
+  // ever produces edits is not being read.
+  {
+    const tool = read("tools/rule-pivot-audit.mjs");
+    ok(/LEADS and this is NOT a gate/.test(tool),
+      "906: the audit still says it is leads, which is what lets a lead be answered with `no`");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
