@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1324.0] - 2026-09-20
+
+### Fixed
+- **749 parser call sites built their own `Date` from a zoneless vendor field.** The previous release fixed `extractTimestamp`, the funnel most parsers reach, and recorded a ceiling of 185 corpus records whose event time still moved with the collector's timezone. This pays it off. 749 call sites across thirteen packs call `new Date()` on a vendor field directly and never reach that funnel; they accounted for 170 of the 185. They now go through `vendorTime`.
+- `vendorTime` is a deliberate no-op on everything except the case that is unambiguously wrong. A stamp stating `Z` or an offset, an epoch number, a `Date`, a vendor format it does not recognise, and junk that yields `Invalid Date` all reach `new Date()` exactly as before — `Invalid Date` included, which the dispatcher's clamp block already salvages from the raw line.
+- The dispatcher's own two `new Date(result.timestamp)` conversions were routed through it as well, so a parser that returns the vendor's raw ISO **string** now gets the same reading as one that returns a `Date`.
+- `_zonelessWallClockUtc` also learned the year-first slash spelling PAN-OS uses — `2026/07/02 10:15:42`, and Panorama's `receive_time`. The ambiguous two-digit-year form Microsoft DHCP writes (`08/08/26`) is still declined on purpose: guessing the day/month order would invent an event time.
+- **A regression this work introduced and blast radius caught.** `_zonelessWallClockUtc` read a fractional second as a millisecond *count*, so `.45` became 45ms rather than 450. Two SQL Server records moved from `.450` to `.045` the moment `vendorTime` routed them through it. The fraction is now padded, and the gate pins `.4`, `.45` and `.456`.
+
+### Notes
+- Measured across `TZ=UTC` and `TZ=Asia/Tokyo` with ingest-stamped records excluded by running UTC against itself first: **185 → 15** zone-dependent records, and **0 change under UTC**.
+- Shown to fail three ways: `vendorTime` made a plain pass-through (5+ failures), the fraction read verbatim again (2), and the slash spelling dropped (2 failures plus the ceiling check catching 31).
+- **The 15 that remain are not fixed** and stay pinned as a ceiling that can only fall: CEF/LEEF `devTime` (6), redis `15 Aug 2026 14:22:31.456` (3), apache-error's bracketed form (2), tomcat `28-Jul-2023 14:32:11.123` (2), mysql-error's double-space single-digit hour (1), and Microsoft DHCP's ambiguous date (1).
+
+### Also in this release
+- **Four security-regression invariants broke on the rename, and none of them was a behaviour change.** They assert the source text `new Date(...)` — the S3 and nginx-ingress CLF-bracket normalisation, Cloudflare's nanosecond divide, Check Point Infinity's seconds-vs-milliseconds branch — so a renamed constructor stopped matching while the logic inside each call was untouched. Verified against a control worktree before anything was adjusted: 12011/0 there, 12007/4 here, and the five affected lines parse to byte-identical instants either way.
+- They now accept either constructor, which leaves them exactly as strong as before and no stronger — so the missing half was added: those five lines are parsed and their instants asserted, which a rename cannot satisfy. Every defect they guard against lands the record on *ingest* time. With the CLF normalisation removed, the S3 record comes back stamped today instead of 2019-02-06.
+
 ## [2.1323.0] - 2026-09-20
 
 ### Fixed — not every failed sign-in is a guess at a password
