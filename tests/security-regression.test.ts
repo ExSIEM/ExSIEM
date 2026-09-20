@@ -7689,8 +7689,19 @@ function goCaseWords(src: string, probe: string): string[] {
   const scc = read("server/sourceConfigCache.ts");
   ok(/export function lookupSourceConfig\(/.test(scc) && /MAX_CIDR_ENTRIES/.test(scc),
     "sourceConfigCache: IP/CIDR device matching must exist with a bounded CIDR scan");
-  ok(/keep serving the previous snapshot/i.test(scc),
-    "sourceConfigCache: refresh failure must fail-open (never drop traffic over a config read)");
+  // This used to be `ok(/keep serving the previous snapshot/i.test(scc), …)` —
+  // and that sentence lives in a COMMENT, nowhere else in the file. Replacing
+  // the catch body with `_byIp = new Map(); _cidrs = []; throw err;` — failing
+  // CLOSED and discarding the snapshot, the exact thing this gate names —
+  // left the whole file at 11933 passed, 0 failed. Both anchors below are
+  // code, and the assertion is about what the catch DOES.
+  const rsc = scc.slice(scc.indexOf("export async function refreshSourceConfigs"),
+                        scc.indexOf("export function lookupSourceConfig"));
+  const rscCatch = rsc.slice(rsc.indexOf("} catch"), rsc.indexOf("} finally"));
+  ok(rsc.length > 0 && rscCatch.length > 0,
+    "sourceConfigCache: refreshSourceConfigs and its catch block are located by code, not by prose");
+  ok(!/\bthrow\b/.test(rscCatch) && !/_byIp\s*=|_cidrs\s*=/.test(rscCatch),
+    "sourceConfigCache: refresh failure must fail-open — the catch neither rethrows nor discards the previous snapshot (never drop traffic over a config read)");
   const ss = read("server/syslogServer.ts");
   ok(/const srcCfg = lookupSourceConfig\(sourceIp\)/.test(ss) &&
      /sourceEnforcementStats\.perSourceRateDropped/.test(ss),

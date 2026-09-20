@@ -245,6 +245,41 @@ and `tsx` do not read them.
 
 ## Testing Guidelines
 
+### A gate that greps source must grep CODE
+
+Many gates pin an invariant no runtime test reaches cheaply by searching the
+source that implements it. That is fine, and it has one failure mode: the
+pattern gets matched by the explanatory comment next to the code rather than by
+the code. Delete the implementation, keep the comment, and the gate stays green.
+
+This is not hypothetical. `server/sourceConfigCache.ts` was guarded by
+
+```ts
+ok(/keep serving the previous snapshot/i.test(scc),
+   "sourceConfigCache: refresh failure must fail-open (never drop traffic over a config read)");
+```
+
+and that sentence appears in the file exactly once — in a comment. Replacing the
+catch body with `_byIp = new Map(); _cidrs = []; throw err;`, which fails CLOSED
+and discards the snapshot, left `tests/security-regression.test.ts` reporting
+**11933 passed, 0 failed**.
+
+So: **anchor on code.** A `slice()` between two markers, an `indexOf`, a regex —
+every one of them should name something the compiler sees. If you want to pin an
+explanation as well, say so in the assertion message ("…is documented at the
+parser"), so the next reader knows the comment *is* the subject.
+
+`node tools/comment-only-assertions.mjs --files <t>.test.ts` runs the check:
+it mirrors the working tree, deletes every comment from `server/`, `shared/` and
+`client/src`, proves per file that only comments went (transpile before and
+after under `minifyWhitespace` and require identical output), then runs the test
+in both trees and prints every assertion that flips. Files it cannot prove it
+handled are reported as NOT COVERED rather than assumed clean.
+`tests/comment-only-assertions.test.ts` holds the result to a ratchet in
+`tests/fixtures/comment-only-assertions-baseline.json`. The number may go down,
+never up. Only the files named there have been measured — 645 test files read
+product source, so the rest is unknown rather than zero.
+
 ### Running the suite
 
 Every file under `tests/` is a standalone `tsx` script; `tools/run-tests.cjs`
