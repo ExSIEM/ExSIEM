@@ -3,6 +3,17 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1322.0] - 2026-09-20
+
+### Fixed
+- **Event time was a property of the collector's timezone.** `extractTimestamp` is the funnel every parser reaches — directly, or through the dispatcher's timestamp backfill and its two salvage paths — and its ISO branch called `new Date(matched)` and stopped there. A stamp carrying `Z` or an offset was read correctly; one carrying **neither** is implementation-local, so the same line parsed on two machines became two different instants. Every other branch of that same function already went through `_syslogOffsetMin()`; the ISO branch, the most common format there is, was the one that did not — so an operator who set `SYSLOG_TZ_OFFSET_MINUTES` was obeyed on every format except that one.
+- Measured by parsing the whole corpus three times, under `TZ=UTC`, `TZ=America/Denver` and `TZ=Asia/Tokyo`, with the 878 ingest-stamped records excluded by running UTC against itself first: **1,440 records moved with the collector's timezone before, 185 after.**
+- `_zonelessWallClockUtc` range-checks its components rather than trusting `Date.UTC`, which does not reject an impossible date — it rolls it forward. Without that check `2026-13-45T25:99:99` becomes a confident February 2027; the gate pins it. `_matchedTimestampUtc` from the previous release now reads the same helper, so there is one rule rather than two spellings of it.
+
+### Notes
+- On a UTC collector this change does nothing at all — the default offset is zero, so a local reading and a UTC reading are the same instant. The ordinary blast radius is 0, and that is precisely why the defect survived: it is invisible to a UTC CI runner. The new gate sets its own timezone for that reason, and was shown to fail with the fix reverted **even when invoked under ambient UTC**.
+- **The 185 that remain are not fixed, and the gate pins them as a ceiling that can only fall.** They are parsers that call `new Date()` on a vendor-specific zoneless format themselves and never reach this helper: Palo Alto `2026/07/02 10:15:42`, Office 365 `CreationTime`, FortiGate's split `date=`/`time=`, Sysmon's XML SystemTime, CEF/LEEF `devTime`, nginx-error, redis, shibboleth's comma-millis, and the Windows JSON `EventTime` shape.
+
 ## [2.1321.0] - 2026-09-20
 
 ### Fixed
