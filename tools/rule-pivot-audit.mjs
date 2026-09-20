@@ -178,6 +178,41 @@ for (const u of uses) {
 }
 cannotCount.sort((a, b) => (RANK[a.sev] ?? 9) - (RANK[b.sev] ?? 9) || a.name.localeCompare(b.name));
 
+/* ── `--rule "<name>"`: show the lines behind one lead ────────────────────────
+ *
+ * A lead is only actionable if you can see what it matched. Every one of the
+ * leads fixed so far was settled the same way — print the lines the rule
+ * matches, look at what they are, and decide whether the pivot is wrong or the
+ * PATTERN is. Twice it was the pattern: a rule "counting distinct resources"
+ * was matching a PLC block download and a threat-feed update, which no pivot
+ * could have rescued.
+ */
+const ONE = (() => {
+  const i = process.argv.indexOf("--rule");
+  return i >= 0 ? process.argv[i + 1] : null;
+})();
+if (ONE) {
+  const u = uses.find((x) => x.name === ONE);
+  // exit 2, not 1. A build-failing 1 from this file would mean "the measurement
+  // says the library is broken", and this audit deliberately never says that —
+  // see the note above and the assertion in tests/security-regression.test.ts
+  // that pins it. This is a usage error: you named a rule that has no pivot.
+  if (!u) { console.log(`\n  no rule named ${JSON.stringify(ONE)} uses a pivot`); process.exit(2); }
+  console.log(`\n  ── ${u.name} — ${u.kind} "${u.field}" ──`);
+  let n = 0;
+  for (const ev of events) {
+    const surface = ev._surface ?? String(ev.message ?? "");
+    if (!u.pos.length || !u.pos.every((rx) => rx.test(surface))) continue;
+    if (u.neg.some((rx) => rx.test(surface))) continue;
+    if (u.srcPos.length && !u.srcPos.every((rx) => rx.test(ev._source ?? ""))) continue;
+    n++;
+    const v = rp.resolveGroupKey(ev, u.field);
+    console.log(`    ${v ? "RESOLVES " : "empty    "} ${u.field}=${JSON.stringify(v).padEnd(22)} ${String(ev.message ?? "").slice(0, 96)}`);
+  }
+  console.log(`\n  ${n} matching line(s)`);
+  process.exit(0);
+}
+
 console.log("\n  ── MATCHES CORPUS TRAFFIC BUT CANNOT COUNT IT ──");
 if (!cannotCount.length) {
   console.log("    none — every rule that matches a corpus line resolves its pivot on at least one");

@@ -868,6 +868,12 @@ export const WIN_EVENT_MAP: Record<string, { level: "error" | "warn" | "info"; c
   // ── Non-Audit / Event Log ────────────────────────────────────────────────
   "1100": { level: "warn",  category: "system",            desc: "Event logging service shut down" },
   "1102": { level: "error", category: "defense_evasion",   desc: "Audit log was cleared" },
+  // 1074 is the record behind `System Shutdown Initiated Remotely`, and it had
+  // no entry here — so a real shutdown composed as `[EventID 1074] Windows
+  // Event 1074`, which names neither the machine, the account, nor the fact
+  // that anything was shut down. The rule matched through the widened raw line
+  // and an analyst opening the alert learned nothing from the message.
+  "1074": { level: "warn",  category: "system",            desc: "System shutdown or restart initiated" },
   // ── PowerShell (Microsoft-Windows-PowerShell/Operational) ────────────────
   // Script-block logging is among the highest-value Windows telemetry there is:
   // 4104 carries the DEOBFUSCATED script body. These IDs were absent from the map
@@ -1897,6 +1903,15 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
     push("serviceFile", svcImageCut);
     push("serviceStart", dataOrKv("ServiceStartType") ?? dataOrKv("StartType"));
     push("serviceAccount", dataOrKv("ServiceAccountName") ?? dataOrKv("AccountName"));
+  }
+  if (eid === "1074") {
+    // What a 1074 states, in the order Windows writes it: which process asked,
+    // which computer is going down, and the reason text. The account is already
+    // read as `user` ("on behalf of user CORP\\svc-deploy"), which is what the
+    // rewritten rule groups by.
+    push("process", line.match(/\bThe process ([^\s]+) has initiated/i)?.[1]);
+    push("target", line.match(/\b(?:shutdown|restart|power off) of computer ([^\s]+)/i)?.[1]);
+    push("reason", line.match(/\bfor the following reason:\s*([^\n]{1,40}?)\s*(?:\s{2,}|Reason Code|$)/i)?.[1]?.trim());
   }
   if (eid === "5140" || eid === "5145") {
     // THE EVENT VIEWER TEXT RENDERING SPELLS THESE WITH SPACES, and only the

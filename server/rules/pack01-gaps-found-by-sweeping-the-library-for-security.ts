@@ -1683,7 +1683,24 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(new.user|\\buseradd|net user.*\\/add|(?:^|Event\\s?ID\\D{0,4})4720\\b|account.created)" },
     ],
-    ruleLogic: { threshold: 5, groupBy: "sourceIp" },
+    // `groupBy: "sourceIp"` RESOLVED TO "" ON EVERY ACCOUNT-CREATION RECORD, so
+    // all of them shared one bucket: five accounts created anywhere in the
+    // estate inside ten minutes raised a CRITICAL attributed to nobody. Account
+    // creation carries no source address — a Windows 4720 is written by the
+    // domain controller performing it, and `useradd` is local.
+    //
+    // The host is what the record does identify, and it is the useful bucket:
+    // "five accounts created on DC01 in ten minutes" is a sentence a responder
+    // can act on. Found by `npm run rules:pivots --rule "Multiple Account
+    // Creations"`, which prints the lines behind a lead.
+    //
+    // KNOWN AND ACCEPTED: an administrator onboarding five new starters in one
+    // morning trips this, and always did — the pivot change makes the alert
+    // name the machine rather than nothing. Grouping by the CREATOR would be
+    // better still, and cannot be done yet: for a 4720 the parser's `user` is
+    // the account that was CREATED (TargetUserName), while the creator is the
+    // Subject, which reaches no resolvable field.
+    ruleLogic: { threshold: 5, groupBy: "hostname" },
     timeWindowMinutes: 10,
     outputSeverity: "critical",
     outputCategory: "Privilege Escalation",

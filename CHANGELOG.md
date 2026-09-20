@@ -3,6 +3,92 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1328.0] - 2026-09-20
+
+### Fixed — two pivots that put a whole estate in one bucket
+
+The pivot audit's per-rule question, added last release, left eleven leads. It
+grew a flag that makes a lead readable:
+
+```
+npm run rules:pivots -- --rule "Multiple Account Creations"
+    empty  sourceIp=""   [EventID 4720] User account created — user=svc_backup2
+    empty  sourceIp=""   new user: name=backdoor, UID=0, GID=0, home=/root
+    empty  sourceIp=""   [EventID 4720] User account created — user=newhire3
+```
+
+**`Multiple Account Creations`** grouped by `sourceIp`, which resolves to `""`
+on every record it matches. A Windows 4720 is written by the domain controller
+performing the creation; `useradd` is local. Neither carries a source address,
+so five accounts created anywhere in the estate inside ten minutes shared one
+empty bucket and raised a CRITICAL attributed to nobody.
+
+It groups by the host that recorded it now. Known and accepted, and written into
+the rule: an administrator onboarding five starters in one morning trips this,
+and always did — the change makes the alert name the machine rather than
+nothing. Grouping by the CREATOR would be better and cannot be done yet, because
+for a 4720 the parser's `user` is the account that was created (TargetUserName)
+while the creator is the Subject, which reaches no resolvable field.
+
+**`System Shutdown Initiated Remotely`** grouped by `src_ip`, with the same
+result. A 1074 names the process, the computer and the account that asked for
+the shutdown, never an address; `Restart-Computer -ComputerName` is a command
+line. The rule's own title says MASS, which needs a subject to be mass *of*
+something, so it counts the way `Ransomware Network Propagation` counts: one
+account, three or more DIFFERENT computers, inside five minutes. Rebooting one
+server three times is patching.
+
+### Fixed — a shutdown that did not say it was a shutdown
+
+Event 1074 had no entry in the Windows event map, so a real record composed as:
+
+```
+[EventID 1074] Windows Event 1074
+```
+
+naming neither the machine, nor the account, nor the fact that anything had shut
+down. The rule matched through the widened raw line, and an analyst opening the
+alert learned nothing from the message. With a description and the three fields
+the record states:
+
+```
+[EventID 1074] System shutdown or restart initiated — user=corp\svc-deploy | process=shutdown.exe target=SRV-12 reason=Other (Unplanned)
+```
+
+### Changed — one lead examined and deliberately left alone
+
+`DHCP Starvation Attack` counts distinct `src_mac`, and the audit reports it
+resolving on neither of the two lines the rule matches. Reading them settles it
+the other way:
+
+```
+no free leases remaining on subnet 10.20.30.0/24 — 812 DISCOVER in 60s from unique MACs
+The interface Gi1/0/14 is receiving more than the threshold of DHCP packets per second
+```
+
+Both are the DHCP server REPORTING the starvation, not the raw DISCOVERs a MAC
+address would come from. That is a corpus gap, not a dead rule, and the honest
+outcome is to leave the rule alone and the lead on the list until somebody adds
+the vendor format. A lead generator that only ever produces edits is not being
+read.
+
+The `--rule` flag exits 2, not 1, when it is given a name that uses no pivot: a
+build-failing 1 from this file would mean "the measurement says the library is
+broken", which this audit deliberately never says. The assertion pinning that is
+in the gate already, and it caught the first version of the flag.
+
+### Verified
+
+Efficacy holds at **1364/1364**. False positives **0.00%**. Threshold-bench
+false positives **0**. Multiplicity **1.38** at coverage **1234**. PROVEN
+**745**, UNTESTED **580** of 1,325. Pivot leads **11 → 8**.
+Security-regression gate **12,045 passed, 0 failed**. `rules:verify`,
+`repo-integrity`, `parser-universe`, `category-fidelity`,
+`readme-claims-match-source` and the behavioural fire-path gates all green; tsc
+clean. Four mutations shown red and restored.
+
+Not exercised here: Docker, a live Windows estate, or a DHCP server.
+
 ## [2.1327.0] - 2026-09-20
 
 ### Fixed
