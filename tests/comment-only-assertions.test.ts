@@ -71,27 +71,55 @@ ok(files.length > 0, `${files.length} test file(s) are measured by the baseline`
 // The tool copies the WORKING TREE, strips comments from server/, shared/ and
 // client/src, proves per file that only comments went (transpile before/after
 // under minifyWhitespace), then runs each test in both trees. ~35s for one file.
+// security-regression.test.ts imports server/db.ts, which THROWS unless
+// DATABASE_URL is set — it never connects. ci.yml gives its own step a dummy
+// for exactly that reason, and this gate needs the same one: without it every
+// child crashed, the scan measured nothing, and the ratchet below read the
+// missing count as 0 and passed. That is the defect this whole file is about,
+// and it was in this file.
+const DUMMY_DB = process.env.DATABASE_URL || "postgres://ci:ci@127.0.0.1:5432/ci_import_only";
 let out: string;
+let scanExit = 0;
 try {
   out = execFileSync("node", [join(ROOT, "tools/comment-only-assertions.mjs"), "--files", files.join(",")],
-    { cwd: ROOT, encoding: "utf8", timeout: 1_800_000, maxBuffer: 128 * 1024 * 1024 });
+    { cwd: ROOT, encoding: "utf8", timeout: 1_800_000, maxBuffer: 128 * 1024 * 1024,
+      env: { ...process.env, DATABASE_URL: DUMMY_DB } });
 } catch (e: any) {
   out = `${e.stdout ?? ""}${e.stderr ?? ""}`;
-  ok(false, `the scan itself failed to run: ${String(e.message).slice(0, 200)}`);
+  scanExit = e.status ?? -1;
 }
 ok(/mirrored \d+ working-tree file\(s\)/.test(out),
   "the scan compares the working tree against itself — an earlier version archived HEAD and compared two different programs");
 ok(/stripped \d+\/\d+ source file\(s\)/.test(out), "…and it stripped a real corpus rather than nothing");
 
+// UNMEASURED is not zero. A file the scan could not run is reported here as a
+// failure, never silently counted as clean — and the scan itself exits
+// non-zero, which this checks rather than trusting the printed counts alone.
+const unmeasured = new Set<string>();
+for (const m of out.matchAll(/^UNMEASURED\s+(\S+\.test\.ts)/gm)) unmeasured.add(m[1]);
+const measuredLine = /(\d+) of (\d+) requested file\(s\) MEASURED/.exec(out);
+ok(!!measuredLine && measuredLine[1] === measuredLine[2],
+  measuredLine
+    ? `the scan measured ${measuredLine[1]} of ${measuredLine[2]} requested file(s)`
+    : "the scan reported how many files it actually measured");
+ok(scanExit === 0 && unmeasured.size === 0,
+  unmeasured.size === 0 && scanExit === 0
+    ? "…and exited clean, so the counts below come from runs that happened"
+    : `the scan could not measure ${[...unmeasured].join(", ") || "(see output)"} (exit ${scanExit}) — a missing count is NOT a count of zero`);
+
 const counts = new Map<string, number>();
-for (const m of out.matchAll(/^(\S+\.test\.ts): (\d+) assertion\(s\) verified by a COMMENT/gm)) counts.set(m[1], parseInt(m[2], 10));
+for (const m of out.matchAll(/^(\S+\.test\.ts): (\d+) behaviour claim\(s\) verified by a COMMENT/gm)) counts.set(m[1], parseInt(m[2], 10));
 for (const f of files) {
   const allowed = baseline.measured[f];
-  const got = counts.get(f) ?? 0;
+  if (unmeasured.has(f) || !counts.has(f)) {
+    ok(false, `${f}: no measurement was produced, so its baseline of ${allowed} is unverified — this file must not be reported as clean`);
+    continue;
+  }
+  const got = counts.get(f)!;
   ok(got <= allowed,
     got <= allowed
-      ? `${f}: ${got} comment-only assertion(s), baseline ${allowed}${got < allowed ? " — lower it" : ""}`
-      : `${f}: ${got} comment-only assertion(s), baseline ${allowed} — ${got - allowed} new one(s). A gate a comment edit can flip is not pinning behaviour; anchor it on code.`);
+      ? `${f}: ${got} behaviour claim(s) verified by a comment, baseline ${allowed}${got < allowed ? " — lower it" : ""}`
+      : `${f}: ${got} behaviour claim(s) verified by a comment, baseline ${allowed} — ${got - allowed} new one(s). A gate that claims a behaviour and is satisfied by prose is not pinning it; anchor it on code.`);
 }
 // Anything the tool reports that the baseline does not name is new debt.
 for (const [f, n] of counts) if (!(f in baseline.measured))

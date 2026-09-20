@@ -144,23 +144,68 @@ function failuresOf(cwd, file) {
   return { msgs, code: r.status, crashed: r.status !== 0 && msgs.size === 0, tail: text.slice(-1500) };
 }
 
+// A file this run could not measure is UNMEASURED, never zero. The first
+// version of this tool printed "0 comment-only assertion(s)" as its headline
+// while a SKIP line above said it had compared nothing, and the ratchet gate
+// read that 0 as a pass — the exact defect this tool exists to find, in the
+// tool itself. security-regression.test.ts needs DATABASE_URL to be SET (it
+// imports server/db.ts and never connects), so without the step-level dummy
+// that ci.yml gives its own step, every child crashed and every run was empty.
+/** An assertion whose own message says it is pinning an explanation rather than
+ *  a behaviour. Those are legitimate: the comment is what is under test. */
+const DOC_GATE = /\b(document(s|ed|ing)?|recorded?|records|written down|says why|say why|noted?|explains?|explained|spelled out|is named at|named at the|rationale|reason(?:ing)? is|so it is not (?:re-)?derived|not left for|states? (?:why|that|the)|left to be rediscovered)\b/i;
+
 const report = [];
+const unmeasured = [];
 for (const f of files) {
   const base = failuresOf(ROOT, f);
-  if (base.crashed) { console.log(`SKIP  ${f} — already failing or crashing at HEAD (exit ${base.code}); nothing to compare`); continue; }
+  if (base.crashed) {
+    unmeasured.push({ file: f, why: `crashes at HEAD (exit ${base.code}) before any comparison`, tail: base.tail.split("\n").slice(-8).join("\n") });
+    console.log(`UNMEASURED  ${f} — crashes at HEAD (exit ${base.code}); NOTHING was compared:\n${base.tail.split("\n").slice(-6).join("\n")}`);
+    continue;
+  }
   const cut = failuresOf(scratch, f);
-  if (cut.crashed) { console.log(`SKIP  ${f} — crashed with comments stripped (exit ${cut.code}), so no per-assertion answer:\n${cut.tail.split("\n").slice(-6).join("\n")}`); continue; }
+  if (cut.crashed) {
+    unmeasured.push({ file: f, why: `crashes with comments stripped (exit ${cut.code})`, tail: cut.tail.split("\n").slice(-8).join("\n") });
+    console.log(`UNMEASURED  ${f} — crashed with comments stripped (exit ${cut.code}); NOTHING was compared:\n${cut.tail.split("\n").slice(-6).join("\n")}`);
+    continue;
+  }
   const onlyComments = [...cut.msgs].filter((m) => !base.msgs.has(m));
   if (onlyComments.length) {
-    console.log(`\n${f}: ${onlyComments.length} assertion(s) verified by a COMMENT, not by code`);
-    for (const m of onlyComments) console.log(`   • ${m}`);
-    report.push({ file: f, count: onlyComments.length, assertions: onlyComments });
+    // Split by what the assertion CLAIMS. A gate whose own message says it is
+    // pinning an explanation ("…is documented at the parser", "…and the
+    // absence is recorded where the condition would go") is doing its job: the
+    // comment IS the subject, and counting it as debt puts the ratchet at war
+    // with legitimate documentation pins. A gate that claims a BEHAVIOUR and is
+    // satisfied by prose is the defect.
+    const doc = onlyComments.filter((m) => DOC_GATE.test(m));
+    const behaviour = onlyComments.filter((m) => !DOC_GATE.test(m));
+    console.log(`\n${f}: ${behaviour.length} behaviour claim(s) verified by a COMMENT, not by code` +
+      ` (+ ${doc.length} documentation gate(s), which say so in their own message)`);
+    for (const m of behaviour) console.log(`   • ${m}`);
+    for (const m of doc) console.log(`   · (documentation) ${m}`);
+    report.push({ file: f, count: behaviour.length, documentation: doc.length, assertions: behaviour, documentationAssertions: doc });
   } else {
     console.log(`OK    ${f} (${base.msgs.size ? `${base.msgs.size} pre-existing failure(s) ignored` : "clean"})`);
   }
 }
 const total = report.reduce((n, r) => n + r.count, 0);
-console.log(`\n[comment-scan] ${total} comment-only assertion(s) across ${report.length} file(s) of ${files.length} examined`);
+const docTotal = report.reduce((n, r) => n + (r.documentation ?? 0), 0);
+const measured = files.length - unmeasured.length;
+console.log(`\n[comment-scan] ${total} behaviour claim(s) verified by a COMMENT across ${report.length} file(s)` +
+  ` (+ ${docTotal} documentation gate(s), not counted as debt); ${measured} of ${files.length} requested file(s) MEASURED`);
+if (unmeasured.length) {
+  console.log(`[comment-scan] ${unmeasured.length} requested file(s) could NOT be measured — that is not a count of zero:`);
+  for (const u of unmeasured) console.log(`[comment-scan]   ${u.file}: ${u.why}`);
+}
 const jsonOut = flag("--json", null);
-if (jsonOut) { writeFileSync(jsonOut, JSON.stringify({ total, uncovered: uncovered.map(([f, w]) => ({ file: f, why: w })), files: report }, null, 2) + "\n"); console.log(`[comment-scan] wrote ${jsonOut}`); }
-process.exit(0);
+if (jsonOut) {
+  writeFileSync(jsonOut, JSON.stringify({
+    total, documentation: docTotal, measured, requested: files.length,
+    unmeasured, uncovered: uncovered.map(([f, w]) => ({ file: f, why: w })), files: report,
+  }, null, 2) + "\n");
+  console.log(`[comment-scan] wrote ${jsonOut}`);
+}
+// Non-zero when a requested file could not be measured: a caller that reads
+// only the counts must not mistake "nothing ran" for "nothing found".
+process.exit(unmeasured.length ? 2 : 0);
