@@ -43,6 +43,36 @@ const TASK_NAME = "ExSIEM Agent";
  * a real chance — an unknown state is never reported as broken, because a
  * watchdog that "repairs" a healthy service on a bad probe is worse than none.
  */
+// `systemctl is-enabled` answers on STDOUT and, for anything but an enabled
+// unit, exits NON-ZERO: "disabled", "masked" and "not-found" are all exit 1
+// with the state on stdout. An injected exec built on execFileSync therefore
+// THROWS for exactly the states this module exists to catch, and the error
+// carries the answer in e.stdout. Reading it there is what turns
+// `systemctl disable exsiem-agent` — the case named in the header — from
+// "could not determine service state" into a repair and a tamper event.
+function stdoutOfError(e) {
+  const out = e && e.stdout;
+  if (typeof out === "string") return out;
+  if (out && typeof out.toString === "function" && Buffer.isBuffer(out)) return out.toString("utf8");
+  return "";
+}
+
+// The words systemctl is-enabled can print (systemctl(1)). Anything else is an
+// UNKNOWN — never "removed", because a watchdog that repairs on a word it does
+// not recognise is the failure mode the header warns about.
+const SYSTEMD_PRESENT = new Set(["enabled", "enabled-runtime", "static", "indirect", "generated", "transient", "alias", "linked", "linked-runtime"]);
+const SYSTEMD_GONE = new Set(["not-found", "masked", "masked-runtime"]);
+
+function systemdState(rawOut) {
+  const state = String(rawOut || "").trim().split(/\s+/)[0] || "";
+  if (!state) return { present: true, canRepair: false, detail: "systemd did not answer — state unknown, taking no action" };
+  if (SYSTEMD_PRESENT.has(state)) return { present: true, canRepair: true, detail: `systemd unit ${state}` };
+  if (state === "disabled") return { present: false, canRepair: true, detail: "systemd unit is DISABLED" };
+  // "not-found" / "masked" — the unit is gone or deliberately blocked.
+  if (SYSTEMD_GONE.has(state)) return { present: false, canRepair: false, detail: `systemd unit is ${state}` };
+  return { present: true, canRepair: false, detail: `systemd answered '${state}' — state unknown, taking no action` };
+}
+
 function checkService(o) {
   const { platform, exec, isSea } = o;
   try {
@@ -58,15 +88,17 @@ function checkService(o) {
     }
     // systemd. "enabled" and "disabled" are both ANSWERS — the unit exists. A
     // failure to answer at all is an unknown, not a missing unit.
-    const out = exec("systemctl", ["is-enabled", "exsiem-agent"]);
-    const state = String(out || "").trim();
-    if (!state) return { present: true, canRepair: false, detail: "systemd did not answer — state unknown, taking no action" };
-    if (state === "enabled" || state === "enabled-runtime" || state === "static") {
-      return { present: true, canRepair: true, detail: `systemd unit ${state}` };
+    let out;
+    try {
+      out = exec("systemctl", ["is-enabled", "exsiem-agent"]);
+    } catch (e) {
+      // Non-zero exit WITH the state on stdout is the normal way systemctl says
+      // "disabled" / "masked" / "not-found". Only a probe that said nothing is
+      // a genuinely unknown state.
+      out = stdoutOfError(e);
+      if (!String(out).trim()) throw e;
     }
-    if (state === "disabled") return { present: false, canRepair: true, detail: "systemd unit is DISABLED" };
-    // "not-found" / "masked" — the unit is gone or deliberately blocked.
-    return { present: false, canRepair: false, detail: `systemd unit is ${state}` };
+    return systemdState(out);
   } catch (e) {
     // A throwing probe is an unknown. On Windows schtasks /Query exits non-zero
     // when the task is absent, which IS the answer — distinguish the two by the
@@ -130,4 +162,4 @@ function watchdogTick(o) {
   return { ok: false, repaired: repair.repaired, detail: repair.detail };
 }
 
-module.exports = { checkService, repairService, watchdogTick, TASK_NAME };
+module.exports = { checkService, repairService, watchdogTick, systemdState, TASK_NAME };

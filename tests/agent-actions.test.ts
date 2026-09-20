@@ -454,6 +454,20 @@ section("Result shape + robustness");
   assert(out.status === "failed", "unknown actionType => failed via execute (allowlist)");
 }
 
+// The isolation snapshot doubles as the "isolated by this agent" marker, so the
+// core must place it beside the agent (INSTALL_DIR), not under process.cwd():
+// a service started from / and an operator running the agent from its install
+// dir would otherwise disagree about whether the host is isolated.
+{
+  const { readFileSync } = await import("fs");
+  const { fileURLToPath } = await import("url");
+  const { dirname, join } = await import("path");
+  const core = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "agent", "exsiem-agent.js"), "utf8");
+  const runner = core.slice(core.indexOf("function makeActionRunner()"), core.indexOf("function makeActionRunner()") + 900);
+  assert(/snapshotPath: path\.join\(INSTALL_DIR,/.test(runner) && !/snapshotPath: path\.join\(process\.cwd\(\)/.test(runner),
+    "makeActionRunner places the isolation snapshot under INSTALL_DIR, not the process working directory");
+}
+
 // ── Summary ──────────────────────────────────────────────────────────────────
 console.log(`\n═══════════════════════════════════════════════════`);
 console.log(`  Active Response agent tests: ${passed} passed, ${failed} failed`);

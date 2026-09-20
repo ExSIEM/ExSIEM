@@ -2810,6 +2810,13 @@ export const updateAgentConfigSchema = z.object({
   // DEFAULT — opt-in per agent. usbMonPollSecs drives the diff poll, floors 15s.
   enableUsbMonitor: z.boolean().optional(),
   usbMonPollSecs: z.number().int().min(15).max(604800).optional(),
+  // AI desktop/CLI client activity (tool calls, MCP stdio logs, trust-list
+  // changes; never prompt or response text). Metadata only unless
+  // aiClientCaptureToolInput is set; that flag is read at collector
+  // construction, so a change needs an agent restart.
+  enableAiClientMonitor: z.boolean().optional(),
+  aiClientPollSecs: z.number().int().min(30).max(86400).optional(),
+  aiClientCaptureToolInput: z.boolean().optional(),
   // Host-firewall change monitoring (Linux ufw/iptables/firewalld; Windows netsh
   // advfirewall; macOS socketfilterfw/pfctl). MITRE T1562.004. OFF BY DEFAULT —
   // opt-in per agent. fwMonPollSecs drives the diff poll, floors 30s.

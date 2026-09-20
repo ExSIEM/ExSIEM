@@ -242,8 +242,16 @@ function createWinLog(options = {}) {
     specs.push(spec);
   }
 
+  // The cursor is keyed by the SPEC (name, or "name|predicate"), not the bare
+  // channel name. Specs are de-duplicated by name|predicate, so two specs on
+  // one channel ("System|(Level=1 or Level=2)" and "System|EventID=7045") are
+  // both legitimate — and with one cursor per NAME they fought over it: the
+  // first spec's poll advanced the cursor past everything the second spec's
+  // predicate selects, so the second silently lost its events every poll.
+  function cursorKey(spec) { return spec.predicate ? `${spec.name}|${spec.predicate}` : spec.name; }
+
   let started = false;
-  let cursors = new Map();     // channel name → last shipped EventRecordID
+  let cursors = new Map();     // cursorKey(spec) → last shipped EventRecordID
   const missing = new Set();   // channels this host does not have
   let rateWindowStart = now();
   let rateCount = 0;
@@ -258,6 +266,14 @@ function createWinLog(options = {}) {
         for (const [k, v] of Object.entries(parsed)) {
           const n = Number(v);
           if (typeof k === "string" && Number.isFinite(n) && n >= 0) cursors.set(k, Math.floor(n));
+        }
+        // One-time migration from the name-keyed file: a predicate spec with no
+        // cursor of its own continues from the channel's shared one rather
+        // than re-seeding at the newest record, so nothing that arrived while
+        // the agent was down is skipped. From here on it keeps its own.
+        for (const spec of specs) {
+          const key = cursorKey(spec);
+          if (!cursors.has(key) && spec.predicate && cursors.has(spec.name)) cursors.set(key, cursors.get(spec.name));
         }
       }
     } catch {
@@ -322,8 +338,9 @@ function createWinLog(options = {}) {
     let shipped = 0;
     for (const spec of specs) {
       if (missing.has(spec.name)) continue;
+      const key = cursorKey(spec);
       try {
-        if (!cursors.has(spec.name)) {
+        if (!cursors.has(key)) {
           // First sight of this channel: start at its newest record so a fresh
           // agent ships what happens NEXT rather than the whole history.
           const newest = newestRecordId(spec);
@@ -338,11 +355,11 @@ function createWinLog(options = {}) {
             }
             continue;
           }
-          cursors.set(spec.name, newest);
+          cursors.set(key, newest);
           saveCursors();
           continue;
         }
-        const after = cursors.get(spec.name);
+        const after = cursors.get(key);
         const recs = parseEvents(exec(buildQuery(spec, after, maxPerPoll), execTimeoutMs), spec.name);
         if (!recs.length) continue;
         let advanced = after;
@@ -353,7 +370,7 @@ function createWinLog(options = {}) {
           advanced = rec.recordId;
           shipped++;
         }
-        if (advanced !== after) { cursors.set(spec.name, advanced); saveCursors(); }
+        if (advanced !== after) { cursors.set(key, advanced); saveCursors(); }
       } catch (e) {
         log(`channel ${spec.name} failed this poll (${e && e.message}) — cursor unchanged, retried next poll`);
       }

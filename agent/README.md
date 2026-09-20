@@ -117,6 +117,9 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `DECOY_MAX_EVENTS_PER_MIN` | No | `30` | Per-source-IP cap on decoy events per minute (a port sweep can't flood the pipeline); suppressed hits are counted and the count rides the next surfaced event |
 | `ENABLE_WATCHDOG` | No | `true` | Restore the service or scheduled task if it is removed while the agent is running, and report it either way. |
 | `WATCHDOG_INTERVAL_SECS` | No | `300` | How often to check (min 60). |
+| `ENABLE_AI_CLIENT_MONITOR` | No | `false` | Collect metadata about local AI desktop/CLI client activity (session transcripts' tool calls, MCP stdio logs, MCP trust-list changes). Prompt and response text are never collected. |
+| `AI_CLIENT_POLL_SECS` | No | `120` | How often to read the AI clients' local artifacts (min 30). |
+| `AI_CLIENT_CAPTURE_TOOL_INPUT` | No | `false` | Also emit raw tool arguments (still never prompt/response text). Read when the collector is built, so a change needs a restart. |
 | `EXSIEM_UNINSTALL_TOKEN` | No | _(unset)_ | When set, a local `--uninstall` must present it. The console's Uninstall & remove does not need it. |
 | `EXSIEM_PROXY` | No | _(unset)_ | Outbound proxy for everything the agent sends. Unset, it follows `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` like the rest of the box; set, it wins. **Also stored in `agent-config.json` at install time**, because a systemd unit or a scheduled task starts with essentially no environment — an agent that only read the variable at run time would work during the install and never again. https goes through a `CONNECT` tunnel, so TLS still terminates at your server and certificate pinning is unaffected. Credentials may be embedded (`http://user:pass@proxy:8080`) and are never logged. The `CONNECT` hop is bounded by the request's own timeout (10 s by default): a proxy that accepts the connection but never answers `CONNECT`, or hangs up without answering, fails the request with `proxy <host>:<port> did not answer CONNECT … within N ms` (or `… closed the connection before answering CONNECT`) and the normal retry applies, instead of stalling every heartbeat, flush and action poll behind it forever. |
 | `NO_PROXY` | No | _(unset)_ | Hosts to reach directly. Exact host, `.suffix` or bare suffix, `host:port`, or `*`. A suffix is a suffix, not a substring — `corp.local` does not match `notcorp.local`. |
@@ -413,6 +416,19 @@ operator-authored `agent-config.json`) so a restart — even offline — starts
 from the last known-good centrally-managed settings instead of reverting to
 local defaults.
 
+Values the collectors capture at construction (credential-guard signatures,
+Windows channels, journald units, the DNS blocklist, miner signatures and CPU
+threshold, prevention mode, the CPU budget, AI-client tool-input capture) are
+re-applied from the persisted push on every restart *before* the collectors
+are built, so a pushed change that needs a restart really does take effect at
+the next one. A pushed list-valued setting that is not a list (for example
+`logSources: {}`) is ignored with a warning instead of stopping the agent. A
+pushed change to `enableWatchdog` / `watchdogIntervalSecs` takes effect live;
+interval values that do not parse fall back to their defaults (watchdog 300 s,
+action poll 30 s, upgrade check 3600 s). The AI-client monitor
+(`enableAiClientMonitor`, `aiClientPollSecs`, `aiClientCaptureToolInput`) is
+pushable like the other collectors.
+
 ### Agent groups (shared config templates)
 
 Rather than configuring every endpoint one at a time, an admin can create an
@@ -489,6 +505,14 @@ back, so the cheapest way to blind an endpoint stayed open — one line
 (`schtasks /delete`, `systemctl disable --now`) and the agent keeps running until
 the next reboot, with nothing looking wrong until the endpoint simply never
 returns.
+
+A pushed configuration that turns off a security control (FIM, local
+detection, threat scan, the network/DNS/USB/firewall/kernel monitors,
+credential guard, rootcheck, persistence, process-exec, cryptominer, decoys,
+kernel telemetry, the watchdog itself) is recorded as an `agent-tamper` event
+the edge log pipeline cannot drop. On systemd hosts the watchdog recognises a
+unit that was disabled or masked (`systemctl` reports those with a non-zero
+exit) and re-enables a disabled unit.
 
 **`enableWatchdog`** (env `ENABLE_WATCHDOG`, **on** by default, interval
 `WATCHDOG_INTERVAL_SECS`, min 60s) checks that the service or scheduled task
@@ -1888,6 +1912,12 @@ sudo journalctl -u exsiem-agent -f
 ```
 
 ### Windows
+
+The Security-log logon feed (4624/4625/4634) reads in pages of 500 records
+with a 16 MB buffer; a burst larger than a page drains over the following
+polls, and if the poll fails outright the agent sends an `agent-health` event
+(`Windows Security log poll failed`) and another when it recovers, instead of
+silently stopping.
 
 ```powershell
 # Create agent directory

@@ -9,7 +9,9 @@
  *
  * Run:  npx tsx tests/security-regression.test.ts
  */
-import { readFileSync, existsSync, readdirSync } from "fs";
+import { readFileSync, existsSync, readdirSync, mkdtempSync, rmSync } from "fs";
+import { spawn } from "child_process";
+import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlpMetricDataPoints, countOtlpSpans } from "../server/otlpIngest";
@@ -229,8 +231,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 12. Agent active-response NAME_RE must reject mid-string $ (shell expansion) ─
 {
-  // Params flow into /bin/sh -c; a mid-string $ (e.g. root$IFS) enables shell
-  // expansion. $ is allowed ONLY as a single trailing char (Windows MACHINE$).
+  // Commands are argv arrays now (no shell), but the charset stays narrow on
+  // purpose: the protected-name compare is only sound if nothing between it
+  // and the tool can re-interpret the string. A mid-string $ (root$IFS) is
+  // the canonical such character; $ is allowed ONLY as a single trailing char
+  // (Windows MACHINE$). tests/agent-actions.test.ts pins the no-shell part.
   const actions = read("agent/exsiem-actions.js"); // keep regex literal intact
   ok(/NAME_RE\s*=\s*\/\^\[[^\]]*\]\+\\\$\?\$\//.test(actions),
     "exsiem-actions.js: NAME_RE must allow $ only as a single trailing char (no mid-string $IFS expansion)");
@@ -14501,11 +14506,40 @@ function goCaseWords(src: string, probe: string): string[] {
 
   // OFF BY DEFAULT. Reading a user's AI session directory is an operator's
   // decision, not the agent's.
+  //
+  // ENABLED THROUGH CONFIG AND SEEN ARMED. The text pin that stood here
+  // ("gated on an explicit config flag") passed while the flag could never be
+  // set: syncAiClient() read enableAiClientMonitor / aiClientPollSecs /
+  // aiClientCaptureToolInput, and none was defined in loadConfig() or anywhere
+  // else. So this boots the real agent with the env form of the setting and
+  // reads the arming line syncAiClient() prints, with the configured poll.
   const agent = read("agent/exsiem-agent.js");
-  ok(/config\.enableAiClientMonitor/.test(agent),
-    "agent: the AI client collector is gated on an explicit config flag");
-  ok(/OFF BY DEFAULT/.test(agent) && /aiClientCaptureToolInput/.test(agent),
-    "…and the agent records that it is off by default");
+  ok(/enableAiClientMonitor: getBool\("ENABLE_AI_CLIENT_MONITOR", "enableAiClientMonitor", false\)/.test(agent),
+    "agent: loadConfig() defines enableAiClientMonitor (env ENABLE_AI_CLIENT_MONITOR / file), off by default");
+  ok(/OFF BY DEFAULT/.test(agent) && /aiClientCaptureToolInput: getBool\("AI_CLIENT_CAPTURE_TOOL_INPUT", "aiClientCaptureToolInput", false\)/.test(agent),
+    "…and aiClientCaptureToolInput is defined and off by default");
+  {
+    const dir = mkdtempSync(join(tmpdir(), "exsiem-aiclient-arm-"));
+    const armed = await new Promise<string>((resolve) => {
+      let out = "";
+      const child = spawn(process.execPath, [join(ROOT, "agent", "exsiem-agent.js")], {
+        cwd: dir,
+        // A closed port: the banner and the collector arming happen BEFORE the
+        // first network call, which is all this needs to observe.
+        env: { ...process.env, EXSIEM_URL: "http://127.0.0.1:1", EXSIEM_API_KEY: "exs_testonlykey_notasecret",
+          ENABLE_AI_CLIENT_MONITOR: "true", AI_CLIENT_POLL_SECS: "45", ENABLE_OS_LOG: "false", ENABLE_FIM: "false" },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const done = () => { if (child.exitCode === null) child.kill("SIGKILL"); resolve(out); };
+      const timer = setTimeout(done, 30_000);
+      child.stdout.on("data", (d) => { out += d.toString(); if (/Spool    :/.test(out)) { clearTimeout(timer); done(); } });
+      child.on("exit", () => { clearTimeout(timer); resolve(out); });
+    });
+    rmSync(dir, { recursive: true, force: true });
+    ok(/\[ai-client\] Started \(poll every 45s, metadata only\)/.test(armed),
+      "agent: enabled through config, the AI client collector is seen ARMED with its configured poll interval");
+    ok(/AIClient : enabled/.test(armed), "…and the startup banner reports it");
+  }
 
   // The MCP trust list is the agent's authority boundary; a change to it is a
   // supply-chain event with no other signal.
