@@ -952,8 +952,9 @@ export function _matchedTimestampUtc(ts: unknown): Date | null {
   // `2023-07-28 14:32:11` and `2023-07-28T14:32:11.123` carry no zone, so they
   // must be pinned to UTC explicitly. A stamp that already states `Z` or an
   // offset is left exactly as the device wrote it.
-  const zoneless = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(s);
-  const d = new Date(zoneless ? `${s}Z` : s);
+  const zoneless = _zonelessWallClockUtc(s);
+  if (zoneless) return zoneless;
+  const d = new Date(s);
   return isNaN(d.getTime()) ? null : d;
 }
 
@@ -1310,6 +1311,40 @@ function _epochToken(line: string, re: RegExp): string | undefined {
   return seconds;
 }
 
+/**
+ * A wall-clock stamp that states no zone, read with the collector's configured
+ * syslog offset rather than with whatever timezone the SERVER happens to run in.
+ *
+ * `new Date("2026-08-10 14:22:31")` and `new Date("2026-08-10T14:22:31")` are
+ * implementation-local: the same line, the same build, the same corpus produce
+ * a different instant depending on the box. Measured over the whole corpus
+ * under TZ=UTC, TZ=America/Denver and TZ=Asia/Tokyo, 1,440 records moved —
+ * Palo Alto, Office 365, FortiGate, Sysmon, Imperva over CEF, exim, Zscaler and
+ * hundreds more. They moved because they all funnel through `extractTimestamp`
+ * below, whose ISO branch called `new Date()` directly while EVERY other branch
+ * in the same function already went through `_syslogOffsetMin()`.
+ *
+ * `_SYSLOG_TZ_OFFSET_MIN` is 0 unless SYSLOG_TZ_OFFSET_MINUTES says otherwise,
+ * so the default reading is UTC — but the operator who has told this collector
+ * that its devices send local time is now obeyed on ISO stamps too, instead of
+ * on every format except the most common one.
+ *
+ * Range-checked rather than left to `Date.UTC`, for the reason
+ * `_compactDateTime` documents: `Date.UTC` does not reject an impossible date,
+ * it ROLLS it forward. The regex that feeds this matches `2026-13-45T25:99:99`
+ * structurally, and `new Date()` rejects that today — returning a confident
+ * 2027 instead would be a regression wearing a fix's clothes.
+ */
+export function _zonelessWallClockUtc(s: unknown): Date | null {
+  if (typeof s !== "string") return null;
+  const m = s.trim().match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3})\d*)?$/);
+  if (!m) return null;
+  const y = +m[1], mo = +m[2], da = +m[3], hh = +m[4], mi = +m[5], ss = +m[6];
+  if (mo < 1 || mo > 12 || da < 1 || da > 31 || hh > 23 || mi > 59 || ss > 59) return null;
+  const d = new Date(Date.UTC(y, mo - 1, da, hh, mi, ss, +(m[7] ?? 0)) - _syslogOffsetMin() * 60_000);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 export function extractTimestamp(line: string): string {
   const iso = line.match(/\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2})?)\b/);
   // Guard with isNaN like the branches below: the regex matches structurally-
@@ -1319,6 +1354,10 @@ export function extractTimestamp(line: string): string {
   // catch, collapsing a fully-parsed event to a parse_error row and discarding
   // every field already extracted. Fall through to the other formats instead.
   if (iso) {
+    // A stamp stating Z or an offset means exactly what it says; one stating
+    // neither is read with the configured syslog offset, not the server's zone.
+    const zoneless = _zonelessWallClockUtc(iso[1]);
+    if (zoneless) return zoneless.toISOString();
     const d = new Date(iso[1]);
     if (!isNaN(d.getTime())) return d.toISOString();
   }

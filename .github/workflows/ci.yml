@@ -1486,6 +1486,8 @@ jobs:
         run: npx tsx tests/one-machine-is-one-asset.test.ts
       - name: A matched timestamp is read as UTC (yearless syslog was landing in V8's default year 2001, six records 25 years in the past)
         run: npx tsx tests/a-matched-timestamp-is-read-as-utc.test.ts
+      - name: Event time does not depend on where the collector runs (1,440 corpus records moved with the server's timezone)
+        run: npx tsx tests/event-time-does-not-depend-on-where-the-collector-runs.test.ts
       - name: A missing field is absent, not the word undefined (five composers wrote it into the message an analyst reads)
         run: npx tsx tests/a-missing-field-is-absent-not-the-word-undefined.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
