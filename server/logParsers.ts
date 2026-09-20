@@ -4830,7 +4830,15 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // ANY Microsoft-Windows-<X>-Auditing or Microsoft-Windows-<X>-Operational
   // provider tag followed by a numeric event id (PowerShell 4104,
   // Sysmon 1, etc.).
-  if ((NG.has(6649445)||NG.has(7170403)) && /*lit:event,microsoft*/ /Event\s*ID|<Event |Microsoft-Windows-[\w-]+\s+\d/i.test(trimmed)) {
+  // The provider-then-id shape reaches this parser only if the separator
+  // matches, and a generic syslog agent writes the provider as the syslog TAG —
+  // `Microsoft-Windows-Security-Auditing: 5145 …` — which is a COLON. Requiring
+  // whitespace sent every such record to the generic syslog reader, which keeps
+  // the text and extracts no account, no event fields, no category and no
+  // action. See the note in parseWindowsEventLog: `user` resolved to "" on every
+  // text-forwarded 4624/4625/5145, so rules grouping or counting DISTINCT users
+  // over Windows events shared one empty bucket.
+  if ((NG.has(6649445)||NG.has(7170403)) && /*lit:event,microsoft*/ /Event\s*ID|<Event |Microsoft-Windows-[\w-]+[:\s]\s*\d/i.test(trimmed)) {
     const parsed = parseWindowsEventLog(trimmed);
     if (parsed) return _memoHit(parseWindowsEventLog, parsed);
   }

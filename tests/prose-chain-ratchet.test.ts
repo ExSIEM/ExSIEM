@@ -23,11 +23,9 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of 2.1323.0. One left the class — MFA fatigue, rewritten onto
-// the push a product actually records — and four more prose rules were
-// withdrawn outright: two password-spray duplicates and two after-hours rules
-// whose premise the engine cannot serve.
-const BASELINE = 336;
+// The count as of 2.1325.0. Two left the class — RDP session hijacking and the
+// exposed RDP port — and one more prose rule was withdrawn outright.
+const BASELINE = 334;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
