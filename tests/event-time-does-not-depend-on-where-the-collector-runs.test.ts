@@ -11,9 +11,10 @@
  * TZ=America/Denver and TZ=Asia/Tokyo and diffing, with the 878 ingest-stamped
  * records excluded by running UTC against itself first:
  *
- *     at the start   1,440 records moved with the collector's timezone
- *     after extractTimestamp was fixed      185
- *     after 749 parser call sites too        15
+ *     at the start                       1,440 records moved with the zone
+ *     after extractTimestamp was fixed       185
+ *     after 749 parser call sites too         15
+ *     after the named-month shapes             1
  *
  * Every other branch of that same function already went through
  * `_syslogOffsetMin()`. The ISO branch — the most common format there is — was
@@ -27,14 +28,11 @@
  * usual way is 0, and that is the point: this defect is invisible to a UTC CI
  * runner and shows only on a collector that runs anywhere else.
  *
- * THE 15 THAT REMAIN ARE NOT FIXED, and section 5 pins them as a ceiling that
- * can only fall. Each is a distinct vendor spelling of a wall clock that this
- * helper does not read: CEF/LEEF `devTime=Jun 30 2026 14:30:00` (6), redis
- * `15 Aug 2026 14:22:31.456` (3), apache-error `[Wed Oct 11 14:32:52.123456
- * 2023]` (2), tomcat `28-Jul-2023 14:32:11.123` (2), mysql-error's
- * double-space single-digit hour (1), and Microsoft DHCP's `08/08/26` (1) —
- * the last DELIBERATELY, because a two-digit year with an ambiguous day/month
- * order cannot be read without guessing, and guessing invents an event time.
+ * ONE RECORD REMAINS, AND IT IS MEANT TO. Microsoft DHCP writes `08/08/26`: a
+ * two-digit year whose day/month order is ambiguous. Reading it means picking
+ * an order, and picking one invents an event time rather than reporting one.
+ * Section 5 pins the ceiling at 1 so it can only fall — and if someone does
+ * find DHCP's documented order, lowering it is a one-line change.
  *
  * Usage: npx tsx tests/event-time-does-not-depend-on-where-the-collector-runs.test.ts
  */
@@ -96,7 +94,8 @@ import { dirname, join } from "path";
 const __file = fileURLToPath(import.meta.url);
 const ROOT = join(dirname(__file), "..");
 
-const { extractTimestamp, _zonelessWallClockUtc, _matchedTimestampUtc, vendorTime } =
+const { extractTimestamp, _zonelessWallClockUtc, _matchedTimestampUtc, vendorTime,
+        _namedMonthWallClockUtc } =
   await import("../server/parsers/common");
 const { parseLogLine } = await import("../server/logParsers");
 
@@ -251,6 +250,44 @@ for (const [what, line, want] of ZONED) {
   }
 }
 
+// ── 3d. The named-month shapes, the last family to still move ───────────────
+//
+// Four vendor spellings of a wall clock, each stating a four-digit year and a
+// month by name, so nothing has to be inferred. They were the last 14 corpus
+// records whose event time followed the collector.
+{
+  const vt = (v: unknown) => iso(vendorTime(v));
+  const NAMED: Array<[string, string, string]> = [
+    ["CEF `rt=` / LEEF `devTime=`", "Jun 30 2026 14:30:00", "2026-06-30T14:30:00.000Z"],
+    ["…with a zero-padded day", "Jul 02 2026 10:15:42", "2026-07-02T10:15:42.000Z"],
+    ["redis, day first", "15 Aug 2026 14:22:31.456", "2026-08-15T14:22:31.456Z"],
+    ["Tomcat / Catalina, hyphenated", "28-Jul-2023 14:32:11.123", "2023-07-28T14:32:11.123Z"],
+    ["Apache error_log, weekday first and year last", "Wed Oct 11 14:32:52.123456 2023", "2023-10-11T14:32:52.123Z"],
+    ["…and the bracketed form the log actually writes", "[Fri Oct 13 10:22:41.998877 2023]", "2023-10-13T10:22:41.998Z"],
+    ["MySQL's two spaces and single-digit hour", "2023-10-15  3:22:41", "2023-10-15T03:22:41.000Z"],
+  ];
+  for (const [what, input, want] of NAMED) {
+    ok(vt(input) === want, `3d: ${what} — vendorTime(${JSON.stringify(input)}) = ${vt(input)}, want ${want}`);
+  }
+
+  // Apache writes microseconds. The first three digits are milliseconds and the
+  // rest are dropped, which is what `new Date` does with an ISO stamp — not a
+  // value divided by a thousand.
+  ok(vt("Wed Oct 11 14:32:52.5 2023") === "2023-10-11T14:32:52.500Z",
+    `3d: a one-digit fraction is 500ms — ${vt("Wed Oct 11 14:32:52.5 2023")}`);
+
+  // And the shape that is still NOT read, on purpose.
+  ok(_namedMonthWallClockUtc("08/08/26 14:22:31") === null,
+    `3d: Microsoft DHCP's ambiguous two-digit date is declined, not guessed`);
+  ok(_namedMonthWallClockUtc("Zzz 30 2026 14:30:00") === null,
+    `3d: a month that is not a month is declined`);
+  ok(_namedMonthWallClockUtc("Jun 32 2026 14:30:00") === null, `3d: day 32 is declined`);
+  ok(_namedMonthWallClockUtc("Jun 30 2026 25:30:00") === null, `3d: hour 25 is declined`);
+  for (const junk of ["", "   ", "not a date", 42 as any, null as any]) {
+    ok(_namedMonthWallClockUtc(junk) === null, `3d: ${JSON.stringify(junk)} declines`);
+  }
+}
+
 // ── 4. The operator's configured offset reaches ISO stamps too ───────────────
 //
 // SYSLOG_TZ_OFFSET_MINUTES is read once at module load, so this spawns the file
@@ -292,7 +329,7 @@ for (const [what, line, want] of ZONED) {
 // a vendor-specific zoneless format with their own `new Date()`; that number is
 // a ceiling, so fixing any of them keeps this green and regressing raises it.
 {
-  const REMAINING_CEILING = 15;
+  const REMAINING_CEILING = 1;
   const dir = join(ROOT, "tests/fixtures/parser-corpus");
   const lines: string[] = [];
   for (const f of readdirSync(dir).filter((x) => x.endsWith(".json")).sort()) {
@@ -331,8 +368,10 @@ for (const [what, line, want] of ZONED) {
     }
     ok(moved <= REMAINING_CEILING,
       `5: records whose event time moves with the collector's timezone: ${moved} <= ${REMAINING_CEILING} ` +
-      `(1440 before extractTimestamp stopped calling new Date() on a zoneless stamp, ` +
-      `185 before the 749 parser call sites were routed through vendorTime)`);
+      `(1440 -> 185 when extractTimestamp stopped calling new Date() on a zoneless stamp, ` +
+      `-> 15 when 749 parser call sites were routed through vendorTime, ` +
+      `-> 1 when the named-month shapes were added. The 1 is Microsoft DHCP's ` +
+      `ambiguous 08/08/26 and is meant to stay.)`);
     if (moved < REMAINING_CEILING) {
       fails.push(`5: LOWER THE CEILING — only ${moved} records move, ceiling still ${REMAINING_CEILING}`);
       failed++;
