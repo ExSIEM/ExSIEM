@@ -270,7 +270,9 @@ export const users = pgTable("users", {
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
   index("idx_users_tenant").on(table.tenantId),
-  index("idx_users_email").on(table.email),
+  // No email index: users.email carries the users_email_unique constraint,
+  // whose own btree serves every email lookup. A plain idx_users_email
+  // duplicated it column for column (dropped by migrations/0035).
 ]);
 
 // SSO identity links — the durable binding between an IdP identity and an

@@ -222,8 +222,11 @@ const CRITICAL_INDEXES = [
   // roles — queried by tenant_id
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_roles_tenant ON roles (tenant_id)`,
 
-  // users — email lookup (login, password-reset) and tenant membership
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_email ON users (email)`,
+  // users — tenant membership. No email index here: users.email carries the
+  // users_email_unique constraint, whose btree already serves the login and
+  // password-reset lookups. A plain idx_users_email duplicated it and was
+  // dropped by migrations/0035; tests/schema-index-prefix-redundancy.test.ts
+  // refuses it back in all three places an index can come from.
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_tenant ON users (tenant_id)`,
 
   // ioc_entries — queried by tenant + type for enrichment pipelines

@@ -91,10 +91,18 @@ WITH ix AS (
   JOIN pg_am   am ON am.oid = c.relam
   WHERE i.indrelid IN (SELECT relid FROM pg_stat_user_tables)
 )
-SELECT tbl, array_agg(idx ORDER BY idx) AS idxs, sum(bytes) AS bytes
+SELECT tbl, array_agg(idx ORDER BY idx) AS idxs,
+       array_agg(idx ORDER BY idx) FILTER (WHERE NOT indisunique AND NOT indisprimary) AS droppable,
+       bool_or(indisunique OR indisprimary) AS constrained,
+       sum(bytes) AS bytes
 FROM ix
 -- amname in the GROUP BY: a btree and a GIN on the same column are NOT duplicates.
-GROUP BY tbl, cols, amname, pred, exprs, indisunique
+-- indisunique is NOT in it: a plain index on exactly the columns of a unique key
+-- (idx_users_email beside users_email_unique) is the purest duplicate there is,
+-- and grouping by uniqueness hid that pair from this report for as long as it
+-- existed. The constraint's index is never the one to drop; \`droppable\` names
+-- the other side of the pair.
+GROUP BY tbl, cols, amname, pred, exprs
 HAVING count(*) > 1
 ORDER BY sum(bytes) DESC`;
 
@@ -282,7 +290,10 @@ try {
   if (!dups.length) console.log("  none");
   for (const r of dups) {
     findings++;
-    console.log(`  ❌ ${r.tbl}: ${r.idxs.join("  ==  ")}   (${mb(r.bytes)} total)`);
+    const drop = r.constrained && r.droppable?.length
+      ? `   drop ${r.droppable.join(", ")}; the constraint's index stays`
+      : "";
+    console.log(`  ❌ ${r.tbl}: ${r.idxs.join("  ==  ")}   (${mb(r.bytes)} total)${drop}`);
   }
 
   const pre = (await client.query(PREFIX_SQL)).rows.filter((r) => {

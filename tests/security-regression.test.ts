@@ -4746,8 +4746,8 @@ function goCaseWords(src: string, probe: string): string[] {
   // The ratchet that re-derives all of the above from pg_index, so the two
   // declaration sites can never silently drift back apart.
   const audit = read("tools/pg-index-audit.mjs");
-  ok(/GROUP BY tbl, cols, amname, pred, exprs, indisunique/.test(audit),
-    "pg-index-audit groups duplicates by ACCESS METHOD too (a btree and a GIN on one column are not duplicates)");
+  ok(/GROUP BY tbl, cols, amname, pred, exprs\n/.test(audit) && !/GROUP BY[^\n]*indisunique/.test(audit),
+    "pg-index-audit groups duplicates by ACCESS METHOD too (a btree and a GIN on one column are not duplicates) and NOT by uniqueness (a plain index beside a unique key on the same column is the purest duplicate; idx_users_email hid behind that grouping)");
   ok(/a\.cols = b\.cols\[1:array_length\(a\.cols, 1\)\]/.test(audit),
     "…and detects prefix redundancy, not just exact duplicates");
   ok(JSON.parse(read("package.json")).scripts?.["verify:pg-indexes"]?.includes("pg-index-audit.mjs"),

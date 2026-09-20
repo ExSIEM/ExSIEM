@@ -74,18 +74,17 @@ const KEPT_BY_DESIGN = new Map<string, string>([
 ]);
 
 /**
- * Redundancies this gate found that the L-03 change did not remove. They are
+ * Redundancies this gate found that a change did not remove. They are
  * findings, not exemptions: each names the follow-up that closes it, and the
  * entry fails as stale once that lands, so it cannot outlive the defect.
+ *
+ * Empty since idx_users_email went: a plain index duplicating the
+ * users_email_unique constraint, outside the audit's six groups, and invisible
+ * to the live tool's duplicate detector until that stopped grouping by
+ * uniqueness. Removed from shared/schema.ts and server/dbOptimize.ts and
+ * dropped by migrations/0035; the by-name check below keeps it gone.
  */
-const DEFERRED = new Map<string, string>([
-  // Outside the audit's six groups, and the live tool cannot see it — its
-  // duplicate detector groups by uniqueness, so a unique key and a plain index
-  // on the same column never pair up. Remove the index("idx_users_email")
-  // declaration in shared/schema.ts and add its DROP INDEX CONCURRENTLY to a
-  // migration in the same change, then delete this entry.
-  ["idx_users_email", "duplicates the users_email_unique constraint on the same column"],
-]);
+const DEFERRED = new Map<string, string>([]);
 
 /** One index as the comparison sees it. `cols` is null for an expression index. */
 interface Ix { name: string; unique: boolean; primary: boolean; method: string; pred: string; cols: string[] | null }
@@ -215,10 +214,17 @@ async function main() {
       ? "none of them is still declared in shared/schema.ts (push would build it again on the next schema change, and db-push.cjs would restore it on every upgrade)"
       : `dropped by a migration yet still declared: ${declaredBack.map(([n, f]) => `${n} (${f})`).join(", ")}`);
 
-  // The audit's four, by name: removed from the schema so a fresh install never
-  // builds them, AND dropped by a migration so an install that already has them
-  // loses them too. Either half alone leaves the estate split.
-  for (const name of ["idx_security_events_created", "idx_security_events_tenant", "idx_user_tenant_grants_user", "idx_agent_identities_tenant"]) {
+  // The audit's four, and the duplicate found on the way, by name: removed from
+  // the schema so a fresh install never builds them, AND dropped by a migration
+  // so an install that already has them loses them too. Either half alone
+  // leaves the estate split. idx_users_email is also created at runtime by
+  // server/dbOptimize.ts, whose list is the third place an index can come from.
+  // Comments stripped first: the file is allowed to SAY why the index is gone.
+  const optimize = readFileSync(join(root, "server", "dbOptimize.ts"), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:"'`])\/\/[^\n]*/g, "$1 ");
+  ok(!/\bidx_users_email\b/.test(optimize),
+    "idx_users_email is not in server/dbOptimize.ts either (boot would rebuild what the migration dropped)");
+  for (const name of ["idx_security_events_created", "idx_security_events_tenant", "idx_user_tenant_grants_user", "idx_agent_identities_tenant", "idx_users_email"]) {
     ok(!declared.has(name) && droppedBy.has(name),
       `${name}: not declared, and dropped by ${droppedBy.get(name) ?? "NO migration"}`);
   }

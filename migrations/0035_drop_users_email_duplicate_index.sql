@@ -1,0 +1,18 @@
+-- Drop idx_users_email: a plain btree on users(email) that duplicated the
+-- users_email_unique constraint's own index, column for column.
+--
+-- Found by tests/schema-index-prefix-redundancy.test.ts while closing the
+-- 2.1313.0 audit's L-03, and recorded there as deferred rather than fixed in
+-- that change. The live audit (tools/pg-index-audit.mjs) had never reported
+-- it: its duplicate detector grouped indexes by uniqueness, so a unique key
+-- and a plain index on the same column were never compared. That grouping is
+-- gone in the same change as this file.
+--
+-- Every email lookup — login, password reset, SCIM by email, the unique-email
+-- check on registration — is served by the constraint's index; the plain one
+-- answered nothing and was written on every user INSERT and UPDATE. The
+-- declaration left shared/schema.ts and the runtime CREATE left
+-- server/dbOptimize.ts in the same change; this is the upgrade path for an
+-- install that already built it. Same shape as 0033: CONCURRENTLY so no
+-- writer waits, one statement, IF EXISTS so a second pass is a no-op.
+DROP INDEX CONCURRENTLY IF EXISTS idx_users_email;
