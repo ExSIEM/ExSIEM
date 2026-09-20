@@ -280,6 +280,17 @@ handled are reported as NOT COVERED rather than assumed clean.
 never up. Only the files named there have been measured — 645 test files read
 product source, so the rest is unknown rather than zero.
 
+Two things the ratchet deliberately does NOT do. It does not count a gate whose
+own message says it is pinning an explanation ("…is documented at the parser",
+"…and the absence is recorded where the condition would go"): the comment is
+what those are for, and counting them puts the ratchet at war with legitimate
+documentation pins. And it never reads a missing measurement as a count of
+zero — `security-regression.test.ts` imports `server/db.ts`, which throws
+unless `DATABASE_URL` is merely SET, so without the dummy URL every child
+crashed, the scan compared nothing, and the gate passed reporting "0". The scan
+exits non-zero when anything was unmeasured and the gate checks that, the file
+count it measured, and every baselined file having produced a number.
+
 ### Running the suite
 
 Every file under `tests/` is a standalone `tsx` script; `tools/run-tests.cjs`

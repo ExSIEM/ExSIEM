@@ -11907,12 +11907,13 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/const elff = \(\(\) => \{/.test(lp) && /const uriQuery = elff\?\.\[18\]/.test(lp),
     "logParsers bluecoat: the positional ELFF columns are read, including the query string");
   // OBSERVED is a monitoring disposition, not an allow.
-  ok(/OBSERVED is a monitoring disposition, not an allow/.test(readParserSource()),
-    "…and the verdict comes from sc-filter-result / status, not a keyword scan that matches OBSERVED");
+  ok(/const filterResult = elff\?\.\[7\];/.test(lp)
+     && /const isDenied = \/denied\|blocked\|deny\/i\.test\(`\$\{filterResult \?\? ""\} \$\{sAction \?\? ""\}`\)/.test(lp),
+    "…and the verdict comes from sc-filter-result / s-action, not a keyword scan over the line that matches OBSERVED");
   // Envoy's access-log field names are operator-chosen; there is no vendor tag.
   ok(/const envoyShape = \(obj\.downstream_remote_address !== undefined/.test(lp),
     "logParsers envoy: the access-log shape is recognised without a vendor tag");
-  ok(/behind a load balancer the true/.test(readParserSource()),
+  ok(/const xff = String\(obj\.x_forwarded_for \?\? ""\)\.split\(","\)\[0\]\.trim\(\)/.test(lp),
     "…and the true client is taken from the FIRST x-forwarded-for entry");
   // ClientRequestURI carries the query; ClientRequestPath does not.
   ok(/obj\.ClientRequestURI \|\| obj\.ClientRequestPath/.test(lp),
@@ -12126,8 +12127,9 @@ function goCaseWords(src: string, probe: string): string[] {
     ok(String(adcOut?.user ?? "") === "jrivera",
       `logParsers: the rejected account is attributable, without the sentence's full stop (got ${adcOut?.user})`);
   }
-  ok(/The native Pulse\/Ivanti syslog format is POSITIONAL/.test(raw),
-    "logParsers pulse-secure: the positional username is read, not only the kv field");
+  ok(/user: safeUser\(kv\.primaryUsername \|\| kv\.user/.test(lp)
+     && /line\.match\(\/\\\]\\s\+\(\?:\[A-Za-z0-9\._-\]\{1,64\}::\)\?\(\[A-Za-z0-9\._\\\\@-\]\+\)\\s\*\\\(\[\^\)\]\*\\\)\\s\*\\\[\//.test(lp),
+    "logParsers pulse-secure: the positional username is read — realm prefix included — not only the kv field");
   // Four Cisco shapes each name the actor and nothing else does.
   ok(/\\bUname:\\s\*\(\[\\w\.@\\\\-\]\+\)/.test(lp) && /\\bUsername\\s\*=\\s\*\(\[\\w\.@\\\\-\]\+\)/.test(lp)
      && /\\bfor\\s\+user\\s\+\(\[\\w\.@\\\\-\]\+\)/.test(lp),
@@ -12144,7 +12146,6 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 678. Forwarded Linux host telemetry must normalize like local files ─────
 {
   const lp = stripComments(readParserSource());
-  const raw = readParserSource();
   // The inner re-parse exists to rescue a GENERIC envelope. Letting it override
   // an already-specialised outer parse discarded the auth normalization.
   ok(/if \(parsed\.parserUsed === "syslog3164"\) \{/.test(lp),
@@ -12154,13 +12155,20 @@ function goCaseWords(src: string, probe: string): string[] {
   // RFC5424 is what rsyslog/syslog-ng emit for TLS relay forwarding.
   ok(/parserUsed: "syslog5424_auth"/.test(lp) && /const _MONTH_ABBR = \[/.test(lp),
     "logParsers syslog5424: auth-daemon lines are handed to parseAuthLog, mirroring the 3164 hand-off");
-  ok(/never let it become the event time/.test(raw),
-    "…and the reconstructed 3164-shaped stamp is never stored as the event time");
+  // Anchored on EACH branch's own guard. The first version of this assertion
+  // matched `_preferEnvelopeTs(specific, parsed.timestamp)` anywhere in the
+  // corpus — it occurs twice, once per branch — so removing it from the 5424
+  // branch left the 3164 one satisfying it and the gate stayed at 12000/0.
+  ok(/const inner = parsed\.parserUsed === "syslog5424"[\s\S]{0,700}_preferEnvelopeTs\(specific, parsed\.timestamp\)/.test(lp),
+    "…and the 5424 branch prefers the envelope time, so the reconstructed 3164-shaped stamp is never the event time");
+  ok(/if \(parsed\.parserUsed === "syslog3164"\) \{[\s\S]{0,700}_preferEnvelopeTs\(specific, parsed\.timestamp\)/.test(lp),
+    "…and so does the 3164 branch, which is where the yearless stamp is reconstructed in the first place");
   // EXECVE argv is the executed command line; auditd hex-encodes anything with a space.
   ok(/function _auditHexDecode\(v: string\)/.test(lp) && /const argRe = \/\\ba\(\\d\{1,3\}\)=/.test(lp),
     "logParsers auditd: EXECVE argv is reconstructed in index order, decoding auditd's hex form");
-  ok(/filed into fields\.userAgent/.test(raw),
-    "…and populating `fields` stops the extractor filing that command line as a user agent");
+  ok(/const commandLine = \(argv\.length \? argv\.join\(" "\) : proctitle\?\.trim\(\)\) \|\| undefined;/.test(lp)
+     && /const argv = argvParts\.filter\(\(v\) => v !== undefined\);/.test(lp),
+    "…and the reconstructed argv becomes commandLine, so the command line is not filed as a user agent");
   // parseAuditd is dispatch step 10; parseSELinuxAVC is step 230.
   ok(/if \(\/\^AVC\$\/i\.test\(typeMatch\[1\]\) && \/avc:\\s\+\(\?:denied\|granted\)\/i\.test\(line\)\) return null;/.test(lp),
     "logParsers auditd: native AVC records are declined so parseSELinuxAVC is reachable for its primary source");
@@ -12238,8 +12246,9 @@ function goCaseWords(src: string, probe: string): string[] {
   // nfdump's DEFAULT output puts Proto BEFORE the arrow; the gate demanded it after.
   ok(/&& trimmed\.includes\("->"\)\s*\n\s*&& \/\\b\(\?:TCP\|UDP\|ICMP\|GRE\|ESP\)\\b\/i\.test\(trimmed\)\) \{/.test(lp),
     "logParsers dispatch: the NetFlow text gate requires the three tokens, not their order");
-  ok(/was dead code and every NetFlow/.test(raw),
-    "…so nfdump's default -o line export no longer falls through to the raw fallback");
+  ok(/\(TCP\|UDP\|ICMP\|GRE\|ESP\)\\s\+\(\\S\+\)\\s\+->\\s\+\(\\S\+\)\\s\+\(\\d\+\)\\s\+\(\\d\+\)/.test(lp)
+     && /\(\\S\+\)\\s\+->\\s\+\(\\S\+\)\\s\+\(TCP\|UDP\|ICMP\|GRE\|ESP\)/.test(lp),
+    "…so nfdump's default -o line export matches a real branch rather than falling through to the raw fallback");
   // Nested netflow.* is the Logstash codec / Filebeat netflow module shape.
   ok(/const nf = obj\.netflow && typeof obj\.netflow === "object" \? obj\.netflow : \{\};/.test(lp)
      && /nf\.ipv4_src_addr/.test(lp) && /nf\.l4_dst_port/.test(lp),
