@@ -97,6 +97,17 @@ console.log("\n=== resolver properties ===");
     "replica factor is included in the resolved total");
 }
 
+console.log("\n=== source: settings that cannot become NaN, and a replica sized from the clamped share ===");
+{
+  const src = readFileSync(new URL("../server/db.ts", import.meta.url), "utf8").replace(/\/\/[^\n]*/g, "");
+  ok(/parseInt\(process\.env\.DB_POOL_MAX\s*\?\?\s*"50",\s*10\)\s*\|\|\s*50/.test(src),
+    "DB_POOL_MAX falls back to 50 when it does not parse (NaN sized every pool and passed every comparison as false)");
+  ok(/parseInt\(process\.env\.DB_MAX_CONNECTIONS\s*\?\?\s*"100",\s*10\)\s*\|\|\s*100/.test(src),
+    "DB_MAX_CONNECTIONS falls back to 100 likewise");
+  ok(/const REPLICA_POOL_MAX = Math\.max\(1, POOL_PER_WORKER\);/.test(src) && !/REPLICA_POOL_MAX = Math\.max\(2, Math\.floor\(POOL_TOTAL_MAX/.test(src),
+    "the replica pool is sized from the CLAMPED per-worker main share (what replicaFactor models and the budget line reports), not raw DB_POOL_MAX / workers");
+}
+
 // ── Part 2: the real module, booted with a declared 2-node topology ─────────
 const PROBE = join(process.cwd(), "tests", ".cluster-budget-probe.ts");
 writeFileSync(PROBE, `
@@ -148,6 +159,13 @@ if (HAS_REAL_DB) {
   {
     const r = boot({ DB_CLUSTER_NODE_COUNT: "", NODE_ENV: "production" });
     ok(r.out.includes("BOOTED"), "no declared topology → no startup refusal");
+  }
+
+  console.log("\n=== live boot: an unparseable pool setting boots at the default, not as NaN ===");
+  {
+    const r = boot({ DB_POOL_MAX: "fifty", DB_MAX_CONNECTIONS: "auto" });
+    ok(r.out.includes("BOOTED") && !/NaN/.test(r.out), `DB_POOL_MAX=fifty DB_MAX_CONNECTIONS=auto boots with no NaN in any budget line (status=${r.status})`);
+    ok(/pool 50\/worker|main 50 \+/.test(r.out), "…and the main pool is the documented default of 50");
   }
 } else {
   console.log("\n⚠️  DATABASE_URL not set — live boot assertions skipped (pure resolver still verified).");

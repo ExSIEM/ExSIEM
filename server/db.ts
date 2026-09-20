@@ -39,8 +39,12 @@ const isNeon = process.env.DATABASE_URL.includes("neon.tech") ||
 // the session store, and admin/backup sessions — a multi-worker boot could then
 // exceed the server ceiling. Operators who provisioned a higher max_connections
 // set DB_POOL_MAX explicitly.
-const POOL_TOTAL_MAX  = parseInt(process.env.DB_POOL_MAX     ?? "50",    10);
-const DB_MAX_CONNECTIONS_ASSUMED = parseInt(process.env.DB_MAX_CONNECTIONS ?? "100", 10);
+// `|| default`: a value that does not parse ("fifty", "auto", a stray
+// character) must not become NaN — NaN passed every comparison below as
+// false, sized every pool as NaN and, with a declared multi-node topology in
+// production, refused to boot over a "NaN/node usable budget".
+const POOL_TOTAL_MAX  = parseInt(process.env.DB_POOL_MAX     ?? "50",    10) || 50;
+const DB_MAX_CONNECTIONS_ASSUMED = parseInt(process.env.DB_MAX_CONNECTIONS ?? "100", 10) || 100;
 
 // ── The ceiling is MEASURED, not assumed ────────────────────────────────────
 // The F-001 clamp below calls the "total < max_connections" invariant
@@ -655,7 +659,12 @@ export function isConnectionError(err: any): boolean {
 
 if (REPLICA_URL) {
   const replicaIsNeon = REPLICA_URL.includes("neon.tech") || REPLICA_URL.includes("neon.database");
-  const REPLICA_POOL_MAX = Math.max(2, Math.floor(POOL_TOTAL_MAX / Math.max(1, RESOLVED_WORKER_COUNT)));
+  // Sized from the CLAMPED per-worker main share, which is what replicaFactor
+  // models in resolveClusterPoolShares and what the budget line reports. The
+  // raw DB_POOL_MAX / workers share ignored the F-001 / B39-P1-01 clamp: on a
+  // tight ceiling main scaled down to fit and the replica pool did not, so the
+  // node exceeded the very budget the clamp had just computed.
+  const REPLICA_POOL_MAX = Math.max(1, POOL_PER_WORKER);
   if (replicaIsNeon) {
     const { Pool: NeonPool } = await import('@neondatabase/serverless');
     const { drizzle: neonDrizzle } = await import('drizzle-orm/neon-serverless');
