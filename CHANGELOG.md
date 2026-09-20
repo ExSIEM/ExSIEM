@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1332.0] - 2026-09-20
+
+### Fixed
+- **strongSwan's dispatch required an outcome word that excluded both records an IPsec log exists for.** The gate demanded `established|failed|deleting|rekeying` *on top of* the charon marker. `authentication of 'CN=alice' with RSA signature successful` — who got in — contains none of them. `received AUTHENTICATION_FAILED notify error` — who was refused — contains none of them either, because `\bfailed\b` **cannot match inside `AUTHENTICATION_FAILED`**: `_` is a word character, so there is no boundary before `FAILED`. A gate that named `failed` still missed every IKE authentication failure. `IKE_SA … deleted` (not `deleting`) and the EAP identity lines went the same way — all to generic syslog, with no vpn category, no user and no action. The marker is now the whole gate, with `charon` required as the syslog *tag* rather than as bare prose.
+- **OpenVPN's gate named `TLS Auth Error` but not `TLS Error:`** — a different message, and the one an OpenVPN server writes most when a client cannot get in. `TLS Error: TLS handshake failed` and `TLS Error: TLS key negotiation failed to occur within 60 seconds` both reached `raw`.
+- `parseOpenVPN`'s own comment has always claimed it matches "the user/ip:port prefix that openvpn-server stamps each line with". Nothing implemented it. That prefix carries the **username** on every per-client line, so inactivity timeouts, restarts and route pushes were anonymous. `_OPENVPN_CLIENT_PREFIX` now implements it, fully specified — ctime stamp with year, slash-joined name, dotted quad with port — so it cannot claim a URL, a path or a CIDR block. The gate asserts five negatives for exactly that.
+- Of 15 real lines across the two VPN products, **8 reached no vendor parser**. Blast radius over the whole corpus after widening both gates: **0 records changed**, so nothing was taken from another parser.
+
+### Added
+- **Three products whose real lines reached no parser at all:** vsftpd, Unbound and chronyd. 3,885 → 3,888 parser identities.
+- vsftpd parses `[pid N] [user] FAIL LOGIN: Client "ip"` — the line a password spray writes once per attempt — plus successful logins and file transfers, which are filed as `file` rather than `authentication`.
+- Unbound's query log records who asked for what, with the trailing dot stripped from the query name so an indicator joins across sources.
+- chronyd reports a clock step at `warn`: every correlation window, certificate validity check and log ordering depends on the clock, and a step backwards is one of the ways an intruder hides. Ordinary source selection stays `info`.
+- A bare vsftpd `CONNECT` is given **no action**. It states that a control channel opened and nothing else; inventing a verdict there is the class the observer-parsers gate forbids.
+
+### Notes
+- **A trap caught before shipping.** The dispatch prefilter `NG.has(...)` is a *necessary* condition, so a literal absent from real lines makes a parser unreachable while looking entirely correct — and vsftpd never writes the word "vsftpd" in its own log. Keyed on `[pid` instead. The new gate also checks that every prefilter pair in the dispatcher agrees with the literal it claims to stand for; that check cannot catch this particular trap, since a self-consistent hash for an absent literal still passes it, which is why the behavioural assertions are the ones that do.
+- Shown to fail three ways: strongSwan's outcome vocabulary restored (5 failures), OpenVPN's two new arms removed (3), and the vsftpd prefilter re-armed with the product's name (the parser goes unreachable and the behavioural section catches it).
+
 ## [2.1331.0] - 2026-09-20
 
 ### Security — the endpoint agent and its server contract, reviewed against their callers
