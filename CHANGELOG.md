@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1321.0] - 2026-09-20
+
+### Fixed
+- **A matched timestamp handed straight to `new Date()` landed in 2001.** Nine call sites in one parser pack matched a timestamp and passed it to the raw constructor, which is wrong on both branches and silently so. A yearless RFC-3164 stamp (`Jul 28 14:32:11`) gets V8's default year — **2001**. Six corpus records, all network-switch lines reporting link-down, 802.1X failures and `telnet access denied`, were landing twenty-five years in the past, where every time-windowed correlation rule skips them, retention drops them and no dashboard ever shows them.
+- The same constructor reads a zoneless ISO stamp (`2023-07-28 14:32:11`) in the **collector's** local timezone rather than the device's — six hours out under `TZ=America/Denver`.
+- `_parseRfc3164Utc` had always existed for the first case and the collector-timezone work fixed the second elsewhere. One parser in the pack, `kerberos`, already did both inline with a comment naming this exact bug, while eight neighbours bypassed both: `extreme-networks`, `ruckus-brocade`, `aruba-os`, `nsx-t`, `logrhythm`, `splunk`, `exim` and `keycloak`. Kerberos's expression is now `_matchedTimestampUtc` in `common.ts`, and all nine read it.
+- Blast radius against a control worktree, with the 878 ingest-stamped records excluded by running the control against itself first: **6 records, every one `2001` → `2026`.** No other field on any record moved and correlation-rule firings were identical.
+
+### Notes
+- Two of the eight parsers were found by the new gate's own source-scanning section rather than by the sweep that opened the round — `exim` and `keycloak` name their match variable `tsM` and `ts`, and the sweep keyed on `m`.
+- The gate sets its own `TZ`, and that is load-bearing rather than tidy: with the UTC pinning removed it fails under `America/Denver` and **passes** under UTC, so on a UTC CI runner the entire timezone half would have been decoration. It was shown to fail three ways — the yearless branch removed (13 failures), the UTC pinning removed (5, in a plain UTC run), and one call site reverted to the raw constructor (6).
+- Known remaining gap, recorded rather than quietly widened: Splunk's other timestamp branch, `MM-DD-YYYY HH:MM:SS.sss`, is also zoneless and still reads as collector-local. Appending `Z` does not work on that shape, so it needs handling of its own.
+
 ## [2.1320.0] - 2026-09-20
 
 ### Fixed — every failed Microsoft 365 sign-in read as a success
