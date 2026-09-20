@@ -1285,7 +1285,18 @@ export const RULES_PACK03: SeedRule[] = [
       // forwarding does not.
       { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4}|EventID=?\\s*)(?:4624|4778|4779)\\b[^\\n]{0,140}(?:Logon\\s?Type[\\s:=]{1,3}10\\b|RemoteInteractive)|Logon\\s?Type[\\s:=]{1,3}10\\b|\\bRemoteInteractive\\b|\\b1149\\b[^\\n]{0,80}(?:Remote Desktop|RemoteConnectionManager)|TerminalServices-(?:RemoteConnectionManager|LocalSessionManager)|mstsc(?:\\.exe)?[^\\n]{0,40}/v[\\s:=])" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "source_ip", uniqueField: "destination_ip" },
+    // `uniqueField: "destination_ip"` RESOLVED TO "" ON EVERY RECORD THIS RULE
+    // MATCHES, so the distinct count was zero and the rule could not fire
+    // however many machines one address reached. A Windows RDP logon names the
+    // CLIENT (`Source Network Address`) and is written BY the machine being
+    // connected to — there is no destination address in the record at all. The
+    // target's identity is its hostname, which is exactly how
+    // `Ransomware Network Propagation` counts the spread it claims.
+    //
+    // Found by `npm run rules:pivots`, which this release taught to ask whether
+    // a pivot resolves on the lines the rule MATCHES rather than on some line
+    // somewhere: 0 of 5. Four rules in four releases have now had this defect.
+    ruleLogic: { threshold: 3, groupBy: "source_ip", uniqueField: "hostname" },
     timeWindowMinutes: 30,
     outputSeverity: "high",
     outputCategory: "Lateral Movement",

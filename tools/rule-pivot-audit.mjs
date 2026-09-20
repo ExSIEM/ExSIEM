@@ -59,9 +59,18 @@ for (const f of files) {
     if (/isEnabled:\s*false/.test(blk)) continue;           // parked on purpose
     const logic = /ruleLogic: \{([^}]*)\}/.exec(blk)?.[1] ?? "";
     const sev = /outputSeverity: "(\w+)"/.exec(blk)?.[1] ?? "?";
+    // The rule's own conditions, so the second report below can ask whether the
+    // pivot resolves on the lines THIS rule matches rather than on some line
+    // somewhere. Positives and negations are kept apart; a `source` condition is
+    // kept separately because it is matched against a different value.
+    const pos = [], neg = [], srcPos = [];
+    for (const cm of blk.matchAll(/field: "(\w+)", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      let rx; try { rx = new RegExp(JSON.parse('"' + cm[3] + '"').replace(/^\(\?[imsx]+\)/i, ""), "i"); } catch { continue; }
+      if (cm[1] === "source") srcPos.push(rx); else (cm[2] ? neg : pos).push(rx);
+    }
     for (const kind of ["groupBy", "uniqueField"]) {
       const v = new RegExp(kind + ':\\s*"([^"]+)"').exec(logic)?.[1];
-      if (v) uses.push({ name, kind, field: v, sev, file: f.split("/").pop() });
+      if (v) uses.push({ name, kind, field: v, sev, file: f.split("/").pop(), pos, neg, srcPos });
     }
   }
 }
@@ -80,7 +89,12 @@ for (const raw of lines) {
   let np;
   try { np = normalizeParsedLine(p, undefined, raw); } catch { np = undefined; }
   events.push({ ...(p ?? {}), tenantId: "default", message: p?.message ?? raw,
-    normalizedPayload: np, rawPayload: { raw } });
+    normalizedPayload: np, rawPayload: { raw },
+    // The surface a POSITIVE message condition is matched against at run time is
+    // the message AND the original raw line (see compileRule's SEARCHABLE_KEY).
+    // An audit that matched the message alone would call rules unmatched that
+    // fire in production on the raw text.
+    _surface: `${p?.message ?? ""}\n${raw}`, _source: p?.source ?? "" });
   // Path 2: structured JSON — normalizeLog, which keeps the raw OBJECT as
   // raw_payload. Omitting this is what made the previous run call six working
   // rules dead: `repository`, `file_id`, `email_id` and `dst_host` all resolve
@@ -90,7 +104,7 @@ for (const raw of lines) {
     try {
       const obj = JSON.parse(t);
       const norm = normalizeLog(obj);
-      events.push({ tenantId: "default", message: t, ...norm });
+      events.push({ tenantId: "default", message: t, ...norm, _surface: `${norm?.message ?? ""}\n${t}`, _source: norm?.source ?? "" });
     } catch { /* not JSON after all */ }
   }
 }
@@ -127,6 +141,53 @@ if (wide.length) {
   console.log("\n  ── groupBy that never resolves: one shared bucket ──");
   for (const d of wide) console.log(`    [${d.sev.padEnd(8)}] ${d.name}  (groupBy "${d.field}")`);
 }
+/* ── THE OTHER QUESTION, and the one four releases of defects were hiding in ──
+ *
+ * The report above asks "does ANY corpus line populate this field?". That is
+ * the wrong question for the failure that keeps happening. `object_key`
+ * resolves — on SharePoint records — and resolved on NONE of the S3 data events
+ * the rule counting them matches. `target_user` resolves somewhere, and on no
+ * Entra sign-in. In both cases the rule matched real attack traffic, said HIT in
+ * the probe, and counted zero forever.
+ *
+ * So ask it per rule: of the corpus lines THIS rule matches, on how many does
+ * its pivot resolve? A rule that matches lines and resolves on none of them is
+ * a rule that cannot fire on the traffic it was written for — and unlike the
+ * report above, that is not a corpus gap. The corpus has the line; the rule
+ * cannot count it.
+ *
+ * Matching here is the source-text approximation the gates use — every positive
+ * regex against message+raw, no negation matching, and a `source` condition
+ * against the parsed source — not the compiled engine. It is close enough to
+ * find this class and it needs no database.
+ */
+const MIN_MATCHES = 2;   // one matching line is an anecdote, not a pattern
+const cannotCount = [];
+for (const u of uses) {
+  if (!u.pos.length) continue;
+  let matched = 0, resolved = 0;
+  for (const ev of events) {
+    const surface = ev._surface ?? String(ev.message ?? "");
+    if (!u.pos.every((rx) => rx.test(surface))) continue;
+    if (u.neg.some((rx) => rx.test(surface))) continue;
+    if (u.srcPos.length && !u.srcPos.every((rx) => rx.test(ev._source ?? ""))) continue;
+    matched++;
+    if (rp.resolveGroupKey(ev, u.field)) resolved++;
+  }
+  if (matched >= MIN_MATCHES && resolved === 0) cannotCount.push({ ...u, matched });
+}
+cannotCount.sort((a, b) => (RANK[a.sev] ?? 9) - (RANK[b.sev] ?? 9) || a.name.localeCompare(b.name));
+
+console.log("\n  ── MATCHES CORPUS TRAFFIC BUT CANNOT COUNT IT ──");
+if (!cannotCount.length) {
+  console.log("    none — every rule that matches a corpus line resolves its pivot on at least one");
+} else {
+  for (const d of cannotCount) {
+    console.log(`    [${d.sev.padEnd(8)}] ${d.name}`);
+    console.log(`               ${d.kind} "${d.field}" resolves on 0 of ${d.matched} matching line(s)   (${d.file})`);
+  }
+}
+
 console.log("\n───────────────────────────────────────────────────────────────");
 console.log("  Read before quoting: these are LEADS and this is NOT a gate.");
 console.log("  A pivot listed here means no line in either corpus populated it");
@@ -137,4 +198,5 @@ console.log("  unable to fire; every one of them resolved once the real ingest")
 console.log("  path was used. Check by hand before editing a rule.");
 console.log("───────────────────────────────────────────────────────────────");
 console.log(`\n${inert.length} uniqueField and ${wide.length} groupBy pivot(s) have no corpus coverage.`);
+console.log(`${cannotCount.length} rule(s) match corpus traffic they cannot count.`);
 console.log("Nothing here fails a build; a human decides.");

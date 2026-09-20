@@ -1583,7 +1583,25 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
   // The provider name is followed by the numeric event id, then the
   // human description. This shape is what Windows Event Forwarding +
   // a generic syslog agent produces and previously fell to raw.
-  const providerEid = line.match(/Microsoft-Windows-[\w-]+\s+(\d{1,5})\b/i)?.[1];
+  //
+  // THE SEPARATOR. A generic syslog agent writes the provider as the syslog TAG,
+  // and a syslog tag is followed by a COLON:
+  //
+  //   <13>Sep 21 09:30:00 FS01 Microsoft-Windows-Security-Auditing: 5145 A network share …
+  //
+  // Requiring whitespace there meant that shape produced no event id, so this
+  // parser returned null and the record fell to the generic syslog reader —
+  // which keeps the text but extracts no account, no event fields, no category
+  // and no action. `user` therefore resolved to "" on every text-forwarded 4624,
+  // 4625 and 5145, and any rule grouping or counting DISTINCT users over Windows
+  // events put the whole estate in one empty bucket. `Password Spray - Failed
+  // Logins to Multiple Accounts` counts distinct users; on Windows 4625 it was
+  // counting nothing at all.
+  //
+  // Found by `npm run rules:pivots` reporting `user` unresolvable on all five
+  // corpus 5145 lines — and this repo's own fan-out test and corpus have been
+  // written in the colon shape the whole time.
+  const providerEid = line.match(/Microsoft-Windows-[\w-]+[:\s]\s*(\d{1,5})\b/i)?.[1];
   const eid = eventId || xmlEventId || providerEid;
   if (!eid) return null;
   // An Event-ID-shaped token is NOT evidence of Windows provenance, and the only
@@ -1876,9 +1894,25 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
     push("serviceAccount", dataOrKv("ServiceAccountName") ?? dataOrKv("AccountName"));
   }
   if (eid === "5140" || eid === "5145") {
-    push("share", dataOrKv("ShareName"));
-    push("relativeTarget", dataOrKv("RelativeTargetName"));
+    // THE EVENT VIEWER TEXT RENDERING SPELLS THESE WITH SPACES, and only the
+    // EventData names were read. `dataOrKv("ShareName")` matches the XML/KV form
+    // and never `Share Name:  \\*\ADMIN$`, so for every text-forwarded 5145 the
+    // composed message came out as `[EventID 5145] Network share access check —
+    // user=attacker` and the share, the file and the ACCESS were all dropped.
+    //
+    // A 5145 with no share and no access is the event without its content: what
+    // makes it interesting is that the share was ADMIN$ and the access was a
+    // WRITE. `Ransomware Network Propagation` is written on exactly those two
+    // facts, and the threshold RECOUNT re-reads the message — so the rule
+    // matched at ingest through the widened raw line and then failed to confirm.
+    //
+    // `Accesses:` is captured to the end of its clause rather than to the first
+    // space: Windows writes `WriteData (or AddFile)`, and stopping at the space
+    // keeps the half that does not say what happened.
+    push("share", dataOrKv("ShareName") ?? line.match(/\bShare Name\s*:\s*([^\s,;]+)/i)?.[1]);
+    push("relativeTarget", dataOrKv("RelativeTargetName") ?? line.match(/\bRelative Target Name\s*:\s*([^\s,;]+)/i)?.[1]);
     push("accessMask", dataOrKv("AccessMask"));
+    push("accesses", line.match(/\bAccesses\s*:\s*([^\n]{1,60}?)\s*(?:\s{2,}|Access Reasons|Access Mask|Privileges|$)/i)?.[1]?.trim());
   }
   if (eid === "4657" || eid === "4663" || eid === "4656" || eid === "4660") {
     push("objectName", dataOrKv("ObjectName"));

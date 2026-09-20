@@ -357,7 +357,26 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects internet-facing RDP (port 3389) connections from public IP addresses.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(RDP.*internet.*facing.*inbound|port.*3389.*public.*IP.*access|remote.*desktop.*internet.*exposed|RDP.*external.*IP.*connect|public.*IP.*3389.*inbound)" },
+      // WHAT THIS REPLACED: five prose chains asking a firewall to editorialise —
+      // `remote.*desktop.*internet.*exposed`, `public.*IP.*3389.*inbound`. A
+      // firewall writes an interface, two addresses, a port and a verdict, and it
+      // has no opinion about what is on the internet. Measured MISS against the
+      // whole library on a real inbound ACCEPT to 3389.
+      //
+      // Three facts, so three conditions: the port, the verdict, and — as a
+      // NEGATION — that the source is not one of the private ranges. Those ranges
+      // are defined by RFC 1918 and 3927, not by the customer, so this is the one
+      // externality test that needs no guess about whose network it is. That
+      // matters here: exposing RDP to the internet is how a small business gets
+      // ransomware, while RDP from inside the office is how its administrator
+      // does the job.
+      //
+      // A DROPPED inbound attempt stays quiet on purpose. The port being probed
+      // is not the port being exposed; the firewall refusing it is the control
+      // working, and the brute-force rules own the attempts.
+      { field: "message", operator: "regex", value: "(?i)((\\bDPT=|\\bdport[=:\\s]|\\bdst[_-]?port[=:\\s]|destination[_\\s-]?port[=:\\s]{1,3})3389\\b|:3389\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bACCEPT\\b|\\bALLOW(ED)?\\b|\\bpermit(ted)?\\b|\\bbuilt\\b[^\\n]{0,24}connection|\\bestablished\\b)" },
+      { field: "message", operator: "not_regex", value: "(?i)\\bsrc(?:_?ip)?[=:\\s]{1,3}\"?(10\\.|127\\.|192\\.168\\.|169\\.254\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "src_ip" },
     timeWindowMinutes: 10,

@@ -3,6 +3,165 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1325.0] - 2026-09-20
+
+### Changed — the pivot audit now asks the question the defects were hiding in
+
+Four releases running, a rule has turned out to match real traffic and count
+ZERO of it:
+
+```
+Cloud Storage Mass File Download      uniqueField object_key   → "" on every S3 data event
+Azure AD Password Spray via REST API  uniqueField target_user  → "" on every Entra sign-in
+RDP Lateral Movement - New Host       uniqueField destination_ip → "" on every RDP logon
+```
+
+`npm run rules:pivots` existed the whole time and reported none of them, because
+it asked *"does any corpus line populate this field?"*. `object_key` resolves —
+on SharePoint records — and resolved on nothing the rule counting S3 objects
+matches. That is the wrong question.
+
+It asks the per-rule one now: **of the corpus lines THIS rule matches, on how
+many does its pivot resolve?** A rule that matches lines and resolves on none of
+them cannot fire on the traffic it was written for, and unlike the old report
+that is not a corpus gap — the corpus has the line; the rule cannot count it.
+
+Thirteen on the first run. It stays a LEAD generator and not a gate, for the
+reason written into that file already: two earlier versions of this audit
+reported 17 and then 6 rules as dead and were wrong every time. Single-line
+matches are ignored — one line is an anecdote.
+
+### Fixed — `user` was empty on every text-forwarded Windows security event
+
+The audit reported `user` unresolvable on all five corpus 5145 records. It was
+right, and the cause was two characters:
+
+```
+<13>Sep 21 09:30:00 FS01 Microsoft-Windows-Security-Auditing: 5145 A network share …
+                                                            ^ a COLON
+```
+
+A generic syslog agent writes the provider as the syslog TAG, and a syslog tag
+is followed by a colon. Both the dispatcher in `logParsers.ts` and
+`parseWindowsEventLog`'s own event-id extraction required WHITESPACE there, so
+every record in that shape fell through to the generic syslog reader — which
+keeps the text and extracts no account, no event fields, no category and no
+action.
+
+So `user` resolved to `""` on every text-forwarded 4624, 4625 and 5145, and any
+rule grouping or counting DISTINCT users over Windows events put the whole
+estate in one empty bucket. `Password Spray - Failed Logins to Multiple
+Accounts` counts distinct users; on Windows 4625 it was counting nothing.
+
+**Fixing the separator exposed a second layer.** The 5145/5140 branch read only
+the XML/EventData names (`ShareName`, `RelativeTargetName`), and the Event Viewer
+text rendering spells them `Share Name:` and `Relative Target Name:`, with the
+access under `Accesses:`. So the composed message became:
+
+```
+[EventID 5145] Network share access check — user=attacker
+```
+
+— a 5145 with no share, no file and no access, which is the event without its
+content. `tests/ransomware-fanout-counts-distinct-hosts.test.ts` went red
+immediately: the rule matched at INGEST through the widened raw line and then
+failed to confirm at the threshold RECOUNT, which re-reads the message. With the
+text labels read, the message carries what the event is about:
+
+```
+[EventID 5145] Network share access check — user=attacker | share=\\*\ADMIN$ relativeTarget=svc.exe accesses=WriteData (or AddFile)
+```
+
+`Accesses:` is captured to the end of its clause, not to the first space:
+Windows writes `WriteData (or AddFile)`, and stopping at the space keeps the half
+that does not say what happened.
+
+### Fixed — two pivots, one withdrawal
+
+**`RDP Lateral Movement - New Host`** counted distinct `destination_ip` — 0 of 5
+matching lines. A Windows RDP logon names the CLIENT (`Source Network Address`)
+and is written BY the machine being connected to; there is no destination
+address in the record. It counts distinct **hostnames** now, which is how
+`Ransomware Network Propagation` counts the spread it claims.
+
+**`User Accessing Unusual Number of Distinct Resources` is withdrawn.** Its
+`uniqueField: "resource"` resolved on none of the fifteen lines it matched, and
+switching it to `object_key` changed nothing — which is what settled the
+question. The lines it matches are not resource accesses:
+
+```
+s7comm request download block OB1 to PLC-3 from engineering workstation
+huggingface-cli download meta-llama/Llama-3-70B --local-dir /mnt/exfil
+CyberArk: PSMConnect user=bob safe=Prod-Windows retrieved 1 password
+[ Feodo_Tracker_IPBL ] Downloading update .. 200 OK
+```
+
+A pattern of `download|retrieve|access` across every product in the library is
+not a measure of how many resources one user opened. The claim is already served
+by `Cloud Storage Mass File Download`, `High Volume File Download Before
+Resignation` and `Bulk File Download / Data Staging`, whose pivots resolve.
+
+Withdrawing it cost one scenario a match — the HuggingFace pull — so the rule
+that should own it, `AI Model Weight or Artifact Exfiltration`, gained the
+model hub's own client: `huggingface-cli download … --local-dir`. Two facts, not
+one; a pull into the default cache is a data scientist working. A `git clone
+…huggingface.co/…` branch was written and removed, because with it the pattern
+reached 521 characters against the 500-char shape cap — and a rejected pattern
+does not degrade, it disables the whole rule.
+
+### Fixed — two RDP rules dark on their own techniques
+
+**`Windows RDP Shadow Session Hijacking`** wanted `RDP.*session.*takeover` and
+`tscon.*session.*hijack`. Sysmon writes a command line, and a command line does
+not describe itself. All three real forms raised nothing anywhere in the library:
+
+```
+tscon 2 /dest:rdp-tcp#1                          attach a disconnected session — as
+                                                 SYSTEM this needs no password at all
+mstsc.exe /shadow:3 /noConsentPrompt /control    watch and drive a LIVE session
+…\Terminal Services\Shadow = 2                   the policy that permits it
+```
+
+`mstsc /v:server01` and `query session` are asserted quiet and are in the benign
+corpus.
+
+**`Exposed RDP Port on Internet`** wanted a firewall to write
+`remote.*desktop.*internet.*exposed`. A firewall writes an interface, two
+addresses, a port and a verdict. Three facts, three conditions: the port, the
+verdict, and — as a negation — that the source is not one of the RFC 1918 / 3927
+private ranges. Those ranges are defined by an RFC, not by the customer, so this
+is the one externality test that needs no guess about whose network it is. A
+DROPPED inbound attempt stays quiet: the port being probed is not the port being
+exposed, and the brute-force rules own the attempts.
+
+### Verified
+
+Probe: both parser fixes confirmed on real records; all three hijack forms and
+the public-source RDP accept now fire; the LAN-source accept, the dropped
+attempt, an ordinary `mstsc /v:` and `query session` stay quiet.
+
+Seven mutations, all red — including one through the real fire path: removing
+the 5145 share label turns the ransomware fan-out test red while the probe still
+says HIT.
+
+Efficacy 1360 → **1364/1364**. False positives **0.00%**. Threshold-bench false
+positives **0**. Multiplicity **1.38** at coverage **1234**. PROVEN 743 →
+**745**, UNTESTED 583 → **580** of 1,325. Prose chains **336 → 334**, ratchet
+lowered in the same commit. Security-regression gate **12,035 passed, 0 failed**.
+`rules:verify`, `rules:reachable`, `rules:collide`, `rules:deadbranch`,
+`rules:healthy`, `parsers:claims`, `repo-integrity`, `readme-claims-match-source`,
+`category-fidelity`, `parser-universe`, `log-category-canonical` and the four
+behavioural fire-path / parser gates all green; tsc clean.
+
+Eleven more pivot leads remain printed by `rules:pivots` — among them
+`Multiple Account Creations` (groupBy sourceIp, 0 of 5) and `System Shutdown
+Initiated Remotely` (groupBy src_ip, 0 of 3). They are leads, not verdicts;
+each needs the same hand check these two got.
+
+Not exercised here: Docker, a live Windows estate, or a real firewall. Every
+record above is a shape written against published vendor formats and run through
+this repository's own ingest paths.
+
 ## [2.1324.0] - 2026-09-20
 
 ### Fixed

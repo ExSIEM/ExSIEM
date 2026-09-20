@@ -220,7 +220,30 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects use of RDP shadow sessions to silently monitor or takeover active user sessions.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(RDP.*shadow.*session|tscon.*session.*hijack|mstsc.*shadow.*id|remote.*desktop.*shadow.*connect|noConsentPrompt.*shadow.*RDP|RDP.*session.*takeover)" },
+      // WHAT THIS REPLACED: six prose chains that each needed the log to name
+      // the technique — `RDP.*session.*takeover`, `tscon.*session.*hijack`,
+      // `noConsentPrompt.*shadow.*RDP`. Sysmon writes a command line, and a
+      // command line does not describe itself.
+      //
+      // ALL THREE REAL FORMS WERE MEASURED MISS against the whole library:
+      //
+      //   tscon 2 /dest:rdp-tcp#1            attach somebody else's disconnected
+      //                                      session — running as SYSTEM this
+      //                                      needs no password at all, which is
+      //                                      what makes it the classic hijack
+      //   mstsc.exe /shadow:3 /noConsentPrompt /control
+      //                                      watch and then drive a LIVE session
+      //                                      without asking its owner
+      //   …\Terminal Services\Shadow = 2      the policy that permits the above
+      //                                      without consent: the step before
+      //
+      // `\\{1,2}` on the registry path because a record that arrives as JSON has
+      // its backslashes escaped once more by the time a rule sees the message,
+      // and a path written for one spelling misses the other.
+      //
+      // `mstsc /v:server01` — an ordinary remote desktop connection — and
+      // `query session`, which administrators run constantly, are asserted quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\btscon(?:\\.exe)?\\b[^\\n]{0,40}/dest:|\\bmstsc(?:\\.exe)?\\b[^\\n]{0,60}/shadow:|/noConsentPrompt\\b|Terminal Services\\\\{1,2}Shadow[^\\n]{0,60}(?:0x0{0,7}[24]\\b|DWORD \\(0x0{0,7}[24]\\)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

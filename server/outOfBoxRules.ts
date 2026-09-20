@@ -136,6 +136,14 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1325.0 ─────────────────────────────────────────────────────────────
+  // "User Accessing Unusual Number of Distinct Resources" — WITHDRAWN because
+  // it could not count and did not discriminate. Its uniqueField resolved to ""
+  // on all fifteen corpus lines it matched; switching to `object_key` changed
+  // nothing, because the lines it matches are a PLC block download, a model
+  // download, a password retrieval and a threat-feed update — not resource
+  // accesses. Three rules whose pivots do resolve already make the claim.
+  "User Accessing Unusual Number of Distinct Resources": null,
   // ── 2.1323.0 ─────────────────────────────────────────────────────────────
   // Two prose password-spray rules, measured against five real Entra failures
   // and an Okta one: neither fired on any of them, while the two rules that
