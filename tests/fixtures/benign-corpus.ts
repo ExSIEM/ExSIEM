@@ -2467,6 +2467,15 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<22>Oct 02 09:19:00 mx1 postfix/cleanup[220{i}]: 4B2C2: Authentication-Results: mx.contoso.com; spf=fail (sender IP is 198.51.100.4) smtp.mailfrom=alice@oldhost.example; dkim=pass header.d=oldhost.example; dmarc=pass header.from=oldhost.example` },
   { id: "mail-esp-unaligned-dkim-pass", bucket: "clean", why: "The newsletter tool: it sends from its own envelope and signs with its own domain, so SPF fails, DKIM passes unaligned and DMARC fails. Three of the four facts a spoof has, on completely routine mail.",
     line: `<22>Oct 02 09:20:00 mx1 postfix/cleanup[222{i}]: 4B2C4: Authentication-Results: mx.contoso.com; spf=fail (sender IP is 198.51.100.77) smtp.mailfrom=bounces@sendgrid.net; dkim=pass header.d=sendgrid.net; dmarc=fail action=none header.from=contoso.com` },
+  // Entra failures that are not guesses at a password. The spray rule is
+  // CRITICAL at ten distinct users from one address inside fifteen minutes, and
+  // one office NAT produces exactly that shape out of these all day.
+  { id: "entra-interaction-required-50058", bucket: "clean", why: "A browser needing interaction on a silent token refresh. It composes as a FAILED sign-in and is nothing of the kind — raised by every user, on every device, all day.",
+    line: `{"category": "SignInLogs", "operationName": "Sign-in activity", "properties": {"userPrincipalName": "user{i}@contoso.com", "clientAppUsed": "Browser", "resultType": "50058", "resultDescription": "User is not signed in - interaction required.", "ipAddress": "10.0.0.{i}"}}` },
+  { id: "entra-conditional-access-blocked-53003", bucket: "clean", why: "Conditional Access BLOCKING a sign-in — the policy doing its job. Counting it as a failed credential turns a working control into an attack alert.",
+    line: `{"category": "SignInLogs", "operationName": "Sign-in activity", "properties": {"userPrincipalName": "user{i}@contoso.com", "clientAppUsed": "Browser", "resultType": "53003", "resultDescription": "Access has been blocked by Conditional Access policies.", "ipAddress": "10.0.0.{i}"}}` },
+  { id: "duo-push-approved", bucket: "clean", why: "A Duo push the user APPROVED. `duo.*push` matched this, so eight ordinary logins in ten minutes raised a HIGH named MFA Fatigue Attack against them.",
+    line: `{"eventtype": "authentication", "factor": "duo_push", "result": "success", "reason": "user_approved", "username": "user{i}", "access_device": {"ip": "10.0.0.{i}"}}` },
   { id: "mail-list-dkim-fail-spf-pass", bucket: "clean", why: "A MAILING LIST rewrites the body so DKIM breaks, while its own SPF passes. DMARC can fail here on perfectly ordinary mail.",
     line: `<22>Oct 02 09:19:30 mx1 postfix/cleanup[221{i}]: 4B2C3: Authentication-Results: mx.contoso.com; spf=pass smtp.mailfrom=bounces@lists.example; dkim=fail header.d=contoso.com; dmarc=fail action=none header.from=contoso.com` },
 ];

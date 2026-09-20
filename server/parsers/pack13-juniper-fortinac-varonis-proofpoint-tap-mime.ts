@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { _kvqLoose, NormalizedLog, _extractIOCsFromMessage, _isJsonDoc, _kvq, extractIPs, extractTimestamp, mapSeverity, safeIp, safePort, safeProto, safeUser, _isIdsAlertLine } from "./common";
+import { _kvqLoose, NormalizedLog, _extractIOCsFromMessage, _isJsonDoc, _kvq, extractIPs, extractTimestamp, mapSeverity, safeIp, safePort, safeProto, safeUser, _isIdsAlertLine, vendorTime } from "./common";
 import { WIN_EVENT_MAP } from "./pack01-cef";
 
 
@@ -1435,7 +1435,7 @@ export function parseWindowsPowerShellEvent(line: string): NormalizedLog | null 
   return {
     // Stamping new Date() discarded the real event time, so a replayed or spooled
     // backlog looked like it all happened at ingest.
-    timestamp: psTime && !isNaN(new Date(psTime).getTime()) ? new Date(psTime) : new Date(),
+    timestamp: psTime && !isNaN(vendorTime(psTime).getTime()) ? vendorTime(psTime) : new Date(),
     source: "powershell",
     level: isSuspicious ? "error" : eid === "4104" ? "warn" : "info",
     category: "endpoint",
@@ -1552,7 +1552,7 @@ export function parseWindowsCredentialAccess(line: string): NormalizedLog | null
   // across the text, key=value and XML renderings, which all delimit differently.
   const isDcSync = eid === "4662" && DCSYNC_GUIDS.test(line);
   return {
-    timestamp: credTime && !isNaN(new Date(credTime).getTime()) ? new Date(credTime) : new Date(),
+    timestamp: credTime && !isNaN(vendorTime(credTime).getTime()) ? vendorTime(credTime) : new Date(),
     // `source` is the PRODUCT column: 22 shipped rules read it, and every
     // per-vendor aggregation groups by it. Preferring the machine name gave
     // every endpoint its own source, so the column stopped identifying the
@@ -3491,7 +3491,7 @@ export function parseArcSightCEF(line: string): NormalizedLog | null {
   const sev = Number(severity);
   const level: "error" | "warn" | "info" = sev >= 7 ? "error" : sev >= 4 ? "warn" : "info";
   return {
-    timestamp: ext.rt ? new Date(Number(ext.rt)) : new Date(),
+    timestamp: ext.rt ? vendorTime(Number(ext.rt)) : new Date(),
     source: `${vendor}/${product}`.toLowerCase().replace(/\s+/g, "-"),
     level,
     category: "security",
@@ -3627,7 +3627,7 @@ export function parseWindowsPowerShell(line: string): NormalizedLog | null {
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   const isSuspicious = scriptBlock && /invoke-expression|iex\s|download|net\.webclient|start-process.*bypass|encodedcommand|-enc\s|mimikatz|sekurlsa|invoke-mimikatz|get-credential|add-type.*dll|reflection\.assembly|bypass.*executionpolicy/i.test(scriptBlock);
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: isSuspicious ? "error" : "warn",
     category: "process",
@@ -3657,7 +3657,7 @@ export function parseWindowsAMSI(line: string): NormalizedLog | null {
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   const isBlocked = scanResult === "1";
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: isBlocked ? "error" : "warn",
     category: "endpoint",
@@ -3687,7 +3687,7 @@ export function parseWindowsAppLocker(line: string): NormalizedLog | null {
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   const isBlocked = [8004, 8007, 8025].includes(eid);
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: isBlocked ? "warn" : "info",
     category: "process",
@@ -3718,7 +3718,7 @@ export function parseWindowsBitLocker(line: string): NormalizedLog | null {
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   const isAlert = [768, 769, 779, 780].includes(eid);
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: isAlert ? "warn" : "info",
     category: "system",
@@ -3748,7 +3748,7 @@ export function parseWindowsWMI(line: string): NormalizedLog | null {
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   const isPersist = [19, 20, 21, 5861].includes(eid);
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: isPersist ? "error" : "warn",
     category: isPersist ? "persistence" : "system",
@@ -3823,7 +3823,7 @@ export function parseWindowsRDS(line: string): NormalizedLog | null {
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   const evt = eidStr ? WIN_EVENT_MAP[eidStr] : undefined;
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows-rds",
     level: evt?.level ?? "info",
     category: "authentication",
@@ -3867,7 +3867,7 @@ export function parseWinSecurityLogon(line: string): NormalizedLog | null {
   const userStr = targetUser ?? subjectUser;
   const fullUser = domain && userStr ? `${domain}\\${userStr}` : userStr;
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: evt.level,
     category: evt.category,
@@ -3903,7 +3903,7 @@ export function parseWinAccountManagement(line: string): NormalizedLog | null {
   const actorUser = subjectUser ?? "unknown";
   const targetDisplay = targetDomain ? `${targetDomain}\\${targetUser ?? "?"}` : (targetUser ?? groupName ?? "?");
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: evt.level,
     category: evt.category,
@@ -3935,7 +3935,7 @@ export function parseWinKerberosNTLM(line: string): NormalizedLog | null {
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "authentication", desc: "" };
   const isFail = [4771,4775,4777,4821,4822,4823,4824,4825].includes(eid);
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: evt.level,
     category: evt.category,
@@ -3969,7 +3969,7 @@ export function parseWinObjectAccess(line: string): NormalizedLog | null {
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "object_access", desc: "" };
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: evt.level,
     category: evt.category,
@@ -4001,7 +4001,7 @@ export function parseWinPolicyChange(line: string): NormalizedLog | null {
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "warn" as const, category: "policy_change", desc: "" };
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: evt.level,
     category: evt.category,
@@ -4029,7 +4029,7 @@ export function parseWinPrivilegeUse(line: string): NormalizedLog | null {
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "warn" as const, category: "privilege", desc: "" };
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: evt.level,
     category: evt.category,
@@ -4059,7 +4059,7 @@ export function parseWinFirewallAudit(line: string): NormalizedLog | null {
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "firewall", desc: "" };
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: evt.level,
     category: evt.category,
@@ -4090,7 +4090,7 @@ export function parseWinProcessEvent(line: string): NormalizedLog | null {
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "process", desc: "" };
   const isSuspicious = cmdLine && /powershell.*-enc|-encodedcommand|cmd.*\/c.*\/c|wscript|cscript|mshta|regsvr32|rundll32|certutil.*-decode|bitsadmin/i.test(cmdLine);
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "windows",
     level: isSuspicious ? "warn" : evt.level,
     category: evt.category,

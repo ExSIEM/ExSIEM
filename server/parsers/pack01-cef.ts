@@ -6,8 +6,7 @@ import {
   NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _iocUrl, _isJsonDoc, _kvZoneSuffix, _parseRfc3164Utc, _suricataObserved, decodeXmlEntities, extractHashIocs, extractIPs,
   azureText, extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser, unescapeCefValue,
   USER_PROSE_STOPWORDS,
-  worstLevel,
-} from "./common";
+  worstLevel, vendorTime } from "./common";
 import { parseAzureADSignIn } from "./pack02-sonicwall";
 import { parseAzureBlobJson, parseAzureNSGFlowJson } from "./pack12-batch-80-json-parsers";
 import { parseWindowsCredentialAccess, parseWindowsPowerShellEvent } from "./pack13-juniper-fortinac-varonis-proofpoint-tap-mime";
@@ -128,8 +127,8 @@ export function parseCEF(line: string): NormalizedLog | null {
   { const u = _iocUrl(extensions.request); if (u) cefIocs.push(`url:${u}`); }
 
   return {
-    timestamp: extensions.rt ? new Date(parseInt(extensions.rt) || extensions.rt) :
-               extensions.end ? new Date(extensions.end) : new Date(),
+    timestamp: extensions.rt ? vendorTime(parseInt(extensions.rt) || extensions.rt) :
+               extensions.end ? vendorTime(extensions.end) : new Date(),
     source: `${m[2]}/${m[3]}`,
     // CEF field 7 is the vendor's severity, and some vendors do not vary it.
     // Forcepoint stamps 0 on EVERY web transaction, permitted and blocked
@@ -818,7 +817,7 @@ export function parseAuditd(line: string): NormalizedLog | null {
       ? `uid=${[fields.auid, fields.uid].find((v) => v && v !== UNSET && v !== "?")}`
       : undefined;
   return {
-    timestamp: auditMatch ? new Date(parseFloat(auditMatch[1]) * 1000) : new Date(),
+    timestamp: auditMatch ? vendorTime(parseFloat(auditMatch[1]) * 1000) : new Date(),
     source: "auditd",
     level: /USER_ERR|ANOM|AVC|SELINUX_ERR/.test(auditType) ? "warn"
       : auditFailed ? "warn"
@@ -2168,7 +2167,7 @@ export function parseWebAccessLog(line: string): NormalizedLog | null {
   const refPart = referrer ? ` ref="${referrer.slice(0, 200)}"` : "";
 
   return {
-    timestamp: new Date(m[3].replace(/\//g, " ").replace(":", " ")),
+    timestamp: vendorTime(m[3].replace(/\//g, " ").replace(":", " ")),
     source: "webserver",
     level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
     category: status === 401 || status === 403 ? "authentication" : "web",
@@ -2207,7 +2206,7 @@ export function parseHAProxyLog(line: string): NormalizedLog | null {
   // (<BADREQ> truncation).
   const method = line.match(/"([A-Z]+)\s+\S+/)?.[1];
   return {
-    timestamp: new Date(extractTimestamp(line)),
+    timestamp: vendorTime(extractTimestamp(line)),
     source: "haproxy",
     level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
     category: "web",
@@ -2299,11 +2298,11 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
   let timestamp: Date | null = null;
   for (const t of [fields[1], fields[6]]) {
     if (t && /^\d{4}\/\d{2}\/\d{2}/.test(t.trim())) {
-      const d = new Date(t);
+      const d = vendorTime(t);
       if (!isNaN(d.getTime())) { timestamp = d; break; }
     }
   }
-  timestamp ??= new Date(extractTimestamp(line));
+  timestamp ??= vendorTime(extractTimestamp(line));
 
   // THREAT/TRAFFIC columns past the ones already read positionally below. Each
   // is VALIDATED before it is used rather than trusted by index alone: if a
@@ -2746,8 +2745,8 @@ export function parseFortinet(line: string): NormalizedLog | null {
     // specification; V8 treats the space and `T` forms identically, so appending
     // the suffix is the whole change. A line stating no zone appends "" and
     // behaves exactly as before.
-    timestamp: fields.date && fields.time ? new Date(`${fields.date} ${fields.time}${_kvZoneSuffix(line)}`) :
-               fields.eventtime ? new Date(parseInt(fields.eventtime) / 1000000) : new Date(),
+    timestamp: fields.date && fields.time ? vendorTime(`${fields.date} ${fields.time}${_kvZoneSuffix(line)}`) :
+               fields.eventtime ? vendorTime(parseInt(fields.eventtime) / 1000000) : new Date(),
     source: product,
     level,
     category,
@@ -2963,7 +2962,7 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
     /warning|high/i.test(threatSeverity || "") ? "warn" : "info";
 
   return {
-    timestamp: timestamp ? new Date(timestamp) : new Date(),
+    timestamp: timestamp ? vendorTime(timestamp) : new Date(),
     source: mcProduct,
     level,
     category,
@@ -2991,7 +2990,7 @@ export function parseMcAfeeJSON(obj: any): NormalizedLog | null {
   if (obj.EPOEvents || obj.ThreatEventLog || obj.AutoID) {
     const evt = obj.EPOEvents?.[0] || obj.ThreatEventLog || obj;
     return {
-      timestamp: evt.ReceivedUTC || evt.DetectedUTC ? new Date(evt.ReceivedUTC || evt.DetectedUTC) : new Date(),
+      timestamp: evt.ReceivedUTC || evt.DetectedUTC ? vendorTime(evt.ReceivedUTC || evt.DetectedUTC) : new Date(),
       source: "mcafee-epo", level: evt.ThreatSeverity >= 4 ? "error" : evt.ThreatSeverity >= 2 ? "warn" : "info",
       category: "edr",
       message: `${evt.ThreatName || evt.EventMsg || ""} [${evt.ThreatActionTaken || ""}] on ${evt.TargetHostName || ""}`,
@@ -3039,7 +3038,7 @@ export function parseMcAfeeJSON(obj: any): NormalizedLog | null {
     const tProc = threat.interpreterPath ?? obj.interpreterPath ?? threat.processPath ?? obj.processPath;
     if (typeof tProc === "string" && tProc) tExtras.processName = tProc.slice(0, 300);
     return {
-      timestamp: obj.firstDetected || obj.detectedDate ? new Date(obj.firstDetected || obj.detectedDate) : new Date(),
+      timestamp: obj.firstDetected || obj.detectedDate ? vendorTime(obj.firstDetected || obj.detectedDate) : new Date(),
       source: "trellix-edr", level: tLevel, category: "edr",
       message: `${threat.name || threat.type || ""} severity=${threat.severity || ""} on ${threat.hostname || obj.hostName || ""}`
         + `${tExtras.riskScore ? ` score=${tExtras.riskScore}` : ""}`
@@ -3055,7 +3054,7 @@ export function parseMcAfeeJSON(obj: any): NormalizedLog | null {
   // Trellix DLP JSON
   if (obj.IncidentId && (obj.ViolatedRuleName || obj.PolicyName)) {
     return {
-      timestamp: obj.DetectionDate ? new Date(obj.DetectionDate) : new Date(),
+      timestamp: obj.DetectionDate ? vendorTime(obj.DetectionDate) : new Date(),
       source: "trellix-dlp", level: "warn", category: "data_loss_prevention",
       // ActionTaken ("Blocked" / "Allowed") is the whole point of a DLP event and
       // reached neither the message nor the action column, so a rule asking
@@ -3164,7 +3163,7 @@ export function parseSuricataEVE(obj: any): NormalizedLog | null {
   // but happens with stream-pcap replay + decode).
   const user = obj.http?.http_user_agent ? undefined : (obj.user ?? obj.alert?.metadata?.user);
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "suricata",
     level: isAlert ? (severity <= 1 ? "error" : severity <= 2 ? "warn" : "info") : "info",
     category: obj.event_type === "alert" ? "ids" : obj.event_type === "dns" ? "dns" : obj.event_type === "http" ? "web" : obj.event_type,
@@ -3710,7 +3709,7 @@ export function parseZeek(line: string): NormalizedLog | null {
       : undefined;
 
   return {
-    timestamp: new Date(ts * 1000),
+    timestamp: vendorTime(ts * 1000),
     source: "zeek",
     level: "info",
     category: logTypeResolved === "dns" ? "dns" : logTypeResolved === "ssl" ? "encrypted" : "network",
@@ -3966,7 +3965,7 @@ export function parseCloudTrail(obj: any): NormalizedLog | null {
   );
 
   return {
-    timestamp: obj.eventTime ? new Date(obj.eventTime) : new Date(),
+    timestamp: obj.eventTime ? vendorTime(obj.eventTime) : new Date(),
     source: obj.eventSource || "cloudtrail",
     level: isError ? "warn" : CT_EVASION.test(String(obj.eventName)) ? "warn" : "info",
     category: isSecurity ? "authentication" : "cloud",
@@ -4085,7 +4084,7 @@ export function parseVPCFlowLog(line: string): NormalizedLog | null {
   const action = fields[12]; // ACCEPT, REJECT, or "-" on a NODATA record
 
   return {
-    timestamp: fields[10] ? new Date(parseInt(fields[10]) * 1000) : new Date(),
+    timestamp: fields[10] ? vendorTime(parseInt(fields[10]) * 1000) : new Date(),
     source: "vpc-flow",
     level: action === "REJECT" ? "warn" : "info",   // NODATA is not a warning
     category: "firewall",
@@ -4133,7 +4132,7 @@ export function parseRoute53QueryLog(line: string): NormalizedLog | null {
   if (!m) return null;
   const [, , ts, zone, qname, qtype, rcode, proto, edge, resolverIp] = m;
   return {
-    timestamp: new Date(ts),
+    timestamp: vendorTime(ts),
     source: "route53",
     // SERVFAIL is an infrastructure fault; NXDOMAIN is only interesting in
     // aggregate (DGA detection is a rule's job, not a per-line verdict).
@@ -4345,7 +4344,7 @@ export function parseAzureLog(obj: any): NormalizedLog | null {
   }
 
   return {
-    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    timestamp: obj.time ? vendorTime(obj.time) : new Date(),
     // `source` is a low-cardinality origin label and a groupBy dimension on the
     // analytics endpoints (routes.ts ?groupBy=source). Putting the full ARM
     // resource path here — a ~120-char per-VM/per-vault/per-tenant string —
@@ -4536,7 +4535,7 @@ export function parseGCPAuditLog(obj: any): NormalizedLog | null {
   }
 
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: payload.serviceName || "gcp",
     level,
     category: /iam|login|auth|policy/i.test(payload.methodName || "") ? "authentication" : "cloud",
@@ -4653,12 +4652,12 @@ export function parseCloudflare(obj: any): NormalizedLog | null {
     // correlation window and a different retention bucket.
     timestamp: (() => {
       const e = obj.EdgeStartTimestamp;
-      if (typeof e === "number") return new Date(e / 1000000);
+      if (typeof e === "number") return vendorTime(e / 1000000);
       if (typeof e === "string") {
-        const d = /^\d+$/.test(e) ? new Date(Number(e) / 1000000) : new Date(e);
+        const d = /^\d+$/.test(e) ? vendorTime(Number(e) / 1000000) : vendorTime(e);
         if (!isNaN(d.getTime())) return d;
       }
-      return obj.Datetime ? new Date(obj.Datetime) : new Date();
+      return obj.Datetime ? vendorTime(obj.Datetime) : new Date();
     })(),
     source: "cloudflare",
     level: obj.Action === "block" || obj.Action === "challenge" ? "warn" : "info",
@@ -4709,9 +4708,9 @@ export function parseEDRJson(obj: any): NormalizedLog | null {
       // metadata.eventCreationTime is EPOCH MILLISECONDS in the Streaming API
       // (ProcessStartTime is seconds); multiplying ms by 1000 filed events in
       // the year ~58000. Scale by magnitude.
-      timestamp: evt.ProcessStartTime ? new Date(evt.ProcessStartTime * 1000) :
+      timestamp: evt.ProcessStartTime ? vendorTime(evt.ProcessStartTime * 1000) :
                  obj.metadata?.eventCreationTime
-                   ? new Date(obj.metadata.eventCreationTime > 1e12 ? obj.metadata.eventCreationTime : obj.metadata.eventCreationTime * 1000)
+                   ? vendorTime(obj.metadata.eventCreationTime > 1e12 ? obj.metadata.eventCreationTime : obj.metadata.eventCreationTime * 1000)
                    : new Date(),
       source: "crowdstrike",
       level: evt.Severity >= 4 ? "error" : evt.Severity >= 2 ? "warn" : "info",
@@ -4811,7 +4810,7 @@ export function parseEDRJson(obj: any): NormalizedLog | null {
       : dsev === "low" || dsev === "informational" || dsev === "info" ? "info"
       : normalizeLevel(obj.Severity || "medium");
     return {
-      timestamp: obj.CreatedDateTime || obj.Timestamp ? new Date(obj.CreatedDateTime || obj.Timestamp) : new Date(),
+      timestamp: obj.CreatedDateTime || obj.Timestamp ? vendorTime(obj.CreatedDateTime || obj.Timestamp) : new Date(),
       source: "defender",
       level: defenderLevel,
       category: "edr",
@@ -4881,7 +4880,7 @@ export function parseContainerLog(obj: any): NormalizedLog | null {
   if (obj.log && obj.stream) {
     const logBody = (obj.log || "").trim();
     return {
-      timestamp: obj.time ? new Date(obj.time) : new Date(),
+      timestamp: obj.time ? vendorTime(obj.time) : new Date(),
       source: "docker",
       level: obj.stream === "stderr" ? "warn" : "info",
       category: "container",
@@ -4901,7 +4900,7 @@ export function parseContainerLog(obj: any): NormalizedLog | null {
   const hasLogShape = obj.msg || obj.message || obj.log || obj.ts || obj.timestamp || obj.level;
   if (hasK8sMarker && hasLogShape) {
     return {
-      timestamp: obj.ts || obj.timestamp ? new Date(obj.ts || obj.timestamp) : new Date(),
+      timestamp: obj.ts || obj.timestamp ? vendorTime(obj.ts || obj.timestamp) : new Date(),
       source: `k8s/${obj.namespace || "default"}`,
       level: normalizeLevel(obj.level || "info"),
       category: "container",
@@ -4930,7 +4929,7 @@ export function parseDNSLog(line: string): NormalizedLog | null {
     const bts = line.match(/^(\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{4})\s+(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?/);
     const btsMs = bts ? Date.UTC(+bts[3], "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(bts[2]) / 3, +bts[1], +bts[4], +bts[5], +bts[6], +(bts[7] ?? 0)) : NaN;
     return {
-      timestamp: isNaN(btsMs) ? new Date() : new Date(btsMs),
+      timestamp: isNaN(btsMs) ? new Date() : vendorTime(btsMs),
       source: "dns-bind",
       level: "info",
       category: "dns",
@@ -5138,7 +5137,7 @@ export function parseDatabaseLog(line: string): NormalizedLog | null {
     // Connect lines carry 'user@host on db' — surface both for auth rules.
     const connM = arg.match(/^(\S+?)@(\d{1,3}(?:\.\d{1,3}){3}|[\w.-]+)\s/);
     return {
-      timestamp: new Date(ts),
+      timestamp: vendorTime(ts),
       source: "mysql",
       level: /Kill|Shutdown/i.test(command) ? "warn" : "info",
       category: "database",
@@ -5210,7 +5209,7 @@ export function parseDatabaseLog(line: string): NormalizedLog | null {
       // read it from whatever framing carried the line rather than inventing
       // one. The BSD re-dispatch prefers the syslog envelope's time over a
       // near-now value, which is what a relayed record ends up with.
-      timestamp: mysqlErr[1] ? new Date(mysqlErr[1]) : new Date(extractTimestamp(line)),
+      timestamp: mysqlErr[1] ? vendorTime(mysqlErr[1]) : vendorTime(extractTimestamp(line)),
       source: "mysql",
       level: lvl === "error" ? "error" : lvl === "warning" ? "warn" : "info",
       category: "database",

@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _msgOrSummary, _parseJsonMemo, mapSeverity, safeIp, safePort, safeProto, safeUser } from "./common";
+import { NormalizedLog, _msgOrSummary, _parseJsonMemo, mapSeverity, safeIp, safePort, safeProto, safeUser, vendorTime } from "./common";
 import { parseActimizeJson, parseConsulConnectJson, parseFeaturespaceJson } from "./pack10-batch-147-json-parsers-logstash-fluentd-vect";
 import { parseInTotoJson, parseMcAfeeDamJson } from "./pack11-batch-105-json-parsers";
 import { parseBitbucketJson, parseIstioJson, parseKubeHunterJson, parseKyvernoJson, parseLinkerdJson } from "./pack12-batch-80-json-parsers";
@@ -2259,7 +2259,7 @@ export function parseEnvoyJson(line: string): NormalizedLog | null {
       const status = Number(obj.response_code ?? NaN);
       const up = String(obj.upstream_host ?? "");
       return {
-        timestamp: obj.start_time ? new Date(obj.start_time) : new Date(),
+        timestamp: obj.start_time ? vendorTime(obj.start_time) : new Date(),
         source: "envoy",
         level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
         category: "proxy",

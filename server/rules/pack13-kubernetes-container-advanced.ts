@@ -108,21 +108,14 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTactics: ["TA0043"],
     mitreTechniqueIds: ["T1596"],
   },
-  {
-    name: "Password Spray Against Cloud Identity Provider",
-    description: "Detects password spray attacks against cloud identity providers using consistent passwords across many accounts.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(password.*spray.*cloud.*IdP|cloud.*auth.*spray.*multiple.*user|Azure.*AD.*password.*spray|Okta.*password.*spray.*detect|cloud.*login.*spray.*same.*password|IdP.*multiple.*user.*same.*password.*fail)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Password Spray Against Cloud Identity Provider",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.003"],
-  },
+  // WITHDRAWN: "Password Spray Against Cloud Identity Provider" — the third
+  // rule for one technique, and the second prose one. Its branches needed a
+  // cloud identity provider to write `password.*spray.*cloud.*IdP` or
+  // `IdP.*multiple.*user.*same.*password.*fail`; none does. Probed against real
+  // Entra and Okta failures it fired on nothing, while
+  // `Password Spray - Failed Logins to Multiple Accounts` (Entra, SSH, Windows
+  // 4625, LDAP err=49) and `Okta Authentication Failure` (the Okta system log's
+  // own VERIFICATION_ERROR) covered every record between them.
 
   // ── Specific Protocol Exploitation ────────────────────────────────────────────
   {
@@ -1275,21 +1268,23 @@ export const RULES_PACK13: SeedRule[] = [
   },
 
   // ── Batch 73: Insider Threat Indicators ──────────────────────────────────
-  {
-    name: "After-Hours Admin Activity",
-    description: "Detects administrative access or privileged operations outside normal business hours.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(after.*hours.*admin.*login|after.*hours.*privileged.*access|off.*hours.*admin.*activity|weekend.*admin.*access.*detect|after.*business.*hours.*admin|midnight.*admin.*login.*detect|3am.*admin.*activity)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Insider Threat",
-    alertTitle: "After-Hours Administrative Activity Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1078"],
-  },
+  // WITHDRAWN: "After-Hours Admin Activity", together with
+  // "After-Hours Administrative Activity" in pack10 — two rules, two packs, one
+  // claim, and neither could ever have made it. Between them thirteen branches
+  // waited for a product to write `after.*hours.*admin.*login`,
+  // `3am.*admin.*activity`, `weekend.*admin.*access.*detect`. No system
+  // describes its own clock that way: it writes a timestamp, and whether that
+  // timestamp is outside business hours is a question about the TENANT, not
+  // about the record.
+  //
+  // The engine cannot answer it yet. `Off-Hours Access to Sensitive Systems`
+  // expresses the mechanism honestly — `ruleLogic.timeCondition:
+  // "outside_business_hours"` — and ships DISABLED, because that key has no
+  // reader in the correlator and at threshold 1 it fired on every info-level
+  // login at any hour. That rule is the placeholder for when a per-tenant
+  // business-hours gate lands. Two prose rules pretending to the same ability
+  // are not a second placeholder; they are a claim of coverage that does not
+  // exist.
   {
     name: "Unusual Print Volume - Insider Threat",
     description: "A burst of distinct print jobs from one host in an hour — the paper channel an employee uses when the network egress controls are watching.",

@@ -18,7 +18,7 @@
 
 import { foldLogCategory } from "@shared/logCategory";
 import {
-  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _restorePrimitiveCoercion, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
+  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _restorePrimitiveCoercion, _parseRfc3164Utc, _str, extractIPs, extractTimestamp, vendorTime,
   normalizeAction, normalizeLevel, normalizeOutcomeFields, parseCsvLine, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
   USER_PROSE_STOPWORDS, _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO,
 } from "./parsers/common";
@@ -13992,7 +13992,7 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   // timestamp distinctly older than that. This keeps real-time events
   // alone while rescuing replayed / batched syslog lines.
   try {
-    const ts = result.timestamp instanceof Date ? result.timestamp : new Date(result.timestamp as any);
+    const ts = result.timestamp instanceof Date ? result.timestamp : vendorTime(result.timestamp);
     const driftMs = Math.abs(Date.now() - ts.getTime());
     if (driftMs < 1000) {
       const extracted = extractTimestamp(line);
@@ -14008,7 +14008,7 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   // more than 1 year in the future or more than 50 years in the past; stamp
   // those with ingest time so the operator at least sees the event.
   try {
-    const ts = result.timestamp instanceof Date ? result.timestamp : new Date(result.timestamp as any);
+    const ts = result.timestamp instanceof Date ? result.timestamp : vendorTime(result.timestamp);
     if (isNaN(ts.getTime())) {
       // Same salvage the out-of-range branch below performs: a parser that
       // returned Invalid Date (Zeek JSON with ISO `ts`, for one) still has

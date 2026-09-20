@@ -1153,21 +1153,10 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1213"],
   },
-  {
-    name: "After-Hours Administrative Activity",
-    description: "Detects administrative actions performed outside of business hours by accounts that normally operate during business hours.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admin.*activity.*after.*hours|privileged.*action.*weekend|admin.*change.*outside.*business.*hours|privileged.*user.*activity.*anomaly.*time|admin.*access.*late.*night|off-hours.*privileged.*action)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Insider Threat",
-    alertTitle: "After-Hours Administrative Activity",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1078"],
-  },
+  // WITHDRAWN: "After-Hours Administrative Activity" — the pack13 twin of this
+  // rule is withdrawn in the same commit, with the reasoning recorded there:
+  // business hours are a property of the tenant, not of the record, and the one
+  // rule that says so honestly ships disabled waiting for a reader.
   {
     name: "Stale Account Sudden Activity",
     description: "Detects accounts that have been dormant for 90+ days suddenly becoming active, indicating potential account takeover.",

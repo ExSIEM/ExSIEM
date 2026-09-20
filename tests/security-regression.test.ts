@@ -5518,9 +5518,9 @@ function goCaseWords(src: string, probe: string): string[] {
   // clamps to ingest time. S3 access + nginx-ingress (batch-delivered late) stamped
   // every event at ingest time, breaking time-series/retention/correlation. Both must
   // apply the parseWebAccessLog transform (slashes → spaces, first colon → space).
-  ok(/timestamp: new Date\(m\[3\]\.replace\(\/\\\/\/g, " "\)\.replace\(":", " "\)\), source: "s3-access"/.test(lp),
+  ok(/timestamp: (?:new Date|vendorTime)\(m\[3\]\.replace\(\/\\\/\/g, " "\)\.replace\(":", " "\)\), source: "s3-access"/.test(lp),
     "logParsers parseS3AccessLog: must normalize the CLF bracket date before new Date");
-  ok(/timestamp: new Date\(m\[3\]\.replace\(\/\\\/\/g, " "\)\.replace\(":", " "\)\),\s*\n\s*source: "nginx-ingress"/.test(lp),
+  ok(/timestamp: (?:new Date|vendorTime)\(m\[3\]\.replace\(\/\\\/\/g, " "\)\.replace\(":", " "\)\),\s*\n\s*source: "nginx-ingress"/.test(lp),
     "logParsers parseNginxIngress: must normalize the CLF bracket date before new Date");
 }
 
@@ -15312,7 +15312,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // different correlation window, a different threshold bucket and a different
   // retention age, and nothing reports that it happened.
   ok(/comes in TWO formats depending on how Logpush is/.test(raw)
-     && /typeof e === "string"/.test(lp) && /new Date\(Number\(e\) \/ 1000000\)/.test(lp),
+     && /typeof e === "string"/.test(lp) && /(?:new Date|vendorTime)\(Number\(e\) \/ 1000000\)/.test(lp),
     "cloudflare: an RFC3339 EdgeStartTimestamp is read, not divided into NaN");
   ok(/throwing the date away/.test(raw)
      && /const tsFull = line\.match/.test(lp),
@@ -15378,7 +15378,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // `"2026-03-15T12:34:56Z" * 1000` is NaN, so the ISO-configured deployment
   // produced an Invalid Date and was stamped with INGEST time.
   ok(/`time` arrives in more than one shape depending on the export/.test(raw)
-     && /new Date\(n > 1e11 \? n : n \* 1000\)/.test(lp),
+     && /(?:new Date|vendorTime)\(n > 1e11 \? n : n \* 1000\)/.test(lp),
     "checkpoint-infinity: an ISO `time` is read, and a 13-digit value is milliseconds not seconds");
 
   // NOTE ON WHAT PROVES WHAT. The post-parse clamp now salvages a timestamp from
@@ -17794,8 +17794,15 @@ function goCaseWords(src: string, probe: string): string[] {
   const slow = src.indexOf('name: "Low-and-Slow Password Spraying"');
   const fast = src.indexOf('name: "Password Spray - Failed Logins to Multiple Accounts"');
   ok(slow > 0 && fast > 0, "838: both password-spray tiers are still shipped");
+  // Read inside the RULE, not inside a fixed byte window. This used to slice
+  // 2500 characters from the name and regex within them, which is a guess about
+  // how much prose a rule carries: adding one condition and its reasoning to the
+  // fast rule pushed `timeWindowMinutes` past the window, and the assertion
+  // failed with `NaN` on a change that did not touch either number. A rule ends
+  // at its closing brace; that is the bound with a meaning.
   const num = (i: number, key: string) => {
-    const m = new RegExp(key + ":\\s*(\\d+)").exec(src.slice(i, i + 2500));
+    const end = src.indexOf("\n  },\n", i);
+    const m = new RegExp(key + ":\\s*(\\d+)").exec(src.slice(i, end > i ? end : i + 4000));
     return m ? Number(m[1]) : NaN;
   };
   const slowT = num(slow, "threshold"), fastT = num(fast, "threshold");
@@ -22951,6 +22958,127 @@ function goCaseWords(src: string, probe: string): string[] {
     const m = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
     ok(m !== null && Number(m[1]) <= 340,
       `902: the prose-chain baseline came down with this batch  [${m?.[1] ?? "absent"}]`);
+  }
+}
+
+// ── 903. Not every failed sign-in is a guess at a password ───────────────────
+//
+// The release before this one taught the Entra parser to read `resultType`, so
+// records shipped through diagnostic settings finally compose as FAILED. That
+// was right, and it fed a CRITICAL spray rule a class of record it had never
+// seen: interaction-required interrupts, Conditional Access blocks and MFA
+// challenges. Ten distinct users behind one office NAT is a Tuesday.
+{
+  const compile903 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `903: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `903: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const spray = compile903("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts",
+    "Password Spray - Failed Logins to Multiple Accounts");
+  const fatigue = compile903("server/rules/pack02-cloud-security-rules.ts", "MFA Fatigue Attack Detected");
+
+  const CA_BLOCKED = "FAILED sign-in: erin@contoso.com via unknown clientApp=Browser errorCode=53003 (Access has been blocked by Conditional Access policies.)";
+  for (const [line, want, why] of [
+    ["FAILED sign-in: alice@contoso.com via Office 365 clientApp=Browser errorCode=50126 (Invalid username or password)", true,
+      "a wrong password, which is what a spray is made of"],
+    ["FAILED sign-in: carol@contoso.com via unknown clientApp=Browser errorCode=50053 (Account is locked)", true,
+      "an account locked out — the consequence of guessing at it"],
+    ["Failed password for invalid user admin from 203.0.113.7 port 51234 ssh2", true,
+      "…and an ordinary SSH failure, which carries no Entra code at all and must stay untouched"],
+    ["Aug 19 09:14:02 dc01 Microsoft-Windows-Security-Auditing: Event ID 4625 An account failed to log on", true,
+      "…and a Windows 4625"],
+    [CA_BLOCKED, false,
+      "Conditional Access BLOCKING a sign-in, which is the policy working and not a password attempt"],
+    ["FAILED sign-in: grace@contoso.com via unknown clientApp=Browser errorCode=50058 (User is not signed in - interaction required.)", false,
+      "an interaction-required interrupt, raised all day by every browser on silent token refresh"],
+    ["FAILED sign-in: dave@contoso.com via unknown clientApp=Browser errorCode=500121 (Authentication failed during strong authentication request.)", false,
+      "an MFA denial — the password was RIGHT, which is a different and worse finding the MFA rules own"],
+    ["FAILED sign-in: hal@contoso.com via unknown clientApp=Browser errorCode=50076 (multi-factor authentication required)", false,
+      "…and an MFA challenge being issued, which is not a failed credential"],
+    // BOTH SPELLINGS. A parsed record composes `errorCode=`; a record POSTed to
+    // the ingest API keeps the vendor's document, where the same fact reads
+    // `"resultType": "50058"`. A negation written in one spelling is inert for
+    // every customer on the other path, which is how 500121 was still counted
+    // as a spray attempt after the first version of this fix.
+    ['{"properties": {"userPrincipalName": "grace@contoso.com", "resultType": "50058", "resultDescription": "User is not signed in - interaction required."}} authentication failed', false,
+      "…and the same interrupt in the vendor's own spelling, which is what the pushed ingest path carries"],
+  ] as Array<[string, boolean, string]>) {
+    ok(spray.fires(line) === want, `903: the spray rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(spray.pos.every((r) => r.test(CA_BLOCKED)) && spray.neg.some((r) => r.test(CA_BLOCKED)),
+    "903: …and a Conditional Access block passes every positive, so the negation is what holds it");
+
+  for (const [line, want, why] of [
+    ["system.push.send_factor_verify_push Send push notification for factor verification", true,
+      "Okta sending a push, which is the event a fatigue attack repeats before anybody approves"],
+    ["FAILED sign-in: dave@contoso.com via unknown clientApp=Browser errorCode=50074 (Strong authentication is required)", true,
+      "…and Entra issuing a strong-authentication challenge, the same fact in Microsoft's spelling"],
+    ["Duo success: user_approved via duo_push", false,
+      "a push the user APPROVED — `duo.*push` matched this, so eight ordinary logins raised a HIGH fatigue alert"],
+    ["Duo denied: user_marked_fraud via duo_push", false,
+      "a push DENIED, which two other rules already own at their own severities"],
+    ["user.authentication.auth_via_mfa User rejected Okta push verify", false, "…and the Okta rejection"],
+    ["user.authentication.sso User single sign on to app", false, "an ordinary single sign-on"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fatigue.fires(line) === want, `903: the MFA-fatigue rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // THE RULE HAS NO NEGATION, deliberately, and this is where that is pinned.
+  // One was written — excluding denied / rejected / fraud / approved — and
+  // removing it left the suite green: the condition matches only the SEND and
+  // the challenge codes, and a record stating an outcome is a different record.
+  // The one line it did touch, it touched wrongly: Okta's send-push says
+  // `"outcome": {"result": "SUCCESS"}`, meaning the push was successfully SENT,
+  // and negations are matched against the raw document too — so a
+  // `result=success` exclusion silenced the rule on the event it exists for.
+  {
+    ok(fatigue.neg.length === 0,
+      `903: …and the fatigue rule carries no negation, because none could be exercised  [${fatigue.neg.length}]`);
+    ok(fatigue.fires('{"eventType": "system.push.send_factor_verify_push", "outcome": {"result": "SUCCESS"}}'),
+      "903: …so Okta's send-push record, whose outcome is SUCCESS, fires rather than being read as an approval");
+    const body = read("server/rules/pack02-cloud-security-rules.ts");
+    const at = body.indexOf('name: "MFA Fatigue Attack Detected"');
+    ok(/THERE IS DELIBERATELY NO NEGATION HERE/.test(body.slice(at, at + 2600)),
+      "903: …and the absence is recorded where the condition would go, not left to be rediscovered");
+  }
+
+  // Four withdrawals, each declared so the rows are deleted rather than orphaned.
+  {
+    const retired = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    for (const name of ["Azure AD Password Spray via REST API", "Password Spray Against Cloud Identity Provider",
+                        "After-Hours Admin Activity", "After-Hours Administrative Activity"]) {
+      ok(!rules.includes(`name: "${name}"`), `903: "${name}" is withdrawn from the rule packs`);
+      ok(new RegExp(`"${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}":\\s*null`).test(retired),
+        `903: …and declared in RETIRED_RULE_NAMES`);
+    }
+    // The after-hours premise is not abandoned, it is parked where it is honest
+    // about itself: `timeCondition` still has no reader in the correlator, and
+    // the rule that says so ships disabled rather than firing on every login.
+    // Deliberately a tripwire on the WORD, not on a particular implementation:
+    // the moment `timeCondition` appears in the correlator at all — even as a
+    // TODO — the reasoning above stops being true and the withdrawal is worth
+    // revisiting, which is the conversation this assertion exists to force.
+    ok(!/timeCondition/.test(read("server/realtimePipeline.ts")),
+      "903: …and `ruleLogic.timeCondition` still has no reader, which is why the two prose after-hours rules could never have worked");
+    const offHours = readRuleSource();
+    const oAt = offHours.indexOf('name: "Off-Hours Access to Sensitive Systems"');
+    ok(oAt >= 0 && /isEnabled: false/.test(offHours.slice(oAt, oAt + 1600)),
+      "903: …and the one rule expressing the mechanism honestly is still shipped DISABLED, waiting for that reader");
+  }
+
+  {
+    const m = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(m !== null && Number(m[1]) <= 336,
+      `903: the prose-chain baseline came down with this batch  [${m?.[1] ?? "absent"}]`);
   }
 }
 

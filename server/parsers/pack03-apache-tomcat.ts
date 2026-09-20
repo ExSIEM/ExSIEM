@@ -4,7 +4,7 @@
 // until the barrel's dispatch chain calls it.
 import { _kvq, _kvqLoose,
   NormalizedLog, _envoyPeers, _extSyslogBody, _isJsonDoc, _nagiosCheckEndpoint, _parseRfc3164Utc, extractIPs, extractTimestamp,
-  normalizeLevel, parseCsvLine, safeIp, safePort, safeProto, safeUser, hostOnly, _matchedTimestampUtc, _isIdsAlertLine } from "./common";
+  normalizeLevel, parseCsvLine, safeIp, safePort, safeProto, safeUser, hostOnly, _matchedTimestampUtc, _isIdsAlertLine, vendorTime } from "./common";
 
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -16,7 +16,7 @@ export function parseTomcat(line: string): NormalizedLog | null {
   const m = line.match(/^(\d{2}-\w+-\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+(SEVERE|WARNING|INFO|FINE|CONFIG)\s+\[([^\]]+)\]\s+(\S+):\s+(.*)/);
   if (!m) return null;
   return {
-    timestamp: new Date(m[1]),
+    timestamp: vendorTime(m[1]),
     source: "tomcat",
     level: m[2] === "SEVERE" ? "error" : m[2] === "WARNING" ? "warn" : "info",
     category: "webserver",
@@ -40,7 +40,7 @@ export function parseSpringBoot(line: string): NormalizedLog | null {
   const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+(ERROR|WARN|INFO|DEBUG|TRACE)\s+(\d+)\s+---\s+\[([^\]]+)\]\s+([\w.$]+)\s*:\s+(.*)/);
   if (!m) return null;
   return {
-    timestamp: new Date(m[1]),
+    timestamp: vendorTime(m[1]),
     source: m[5].split(".").pop() || "spring-boot",
     level: normalizeLevel(m[2]),
     category: "application",
@@ -63,7 +63,7 @@ export function parseLiteSpeedError(line: string): NormalizedLog | null {
   const connM = m[3].match(/^(\d{1,3}(?:\.\d{1,3}){3}):(\d+)/);
   const vhost = m[3].match(/#(\S+)/)?.[1];
   return {
-    timestamp: new Date(m[1]),
+    timestamp: vendorTime(m[1]),
     source: "litespeed",
     level: m[2] === "ERROR" ? "error" : m[2] === "WARN" ? "warn" : m[2] === "DEBUG" ? "debug" : "info",
     category: "webserver",
@@ -85,7 +85,7 @@ export function parseElasticsearchLog(line: string): NormalizedLog | null {
   if (!m) return null;
   const logger = m[4].trim();
   return {
-    timestamp: new Date(`${m[1]}.${m[2]}`),
+    timestamp: vendorTime(`${m[1]}.${m[2]}`),
     source: "elasticsearch",
     level: m[3] === "ERROR" || m[3] === "FATAL" ? "error" : m[3] === "WARN" ? "warn" : m[3] === "DEBUG" || m[3] === "TRACE" ? "debug" : "info",
     category: /deprecation/i.test(logger) || /Deprecated/i.test(m[6]) ? "deprecation" : "database",
@@ -118,7 +118,7 @@ export function parseMcAfeeWebGateway(line: string): NormalizedLog | null {
   const blockReason = quoted.length >= 4 ? quoted[quoted.length - 1] : undefined;
   const isBlocked = status >= 400 || (blockReason && blockReason !== "-");
   return {
-    timestamp: new Date(ts.replace(/\//g, " ").replace(":", " ")),
+    timestamp: vendorTime(ts.replace(/\//g, " ").replace(":", " ")),
     source: "mcafee-web-gateway",
     level: isBlocked ? "warn" : "info",
     category: "proxy",
@@ -158,7 +158,7 @@ export function parseCiscoUmbrellaCSV(line: string): NormalizedLog | null {
     // Umbrella CSV exports are UTC, but "YYYY-MM-DD HH:MM:SS" (space, no zone) is
     // parsed as LOCAL time by V8 — every event landed off by the host's UTC
     // offset. Pin it to UTC (siblings like the IIS/Exchange parsers do the same).
-    timestamp: new Date(`${ts.replace(" ", "T")}Z`),
+    timestamp: vendorTime(`${ts.replace(" ", "T")}Z`),
     source: "cisco-umbrella",
     level: isBlocked ? "warn" : "info",
     category: isProxy ? "proxy" : "dns",
@@ -192,7 +192,7 @@ export function parseWindowsDNSDebug(line: string): NormalizedLog | null {
     ;
   const rcode = m[12], qtype = m[13], dir = m[9], clientIp = m[10];
   return {
-    timestamp: new Date(tsMs),
+    timestamp: vendorTime(tsMs),
     source: "windows-dns",
     level: "info",
     category: "dns",
@@ -338,7 +338,7 @@ export function parseJenkins(line: string): NormalizedLog | null {
   const level = m ? m[2] : "INFO";
   const isAuth = /auth|password|login|securityRealm|credential/i.test(msg);
   return {
-    timestamp: m ? new Date(m[1].replace(",", ".")) : new Date(),
+    timestamp: m ? vendorTime(m[1].replace(",", ".")) : new Date(),
     source: "jenkins",
     level: level === "SEVERE" || level === "ERROR" ? "error" : level === "WARNING" ? "warn" : "info",
     category: isAuth ? "authentication" : "devops",
@@ -367,7 +367,7 @@ export function parseCiscoESA(line: string): NormalizedLog | null {
   const ct = line.match(/^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})\b/);
   const ctMs = ct ? Date.UTC(+ct[6], "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(ct[1]) / 3, +ct[2], +ct[3], +ct[4], +ct[5]) : NaN;
   return {
-    timestamp: isNaN(ctMs) ? new Date() : new Date(ctMs),
+    timestamp: isNaN(ctMs) ? new Date() : vendorTime(ctMs),
     source: "cisco-esa",
     level: isMalicious ? "error" : isThreat ? "warn" : "info",
     category: isMalicious ? "email_threat" : "email",
@@ -485,7 +485,7 @@ export function parseExchange(line: string): NormalizedLog | null {
           : /\bToEntity[:=]\s*Internet\b/i.test(line) ? "Outgoing" : undefined);
       const isFailure = /FAIL|DEFER|BADMAIL|POISON/i.test(event);
       return {
-        timestamp: new Date(parts[0]),
+        timestamp: vendorTime(parts[0]),
         source: "exchange",
         level: isFailure ? "warn" : "info",
         category: "email",
@@ -529,7 +529,7 @@ export function parseExchange(line: string): NormalizedLog | null {
   const event = parts[6] || "", data = parts[7] || "";
   const isFailure = /fail|error|reject|550|530|503/i.test(event + data);
   return {
-    timestamp: new Date(`${parts[0]}T${parts[1]}Z`),
+    timestamp: vendorTime(`${parts[0]}T${parts[1]}Z`),
     source: "exchange",
     level: isFailure ? "warn" : "info",
     category: "email",
@@ -566,7 +566,7 @@ export function parseExim(line: string): NormalizedLog | null {
     const emailM = rest.match(/[\w.+%-]+@[\w.-]+/);
     const isError = dir === "**";
     return {
-      timestamp: new Date(m[1]),
+      timestamp: vendorTime(m[1]),
       source: "exim",
       level: isError ? "warn" : "info",
       category: "email",
@@ -784,7 +784,7 @@ export function parseNagios(line: string): NormalizedLog | null {
   const host = parts[0], state = m[2].toUpperCase() === "HOST" ? parts[1] : parts[2];
   const output = parts[parts.length - 1] || "";
   return {
-    timestamp: new Date(parseInt(m[1]) * 1000),
+    timestamp: vendorTime(parseInt(m[1]) * 1000),
     source: "nagios",
     level: /CRITICAL|DOWN|UNKNOWN/i.test(state || "") ? "error" : /WARNING/i.test(state || "") ? "warn" : "info",
     category: "monitoring",
@@ -836,7 +836,7 @@ export function parseRedis(line: string): NormalizedLog | null {
   if (!m) return null;
   const lvlChar = m[4];
   return {
-    timestamp: new Date(m[3]),
+    timestamp: vendorTime(m[3]),
     source: "redis",
     level: lvlChar === "#" ? "warn" : lvlChar === "*" ? "info" : "debug",
     category: "database",
@@ -856,7 +856,7 @@ export function parseCassandra(line: string): NormalizedLog | null {
   const m = line.match(/^(ERROR|WARN|INFO|DEBUG)\s+\[([^\]]+)\]\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s+\S+\.java:\d+\s+-\s+(.*)/);
   if (!m) return null;
   return {
-    timestamp: new Date(m[3].replace(",", ".")),
+    timestamp: vendorTime(m[3].replace(",", ".")),
     source: "cassandra",
     level: m[1] === "ERROR" ? "error" : m[1] === "WARN" ? "warn" : "info",
     category: "database",
@@ -964,7 +964,7 @@ export function parseKafka(line: string): NormalizedLog | null {
     ts = m[1]; levelTok = m[2]; msg = m[3];
   }
   return {
-    timestamp: new Date(ts.replace(",", ".")),
+    timestamp: vendorTime(ts.replace(",", ".")),
     source: "kafka",
     level: levelTok === "ERROR" ? "error" : levelTok === "WARN" ? "warn" : "info",
     category: "messaging",
@@ -984,7 +984,7 @@ export function parseRabbitMQ(line: string): NormalizedLog | null {
   const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+\-\d:Z]*)\s+\[(warn|info|error|debug|crit)\]\s+<[^>]+>\s+(.*)/i);
   if (!m) return null;
   return {
-    timestamp: new Date(m[1]),
+    timestamp: vendorTime(m[1]),
     source: "rabbitmq",
     level: m[2].toLowerCase() === "warn" ? "warn" : m[2].toLowerCase() === "error" || m[2].toLowerCase() === "crit" ? "error" : "info",
     category: "messaging",
@@ -1006,7 +1006,7 @@ export function parseEnvoy(line: string): NormalizedLog | null {
   if (!m) return null;
   const status = parseInt(m[4]);
   return {
-    timestamp: new Date(m[1]),
+    timestamp: vendorTime(m[1]),
     source: "envoy",
     level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
     category: "webserver",
@@ -1090,7 +1090,7 @@ export function parseJBoss(line: string): NormalizedLog | null {
   const m = line.match(/(\d{2}:\d{2}:\d{2},\d+)\s+(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\s+\[([^\]]+)\]\s+\(([^)]*)\)\s+(.*)/);
   if (!m) return null;
   return {
-    timestamp: new Date(`1970-01-01T${m[1].replace(",", ".")}Z`),
+    timestamp: vendorTime(`1970-01-01T${m[1].replace(",", ".")}Z`),
     source: "jboss",
     level: normalizeLevel(m[2]),
     category: "application",
@@ -1115,7 +1115,7 @@ export function parseWebLogic(line: string): NormalizedLog | null {
   const machine = parts[3] || "";
   const message = parts[parts.length - 1] || line;
   return {
-    timestamp: parts[0] ? new Date(parts[0]) : new Date(),
+    timestamp: parts[0] ? vendorTime(parts[0]) : new Date(),
     source: "weblogic",
     level: normalizeLevel(level),
     category: "application",
@@ -1137,7 +1137,7 @@ export function parseWebSphere(line: string): NormalizedLog | null {
   if (!m) return null;
   const levelMap: Record<string, string> = { E: "error", W: "warn", A: "warn", I: "info", F: "error" };
   return {
-    timestamp: new Date(m[1]),
+    timestamp: vendorTime(m[1]),
     source: "websphere",
     level: levelMap[m[2]] || "info",
     category: "application",
@@ -1311,8 +1311,8 @@ export function parseForgeRock(line: string): NormalizedLog | null {
   const result = line.match(/"result"\s*:\s*"([^"]+)"/)?.[1] || line.match(/result=(\S+)/)?.[1];
   const isFailure = /fail|FAIL|denied|DENIED|reject/i.test(result || line);
   return {
-    timestamp: tsFull ? new Date(`${tsFull[1]}T${tsFull[2]}Z`)
-             : ts ? new Date(`1970-01-01T${ts}Z`) : new Date(),
+    timestamp: tsFull ? vendorTime(`${tsFull[1]}T${tsFull[2]}Z`)
+             : ts ? vendorTime(`1970-01-01T${ts}Z`) : new Date(),
     source: "forgerock",
     level: isFailure ? "warn" : normalizeLevel(level),
     category: "authentication",
@@ -1338,7 +1338,7 @@ export function parseShibboleth(line: string): NormalizedLog | null {
   const ip = line.match(/remoteAddress[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
   const isFailure = /Authentication failure|error|failed|denied/i.test(line);
   return {
-    timestamp: m ? new Date(m[1].replace(",", ".")) : new Date(),
+    timestamp: m ? vendorTime(m[1].replace(",", ".")) : new Date(),
     source: "shibboleth",
     level: isFailure ? "warn" : normalizeLevel(m?.[2] || "info"),
     category: "authentication",
@@ -1403,7 +1403,7 @@ export function parseCeph(line: string): NormalizedLog | null {
   const body = m[3].trim();
   const isFail = /\b(fail|error|down|stale|stuck|degraded|unclean|inconsistent|slow)\b/i.test(body);
   return {
-    timestamp: new Date(m[1]),
+    timestamp: vendorTime(m[1]),
     source: `ceph-${subsystem}`,
     level: isFail ? "warn" : "info",
     category: "storage",
@@ -1439,7 +1439,7 @@ export function parseMacosASL(line: string): NormalizedLog | null {
   const user = kvUser ?? forUser;
   const ip = extractIPs(body)[0];
   return {
-    timestamp: new Date(m[1]),
+    timestamp: vendorTime(m[1]),
     source: subsystem,
     level: isFail ? "warn" : "info",
     category: /auth|secur|login/i.test(subsystem) ? "authentication" : "system",
@@ -1471,7 +1471,7 @@ export function parseTraefikText(line: string): NormalizedLog | null {
     /\bvault\b/i.test(body)   ? "vault"   :
     "zerolog";
   return {
-    timestamp: new Date(m[1]),
+    timestamp: vendorTime(m[1]),
     source: product,
     level: /ERR|FTL|PNC/.test(lvlTok) ? "error" : /WRN/.test(lvlTok) ? "warn" : /DBG|TRC/.test(lvlTok) ? "debug" : "info",
     category: product === "traefik" ? "webserver" : "application",
@@ -1494,7 +1494,7 @@ export function parseK8sEvent(line: string): NormalizedLog | null {
   const reason = m[3];
   const isFail = /Fail|Error|Backoff|Unhealthy|Evict|Killing|OOM/i.test(reason);
   return {
-    timestamp: new Date(m[1]),
+    timestamp: vendorTime(m[1]),
     source: "k8s",
     level: isFail ? "warn" : "info",
     category: "container",
@@ -1851,7 +1851,7 @@ export function parseActiveMQ(line: string): NormalizedLog | null {
   const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s*\|\s*(ERROR|WARN(?:ING)?|INFO|DEBUG)\s*\|\s*(.+)/i);
   if (!m) return null;
   return {
-    timestamp: new Date(m[1].replace(",", ".")),
+    timestamp: vendorTime(m[1].replace(",", ".")),
     source: "activemq",
     level: normalizeLevel(m[2]),
     category: "application",
@@ -1937,7 +1937,7 @@ export function parseNginxIngress(line: string): NormalizedLog | null {
     const sev = err[2].toLowerCase();
     return {
       // nginx writes `YYYY/MM/DD HH:MM:SS`, which `new Date` will not take.
-      timestamp: new Date(err[1].replace(/\//g, "-").replace(" ", "T") + "Z"),
+      timestamp: vendorTime(err[1].replace(/\//g, "-").replace(" ", "T") + "Z"),
       source: "nginx-ingress",
       level: sev === "emerg" || sev === "alert" || sev === "crit" || sev === "error" ? "error"
         : sev === "warn" ? "warn" : "info",
@@ -1961,7 +1961,7 @@ export function parseNginxIngress(line: string): NormalizedLog | null {
   return {
     // CLF bracket date "10/Oct/2000:13:55:36 -0700" isn't parseable by `new Date`
     // as-is (→ Invalid Date → ingest-time clamp). Normalize like parseWebAccessLog.
-    timestamp: new Date(m[3].replace(/\//g, " ").replace(":", " ")),
+    timestamp: vendorTime(m[3].replace(/\//g, " ").replace(":", " ")),
     source: "nginx-ingress",
     level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
     category: "webserver",
@@ -1989,7 +1989,7 @@ export function parsePanorama(line: string): NormalizedLog | null {
   const src = fields[7] || "";
   const dst = fields[8] || "";
   return {
-    timestamp: fields[1] ? new Date(fields[1]) : new Date(),
+    timestamp: fields[1] ? vendorTime(fields[1]) : new Date(),
     source: "panorama",
     level: /THREAT/i.test(type) ? "warn" : "info",
     category: /THREAT/i.test(type) ? "threat" : "firewall",
@@ -2079,7 +2079,7 @@ export function parseHashiCorpHclogJson(obj: any): NormalizedLog | null {
     : "hashicorp";
   const denied = /deny|denied|refus|reject/i.test(String(obj.intention ?? "") + " " + msg);
   return {
-    timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    timestamp: obj["@timestamp"] ? vendorTime(obj["@timestamp"]) : new Date(),
     source: product,
     level: normalizeLevel(lvl),
     category: product === "consul" ? "service_mesh" : "infrastructure",
@@ -2129,7 +2129,7 @@ export function parseConsul(line: string): NormalizedLog | null {
     "hclog";
   const ts = isoM ? isoM[1] : embM ? embM[1] : oldM![1].replace(/\//g, "-");
   return {
-    timestamp: new Date(ts),
+    timestamp: vendorTime(ts),
     source,
     level: normalizeLevel(m[2]),
     category: "infrastructure",
@@ -2157,7 +2157,7 @@ export function parseContainerRuntimeLogfmt(line: string): NormalizedLog | null 
   const host = line.match(/\bhost=([^\s"]+)/)?.[1];
   const lvl = normalizeLevel(head[2]);
   return {
-    timestamp: new Date(head[1]),
+    timestamp: vendorTime(head[1]),
     source: "container-runtime",
     level: lvl,
     category: "container",
@@ -2506,7 +2506,7 @@ export function parseBarracudaWAF(line: string): NormalizedLog | null {
   if (wf) {
     const [, ts, tz, unit, attackGroup, verdict, status, method, clientIp, , serviceIp, servicePort, host] = wf;
     return {
-      timestamp: new Date(`${ts.replace(" ", "T")}${tz}`),
+      timestamp: vendorTime(`${ts.replace(" ", "T")}${tz}`),
       source: "barracuda-waf",
       level: verdict === "DENY" || parseInt(status) >= 400 ? "warn" : "info",
       category: "waf",
@@ -2759,7 +2759,7 @@ export function parseWildFire(line: string): NormalizedLog | null {
   const dstIp = fields[8] || "";
   const verdict = (line.match(/\b(malicious|grayware|phishing|benign)\b/i)?.[1] ?? "").toLowerCase();
   return {
-    timestamp: fields[1] ? new Date(fields[1]) : new Date(),
+    timestamp: fields[1] ? vendorTime(fields[1]) : new Date(),
     source: "wildfire",
     level: verdict === "malicious" ? "error" : verdict === "grayware" || verdict === "phishing" ? "warn" : "info",
     category: "malware",
@@ -3242,7 +3242,7 @@ export function parsePaloAltoAuth(line: string): NormalizedLog | null {
   const result = fields[12] || fields[8] || "";
   const isFailure = /fail|denied/i.test(result) || /fail|denied|invalid/i.test(desc);
   return {
-    timestamp: fields[1] ? new Date(fields[1]) : new Date(),
+    timestamp: fields[1] ? vendorTime(fields[1]) : new Date(),
     source: "paloalto",
     level: isFailure ? "warn" : "info",
     category: "authentication",
@@ -3381,7 +3381,7 @@ export function parseGlobalProtect(line: string): NormalizedLog | null {
       const status = f.find(v => v === "success" || v === "failure");
       const eventId = f[8] || undefined;
       return {
-        timestamp: f[1] ? new Date(f[1]) : new Date(),
+        timestamp: f[1] ? vendorTime(f[1]) : new Date(),
         source: "globalprotect",
         level: status === "failure" ? "warn" : "info",
         category: "vpn",
@@ -3601,7 +3601,7 @@ export function parseAWSELB(line: string): NormalizedLog | null {
   const method = request.split(" ")[0] || "GET";
   const url = request.split(" ")[1] || "";
   return {
-    timestamp: new Date(ts),
+    timestamp: vendorTime(ts),
     source: "aws-elb",
     level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
     category: "webserver",
@@ -3689,7 +3689,7 @@ export function parseHadoop(line: string): NormalizedLog | null {
   const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s+(ERROR|WARN(?:ING)?|INFO|DEBUG)\s+(\S+)\s+(.*)/i);
   if (!m) return null;
   return {
-    timestamp: new Date(m[1].replace(",", ".")),
+    timestamp: vendorTime(m[1].replace(",", ".")),
     source: "hadoop",
     level: normalizeLevel(m[2]),
     category: "application",
@@ -3709,7 +3709,7 @@ export function parseSpark(line: string): NormalizedLog | null {
   const m = line.match(/(\d{2}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(ERROR|WARN(?:ING)?|INFO|DEBUG)\s+(.*)/i);
   if (!m) return null;
   return {
-    timestamp: new Date(m[1]),
+    timestamp: vendorTime(m[1]),
     source: "spark",
     level: normalizeLevel(m[2]),
     category: "application",
@@ -3728,7 +3728,7 @@ export function parseSpark(line: string): NormalizedLog | null {
 export function parseVaultAudit(obj: any): NormalizedLog | null {
   if (!obj?.request?.operation || !["request", "response"].includes(obj.type)) return null;
   return {
-    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    timestamp: obj.time ? vendorTime(obj.time) : new Date(),
     source: "vault",
     level: obj.error ? "warn" : "info",
     category: "iam",
@@ -3775,7 +3775,7 @@ export function parseTraefik(obj: any): NormalizedLog | null {
   const status = obj.DownstreamStatus || obj.downstream_status_code || 0;
   const lvl = String(obj.level || "").toLowerCase();
   return {
-    timestamp: obj.time || obj.StartUTC ? new Date(obj.time || obj.StartUTC) : new Date(),
+    timestamp: obj.time || obj.StartUTC ? vendorTime(obj.time || obj.StartUTC) : new Date(),
     source: "traefik",
     level: status >= 500 || lvl === "error" || lvl === "fatal" ? "error"
          : status >= 400 || lvl === "warn" ? "warn" : "info",

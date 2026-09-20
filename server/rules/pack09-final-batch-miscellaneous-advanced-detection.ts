@@ -389,21 +389,21 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1218"],
   },
-  {
-    name: "Azure AD Password Spray via REST API",
-    description: "Detects password spray attacks against Azure AD using the authentication REST API.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AzureAD.*REST.*password.*spray|oauth2.*token.*endpoint.*spray|Azure.*AD.*login.*multiple.*users.*fail|Microsoft.*online.*password.*spray|AAD.*password.*spray.*REST)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "src_ip", uniqueField: "target_user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Azure AD Password Spray via REST API",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.003"],
-  },
+  // WITHDRAWN: "Azure AD Password Spray via REST API". Two reasons, both
+  // measured. Its five branches wanted the log to have reached the conclusion —
+  // `AzureAD.*REST.*password.*spray`, `Microsoft.*online.*password.*spray` —
+  // and Entra writes a userPrincipalName and an error code. Five real failure
+  // records were probed against the whole library: it fired on none of them,
+  // while `Password Spray - Failed Logins to Multiple Accounts` fired on all
+  // five at CRITICAL, counting distinct users from one address exactly as this
+  // rule intended to.
+  //
+  // And it could not have fired anyway. `uniqueField: "target_user"` resolves
+  // only through `user.target.name`, which an Entra sign-in does not populate —
+  // the subject IS the target — so the distinct count was zero on every
+  // candidate no matter how wide the spray. That is the second rule found this
+  // way in three releases; a uniqueField is the one piece of rule logic that
+  // fails completely silently.
   {
     name: "AWS CloudFormation Stack Modification",
     description: "Detects unauthorized modifications to CloudFormation stacks that could affect infrastructure.",

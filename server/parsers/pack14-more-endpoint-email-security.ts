@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { _kvqLoose, NormalizedLog, _hashIocs, _isJsonDoc, _lokiEmbeddedPeers, extractHashIocs, hostOnly, safeIp, safePort, safeProto, safeUser } from "./common";
+import { _kvqLoose, NormalizedLog, _hashIocs, _isJsonDoc, _lokiEmbeddedPeers, extractHashIocs, hostOnly, safeIp, safePort, safeProto, safeUser, vendorTime } from "./common";
 
 
 // ── Batch 27 — More Endpoint & Email Security (Harfanglab, Cynet, Blackpoint, CP Harmony, Sublime, Cofense, Ironscales, Sekoia) ──
@@ -410,7 +410,7 @@ export function parsePostgreSQLCsvlog(line: string): NormalizedLog | null {
   // authentication failures a brute-force rule counts.
   const isAuthFail = sqlState === "28P01" || sqlState === "28000";
   return {
-    timestamp: new Date(line.slice(0, 23).replace(" ", "T") + "Z"),
+    timestamp: vendorTime(line.slice(0, 23).replace(" ", "T") + "Z"),
     source: "postgresql",
     level: isFatal ? "error" : isError ? "warn" : /WARNING/.test(severity) ? "warn" : "info",
     category: isAuthFail ? "authentication" : "database",
@@ -749,7 +749,7 @@ export function parseCloudFrontAccessLog(line: string): NormalizedLog | null {
   if (!/^[A-Z]{3,8}$/.test(csMethod)) return null;
   const isError = status >= 400;
   return {
-    timestamp: new Date(`${date}T${time}Z`),
+    timestamp: vendorTime(`${date}T${time}Z`),
     source: "cloudfront",
     level: status >= 500 ? "error" : isError ? "warn" : "info",
     category: "network",
@@ -807,7 +807,7 @@ export function parseStormshield(line: string): NormalizedLog | null {
   const action = kv.action || kv.op || "";
   const isDeny = /block|deny|drop/i.test(action);
   return {
-    timestamp: kv.time ? new Date(kv.time) : new Date(),
+    timestamp: kv.time ? vendorTime(kv.time) : new Date(),
     source: "stormshield",
     level: isDeny ? "warn" : "info",
     category: "firewall",
@@ -991,7 +991,7 @@ export function parseSELinuxAVC(line: string): NormalizedLog | null {
   const name = line.match(/\bname="([^"]+)"/)?.[1];
   const permissive = line.match(/\bpermissive=(\d)/)?.[1];
   return {
-    timestamp: ts ? new Date(parseInt(ts) * 1000) : new Date(),
+    timestamp: ts ? vendorTime(parseInt(ts) * 1000) : new Date(),
     source: "selinux",
     level: isDenied ? "warn" : "info",
     category: "system",
@@ -1237,7 +1237,7 @@ export function parseFortiMail(line: string): NormalizedLog | null {
   const to = kv.recipient || kv.to;
   const isDeny = /block|quarantine|reject|deny/i.test(action + (kv.msg_status || ""));
   return {
-    timestamp: kv.date && kv.time ? new Date(`${kv.date}T${kv.time}`) : new Date(),
+    timestamp: kv.date && kv.time ? vendorTime(`${kv.date}T${kv.time}`) : new Date(),
     source: "fortimail",
     level: isDeny ? "warn" : "info",
     category: "email",
@@ -1267,7 +1267,7 @@ export function parseFortiSandbox(line: string): NormalizedLog | null {
   const verdict = kv.verdict || (line.match(/\bverdict[=:\s]+(\w+)/i)?.[1] || "");
   const isMalicious = /malicious|suspicious/i.test(verdict);
   return {
-    timestamp: kv.date && kv.time ? new Date(`${kv.date}T${kv.time}`) : new Date(),
+    timestamp: kv.date && kv.time ? vendorTime(`${kv.date}T${kv.time}`) : new Date(),
     source: "fortisandbox",
     level: isMalicious ? "error" : "info",
     category: "threat",
@@ -1314,7 +1314,7 @@ export function parseFortiAnalyzer(line: string): NormalizedLog | null {
   line.replace(/(\w+)=([^\s"]+)/g, (_, k, v) => { kv[k] = kv[k] || v; return ""; });
   const isDeny = /deny|block|drop/i.test(kv.action || "");
   return {
-    timestamp: kv.date && kv.time ? new Date(`${kv.date}T${kv.time}`) : new Date(),
+    timestamp: kv.date && kv.time ? vendorTime(`${kv.date}T${kv.time}`) : new Date(),
     source: "fortianalyzer",
     level: isDeny ? "warn" : "info",
     category: kv.type === "traffic" ? "firewall" : kv.type === "utm" ? "threat" : "application",
@@ -1467,7 +1467,7 @@ export function parseJFrogXrayJson(obj: any): NormalizedLog | null {
     return String(a.name ?? a.path ?? a.display_name ?? a.sha256 ?? "");
   })();
   return {
-    timestamp: obj.created ? new Date(obj.created) : new Date(),
+    timestamp: obj.created ? vendorTime(obj.created) : new Date(),
     source: "jfrog-xray",
     level: /Critical|High/i.test(issue.severity) ? "error" : /Medium/i.test(issue.severity) ? "warn" : "info",
     category: "vulnerability",
@@ -1491,7 +1491,7 @@ export function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
   if (obj?.threatLevel === undefined || typeof obj.threatLevel !== "number") return null;
   if (!obj?.stage && !obj?.componentName) return null;
   return {
-    timestamp: obj.reportDate ? new Date(obj.reportDate) : new Date(),
+    timestamp: obj.reportDate ? vendorTime(obj.reportDate) : new Date(),
     source: "sonatype-nexus",
     level: obj.threatLevel >= 8 ? "error" : obj.threatLevel >= 4 ? "warn" : "info",
     category: "vulnerability",
@@ -1524,7 +1524,7 @@ export function parseCiscoStealthwatchJson(obj: any): NormalizedLog | null {
     CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
-    timestamp: new Date(obj.alarm_time ?? obj.alarmTime ?? obj.timestamp ?? Date.now()),
+    timestamp: vendorTime(obj.alarm_time ?? obj.alarmTime ?? obj.timestamp ?? Date.now()),
     source: "cisco-stealthwatch",
     level: sevMap[severity] ?? "warn",
     category: "network_security",
@@ -1550,7 +1550,7 @@ export function parseCiscoThreatGridJson(obj: any): NormalizedLog | null {
   const indicators = Array.isArray(obj.threat_indicators) ? obj.threat_indicators.length : 0;
   const isMalicious = /malicious|suspicious/i.test(verdict) || score >= 70;
   return {
-    timestamp: new Date(obj.completed_at ?? obj.timestamp ?? Date.now()),
+    timestamp: vendorTime(obj.completed_at ?? obj.timestamp ?? Date.now()),
     source: "cisco-threat-grid",
     level: isMalicious ? "error" : score >= 50 ? "warn" : "info",
     category: "malware_analysis",
@@ -1593,7 +1593,7 @@ export function parseMicrosoftDefenderIoTJson(obj: any): NormalizedLog | null {
     HIGH: "error", CRITICAL: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
-    timestamp: new Date(alert.startTime ?? alert.timeGenerated ?? Date.now()),
+    timestamp: vendorTime(alert.startTime ?? alert.timeGenerated ?? Date.now()),
     source: "defender-iot",
     level: sevMap[severity] ?? "warn",
     category: "iot_security",
@@ -1637,7 +1637,7 @@ export function parseAWSIAMAccessAnalyzerJson(obj: any): NormalizedLog | null {
   const actions = Array.isArray(finding.action) ? finding.action.join(", ") : String(finding.action ?? "");
   const accountId = resource.match(/::(\d{12}):/)?.[1] ?? "";
   return {
-    timestamp: new Date(finding.createdAt ?? finding.analyzedAt ?? obj.timestamp ?? Date.now()),
+    timestamp: vendorTime(finding.createdAt ?? finding.analyzedAt ?? obj.timestamp ?? Date.now()),
     source: "aws-iam-access-analyzer",
     level: isPublic ? "warn" : status === "ACTIVE" ? "info" : "info",
     category: "cloud_security",
@@ -1683,7 +1683,7 @@ export function parseGoogleCloudIDSJson(obj: any): NormalizedLog | null {
     CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
-    timestamp: new Date(finding.createTime ?? obj.receiveTimestamp ?? Date.now()),
+    timestamp: vendorTime(finding.createTime ?? obj.receiveTimestamp ?? Date.now()),
     source: "google-cloud-ids",
     level: sevMap[severity] ?? "warn",
     category: "network_security",
@@ -1721,7 +1721,7 @@ export function parseIBMXForceExchangeJson(obj: any): NormalizedLog | null {
     : String(obj.assessment?.reason ?? "");
   const isMalicious = score >= 7 || /malware|phishing|spam/i.test(reasons);
   return {
-    timestamp: new Date(obj.created ?? obj.modified ?? Date.now()),
+    timestamp: vendorTime(obj.created ?? obj.modified ?? Date.now()),
     source: "ibm-xforce",
     level: isMalicious ? "error" : score >= 5 ? "warn" : "info",
     category: "threat_intelligence",
@@ -1749,7 +1749,7 @@ export function parseSnykOSSJson(obj: any): NormalizedLog | null {
   const project = String(obj.projectName ?? obj.displayTargetFile ?? "");
   const pkgManager = String(obj.packageManager ?? "");
   return {
-    timestamp: new Date(obj.timestamp ?? Date.now()),
+    timestamp: vendorTime(obj.timestamp ?? Date.now()),
     source: "snyk",
     level: critCount > 0 || highCount > 0 ? "error" : "warn",
     category: "vulnerability_management",
@@ -1778,7 +1778,7 @@ export function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
-    timestamp: new Date(obj.time ?? obj.start_time ?? Date.now()),
+    timestamp: vendorTime(obj.time ?? obj.start_time ?? Date.now()),
     source: "aws-security-lake",
     level: sevMap[severity] ?? "info",
     category: "cloud_security",
@@ -1820,7 +1820,7 @@ export function parseVenafiJson(obj: any): NormalizedLog | null {
   const issuingCA = obj.IssuingCA ?? obj.issuing_ca ?? "";
   const lvl: "error" | "warn" | "info" = /fail|revok|deny/i.test(String(result) + String(eventName)) ? "warn" : "info";
   return {
-    timestamp: obj.EventDate ? new Date(obj.EventDate) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.EventDate ? vendorTime(obj.EventDate) : obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "venafi",
     level: lvl,
     category: "security",
@@ -1856,7 +1856,7 @@ export function parseSectigoJson(obj: any): NormalizedLog | null {
   const requester = obj.requester ?? obj.requestedBy ?? obj.email ?? "";
   const lvl: "error" | "warn" | "info" = /revok|fail|expir/i.test(String(event)) ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "sectigo",
     level: lvl,
     category: "security",
@@ -1889,7 +1889,7 @@ export function parseDigiCertJson(obj: any): NormalizedLog | null {
   const validTill = obj.certificate?.valid_till ?? obj.valid_till ?? "";
   const lvl: "error" | "warn" | "info" = /revok|fail|expired/i.test(String(status)) ? "warn" : "info";
   return {
-    timestamp: obj.date_created ? new Date(obj.date_created) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.date_created ? vendorTime(obj.date_created) : obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "digicert",
     level: lvl,
     category: "security",
@@ -1918,7 +1918,7 @@ export function parseAppViewXJson(obj: any): NormalizedLog | null {
   const workflow = obj.workflowName ?? obj.workflow ?? "";
   const lvl: "error" | "warn" | "info" = days <= 30 ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "appviewx",
     level: lvl,
     category: "security",
@@ -1946,7 +1946,7 @@ export function parseCertManagerJson(obj: any): NormalizedLog | null {
   const condStatus = readyCond?.status ?? obj.status ?? "";
   const lvl: "error" | "warn" | "info" = /false|fail|error/i.test(String(condStatus)) ? "warn" : "info";
   return {
-    timestamp: obj.metadata?.creationTimestamp ? new Date(obj.metadata.creationTimestamp) : new Date(),
+    timestamp: obj.metadata?.creationTimestamp ? vendorTime(obj.metadata.creationTimestamp) : new Date(),
     source: "cert-manager",
     level: lvl,
     category: "security",
@@ -1979,7 +1979,7 @@ export function parseCoralogixJson(obj: any): NormalizedLog | null {
   const category = obj.category ?? "";
   const lvl: "error" | "warn" | "info" = severity >= 5 ? "error" : severity >= 4 ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "coralogix",
     level: lvl,
     category: "siem",
@@ -2007,7 +2007,7 @@ export function parseGraylogJson(obj: any): NormalizedLog | null {
     0: "error", 1: "error", 2: "error", 3: "error", 4: "warn", 5: "warn", 6: "info", 7: "info",
   };
   return {
-    timestamp: obj.timestamp ? new Date(Number(obj.timestamp) * 1000) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(Number(obj.timestamp) * 1000) : new Date(),
     source: "graylog",
     level: lvlMap[level] ?? "info",
     category: "application",
@@ -2039,7 +2039,7 @@ export function parseRapid7InsightIDRJson(obj: any): NormalizedLog | null {
   const rule = obj.rule_name ?? obj.rule ?? obj.alert_name ?? "";
   const lvl: "error" | "warn" | "info" = /fail|block|alert|deny/i.test(String(result) + String(rule)) ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : obj.ingested_at ? new Date(obj.ingested_at) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : obj.ingested_at ? vendorTime(obj.ingested_at) : new Date(),
     source: "rapid7-insightidr",
     level: lvl,
     category: "siem",
@@ -2076,7 +2076,7 @@ export function parseCarbonBlackAppControlJson(obj: any): NormalizedLog | null {
   const fileState = obj.fileState ?? obj.file_state ?? obj.status ?? "";
   const lvl: "error" | "warn" | "info" = /block|deny|unapproved/i.test(String(fileState) + String(eventType)) ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "cb-app-control",
     level: lvl,
     category: "endpoint",
@@ -2113,7 +2113,7 @@ export function parseIvantiEPMMJson(obj: any): NormalizedLog | null {
   const event = obj.event ?? obj.eventType ?? obj.type ?? "";
   const lvl: "error" | "warn" | "info" = /non.compliant|false|violation|jailbreak/i.test(String(compliance) + String(violation)) ? "warn" : "info";
   return {
-    timestamp: obj.lastUpdatedAt ? new Date(obj.lastUpdatedAt) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.lastUpdatedAt ? vendorTime(obj.lastUpdatedAt) : obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "ivanti-epmm",
     level: lvl,
     category: "endpoint",
@@ -2155,7 +2155,7 @@ export function parseJamfJson(obj: any): NormalizedLog | null {
   const status = obj.status ?? obj.result ?? "";
   const lvl: "error" | "warn" | "info" = /fail|error|denied/i.test(String(status)) ? "warn" : "info";
   return {
-    timestamp: obj.reportedAt ? new Date(obj.reportedAt) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.reportedAt ? vendorTime(obj.reportedAt) : obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "jamf",
     level: lvl,
     category: "endpoint",
@@ -2188,7 +2188,7 @@ export function parseAbsoluteSecurityJson(obj: any): NormalizedLog | null {
   const status = obj.status ?? obj.state ?? "";
   const lvl: "error" | "warn" | "info" = /freeze|breach|stolen|lost/i.test(String(eventType) + String(reason)) ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "absolute-security",
     level: lvl,
     category: "endpoint",
@@ -2227,7 +2227,7 @@ export function parseEsetEndpointJson(obj: any): NormalizedLog | null {
   const severity = obj.severity ?? obj.threat_flags ?? "";
   const lvl: "error" | "warn" | "info" = /critical|high/i.test(String(severity)) ? "error" : "warn";
   return {
-    timestamp: obj.occured ? new Date(obj.occured) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.occured ? vendorTime(obj.occured) : obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "eset-endpoint",
     level: lvl,
     category: "endpoint",
@@ -2283,7 +2283,7 @@ export function parseKnowBe4Json(obj: any): NormalizedLog | null {
     enteredData ? "error"
     : (result === true || /clicked/i.test(String(result)) || tookBait) ? "warn" : "info";
   return {
-    timestamp: obj.sent_at ? new Date(obj.sent_at) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.sent_at ? vendorTime(obj.sent_at) : obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "knowbe4",
     level: lvl,
     category: "security",
@@ -2331,7 +2331,7 @@ export function parseSailPointINowJson(obj: any): NormalizedLog | null {
   const status = obj.status ?? "";
   const lvl = /revoke|reject|violation/i.test(action + event) ? "warn" : "info";
   return {
-    timestamp: obj.created ? new Date(obj.created) : obj.modified ? new Date(obj.modified) : new Date(),
+    timestamp: obj.created ? vendorTime(obj.created) : obj.modified ? vendorTime(obj.modified) : new Date(),
     source: "sailpoint-identitynow",
     level: lvl,
     category: "identity",
@@ -2367,7 +2367,7 @@ export function parseOneIdentityJson(obj: any): NormalizedLog | null {
   const result = obj.Result ?? obj.Status ?? "";
   const lvl = /denied|rejected|failed/i.test(result) ? "warn" : "info";
   return {
-    timestamp: obj.Timestamp ? new Date(obj.Timestamp) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.Timestamp ? vendorTime(obj.Timestamp) : obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "one-identity",
     level: lvl,
     category: "identity",
@@ -2393,7 +2393,7 @@ export function parseEntrustHSMJson(obj: any): NormalizedLog | null {
   const status = obj.status ?? obj.result ?? "";
   const lvl = /fail|error|tamper/i.test(status) ? "error" : /KeyDeletion|KeyExport|Destroy/i.test(operation) ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "entrust-hsm",
     level: lvl,
     category: "identity",
@@ -2422,7 +2422,7 @@ export function parsePaloAltoPanoramaJson(obj: any): NormalizedLog | null {
   const action = obj.action ?? "";
   const lvl = /critical|high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
   return {
-    timestamp: obj.receive_time ? new Date(obj.receive_time) : obj.time_generated ? new Date(obj.time_generated) : new Date(),
+    timestamp: obj.receive_time ? vendorTime(obj.receive_time) : obj.time_generated ? vendorTime(obj.time_generated) : new Date(),
     source: "paloalto-panorama",
     level: lvl,
     category: type === "THREAT" ? "threat" : "network",
@@ -2469,13 +2469,13 @@ export function parseCheckPointInfinityJson(obj: any): NormalizedLog | null {
       const t = obj.time;
       if (t == null || t === "") return new Date();
       if (typeof t === "string" && !/^\d+(?:\.\d+)?$/.test(t)) {
-        const d = new Date(t);
+        const d = vendorTime(t);
         if (!isNaN(d.getTime())) return d;
         return new Date();
       }
       const n = Number(t);
       if (!isFinite(n)) return new Date();
-      return new Date(n > 1e11 ? n : n * 1000);
+      return vendorTime(n > 1e11 ? n : n * 1000);
     })(),
     source: "checkpoint-infinity",
     level: lvl,
@@ -2523,7 +2523,7 @@ export function parseNewRelicSecurityJson(obj: any): NormalizedLog | null {
   const nrTarget = Array.isArray(obj.targets) && typeof obj.targets[0]?.name === "string"
     ? obj.targets[0].name : "";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "newrelic",
     level: lvl,
     category: "threat",
@@ -2571,7 +2571,7 @@ export function parseDynatraceSecurityJson(obj: any): NormalizedLog | null {
   const rootCause = obj.rootCauseEntity?.displayName ?? obj.rootCauseEntity?.entityId?.id ?? "";
   const lvl = /AVAILABILITY|ERROR/i.test(severity) ? "error" : /PERFORMANCE/i.test(severity) ? "warn" : "info";
   return {
-    timestamp: obj.startTime ? new Date(obj.startTime) : new Date(),
+    timestamp: obj.startTime ? vendorTime(obj.startTime) : new Date(),
     source: "dynatrace",
     level: lvl,
     category: "threat",
@@ -2601,7 +2601,7 @@ export function parseFalcoRuntimeJson(obj: any): NormalizedLog | null {
   const ns = fields["k8s.ns.name"] ?? fields.namespace ?? "";
   const lvl = /CRITICAL|ERROR/i.test(priority) ? "error" : /WARNING/i.test(priority) ? "warn" : "info";
   return {
-    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    timestamp: obj.time ? vendorTime(obj.time) : new Date(),
     source: "falco",
     level: lvl,
     category: "threat",
@@ -2658,7 +2658,7 @@ export function parseDatadogSecurityJson(obj: any): NormalizedLog | null {
   const host = obj.attributes?.tags?.find((t: string) => t.startsWith("host:"))?.split(":")?.[1] ?? "";
   const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
   return {
-    timestamp: obj.attributes?.timestamp ? new Date(obj.attributes.timestamp) : new Date(),
+    timestamp: obj.attributes?.timestamp ? vendorTime(obj.attributes.timestamp) : new Date(),
     source: "datadog-security",
     level: lvl,
     category: "threat",
@@ -2714,8 +2714,8 @@ export function parseJuniperSRXJson(obj: any): NormalizedLog | null {
     // every flow event was stamped with the INGEST time. On a firewall feed
     // that silently destroys ordering, and any rule with a time window on it.
     // Stump Industries, LLC
-    timestamp: obj.timestamp ? new Date(obj.timestamp)
-      : obj["event-time"] ? new Date(obj["event-time"]) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp)
+      : obj["event-time"] ? vendorTime(obj["event-time"]) : new Date(),
     source: "juniper-srx",
     level: lvl,
     category: "network",
@@ -2759,7 +2759,7 @@ export function parseFortiNACJson(obj: any): NormalizedLog | null {
   const event = obj.eventType ?? obj.event ?? "";
   const lvl = /DENY|QUARANTINE|ISOLATE/i.test(authResult) ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "fortinet-nac",
     level: lvl,
     category: "authentication",
@@ -2796,7 +2796,7 @@ export function parseOktaWorkforceJson(obj: any): NormalizedLog | null {
   const geo = obj.client?.geographicalContext?.country ?? "";
   const lvl = /FAILURE|DENIED|LOCKED/i.test(outcome) ? "warn" : "info";
   return {
-    timestamp: obj.published ? new Date(obj.published) : new Date(),
+    timestamp: obj.published ? vendorTime(obj.published) : new Date(),
     source: "okta-workforce",
     level: lvl,
     category: "authentication",
@@ -2821,7 +2821,7 @@ export function parseSailPointIIQJson(obj: any): NormalizedLog | null {
   const entitlement = obj.entitlementChanges?.[0]?.displayName ?? "";
   const lvl = /Failed|Rejected|Violation/i.test(status + taskName) ? "warn" : "info";
   return {
-    timestamp: obj.created ? new Date(obj.created) : new Date(),
+    timestamp: obj.created ? vendorTime(obj.created) : new Date(),
     source: "sailpoint-iiq",
     level: lvl,
     category: "identity",
@@ -2847,7 +2847,7 @@ export function parseDelineaJson(obj: any): NormalizedLog | null {
   const result = obj.Result ?? obj.result ?? "";
   const lvl = /fail|deny/i.test(result) ? "warn" : /Delete|Disable|Force/i.test(eventType) ? "warn" : "info";
   return {
-    timestamp: obj.DateRecorded ? new Date(obj.DateRecorded) : new Date(),
+    timestamp: obj.DateRecorded ? vendorTime(obj.DateRecorded) : new Date(),
     source: "delinea-secret-server",
     level: lvl,
     category: "identity",
@@ -2886,7 +2886,7 @@ export function parseHashiCorpVaultJson(obj: any): NormalizedLog | null {
   const errMsg = obj.error ?? obj.response?.data?.error ?? "";
   const lvl = errMsg ? "warn" : /delete|revoke|unseal/i.test(op) ? "warn" : "info";
   return {
-    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    timestamp: obj.time ? vendorTime(obj.time) : new Date(),
     source: "hashicorp-vault",
     level: lvl,
     category: "identity",
@@ -2932,7 +2932,7 @@ export function parsePrismaCloudJson(obj: any): NormalizedLog | null {
     ? labels.filter((l: any) => typeof l === "string").slice(0, 10).join(",") : "";
   const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
   return {
-    timestamp: obj.alertTime ? new Date(obj.alertTime) : obj.firstSeen ? new Date(obj.firstSeen) : new Date(),
+    timestamp: obj.alertTime ? vendorTime(obj.alertTime) : obj.firstSeen ? vendorTime(obj.firstSeen) : new Date(),
     source: "prisma-cloud",
     level: lvl,
     category: "vulnerability",
@@ -2982,7 +2982,7 @@ export function parseF5BIGIPJson(obj: any): NormalizedLog | null {
   const severity = obj.severity ?? obj.violation_rating ?? "medium";
   const lvl = /critical|high/i.test(severity) || /SQL|XSS|RCE/i.test(attackType) ? "error" : "warn";
   return {
-    timestamp: obj.date_time ? new Date(obj.date_time) : new Date(),
+    timestamp: obj.date_time ? vendorTime(obj.date_time) : new Date(),
     source: "f5-bigip",
     level: lvl,
     category: "network",
@@ -3008,7 +3008,7 @@ export function parseCiscoDuoJson(obj: any): NormalizedLog | null {
   const reason = obj.reason ?? "";
   const lvl = /FAILURE|FRAUD|DENY/i.test(result) ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp * 1000) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp * 1000) : new Date(),
     source: "cisco-duo",
     level: lvl,
     category: "authentication",
@@ -3049,7 +3049,7 @@ export function parseLaceworkJson(obj: any): NormalizedLog | null {
   const account = obj.account ?? obj.tenantName ?? "";
   const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
   return {
-    timestamp: obj.startTime ? new Date(obj.startTime) : new Date(),
+    timestamp: obj.startTime ? vendorTime(obj.startTime) : new Date(),
     source: "lacework",
     level: lvl,
     category: "vulnerability",
@@ -3092,7 +3092,7 @@ export function parseWizJson(obj: any): NormalizedLog | null {
   const cloud = obj.subscriptionId ?? obj.project?.id ?? "";
   const lvl = /CRITICAL/i.test(String(severity)) ? "error" : /HIGH/i.test(String(severity)) ? "warn" : "info";
   return {
-    timestamp: obj.createdAt ? new Date(obj.createdAt) : new Date(),
+    timestamp: obj.createdAt ? vendorTime(obj.createdAt) : new Date(),
     source: "wiz-cloud",
     level: lvl,
     category: "vulnerability",
@@ -3124,7 +3124,7 @@ export function parseElasticSecurityJson(obj: any): NormalizedLog | null {
   const status = obj["kibana.alert.workflow_status"] ?? obj.signal?.status ?? "open";
   const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
   return {
-    timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    timestamp: obj["@timestamp"] ? vendorTime(obj["@timestamp"]) : new Date(),
     source: "elastic-security",
     level: lvl,
     category: "threat",
@@ -3180,7 +3180,7 @@ export function parseSplunkNotableJson(obj: any): NormalizedLog | null {
   const riskScore = obj.risk_score ?? "";
   const lvl = /high|critical/i.test(severity) || Number(riskScore) >= 80 ? "error" : /medium/i.test(severity) ? "warn" : "info";
   return {
-    timestamp: obj._time ? new Date(obj._time) : new Date(),
+    timestamp: obj._time ? vendorTime(obj._time) : new Date(),
     source: "splunk-siem",
     level: lvl,
     category: "threat",
@@ -3206,7 +3206,7 @@ export function parseImpervaJson(obj: any): NormalizedLog | null {
   const country = obj.country ?? obj.client_country ?? "";
   const lvl = /SQLi|XSS|RCE|LFI|critical/i.test(attackType + severity) ? "error" : "warn";
   return {
-    timestamp: obj.start_time ? new Date(obj.start_time) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.start_time ? vendorTime(obj.start_time) : obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "imperva-waf",
     level: lvl,
     category: "network",
@@ -3246,7 +3246,7 @@ export function parseArubaClearPassJson(obj: any): NormalizedLog | null {
   const srcIp = obj.client_ip ?? obj.ip ?? "";
   const lvl = /Deny|Reject|Fail/i.test(authStatus) ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "aruba-clearpass",
     level: lvl,
     category: "authentication",
@@ -3271,7 +3271,7 @@ export function parseLogRhythmJson(obj: any): NormalizedLog | null {
   const entity = obj.entityName ?? obj.EntityName ?? "";
   const lvl = rbp >= 100 ? "error" : rbp >= 50 ? "warn" : "info";
   return {
-    timestamp: obj.dateInserted ? new Date(obj.dateInserted) : new Date(),
+    timestamp: obj.dateInserted ? vendorTime(obj.dateInserted) : new Date(),
     source: "logrhythm-siem",
     level: lvl,
     category: "threat",
@@ -3346,7 +3346,7 @@ export function parseMSSentinelJson(obj: any): NormalizedLog | null {
   return {
     // TimeGenerated is ingest-side; StartTime is when the activity began. Prefer
     // the record's own event time when it has one.
-    timestamp: new Date(obj.StartTime ?? obj.TimeGenerated ?? obj.properties?.startTimeUtc ?? Date.now()),
+    timestamp: vendorTime(obj.StartTime ?? obj.TimeGenerated ?? obj.properties?.startTimeUtc ?? Date.now()),
     source: "microsoft-sentinel",
     level: lvl,
     category: "threat",
@@ -3408,7 +3408,7 @@ export function parseAzureFirewallJson(obj: any): NormalizedLog | null {
   const ruleName = props.ruleName ?? props.rule ?? "";
   const lvl = /Deny/i.test(action) ? "warn" : "info";
   return {
-    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    timestamp: obj.time ? vendorTime(obj.time) : new Date(),
     source: "azure-firewall",
     level: lvl,
     category: "network",
@@ -3441,7 +3441,7 @@ export function parseMDIJson(obj: any): NormalizedLog | null {
   const dc = obj.domainControllerDnsName ?? obj.properties?.domainControllerDnsName ?? "";
   const lvl = /High/i.test(severity) ? "error" : "warn";
   return {
-    timestamp: obj.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
+    timestamp: obj.createdDateTime ? vendorTime(obj.createdDateTime) : new Date(),
     source: "microsoft-defender-identity",
     level: lvl,
     category: "threat",
@@ -3469,7 +3469,7 @@ export function parseMSEntraIDJson(obj: any): NormalizedLog | null {
   const risk = obj.riskLevelDuringSignIn ?? obj.riskLevelAggregated ?? "none";
   const lvl = /Failure/i.test(status) || /high|medium/i.test(risk) ? "warn" : "info";
   return {
-    timestamp: obj.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
+    timestamp: obj.createdDateTime ? vendorTime(obj.createdDateTime) : new Date(),
     source: "microsoft-entra-id",
     level: lvl,
     category: "authentication",
@@ -3510,7 +3510,7 @@ export function parseMicrosoftGraphSecurityJson(obj: any): NormalizedLog | null 
   // for "emergency".
   const lvl = /critical|high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
   return {
-    timestamp: obj.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
+    timestamp: obj.createdDateTime ? vendorTime(obj.createdDateTime) : new Date(),
     source: "microsoft-graph-security",
     level: lvl,
     category: "threat",
@@ -3541,7 +3541,7 @@ export function parseZscalerInternetAccessJson(obj: any): NormalizedLog | null {
   const isBlock = /block|deny|quarantine/i.test(String(action));
   const lvl = threat || isBlock ? "warn" : "info";
   return {
-    timestamp: obj.datetime ? new Date(obj.datetime) : new Date(),
+    timestamp: obj.datetime ? vendorTime(obj.datetime) : new Date(),
     source: "zscaler-ia",
     level: lvl,
     category: "network",
@@ -3612,8 +3612,8 @@ export function parseMSIntuneJson(obj: any): NormalizedLog | null {
   if (obj.osVersion) extras.osVersion = String(obj.osVersion);
   if (obj.serialNumber) extras.serialNumber = String(obj.serialNumber);
   return {
-    timestamp: obj.activityDateTime ? new Date(obj.activityDateTime)
-      : obj.lastSyncDateTime ? new Date(obj.lastSyncDateTime) : new Date(),
+    timestamp: obj.activityDateTime ? vendorTime(obj.activityDateTime)
+      : obj.lastSyncDateTime ? vendorTime(obj.lastSyncDateTime) : new Date(),
     source: "microsoft-intune",
     level,
     category: "endpoint",
@@ -3680,7 +3680,7 @@ export function parseMSDefenderForCloudJson(obj: any): NormalizedLog | null {
   if (alertType) extras.alertType = String(alertType);
   if (resource) extras.compromisedEntity = String(resource);
   return {
-    timestamp: obj.timeGeneratedUtc ? new Date(obj.timeGeneratedUtc) : obj.properties?.timeGeneratedUtc ? new Date(obj.properties.timeGeneratedUtc) : new Date(),
+    timestamp: obj.timeGeneratedUtc ? vendorTime(obj.timeGeneratedUtc) : obj.properties?.timeGeneratedUtc ? vendorTime(obj.properties.timeGeneratedUtc) : new Date(),
     source: "microsoft-defender-cloud",
     level: lvl,
     category: "threat",
@@ -3756,7 +3756,7 @@ export function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
   if (riskLevel) extras.riskLevel = String(riskLevel);
   if (obj.accountName ?? obj.account_name) extras.accountName = String(obj.accountName ?? obj.account_name);
   return {
-    timestamp: obj.firstSeen ? new Date(obj.firstSeen) : new Date(),
+    timestamp: obj.firstSeen ? vendorTime(obj.firstSeen) : new Date(),
     source: "sentinelone-ranger",
     level: lvl,
     category: "network",
@@ -3814,7 +3814,7 @@ export function parseTaniumThreatJson(obj: any): NormalizedLog | null {
   const lvl = /critical|high/i.test(severity) ? "error" : "warn";
   const displayName = threatName || intelName || `intel ${intelId}`;
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "tanium-threat-response",
     level: lvl,
     category: "threat",
@@ -3855,7 +3855,7 @@ export function parseSophosInterceptXJson(obj: any): NormalizedLog | null {
   const severity = obj.severity ?? "medium";
   const lvl = /ransomware|exploit/i.test(name + type) ? "error" : "warn";
   return {
-    timestamp: obj.when ? new Date(obj.when) : obj.created_at ? new Date(obj.created_at) : new Date(),
+    timestamp: obj.when ? vendorTime(obj.when) : obj.created_at ? vendorTime(obj.created_at) : new Date(),
     source: "sophos-intercept-x",
     level: lvl,
     category: "threat",
@@ -3891,7 +3891,7 @@ export function parseQualysCSAMJson(obj: any): NormalizedLog | null {
   const status = obj.Status ?? obj.status ?? "";
   const lvl = Number(severity) >= 4 ? "error" : Number(severity) >= 3 ? "warn" : "info";
   return {
-    timestamp: obj.LastFound ? new Date(obj.LastFound) : obj.firstFound ? new Date(obj.firstFound) : new Date(),
+    timestamp: obj.LastFound ? vendorTime(obj.LastFound) : obj.firstFound ? vendorTime(obj.firstFound) : new Date(),
     source: "qualys-csam",
     level: lvl,
     category: "vulnerability",
@@ -3919,7 +3919,7 @@ export function parseTenableIOJson(obj: any): NormalizedLog | null {
   const state = obj.state ?? obj.status ?? "OPEN";
   const lvl = /Critical/i.test(severity) ? "error" : /High/i.test(severity) ? "warn" : "info";
   return {
-    timestamp: obj.last_found ? new Date(obj.last_found) : obj.first_found ? new Date(obj.first_found) : new Date(),
+    timestamp: obj.last_found ? vendorTime(obj.last_found) : obj.first_found ? vendorTime(obj.first_found) : new Date(),
     source: "tenable-io",
     level: lvl,
     category: "vulnerability",

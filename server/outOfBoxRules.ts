@@ -136,6 +136,22 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1323.0 ─────────────────────────────────────────────────────────────
+  // Two prose password-spray rules, measured against five real Entra failures
+  // and an Okta one: neither fired on any of them, while the two rules that
+  // read what the products write covered all six. The Azure one also carried
+  // `uniqueField: "target_user"`, which resolves through `user.target.name` —
+  // a field an Entra sign-in does not populate, because the subject IS the
+  // target — so its distinct count was zero on every candidate regardless.
+  "Azure AD Password Spray via REST API": null,
+  "Password Spray Against Cloud Identity Provider": null,
+  // …and two after-hours rules, in two packs, making one claim neither could
+  // make. Business hours are a property of the TENANT, not of the record; the
+  // engine has no reader for `ruleLogic.timeCondition` yet, which is why
+  // `Off-Hours Access to Sensitive Systems` — the one rule that states the
+  // mechanism honestly — ships disabled waiting for one.
+  "After-Hours Admin Activity": null,
+  "After-Hours Administrative Activity": null,
   // ── 2.1320.0 ─────────────────────────────────────────────────────────────
   // "Suspicious Email Forwarding Rule" — WITHDRAWN as the third rule on one
   // event and the one still carrying `@(?!company)`, a hardcoded guess at the
