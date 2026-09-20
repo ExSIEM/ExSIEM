@@ -108,6 +108,17 @@ const CASES: Array<[string, string, string]> = [
   ["a stamp that states Z is left alone", "2023-07-28T14:32:11Z", "2023-07-28T14:32:11.000Z"],
   ["a stated offset is honoured, not overwritten", "2023-07-28T14:32:11+02:00", "2023-07-28T12:32:11.000Z"],
   ["a negative offset likewise", "2023-07-28T14:32:11-07:00", "2023-07-28T21:32:11.000Z"],
+  // splunkd.log writes the stamp month-first, with the fraction and the
+  // daemon's own offset after it: `07-28-2023 14:32:11.123 -0500`. The offset
+  // is the device's zone and is applied; a stamp without one is pinned to UTC
+  // like every other zoneless shape, never read in the collector's zone. This
+  // was the gap the first round recorded rather than widened: the parser's
+  // regex stopped before the offset, and the helper had no branch for the
+  // shape, so V8 read it as collector-local.
+  ["a splunkd month-first stamp applies its stated offset", "07-28-2023 14:32:11.123 -0500", "2023-07-28T19:32:11.123Z"],
+  ["…a positive offset likewise", "07-28-2023 14:32:11.123 +0530", "2023-07-28T09:02:11.123Z"],
+  ["…and without an offset it is UTC, not the collector's zone", "07-28-2023 14:32:11.123", "2023-07-28T14:32:11.123Z"],
+  ["…the fraction is optional", "07-28-2023 14:32:11 -0500", "2023-07-28T19:32:11.000Z"],
 ];
 for (const [what, input, wantFragment] of CASES) {
   const got = iso(_matchedTimestampUtc(input));
@@ -117,7 +128,7 @@ for (const [what, input, wantFragment] of CASES) {
 ok(_matchedTimestampUtc("Jul 28 14:32:11") !== null && !iso(_matchedTimestampUtc("Jul 28 14:32:11")).startsWith("2001-"),
   `2: the yearless branch never lands on V8's 2001 default`);
 // Nothing usable must produce a confident wrong answer rather than declining.
-for (const junk of ["", "   ", "not a date", "1:24", 42 as any, null as any, undefined as any]) {
+for (const junk of ["", "   ", "not a date", "1:24", "13-45-2023 99:00:00", 42 as any, null as any, undefined as any]) {
   ok(_matchedTimestampUtc(junk) === null,
     `2: ${JSON.stringify(junk)} declines rather than inventing a time (got ${String(_matchedTimestampUtc(junk))})`);
 }
@@ -141,6 +152,17 @@ for (const junk of ["", "   ", "not a date", "1:24", 42 as any, null as any, und
   ok(iso(lr?.timestamp) === "2023-07-28T14:32:11.000Z",
     `3: …and so is a space-separated LogRhythm stamp ` +
     `(got ${iso(lr?.timestamp)} from ${JSON.stringify(lr?.parserUsed)})`);
+
+  // The Splunk parser has to CAPTURE the offset for the helper to see it: the
+  // original regex matched `07-28-2023 14:32:11.123` and stopped, so the
+  // `-0500` splunkd wrote was discarded and the stamp read as collector-local.
+  const { parseSplunk } = await import("../server/parsers/pack03-apache-tomcat");
+  const sp: any = parseSplunk(`splunkd: 07-28-2023 14:32:11.123 -0500 INFO  TcpOutputProc - Connected to idx=10.0.0.9:9997`);
+  ok(iso(sp?.timestamp) === "2023-07-28T19:32:11.123Z",
+    `3: a splunkd line's own offset is applied, so 14:32 -0500 is 19:32Z (got ${iso(sp?.timestamp)})`);
+  const sp2: any = parseSplunk(`splunkd: 07-28-2023 14:32:11.123 WARN  TailReader - Could not send data to output queue`);
+  ok(iso(sp2?.timestamp) === "2023-07-28T14:32:11.123Z",
+    `3: …and a splunkd line with no offset is the device's 14:32 UTC, wherever the collector runs (got ${iso(sp2?.timestamp)})`);
 }
 
 // ── 4. One definition, and no call site left on the raw constructor ──────────

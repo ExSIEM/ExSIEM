@@ -2597,7 +2597,10 @@ export function parseCiscoCatalyst(line: string): NormalizedLog | null {
 export function parseSplunk(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/splunk|splunkd|SplunkD|SplunkForwarder/i.test(line)) return null;
-  const m = line.match(/(\d{2}-\d{2}-\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/);
+  // splunkd.log writes `07-28-2023 14:32:11.123 -0500`: the offset after the
+  // fraction is the daemon's own zone and is captured with the stamp, so the
+  // helper applies it rather than reading the stamp in the collector's zone.
+  const m = line.match(/(\d{2}-\d{2}-\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+(?:\s+[+-]\d{4})?|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/);
   const level = line.match(/\b(ERROR|WARN(?:ING)?|INFO|DEBUG)\b/i)?.[1] || "info";
   const category = line.match(/category[=:\s]+(\S+)/i)?.[1];
   const isError = /error|fail|Exception|EXCEPTION/i.test(line);

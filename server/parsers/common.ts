@@ -949,6 +949,21 @@ export function _matchedTimestampUtc(ts: unknown): Date | null {
   const s = ts.trim();
   if (!s) return null;
   if (/^[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}/.test(s)) return _parseRfc3164Utc(s);
+  // splunkd.log: `07-28-2023 14:32:11.123 -0500` — month first, the fraction,
+  // then the daemon's own offset. V8's legacy parser happens to accept the
+  // whole shape, and reads the stamp as COLLECTOR-local when the offset is
+  // absent; this branch is explicit on both counts, so the answer depends on
+  // neither the runtime's fallback grammar nor where the collector runs.
+  const us = s.match(/^(\d{2})-(\d{2})-(\d{4})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3})\d*)?(?:\s*([+-])(\d{2}):?(\d{2}))?$/);
+  if (us) {
+    const mo = +us[1], da = +us[2], y = +us[3], hh = +us[4], mi = +us[5], ss = +us[6];
+    if (mo < 1 || mo > 12 || da < 1 || da > 31 || hh > 23 || mi > 59 || ss > 59) return null;
+    const base = new Date(Date.UTC(y, mo - 1, da, hh, mi, ss, us[7] ? +us[7].padEnd(3, "0") : 0));
+    // Date.UTC rolls an impossible day forward (Feb 30 -> Mar 2); decline instead.
+    if (base.getUTCMonth() !== mo - 1 || base.getUTCDate() !== da) return null;
+    const offsetMin = us[8] ? (us[8] === "-" ? -1 : 1) * (+us[9] * 60 + +us[10]) : 0;
+    return new Date(base.getTime() - offsetMin * 60_000);
+  }
   // `2023-07-28 14:32:11` and `2023-07-28T14:32:11.123` carry no zone, so they
   // must be pinned to UTC explicitly. A stamp that already states `Z` or an
   // offset is left exactly as the device wrote it.
