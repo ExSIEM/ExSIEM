@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1316.0] - 2026-09-20
+
+### Fixed
+- **A year in the syslog timestamp hid the host slot.** RFC 3164 has no year field, and a device configured to stamp one puts it where its vendor chose: Cisco NX-OS writes `2026 Aug 23 10:21:00`, Cisco IOS and ESET write `Aug 23 2026 10:21:00`. The shared `_SYSLOG_HOST_BSD` pattern required a bare `Mon DD HH:MM:SS`, so on every such line the host slot was not recognised as one — and both readers of that pattern, `extractHostname` and the dispatcher's hostname backfill, were blind to the device. On these records the header is the *only* statement of it, so the asset column was simply empty: Nexus switches, Firepower FMC, Proofpoint TAP, CyberArk (two parsers) and Guardium. The year is now optional on either side of the day.
+- Measured against a control worktree over the whole corpus, with the noise floor established control-against-control first: **9 records changed, every one of them `hostname: null` → the host its header states.** No other field on any record moved and correlation-rule firings were byte-identical.
+
+### Notes
+- Unchanged and now pinned against accident: McAfee ePO and BeyondTrust Privilege Management carry the same year-first framing and deliberately file the *endpoint* their message body names rather than the console that relayed the line. Whether a relayed record should name the console or the endpoint is a question already decided elsewhere in the suite; this release does not reopen it, and a new gate section asserts both answers so that widening a timestamp pattern cannot silently overturn them.
+- The new gate carries 22 assertions and was shown to fail three separate ways — the year removed from the pattern (14 failures), the program-tag requirement dropped so a tag-only line donates its program name (3), and the backfill allowed to overwrite a column a parser had already filled (2).
+
 ## [2.1315.0] - 2026-09-19
 
 ### Fixed
