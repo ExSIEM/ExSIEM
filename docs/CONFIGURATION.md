@@ -730,6 +730,15 @@ round five changed there:
 `INGEST_QUEUE_POISON_PASS_MAX` (default `200`) bounds how many rows one lane
 moves individually after a failed batch before returning to batch mode.
 
+| Variable | Default | Description |
+|---|---|---|
+| `INGEST_QUEUE_MODE` | `off` | `pg` routes every HTTP-family surface through the durable `ingest_queue` table and the drain described here; `off` sends events straight to the batch writer. |
+| `INGEST_QUEUE_LANES` | `4` | Drain lanes per node at rest. Each lane holds one connection from the COPY pool while it drains. |
+| `INGEST_QUEUE_LANES_MAX` | `4 × INGEST_QUEUE_LANES` | Ceiling the capacity monitor may raise the lane count to while the queue backs up (it eases back to the base when healthy); it therefore also bounds the connection draw. |
+| `INGEST_QUEUE_DRAIN_MS` | `500` | Drain tick interval. |
+| `INGEST_QUEUE_BATCH_MAX` | `10000` | Rows one lane claims per drain statement. |
+| `INGEST_QUEUE_MAX_DRAIN_MS` | `4000` | Time budget of one lane's drain pass; a deep backlog is drained in bounded slices rather than one blocking pass. |
+
 - **Correlation owed by a drained row is durable.** The move commits before
   detection runs, and detection can fail (a database blip in the window
   recount, a rule that throws, a crash between the commit and the call). That

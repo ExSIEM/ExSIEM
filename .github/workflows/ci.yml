@@ -152,6 +152,8 @@ jobs:
         run: npx tsx tests/release-workflow-provenance.test.ts
       - name: The release-authority files have a named code owner (H-04 follow-up)
         run: npx tsx tests/codeowners-release-authority.test.ts
+      - name: Every environment variable the server reads has a reference entry, or is on the shrinking baseline of ones that do not
+        run: npx tsx tests/env-reference-ratchet.test.ts
       - name: The MSI fetch refuses an unexpected signer once one is expected (M-14)
         run: npx tsx tests/fetch-agent-msi-signer-check.test.ts
       - name: The pnpm build-script policy is one both supported majors read, and CI installs every admitted major (M-13)
