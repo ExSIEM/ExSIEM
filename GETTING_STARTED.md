@@ -84,6 +84,13 @@ cp .env.example .env
 #     never hands an agent a 127.0.0.1 that resolves to the endpoint — but the
 #     answer then depends on which interface it picks. Set it and it does not.
 # BACKUP_DIR=/var/lib/exsiem/backups   <- see step 3b; unset means backups fail at first use
+# TRUSTED_PROXY_HOPS=0  <- on THIS path nothing proxies for you: browsers reach Node
+#     directly on port 5000, and the template's default of 1 lets any of them forge
+#     req.ip through X-Forwarded-For (rate limits, the first-admin locality gate).
+#     Set it back to 1 only once nginx is in front — and then HOST=127.0.0.1 so the
+#     proxy is the port's only client. install.sh does both for you, and serves
+#     HTTPS from the first boot (--tls-self-signed); this from-source path is plain
+#     HTTP on every interface, which is a lab, not a server other people log in to.
 nano .env
 
 # 3b. Provision the backup destination (from-source installs only — install.sh

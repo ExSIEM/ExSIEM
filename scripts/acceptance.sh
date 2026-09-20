@@ -108,7 +108,7 @@ else
   }
   BEFORE="$(snap)"
   set +e
-  OUT="$(EXSIEM_ALLOW_UNSUPPORTED_OS=1 bash install.sh --offline --mode standalone --yes 2>&1)"
+  OUT="$(EXSIEM_ALLOW_UNSUPPORTED_OS=1 bash install.sh --offline --mode standalone --yes --tls-self-signed 2>&1)"
   RC=$?
   set -e 2>/dev/null || true
   AFTER="$(snap)"

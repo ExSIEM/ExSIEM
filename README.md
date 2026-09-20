@@ -180,11 +180,17 @@ as not reproducing, with the evidence.
 
 ## Quick Start
 
-**Ubuntu 24.04 LTS or 26.04 LTS, one command** (installs and configures everything, including PostgreSQL):
+**Ubuntu 24.04 LTS or 26.04 LTS, one command** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
+
+`--tls-self-signed` generates a certificate so the first admin's password never
+crosses the network in clear; replace it later from **System Health → TLS
+Certificate**, or pass `--tls-cert`/`--tls-key` with your own. The installer will
+not run a standalone or manager install without a transport choice — plain HTTP
+exists only as `--allow-plaintext`, for a lab.
 
 **Docker Compose** (any host with Docker — generates secrets for you):
 
@@ -193,9 +199,11 @@ git clone https://github.com/Arkus626/ExSIEM-fixed.git && cd ExSIEM-fixed
 bash scripts/quickstart.sh        # writes .env with fresh secrets, then: docker compose up -d --build
 ```
 
-Then open `http://localhost:5000`, register the first admin at `/register` (local
-network only, by design), and follow **[First Steps After Install](#first-steps-after-install)**
-to point a syslog source at port 5514 and watch detections fire.
+Then open the URL the installer printed (`https://<your-server>`; a self-signed
+certificate warns once) — or `http://localhost:5000` for the Docker quick start —
+register the first admin at `/register` (local network only, by design), and follow
+**[First Steps After Install](#first-steps-after-install)** to point a syslog source
+at port 5514 and watch detections fire.
 
 A syslog sender with no Log Sources row is unauthenticated — UDP source
 addresses are trivially spoofed — so ExSIEM accepts unmatched senders only from
@@ -6070,17 +6078,17 @@ The installer fetches and configures **PostgreSQL** for you — it is **not** bu
 **Ubuntu 24.04 LTS / 26.04 LTS — one command, fully automated:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 Or from a downloaded copy (extract the release zip first, then run the script with `sudo` — no `chmod +x` needed when you invoke it via `bash`):
 ```bash
 unzip ExSIEM-fixed-main.zip     # or: tar -xzf ExSIEM-fixed-main.tar.gz
 cd ExSIEM-fixed-main
-sudo bash install.sh
+sudo bash install.sh --tls-self-signed      # or --tls-cert/--tls-key; --allow-plaintext is lab-only
 ```
 
-The installer automatically sets up everything: **Node.js 22**, **PostgreSQL** (16 on Ubuntu 24.04, 18 on 26.04, + optional TimescaleDB), **Nginx** reverse proxy, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open your server's IP in a browser and register your admin account.
+The installer automatically sets up everything: **Node.js 22**, **PostgreSQL** (16 on Ubuntu 24.04, 18 on 26.04, + optional TimescaleDB), **Nginx** reverse proxy serving HTTPS, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open `https://<your-server>` (the summary prints it; a self-signed certificate warns once) and register your admin account. A standalone install binds the app itself to loopback, so nginx is the only way in — see [All Install Flags](#all-install-flags) for the transport choice it insists on.
 
 For day-to-day upgrades, use **`sudo exsiem-update`** (installed automatically) — it pulls the latest code, rebuilds, migrates, and restarts with a rollback point. The installer is also **safe to re-run** for infrastructure changes (nginx, systemd, kernel tuning): it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only re-applies what changed.
 
@@ -6103,10 +6111,10 @@ ExSIEM supports four deployment modes selectable with `--mode`. The installer wi
 
 ```bash
 # Standalone (default — prompts interactively if --mode omitted)
-sudo bash install.sh --mode standalone
+sudo bash install.sh --mode standalone --tls-self-signed
 
 # Manager node
-sudo bash install.sh --mode manager
+sudo bash install.sh --mode manager --tls-self-signed
 
 # Ingest node (must have manager running first)
 sudo bash install.sh --mode ingest \
@@ -6143,13 +6151,17 @@ sudo bash install.sh [OPTIONS]
 | `--manager-port <port>` | `5000` | Manager node port (for `ingest` mode) |
 | `--node-name <name>` | `ingest-<hostname>` | Ingest node name shown in cluster view |
 | `--cluster-key <key>` | — | Shared cluster secret from manager's `.env` (required for `ingest` mode) |
-| `--tls-cert <path>` | — | PEM-encoded X.509 server cert. Enables HTTPS on port 443 via nginx. |
+| `--tls-self-signed` | `false` | Generate a 10-year self-signed cert + key into `/etc/exsiem/tls/` and serve HTTPS from the first boot (the recommended default; the interactive prompt's option 1). Replace it later from **System Health → TLS Certificate**. Agents refuse it until pinned (`SERVER_FINGERPRINT=<sha256>`, printed in the summary) or trusted. |
+| `--tls-cert <path>` | — | PEM-encoded X.509 server cert (full chain). Enables HTTPS on port 443 via nginx. |
 | `--tls-key <path>` | — | PEM-encoded private key paired with `--tls-cert`. |
-| `--tls-server-name <host>` | `_` | ServerName for the HTTPS vhost. |
+| `--allow-plaintext` | `false` | **Lab only.** Serve plain HTTP: logins, session cookies, API keys and every log record cross the network unencrypted. Every address the installer prints is labelled `PLAINTEXT — lab only`, and `ufw` opens only port 80. |
+| `--tls-server-name <host>` | `_` | ServerName for the HTTPS vhost (also a SAN of the self-signed cert). |
 | `--enable-cert-ui` | `false` | Install a scoped sudoers helper so admins can replace the TLS cert from the **System Health** page in one click (no SSH / nginx editing). See [System Health & Maintenance Alerts](#system-health--maintenance-alerts). |
 | `--yes`, `-y` | `false` | Non-interactive: accept defaults / use `--mode` without prompting (CI/IaC). |
 
-When `--tls-cert` and `--tls-key` are both set, nginx listens on 443, redirects HTTP→HTTPS (except `/api/health` which stays plaintext for load-balancer probes), enables HSTS, and the app sets `COOKIE_SECURE=true` so session cookies are HTTPS-only.
+**A standalone or manager install must choose exactly one of `--tls-self-signed`, `--tls-cert`+`--tls-key` or `--allow-plaintext`.** With none of them the installer asks on a terminal and refuses everywhere else — a pipe, CI, `--yes` — *before* it changes anything on the host, naming the three. It used to default to plain HTTP: `COOKIE_SECURE=false`, an HTTP-only nginx site, `Nginx Full` opened in `ufw`, and `http://<ip>` printed as the address to use. Ingest and database nodes have no web front door and take no transport flag.
+
+With either TLS choice, nginx listens on 443, redirects HTTP→HTTPS (except `/api/health` which stays plaintext for load-balancer probes), enables HSTS, and the app sets `COOKIE_SECURE=true` so session cookies are HTTPS-only. The generated `.env` also pins the listener: `TRUSTED_PROXY_HOPS=1` (the nginx it configured is the one trusted hop, so rate limits, API-key IP allowlists and the first-admin registration gate see real client addresses) and, on a **standalone** host, `HOST=127.0.0.1` — nginx is the Node port's only client, so nothing on the network can reach the app directly and skip the proxy. A manager keeps `HOST=0.0.0.0` because its ingest nodes dial the port directly (restrict it to them: `ufw allow from <ingest-ip> to any port 5000 proto tcp`); an ingest node gets `TRUSTED_PROXY_HOPS=0`, having no proxy at all. Both values are preserved across re-runs once set. Reference: [docs/CONFIGURATION.md → Reverse Proxy and TLS](docs/CONFIGURATION.md#reverse-proxy-and-tls).
 
 **Examples:**
 
@@ -6157,11 +6169,17 @@ When `--tls-cert` and `--tls-key` are both set, nginx listens on 443, redirects 
 # Custom directory and port
 sudo bash install.sh --dir /srv/exsiem --port 8080
 
+# HTTPS now, generated certificate; replace it from System Health later
+sudo bash install.sh --yes --mode standalone --tls-self-signed
+
 # Fully secure install with your own cert + key
 sudo bash install.sh --yes --mode standalone \
   --tls-cert /etc/letsencrypt/live/siem.acme.com/fullchain.pem \
   --tls-key  /etc/letsencrypt/live/siem.acme.com/privkey.pem \
   --tls-server-name siem.acme.com
+
+# Lab only: plain HTTP, every printed address labelled PLAINTEXT
+sudo bash install.sh --yes --mode standalone --allow-plaintext
 
 # Ingest node with all flags specified (fully non-interactive)
 sudo bash install.sh --mode ingest \
@@ -6189,9 +6207,9 @@ sudo bash install.sh --mode database \
 6. Creates PostgreSQL user and database; applies performance tuning to `postgresql.conf`
 7. Creates a dedicated `exsiem` system user and sets up `/opt/exsiem`
 8. Copies app files, runs `npm install --production`, runs `npm run db:push`
-9. Writes `.env` with generated secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`)
-10. Configures **Nginx** reverse proxy on port 80
-11. Configures **UFW** firewall (opens ports 22, 80, 443, 5514)
+9. Writes `.env` with generated secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), `COOKIE_SECURE` for the chosen transport, and the listener pins `TRUSTED_PROXY_HOPS` / `HOST` (loopback on a standalone host)
+10. Generates the self-signed certificate if asked, and configures **Nginx** as the TLS-terminating reverse proxy on 443 with an HTTP→HTTPS redirect on 80 (port 80 only with `--allow-plaintext`)
+11. If **UFW** is active, opens 5514 and the nginx profile matching the transport (`Nginx Full` with TLS, `Nginx HTTP` for plaintext), and records what it opened for the uninstaller
 12. Creates and enables a **systemd** service (`exsiem.service`)
 13. Sets kernel parameters (`sysctl`) for high-throughput log ingestion
 14. Seeds out-of-box detection rules and SOAR playbooks
@@ -6388,7 +6406,8 @@ The uninstaller auto-detects your installation settings from the existing `.env`
 - systemd service and PM2 process
 - Nginx site configuration
 - PostgreSQL database and user (unless `--keep-data`)
-- UFW firewall rules added by the installer
+- Docker containers, volumes and networks of the ExSIEM Compose project — found by **Compose label**, so the documented `deploy/` stack's `deploy_postgres_data`, `deploy_app_backups`, … are covered; anything that only *looks* ExSIEM-named is listed and confirmed, never removed unasked (volumes unless `--keep-data`)
+- UFW firewall rules added by the installer, including the nginx profile it opened (kept if another nginx site on the host still uses it)
 - `sysctl.conf` kernel tuning entries
 - `/etc/security/limits.conf` entries
 - `/var/log/exsiem*` log directories
@@ -6402,7 +6421,7 @@ sudo bash uninstall.sh [OPTIONS]
 
 | Flag | Description |
 |------|-------------|
-| `--keep-data` / `-d` | Keep the PostgreSQL database and all data — only removes app files and services |
+| `--keep-data` / `-d` | Keep the PostgreSQL database and all data — including every Docker volume: with it no `docker volume rm` runs at all, and the summary lists the volumes kept by name |
 | `--force` / `-f` | Skip interactive confirmation prompts |
 | `--remove-deps` | Also remove Node.js, PM2, PostgreSQL, and Nginx packages from the system |
 | `--remove-backups` | Also delete any ExSIEM backups found on disk |

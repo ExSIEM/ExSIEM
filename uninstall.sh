@@ -499,38 +499,179 @@ stop_services() {
     print_info "Terminating any remaining ExSIEM processes..."
     kill_exsiem_processes
 
-    # ── Docker containers labelled 'exsiem' ───────────────────────────────────
-    if command -v docker &>/dev/null && docker info &>/dev/null 2>&1; then
-        local exsiem_containers
-        exsiem_containers=$(docker ps -a -q --filter "name=exsiem" 2>/dev/null)
-        if [[ -n "$exsiem_containers" ]]; then
-            print_info "Stopping and removing ExSIEM Docker containers..."
-            docker stop $exsiem_containers 2>/dev/null
-            docker rm   $exsiem_containers 2>/dev/null
-            print_success "ExSIEM Docker containers removed"
-        fi
-
-        # Remove ExSIEM-specific Docker volumes (project-prefixed and bare names)
-        local exsiem_volumes
-        exsiem_volumes=$(docker volume ls -q --filter "name=exsiem" 2>/dev/null)
-        if [[ -n "$exsiem_volumes" ]]; then
-            print_info "Removing ExSIEM Docker volumes..."
-            docker volume rm $exsiem_volumes 2>/dev/null
-            print_success "ExSIEM Docker volumes removed"
-        fi
-
-        # Also remove enterprise-stack volumes that may have been created without
-        # the 'exsiem' prefix (e.g. bare docker-compose volume names).
-        for vol_name in chdata rpdata ollamadata pgdata uploads; do
-            if docker volume inspect "$vol_name" >/dev/null 2>&1; then
-                print_info "Removing Docker volume: $vol_name"
-                docker volume rm "$vol_name" 2>/dev/null || \
-                    print_warning "Could not remove volume $vol_name (may be in use)"
-            fi
-        done
-    fi
+    # ── Docker / Compose resources ───────────────────────────────────────────
+    remove_docker_resources
 
     log_message "SUCCESS" "All ExSIEM services and processes stopped"
+}
+
+# ── Docker (Compose) resources ─────────────────────────────────────────────────
+# The documented container deployment is `cd deploy && docker compose … up`,
+# and Compose names everything it creates after its PROJECT — the directory it
+# ran from, unless -p / COMPOSE_PROJECT_NAME say otherwise — so its volumes are
+# deploy_postgres_data, deploy_clickhouse_data, deploy_app_uploads, … A filter
+# of `name=exsiem` therefore missed every one of them (the database outlived
+# the uninstall) while deleting any unrelated volume that merely carried
+# "exsiem" in its name — and it did both before --keep-data was consulted
+# (audit M-07). Compose labels every container, volume and network it creates
+# with the project name, the working directory and the config files it read;
+# those labels, not names, are how ours are found. A name match is only a
+# secondary sweep, and it has to be confirmed. Bare names an older stack might
+# have used (chdata, pgdata, …) are gone: no Compose file in this repository
+# declares them, so deleting them was deleting someone else's data.
+PRESERVED_DOCKER_VOLUMES=()
+REMOVED_DOCKER_VOLUMES=()
+SKIPPED_DOCKER_VOLUMES=()
+COMPOSE_LABEL="com.docker.compose.project"
+
+_docker_ready() { command -v docker &>/dev/null && docker info &>/dev/null 2>&1; }
+
+# Is a Compose project ours?  $1 = project label, $2 = working_dir label,
+# $3 = config_files label (comma-separated absolute paths).
+is_exsiem_compose_project() {
+    local project="${1,,}" workdir="$2" configs="$3" here d
+    # The root docker-compose.yml run from a checkout: the project is the
+    # directory name (exsiem, exsiem-fixed, exsiem_fixed, …).
+    [[ "$project" == exsiem || "$project" == exsiem-* || "$project" == exsiem_* ]] && return 0
+    # Ran from inside the install directory, or beside this very uninstaller.
+    here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+    for d in "$workdir" "$configs"; do
+        [[ -n "$d" ]] || continue
+        [[ "$d" == "${INSTALL_DIR%/}" || "$d" == "${INSTALL_DIR%/}/"* ]] && return 0
+        [[ -n "$here" && "$here" != "/" && ( "$d" == "$here" || "$d" == "$here/"* ) ]] && return 0
+    done
+    # The documented deploy/ directory. "deploy" is any directory's name, so it
+    # counts only when the path Compose recorded says ExSIEM.
+    if [[ "$project" == deploy ]]; then
+        [[ "${workdir,,}" == *exsiem* || "${configs,,}" == *exsiem* ]] && return 0
+    fi
+    return 1
+}
+
+# Every Compose-labelled object of one kind, one per line:
+#   <id> TAB <name> TAB <project> TAB <working_dir> TAB <config_files>
+# `docker inspect` is used for the labels because its .Labels is a map, so
+# `index` is the documented way to read one key; the ls formatters differ per
+# object kind.
+_compose_objects() {
+    local kind="$1" ids
+    local L="$COMPOSE_LABEL"
+    local fmt_labels="{{index .Labels \"$L\"}}{{\"\\t\"}}{{index .Labels \"$L.working_dir\"}}{{\"\\t\"}}{{index .Labels \"$L.config_files\"}}"
+    case "$kind" in
+        container)
+            ids=$(docker ps -aq --filter "label=$L" 2>/dev/null) || return 0
+            [[ -n "$ids" ]] || return 0
+            # shellcheck disable=SC2086
+            docker inspect -f "{{.Id}}{{\"\\t\"}}{{.Name}}{{\"\\t\"}}{{index .Config.Labels \"$L\"}}{{\"\\t\"}}{{index .Config.Labels \"$L.working_dir\"}}{{\"\\t\"}}{{index .Config.Labels \"$L.config_files\"}}" $ids 2>/dev/null
+            ;;
+        volume)
+            ids=$(docker volume ls -q --filter "label=$L" 2>/dev/null) || return 0
+            [[ -n "$ids" ]] || return 0
+            # shellcheck disable=SC2086
+            docker volume inspect -f "{{.Name}}{{\"\\t\"}}{{.Name}}{{\"\\t\"}}$fmt_labels" $ids 2>/dev/null
+            ;;
+        network)
+            ids=$(docker network ls -q --filter "label=$L" 2>/dev/null) || return 0
+            [[ -n "$ids" ]] || return 0
+            # shellcheck disable=SC2086
+            docker network inspect -f "{{.Id}}{{\"\\t\"}}{{.Name}}{{\"\\t\"}}$fmt_labels" $ids 2>/dev/null
+            ;;
+    esac
+}
+
+remove_docker_resources() {
+    _docker_ready || return 0
+    print_info "Looking for ExSIEM Compose resources by label ($COMPOSE_LABEL)..."
+
+    local id name project workdir configs
+    local -a our_containers=() our_volumes=() our_networks=() handled=()
+
+    while IFS=$'\t' read -r id name project workdir configs; do
+        [[ -n "$id" ]] || continue
+        handled+=("$id")
+        is_exsiem_compose_project "$project" "$workdir" "$configs" && our_containers+=("$id")
+    done < <(_compose_objects container)
+    while IFS=$'\t' read -r id name project workdir configs; do
+        [[ -n "$name" ]] || continue
+        handled+=("$name")
+        is_exsiem_compose_project "$project" "$workdir" "$configs" && our_volumes+=("$name")
+    done < <(_compose_objects volume)
+    while IFS=$'\t' read -r id name project workdir configs; do
+        [[ -n "$id" ]] || continue
+        is_exsiem_compose_project "$project" "$workdir" "$configs" && our_networks+=("$id")
+    done < <(_compose_objects network)
+
+    if [[ ${#our_containers[@]} -gt 0 ]]; then
+        print_info "Stopping and removing ${#our_containers[@]} ExSIEM container(s)..."
+        docker stop "${our_containers[@]}" >/dev/null 2>&1 || true
+        docker rm   "${our_containers[@]}" >/dev/null 2>&1 || true
+        print_success "ExSIEM Docker containers removed"
+    fi
+
+    # --keep-data is authoritative: with it, no `docker volume rm` runs at all,
+    # whatever the volume is called, and the summary lists what was kept.
+    local v
+    if [[ ${#our_volumes[@]} -gt 0 ]]; then
+        if [[ "$KEEP_DATA" == true ]]; then
+            for v in "${our_volumes[@]}"; do PRESERVED_DOCKER_VOLUMES+=("$v"); done
+            print_info "Keeping ${#our_volumes[@]} ExSIEM Docker volume(s) (--keep-data): ${our_volumes[*]}"
+        else
+            print_info "Removing ${#our_volumes[@]} ExSIEM Docker volume(s): ${our_volumes[*]}"
+            for v in "${our_volumes[@]}"; do
+                if docker volume rm "$v" >/dev/null 2>&1; then
+                    REMOVED_DOCKER_VOLUMES+=("$v")
+                else
+                    SKIPPED_DOCKER_VOLUMES+=("$v")
+                    print_warning "Could not remove volume $v (still in use?)"
+                fi
+            done
+            print_success "ExSIEM Docker volumes removed"
+        fi
+    fi
+
+    if [[ ${#our_networks[@]} -gt 0 ]]; then
+        docker network rm "${our_networks[@]}" >/dev/null 2>&1 || true
+    fi
+
+    # Secondary sweep, by NAME only, for objects that carry no Compose label or
+    # belong to a project the rules above did not recognise (a checkout in a
+    # directory named neither exsiem nor deploy, brought up by `docker run`).
+    # A name is a guess, so it is confirmed or it is skipped — never removed
+    # unasked, and never at all with --keep-data.
+    local -a name_containers=() name_volumes=()
+    local c
+    for c in $(docker ps -aq --filter "name=exsiem" 2>/dev/null); do
+        [[ " ${handled[*]} " == *" $c "* ]] || name_containers+=("$c")
+    done
+    for v in $(docker volume ls -q --filter "name=exsiem" 2>/dev/null); do
+        [[ " ${handled[*]} " == *" $v "* ]] || name_volumes+=("$v")
+    done
+    if [[ ${#name_containers[@]} -gt 0 || ${#name_volumes[@]} -gt 0 ]]; then
+        echo ""
+        print_warning "Docker objects that match ExSIEM by NAME only (no Compose label ties them to this install):"
+        [[ ${#name_containers[@]} -gt 0 ]] && echo "    containers: $(docker ps -a --format '{{.Names}}' --filter "name=exsiem" 2>/dev/null | tr '\n' ' ')"
+        [[ ${#name_volumes[@]} -gt 0 ]]    && echo "    volumes:    ${name_volumes[*]}"
+        local confirm="no"
+        if [[ "$KEEP_DATA" == true ]]; then
+            for v in "${name_volumes[@]}"; do PRESERVED_DOCKER_VOLUMES+=("$v"); done
+            print_info "Kept (--keep-data). Containers matched by name are left alone as well."
+        elif [[ "$INTERACTIVE" == true ]]; then
+            read -p "    Remove these too? They may belong to something else. (Type 'yes' to remove): " -r
+            [[ "$REPLY" == "yes" ]] && confirm="yes"
+        else
+            print_info "Not removed (non-interactive). To remove them yourself:"
+            [[ ${#name_containers[@]} -gt 0 ]] && echo "      docker rm -f ${name_containers[*]}"
+            [[ ${#name_volumes[@]} -gt 0 ]]    && echo "      docker volume rm ${name_volumes[*]}"
+        fi
+        if [[ "$confirm" == "yes" ]]; then
+            [[ ${#name_containers[@]} -gt 0 ]] && docker rm -f "${name_containers[@]}" >/dev/null 2>&1 || true
+            for v in "${name_volumes[@]}"; do
+                docker volume rm "$v" >/dev/null 2>&1 && REMOVED_DOCKER_VOLUMES+=("$v") || SKIPPED_DOCKER_VOLUMES+=("$v")
+            done
+        elif [[ "$KEEP_DATA" != true ]]; then
+            for v in "${name_volumes[@]}"; do SKIPPED_DOCKER_VOLUMES+=("$v"); done
+        fi
+    fi
 }
 
 # Remove systemd + init.d services
@@ -1022,8 +1163,32 @@ remove_firewall_rules() {
             print_info "Removed UFW rule: allow 5000/tcp"
         fi
 
-        print_info "Ports 80/443 were NOT removed (may be used by other services)"
-        print_info "To remove them manually: ufw delete allow 80/tcp && ufw delete allow 443/tcp"
+        # The nginx application profile the installer opened — 'Nginx HTTP' for
+        # a plaintext install, 'Nginx Full' for TLS — is recorded by install.sh
+        # in /etc/exsiem/installer-ufw-rules. Close exactly what it recorded, and
+        # only while no other nginx site on this host still needs the port:
+        # remove_nginx_config has already unlinked ours, so anything left in
+        # sites-enabled (besides the stock `default`) is someone else's and the
+        # rule is shared. Without a record (an install older than the marker)
+        # nothing is guessed and 80/443 are left, as before.
+        local _marker="/etc/exsiem/installer-ufw-rules" _rule _other_sites=""
+        if [[ -f "$_marker" ]]; then
+            _other_sites=$(ls -1 /etc/nginx/sites-enabled 2>/dev/null | grep -vx 'exsiem' | grep -vx 'default' | tr '\n' ' ' || true)
+            while IFS= read -r _rule; do
+                case "$_rule" in
+                    'Nginx HTTP'|'Nginx HTTPS'|'Nginx Full')
+                        if [[ -n "${_other_sites// /}" ]]; then
+                            print_info "Keeping UFW rule '$_rule': other nginx sites are still enabled (${_other_sites})"
+                        elif ufw status 2>/dev/null | grep -q "$_rule"; then
+                            ufw delete allow "$_rule" 2>/dev/null && print_info "Removed UFW rule: allow '$_rule' (opened by install.sh)"
+                        fi
+                        ;;
+                esac
+            done < "$_marker"
+        else
+            print_info "Ports 80/443 were NOT removed (no installer record of opening them; other services may use them)"
+            print_info "To remove them manually: ufw delete allow 'Nginx Full'"
+        fi
 
         print_success "UFW firewall rules removed"
     elif command -v ufw &>/dev/null; then
@@ -1319,6 +1484,16 @@ verify_removal() {
     # ── Log directory ─────────────────────────────────────────────────────────────────
     check_removed "Application log dir (/var/log/exsiem)" "test -d /var/log/exsiem"
 
+    # ── Compose resources found by label ─────────────────────────────────────────
+    if _docker_ready; then
+        check_removed "Docker containers (ExSIEM Compose project)" \
+            "_compose_objects container | while IFS=\$'\\t' read -r i n p w c; do is_exsiem_compose_project \"\$p\" \"\$w\" \"\$c\" && exit 0; done; exit 1"
+        if [[ "$KEEP_DATA" == false ]]; then
+            check_removed "Docker volumes (ExSIEM Compose project)" \
+                "_compose_objects volume | while IFS=\$'\\t' read -r i n p w c; do is_exsiem_compose_project \"\$p\" \"\$w\" \"\$c\" && exit 0; done; exit 1"
+        fi
+    fi
+
     echo ""
     if [[ $issues -eq 0 ]]; then
         print_success "All components verified removed — clean uninstall confirmed"
@@ -1377,6 +1552,21 @@ display_uninstall_completion() {
         printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Location:" "$BACKUP_DIR"
         printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Items:" "$(ls -1 "$BACKUP_DIR" 2>/dev/null | wc -l)"
         echo -e "${CYAN}└───────────────────────────────────────────────────────────────┘${NC}"
+        echo ""
+    fi
+
+    if [[ ${#PRESERVED_DOCKER_VOLUMES[@]} -gt 0 ]]; then
+        echo -e "${YELLOW}  Docker volumes preserved (--keep-data):${NC}"
+        local _v
+        for _v in "${PRESERVED_DOCKER_VOLUMES[@]}"; do echo "    $_v"; done
+        echo -e "  To delete them later:  ${CYAN}docker volume rm ${PRESERVED_DOCKER_VOLUMES[*]}${NC}"
+        echo ""
+    fi
+    if [[ ${#SKIPPED_DOCKER_VOLUMES[@]} -gt 0 ]]; then
+        echo -e "${YELLOW}  Docker volumes NOT removed (name match only, or still in use):${NC}"
+        local _v
+        for _v in "${SKIPPED_DOCKER_VOLUMES[@]}"; do echo "    $_v"; done
+        echo -e "  Check what they hold, then:  ${CYAN}docker volume rm <name>${NC}"
         echo ""
     fi
 

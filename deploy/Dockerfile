@@ -68,8 +68,18 @@ COPY --chown=exsiem:exsiem tools/ ./tools/
 COPY --chown=exsiem:exsiem deploy/entrypoint.sh ./entrypoint.sh
 RUN chmod +x ./entrypoint.sh
 
-RUN mkdir -p /app/uploads /var/log /app/cold-storage /app/frozen-storage && \
-    chown -R exsiem:exsiem /app /var/log && \
+# /var/lib/exsiem/backups is BACKUP_DIR's default and /var/lib/exsiem/ingest-spool
+# is where deploy/docker-compose.yml points INGEST_SPOOL_DIR; both are named
+# volumes there. They have to exist in the image AND belong to the runtime user,
+# because a fresh named volume copies the image directory's ownership on first
+# mount — without this the backup preflight failed with EACCES/ENOENT as uid
+# 1001 (audit M-08) and the spool fell back to a path inside the container's
+# writable layer, lost on every recreate (audit M-09). 0700: a backup is the
+# whole tenant and the spool holds acknowledged, not-yet-stored events.
+RUN mkdir -p /app/uploads /var/log /app/cold-storage /app/frozen-storage \
+             /var/lib/exsiem/backups /var/lib/exsiem/ingest-spool && \
+    chown -R exsiem:exsiem /app /var/log /var/lib/exsiem && \
+    chmod 700 /var/lib/exsiem/backups /var/lib/exsiem/ingest-spool && \
     chmod 700 /app/scripts/*.sh 2>/dev/null || true
 
 USER exsiem

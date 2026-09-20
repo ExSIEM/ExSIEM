@@ -118,11 +118,12 @@ INGEST_FAST_COMMIT=true   # ~7.6% faster ingest; loses up to ~0.5s of logs on an
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `5000` | HTTP server port |
+| `HOST` | `0.0.0.0` | Interface the HTTP listener binds — an IP literal only. Unset keeps every interface, so nothing changes for an existing install. `install.sh` writes `127.0.0.1` on a **standalone** host, where nginx is the port's only client: nothing on the network can then reach the Node port directly and skip the proxy's TLS, rate-limit zones and `X-Forwarded-*` rewriting (which is also what made `TRUSTED_PROXY_HOPS=1` forgeable). A **manager** stays on `0.0.0.0` because its ingest nodes dial the port directly; a container binds `0.0.0.0` and is narrowed on the host side. A hostname is refused at boot rather than resolved, and an invalid value never falls back to every interface. The boot line says which socket was bound. |
 | `NODE_ENV` | `development` | Set to `production` for deployment |
 | `SESSION_SECRET` | — | **Required.** Random string for cookie signing |
 | `OIDC_DOMAINS` | (none) | Comma-separated domains to enable OIDC SSO (e.g., `your-domain.com`) |
 | `CLUSTER_WORKERS` | `auto` | Worker processes. `auto` (or unset) sizes from CPU cores, capped at 8 in production: each worker holds its own database pools, and an unbounded count on a high-core host exhausted PostgreSQL's `max_connections` at boot. A number sets it explicitly — bounded by what PostgreSQL can hold, not by cores. |
-| `TRUSTED_PROXY_HOPS` | `1` | Trusted reverse-proxy hops in front of the app. Decides how `req.ip` is derived, which drives per-IP rate limiting and the first-admin registration "must come from the local network" gate. Behind the documented nginx install leave `1`; behind N chained proxies or a cloud load balancer set N; exposed directly with no proxy set `0` — with a non-zero value and no real proxy, a client can forge `req.ip` through `X-Forwarded-For`. |
+| `TRUSTED_PROXY_HOPS` | `1` | Trusted reverse-proxy hops in front of the app. Decides how `req.ip` is derived, which drives per-IP rate limiting, API-key IP allowlists and the first-admin registration "must come from the local network" gate. Behind the documented nginx install leave `1`; behind N chained proxies or a cloud load balancer set N; exposed directly with no proxy set `0` — with a non-zero value and no real proxy, a client can forge `req.ip` through `X-Forwarded-For`. `install.sh` writes it explicitly per mode (`1` for standalone and manager, `0` for an ingest node); `deploy/docker-compose.yml` passes `0` and the Caddy TLS overlay `1` — see [Reverse Proxy and TLS](#reverse-proxy-and-tls). It has no bearing on the `Secure` cookie flag, which follows `X-Forwarded-Proto` on its own. |
 | `COOKIE_SECURE` | *(unset)* | Leave unset for a normal HTTPS deployment: in production the session cookie is automatically marked `Secure`. Set `false` only on a plain-HTTP install with no TLS terminator, and never ship a copied `.env` that still says so. |
 | `AUTH_USER_CACHE_TTL_MS` | `5000` | How long (ms) an authenticated request may reuse the user row read for the previous one instead of re-reading it, so `isAuthenticated` does not hit the database on every request. A deactivation or role change takes effect within this window; the primary deactivation control (the user PATCH handler destroys the user's sessions) stays immediate. `0` disables the cache. |
 | `WORKER_INDEX` | *(set by the cluster primary)* | The slot a forked worker was given; it suffixes that worker's log files and spool lanes so workers never share a file. Not an operator setting — a process without it (the primary, or a single-process server) keeps the plain filenames. |
@@ -776,7 +777,7 @@ row carries none of its own.
 
 | Variable | Default | Description |
 |---|---|---|
-| `BACKUP_DIR` | `/var/lib/exsiem/backups` | Directory the in-app Backup & Recovery dashboard writes backup files to. **Required first-run setting on a from-source / container install** — see below. |
+| `BACKUP_DIR` | `/var/lib/exsiem/backups` | Directory the in-app Backup & Recovery dashboard writes backup files to. **Required first-run setting on a from-source install** — see below. In the Compose stack (`deploy/docker-compose.yml`) the default path is the `app_backups` named volume, pre-created for the runtime user by the image; leave it there, because moving it puts backups back inside the container. |
 | `OBJECT_STORAGE_ENDPOINT` | (none) | Object storage endpoint URL for cloud backups (local filesystem used if unset) |
 
 For self-hosted deployments, backups are written to the local filesystem. Cloud backup to GCS/S3 can be configured in Settings → Storage Backends.
@@ -803,7 +804,7 @@ disclosed and re-take the backup under the current release.
 
 ### `BACKUP_DIR` on a from-source install
 
-`install.sh` creates `/var/lib/exsiem/backups` owned by the service user and writes an explicit `BACKUP_DIR` into `.env`. A **from-source or container** deployment does neither, so the default path exists only as root-owned territory (or not at all) and the first backup fails its write preflight with `EACCES`.
+`install.sh` creates `/var/lib/exsiem/backups` owned by the service user and writes an explicit `BACKUP_DIR` into `.env`, and `deploy/docker-compose.yml` mounts the `app_backups` volume there (the image creates the directory for uid 1001, so a fresh volume inherits it). A **from-source** deployment does neither, so the default path exists only as root-owned territory (or not at all) and the first backup fails its write preflight with `EACCES`.
 
 Before first run, either create the default path for the account ExSIEM runs as, or set `BACKUP_DIR` to one you own:
 
@@ -1078,6 +1079,38 @@ plain `ports: []` would *merge* with the base list and collide. If you prefer to
 terminate TLS on the host, stop the container proxy first and point your own at
 `127.0.0.1:5000`; `deploy/nginx.conf` is written for the Docker network
 (`exsiem`, `ai-service`) and is not a drop-in for `/etc/nginx/nginx.conf`.
+
+**Trusted hops in the two Compose stacks.** The base stack passes
+`TRUSTED_PROXY_HOPS=0`: both of its entry points — the bundled nginx on
+`127.0.0.1:80` and the app port on `127.0.0.1:5000` — are loopback-only, a hop
+count right for one is wrong for the other, and trusting nothing costs nothing
+there. The TLS overlay sets `1` for Caddy, a real network-facing proxy. This is
+not about the session cookie: `express-session` runs with `proxy: true`, so the
+`Secure` decision reads `X-Forwarded-Proto` whatever the hop count says, and the
+cookie behind Caddy was always `Secure`. What `0` behind Caddy did break was
+`req.ip`: every client appeared as Caddy's container address, so all of them
+shared one per-IP rate-limit bucket, API-key IP allowlists matched the proxy
+rather than the caller, and the first-admin registration gate passed for any
+internet client, because a Docker bridge address is private. Set `2` in
+`deploy/.env` when Caddy itself sits behind a load balancer.
+
+**Bare-metal (`install.sh`).** A standalone or manager install must choose how
+it is reached, before the host is touched: `--tls-self-signed` (a 10-year
+self-signed certificate is generated into `/etc/exsiem/tls/`, HTTPS from the
+first boot, replace it from *System Health → TLS Certificate*), `--tls-cert`
++ `--tls-key` (your own PEM pair), or `--allow-plaintext` (lab only — logins,
+session cookies, API keys and every log record cross the network in clear).
+With none of the three the installer asks on a terminal and refuses everywhere
+else, including under `--yes`. Either TLS choice writes `COOKIE_SECURE=true`;
+a standalone install also binds the app to loopback (`HOST=127.0.0.1`) so the
+nginx it configured is the port's only client, and `ufw` opens `Nginx Full`
+(80 + 443) with TLS but only `Nginx HTTP` (80) for plaintext — recorded in
+`/etc/exsiem/installer-ufw-rules` so `uninstall.sh` closes exactly that.
+Endpoint agents verify the server certificate by default and refuse a
+self-signed one until it is pinned (`SERVER_FINGERPRINT=<sha256>` in the
+agent's environment, `serverFingerprint` in its config), installed in the
+endpoint's trust store, or replaced; the generated `install-agent.sh` does not
+pin it for you.
 
 ## Optional AI Microservice (`deploy/ai-service`)
 

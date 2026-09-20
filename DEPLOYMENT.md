@@ -11,7 +11,7 @@ plain-HTTP quick-start stack on an untrusted network.
 |------|---------|-----|---------|
 | **Lab / quick start (HTTP)** | `docker compose up -d` (repo root) | none | local evaluation, an isolated VLAN |
 | **Production (HTTPS, turnkey)** | `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d` | Caddy, automatic | real deployments |
-| **VM / bare-metal** | `./install.sh --tls-cert <crt> --tls-key <key>` | nginx + your cert | non-Docker hosts (see steps below) |
+| **VM / bare-metal** | `sudo bash install.sh --tls-self-signed` (or `--tls-cert <crt> --tls-key <key>`) | nginx + a generated or your own cert; plain HTTP only with `--allow-plaintext`, lab only | non-Docker hosts (see steps below) |
 | **Kubernetes** | `helm upgrade --install exsiem deploy/helm/exsiem …` | your Ingress controller | clusters — bring your own PostgreSQL, see [Kubernetes (Helm)](#kubernetes-helm) |
 
 ### Production HTTPS in one command (Docker)
@@ -33,10 +33,38 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d
 #   EXSIEM_TLS_MODE=you@example.com
 ```
 
-Because TLS now terminates at the proxy and `X-Forwarded-Proto` is forwarded with
-`trust proxy` enabled, the default secure-session-cookie behavior works as intended —
-there is no need to weaken `COOKIE_SECURE` (that override is only for a deliberately
-plain-HTTP lab install).
+TLS terminates at Caddy, which forwards `X-Forwarded-Proto`; `express-session` runs
+with `proxy: true`, so the session cookie is `Secure` behind it whatever the trusted
+hop count says — there is no need to weaken `COOKIE_SECURE` (that override is only
+for a deliberately plain-HTTP lab install). What the hop count *does* govern is
+`req.ip`, and the overlay sets `TRUSTED_PROXY_HOPS=1` for exactly that: with the base
+stack's `0`, every client behind Caddy appeared as Caddy's container address — one
+shared per-IP rate-limit bucket, API-key IP allowlists matching the proxy, and the
+first-admin registration gate ("must come from the local network") open to any
+internet client, because a Docker bridge address is private. Set `2` in
+`deploy/.env` if Caddy itself sits behind a load balancer.
+
+### Data that must outlive the containers
+
+Every named volume the stack declares is state you would miss: `postgres_data`,
+`clickhouse_data`, `redis_data`, `app_uploads`, `app_logs`, `cold_storage`,
+`frozen_storage`, **`app_backups`** (`/var/lib/exsiem/backups`, the in-app backup
+destination — `BACKUP_DIR` must stay there) and **`ingest_spool`**
+(`/var/lib/exsiem/ingest-spool`, `INGEST_SPOOL_DIR`, which holds events the node has
+already acknowledged to their sender while they wait for storage), plus `caddy_data`
+and `caddy_config` from the overlay. The image creates the two `/var/lib/exsiem`
+paths for its runtime user, so a fresh volume is writable at first start; a
+`docker compose up --force-recreate` or an image update keeps all of them.
+
+Compose names them after its *project* — the directory it ran from, so the
+documented `cd deploy && docker compose … up` produces `deploy_postgres_data`,
+`deploy_app_backups`, and so on (`docker volume ls --filter label=com.docker.compose.project=deploy`).
+`uninstall.sh` finds containers, volumes and networks by that Compose label rather
+than by name, removes the volumes unless `--keep-data` is given (with it no
+`docker volume rm` runs at all, and the summary lists what it kept), and only ever
+*lists* a volume that merely has "exsiem" in its name until you confirm it. The
+manual equivalent is `docker compose down -v` from the same directory, which
+deletes every volume above.
 
 ### Kubernetes (Helm)
 

@@ -48,11 +48,35 @@ services:
       # the variable existed; the compose file just never passed it through.
       - FIELD_ENCRYPTION_KEY=${FIELD_ENCRYPTION_KEY:?set FIELD_ENCRYPTION_KEY in .env (openssl rand -base64 32)}
       - PORT=5000
+      # Every interface OF THE CONTAINER: nginx (and Caddy in the TLS overlay)
+      # reach the app over the Docker network, so loopback would cut them off.
+      # The host side is what is narrowed — see `ports:` below.
       - HOST=0.0.0.0
       # First-run settings this block must pass through explicitly (no env_file):
       # a value set in deploy/.env was otherwise silently ignored.
       - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      # Both paths below are named volumes (see `volumes:` on this service).
+      # The app runs as uid 1001 and the image pre-creates them for it; a fresh
+      # named volume inherits that ownership on first mount. Backups used to
+      # default to a directory that neither existed in the image nor was
+      # mounted, so the in-app backup failed its write preflight (EACCES) or,
+      # if it ever got written, vanished with the container (audit M-08); the
+      # durable ingest spool — the one that holds ACKNOWLEDGED events across a
+      # restart — lived under /app in the container's writable layer and was
+      # discarded on every `up --force-recreate` or image update (audit M-09).
+      # Keep BACKUP_DIR at the mount target; overriding it in deploy/.env moves
+      # backups back off the volume unless you mount your own path there.
       - BACKUP_DIR=${BACKUP_DIR:-/var/lib/exsiem/backups}
+      - INGEST_SPOOL_DIR=/var/lib/exsiem/ingest-spool
+      # Zero trusted hops IN THE BASE STACK, on purpose. There are two ways in
+      # and both are published on the host's loopback only: the bundled nginx
+      # (127.0.0.1:80) and the app port itself (127.0.0.1:5000). A hop count
+      # that is right for one is wrong for the other — trusting one hop would
+      # let a direct :5000 caller forge req.ip through X-Forwarded-For — and
+      # since nothing off-host reaches either, trusting nothing costs nothing.
+      # deploy/docker-compose.tls.yml overrides this to 1 for Caddy, which is a
+      # real, network-facing proxy; see the comment there for what 0 breaks in
+      # that topology.
       - TRUSTED_PROXY_HOPS=${TRUSTED_PROXY_HOPS:-0}
       - EXSIEM_COLD_MASTER_KEY=${EXSIEM_COLD_MASTER_KEY:-}
       # ClickHouse cold/warm tier for high-volume raw log storage + analytics
@@ -102,6 +126,11 @@ services:
       - app_logs:/var/log/exsiem
       - cold_storage:/app/cold-storage
       - frozen_storage:/app/frozen-storage
+      # Durable state that must outlive the container (see BACKUP_DIR and
+      # INGEST_SPOOL_DIR above). uninstall.sh finds these by Compose label and
+      # keeps them with --keep-data; `docker compose down -v` deletes them.
+      - app_backups:/var/lib/exsiem/backups
+      - ingest_spool:/var/lib/exsiem/ingest-spool
     networks:
       - exsiem-network
     healthcheck:
@@ -283,6 +312,10 @@ volumes:
   cold_storage:
     driver: local
   frozen_storage:
+    driver: local
+  app_backups:
+    driver: local
+  ingest_spool:
     driver: local
   ai_models:
     driver: local

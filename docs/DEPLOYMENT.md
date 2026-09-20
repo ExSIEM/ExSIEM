@@ -144,7 +144,7 @@ At 500K EPS syslog ingestion, expect approximately **250 Mbps** of sustained inb
 
 ```bash
 # Download and run the install script as root (install.sh lives at the repo root)
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 The script performs the following steps automatically:

@@ -403,7 +403,7 @@ install:
 | `EXSIEM_TSDB_CODENAME=<codename>` | Use this Timescale apt channel instead of the host codename (a private mirror, or a channel published under another name). Disables the previous-LTS fallback. |
 
 ```bash
-sudo EXSIEM_ALLOW_UNSUPPORTED_OS=1 bash install.sh --yes --offline
+sudo EXSIEM_ALLOW_UNSUPPORTED_OS=1 bash install.sh --yes --offline --tls-self-signed
 ```
 
 ### Coverage — which modules no test reads

@@ -154,7 +154,7 @@ curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.
 sudo bash install.sh --tls-cert /etc/ssl/exsiem/fullchain.pem --tls-key /etc/ssl/exsiem/privkey.pem --tls-server-name exsiem.yourdomain.com
 
 # Deploy for development/testing (HTTP only)
-sudo bash install.sh --yes
+sudo bash install.sh --yes --allow-plaintext
 ```
 
 ### What the Quick Deploy Script Does
