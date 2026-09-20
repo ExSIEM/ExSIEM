@@ -480,7 +480,25 @@ export const RULES_PACK13: SeedRule[] = [
       // OUT is matched here -- an upload verb, an object-store PUT, or a
       // transfer a control already called unapproved. A pull is somebody doing
       // their job.
-      { field: "message", operator: "regex", value: "(?i)((POST|PUT|PutObject|upload|scp|rsync|curl[\\s_-]{1,3}-T)[^\\n]{0,60}(\\.(safetensors|gguf|onnx|ckpt|pth)\\b|pytorch_model[^\\n]{0,18}\\.bin)|(model[\\s_-]?(registry|artifact|weight)s?|mlflow[\\s_-]?artifact|sagemaker[\\s_-]?model|\\.safetensors|checkpoint[\\s_-]?file)[^\\n]{0,44}(exfil|unauthori[sz]ed|unapprov|bulk[\\s_-]?download|mass[\\s_-]?download|egress)|(exfil|unauthori[sz]ed|unapprov|egress|external)[^\\n]{0,44}(model[\\s_-]?weight|\\.safetensors|\\.gguf))" },
+      // THE MODEL HUB'S OWN CLIENT, added when the withdrawal of
+      // `User Accessing Unusual Number of Distinct Resources` showed that rule
+      // had been the only thing matching a real HuggingFace pull — through a
+      // branch that matched the word `download` anywhere, in a rule that could
+      // never fire. Losing a pattern-level "hit" that could not become an alert
+      // is not a loss; leaving the technique uncovered would be.
+      //
+      // Two facts, not one: the pull AND a destination the caller chose.
+      // `huggingface-cli download <model>` into the default cache is a data
+      // scientist working; the same command with `--local-dir /mnt/…` is weights
+      // being staged somewhere, which is the shape of the exfiltration this rule
+      // is named for.
+      //
+      // A `git clone https://huggingface.co/<model>` branch was written and then
+      // removed: with it the pattern came to 521 characters against the 500-char
+      // shape cap, and a rejected pattern does not degrade — it DISABLES the
+      // whole rule at runtime. Recorded here as the next thing to add if this
+      // pattern is ever split in two.
+      { field: "message", operator: "regex", value: "(?i)((POST|PUT|PutObject|upload|scp|rsync|curl[\\s_-]{1,3}-T)[^\\n]{0,60}(\\.(safetensors|gguf|onnx|ckpt|pth)\\b|pytorch_model[^\\n]{0,18}\\.bin)|(model[\\s_-]?(registry|artifact|weight)s?|mlflow[\\s_-]?artifact|sagemaker[\\s_-]?model|\\.safetensors|checkpoint[\\s_-]?file)[^\\n]{0,44}(exfil|unauthori[sz]ed|unapprov|bulk[\\s_-]?download|mass[\\s_-]?download|egress)|(exfil|unauthori[sz]ed|unapprov|egress|external)[^\\n]{0,44}(model[\\s_-]?weight|\\.safetensors|\\.gguf)|huggingface[^\\n]{0,60}--local-dir)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

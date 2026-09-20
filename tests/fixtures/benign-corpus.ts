@@ -2470,6 +2470,17 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // Entra failures that are not guesses at a password. The spray rule is
   // CRITICAL at ten distinct users from one address inside fifteen minutes, and
   // one office NAT produces exactly that shape out of these all day.
+  // Remote desktop used the way an administrator uses it. The externality test
+  // in `Exposed RDP Port on Internet` is RFC 1918, not a guess about the
+  // customer's network, and these are what it has to keep quiet.
+  { id: "fw-rdp-inbound-from-lan", bucket: "clean", why: "RDP allowed from INSIDE the network — how an administrator reaches a server, all day.",
+    line: `<13>Oct 04 08:25:00 fw1 kernel: IN=eth0 OUT= SRC=10.0.0.{i} DST=10.0.0.20 PROTO=TCP SPT=49222 DPT=3389 ACTION=ACCEPT` },
+  { id: "fw-rdp-inbound-dropped", bucket: "clean", why: "An inbound RDP attempt the firewall DROPPED. The port being probed is not the port being exposed, and the brute-force rules own the attempts.",
+    line: `<13>Oct 04 08:26:00 fw1 kernel: IN=eth0 OUT= SRC=203.0.113.{i} DST=198.51.100.20 PROTO=TCP SPT=51244 DPT=3389 ACTION=DROP` },
+  { id: "mstsc-ordinary-connection", bucket: "clean", why: "An ordinary remote desktop connection, and a session listing — what the shadow rule must not mistake for a hijack.",
+    line: `<13>Oct 04 08:27:00 WS0{i} Sysmon: Process Create: CommandLine: mstsc.exe /v:server01 /f Image: C:\\Windows\\System32\\mstsc.exe User: CORP\\jdoe` },
+  { id: "query-session-admin", bucket: "clean", why: "Listing sessions on a server, which administrators run constantly.",
+    line: `<13>Oct 04 08:28:00 WS0{i} Sysmon: Process Create: CommandLine: query session /server:FS01 Image: C:\\Windows\\System32\\query.exe User: CORP\\admin` },
   { id: "entra-interaction-required-50058", bucket: "clean", why: "A browser needing interaction on a silent token refresh. It composes as a FAILED sign-in and is nothing of the kind — raised by every user, on every device, all day.",
     line: `{"category": "SignInLogs", "operationName": "Sign-in activity", "properties": {"userPrincipalName": "user{i}@contoso.com", "clientAppUsed": "Browser", "resultType": "50058", "resultDescription": "User is not signed in - interaction required.", "ipAddress": "10.0.0.{i}"}}` },
   { id: "entra-conditional-access-blocked-53003", bucket: "clean", why: "Conditional Access BLOCKING a sign-in — the policy doing its job. Counting it as a failed credential turns a working control into an attack alert.",

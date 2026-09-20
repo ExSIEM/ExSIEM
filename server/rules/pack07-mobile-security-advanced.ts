@@ -1108,27 +1108,26 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078"],
   },
-  {
-    name: "User Accessing Unusual Number of Distinct Resources",
-    description: "Detects a user accessing far more distinct resources than their historical baseline.",
-    ruleType: "aggregation",
-    conditions: [
-      // Dropped `\bgetobject`. The counter this feeds is 50 distinct resources
-      // per user, and GetObject is a COM instantiation, not a resource access
-      // -- its dominant real-world appearance is a scriptlet payload, `mshta
-      // javascript:a=GetObject('script:http://...')`, which was caught feeding
-      // this rule's counter while the analyst was looking at a LOLBin alert.
-      // The remaining tokens all describe a read of a named thing.
-      { field: "message", operator: "regex", value: "(?i)(resource[_ ]?access|object[_ ]?access|file[_ ]?access|data[_ ]?access|\\breadfile|(?<![\\\\/])\\bdownload(?:ed|ing|s)?\\b(?![\\\\/])|\\bretrieve|\\bfile (\\bread|\\bopened|\\baccessed)\\b)" },
-    ],
-    ruleLogic: { threshold: 50, groupBy: "user", uniqueField: "resource" },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Collection",
-    alertTitle: "User Accessing Anomalously High Number of Distinct Resources",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
+  // WITHDRAWN: "User Accessing Unusual Number of Distinct Resources". It could
+  // never count anything and its pattern matched almost anything.
+  //
+  // `uniqueField: "resource"` resolved to "" on all fifteen corpus lines the
+  // rule matched — `resource` is deliberately absent from PAYLOAD_FIELD_PATHS,
+  // because the nearest ECS field is a different identity — so the distinct
+  // count was zero and the rule could not fire however many things a user
+  // touched. Switching it to `object_key` was tried first and changed nothing,
+  // which is what settled the question: the lines it matches carry no object
+  // identity at all, because they are not resource accesses. They are a PLC
+  // block download, a HuggingFace model download, a CyberArk password
+  // retrieval, a Defender detection "in browser download" and a threat-feed
+  // update saying "Downloading update .. 200 OK". A pattern of
+  // `download|retrieve|access` over every product in the library is not a
+  // measure of how many resources one user opened.
+  //
+  // The claim is already served, by rules whose pivots resolve on the records
+  // they match: `Cloud Storage Mass File Download` (100 distinct object keys),
+  // `High Volume File Download Before Resignation` (100 downloads per user) and
+  // `Bulk File Download / Data Staging` (50 per user).
   {
     name: "Peer Group Outlier - Unusual Application Access",
     description: "Detects a user accessing applications never or rarely used by peers in same department.",

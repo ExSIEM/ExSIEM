@@ -23082,6 +23082,115 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 904. A pivot that resolves on nothing the rule matches ───────────────────
+//
+// Four releases running, a rule has turned out to match real traffic and count
+// ZERO of it, because its groupBy or uniqueField resolved to "" on every record
+// it matches. `npm run rules:pivots` used to ask "does any corpus line populate
+// this field?" — which `object_key` and `target_user` both passed while being
+// dead for the rules that named them. It asks the per-rule question now, and
+// found two more on its first run.
+{
+  const compile904 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `904: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `904: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const shadow = compile904("server/rules/pack11-cryptocurrency-blockchain-security.ts", "Windows RDP Shadow Session Hijacking");
+  const exposed = compile904("server/rules/pack10-industry-vertical-manufacturing.ts", "Exposed RDP Port on Internet");
+
+  for (const [line, want, why] of [
+    ["tscon 2 /dest:rdp-tcp#1 parent=C:\\Windows\\System32\\cmd.exe User: NT AUTHORITY\\SYSTEM", true,
+      "tscon attaching somebody else's disconnected session — as SYSTEM it needs no password at all"],
+    ["mstsc.exe /shadow:3 /noConsentPrompt /control", true,
+      "shadowing a LIVE session and taking control without asking its owner"],
+    ["reg.exe Registry value set target=HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\Shadow details=DWORD (0x00000002)", true,
+      "the policy that permits it, which is the step before"],
+    ["reg.exe Registry value set target=HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\\\Shadow details=DWORD (0x00000002)", true,
+      "…and the same path once a JSON record has escaped its backslashes a second time"],
+    ["mstsc.exe /v:server01 /f", false, "an ordinary remote desktop connection"],
+    ["query session /server:FS01", false, "listing sessions, which administrators run constantly"],
+  ] as Array<[string, boolean, string]>) {
+    ok(shadow.fires(line) === want, `904: the RDP-hijack rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  const LAN_RDP = "kernel: IN=eth0 OUT= SRC=10.0.0.42 DST=10.0.0.20 PROTO=TCP SPT=49222 DPT=3389 ACTION=ACCEPT";
+  for (const [line, want, why] of [
+    ["kernel: IN=eth0 OUT= SRC=203.0.113.7 DST=198.51.100.20 PROTO=TCP SPT=51244 DPT=3389 ACTION=ACCEPT", true,
+      "RDP allowed inbound from a public address — the front door ransomware walks through"],
+    ["fw: allow src_ip=198.51.100.9 dst_ip=198.51.100.20 dport=3389 proto=tcp", true, "…and the same in another vendor's spelling"],
+    [LAN_RDP, false, "RDP from INSIDE the network, which is how an administrator reaches a server"],
+    ["fw: allow src_ip=192.168.1.30 dst_ip=192.168.1.10 dport=3389 proto=tcp", false, "…and from another private range"],
+    ["kernel: IN=eth0 OUT= SRC=203.0.113.7 DST=198.51.100.20 PROTO=TCP SPT=51244 DPT=3389 ACTION=DROP", false,
+      "an inbound attempt the firewall DROPPED — the port is not exposed, it is defended"],
+    ["kernel: IN=eth0 OUT= SRC=203.0.113.7 DST=198.51.100.20 PROTO=TCP SPT=51244 DPT=443 ACTION=ACCEPT", false, "ordinary inbound HTTPS"],
+  ] as Array<[string, boolean, string]>) {
+    ok(exposed.fires(line) === want, `904: the exposed-RDP rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(exposed.pos.every((r) => r.test(LAN_RDP)) && exposed.neg.some((r) => r.test(LAN_RDP)),
+    "904: …and an internal RDP session passes every positive, so the RFC-1918 negation is what holds it");
+
+  // The two pivots, read from source. The behavioural half is
+  // tests/ransomware-fanout-counts-distinct-hosts.test.ts, which counts the same
+  // way and would have caught this class years earlier if it existed per rule.
+  {
+    // Comment-stripped, because the rule's own note quotes the pivot it
+    // replaced — an absence check defeated by the prose explaining the absence
+    // is the same trap this file hit one release ago.
+    const rules = stripComments(readRuleSource());
+    const at = rules.indexOf('name: "RDP Lateral Movement - New Host"');
+    const logic = rules.slice(at, rules.indexOf("timeWindowMinutes", at));
+    ok(/uniqueField: "hostname"/.test(logic),
+      "904: the RDP lateral-movement rule counts distinct HOSTNAMES — a Windows RDP logon carries no destination address at all");
+    ok(!/uniqueField: "destination_ip"/.test(logic),
+      "904: …and not `destination_ip`, which resolved to \"\" on all five records it matched");
+    ok(!rules.includes('name: "User Accessing Unusual Number of Distinct Resources"'),
+      "904: the rule that could not count anything is withdrawn from the packs");
+    ok(/"User Accessing Unusual Number of Distinct Resources":\s*null/.test(read("server/outOfBoxRules.ts")),
+      "904: …and declared in RETIRED_RULE_NAMES");
+  }
+
+  // The parser half, which is where the biggest of these was hiding: a syslog
+  // agent writes the provider as the syslog TAG, so the separator is a COLON.
+  {
+    const disp = read("server/logParsers.ts");
+    ok(/Microsoft-Windows-\[\\w-\]\+\[:\\s\]/.test(disp),
+      "904: the dispatcher accepts `Microsoft-Windows-…: 5145`, the shape a generic syslog agent produces");
+    const win = read("server/parsers/pack01-cef.ts");
+    ok(/Microsoft-Windows-\[\\w-\]\+\[:\\s\]/.test(win),
+      "904: …and so does the parser's own event-id extraction");
+    ok(/Share Name\\s\*:/.test(win) && /Relative Target Name\\s\*:/.test(win) && /\\bAccesses\\s\*:/.test(win),
+      "904: …and a 5145 keeps its share, its file and its ACCESS, which are the whole content of that event");
+  }
+
+  // The instrument itself. It is a LEAD generator, and it has to stay one: two
+  // earlier versions of this audit reported 17 and then 6 rules as dead and were
+  // wrong every time, which is why it prints and lets a human decide.
+  {
+    const tool = read("tools/rule-pivot-audit.mjs");
+    ok(/MATCHES CORPUS TRAFFIC BUT CANNOT COUNT IT/.test(tool),
+      "904: the pivot audit asks the per-rule question, not just whether some line populates the field");
+    ok(/const MIN_MATCHES = 2/.test(tool),
+      "904: …and ignores a single matching line, because one line is an anecdote");
+    ok(/Nothing here fails a build/.test(tool),
+      "904: …and still reports leads rather than failing a build on a measurement with structural false positives");
+  }
+
+  {
+    const m = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(m !== null && Number(m[1]) <= 334,
+      `904: the prose-chain baseline came down with this batch  [${m?.[1] ?? "absent"}]`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
