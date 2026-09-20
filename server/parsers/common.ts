@@ -919,6 +919,44 @@ export function _parseRfc3164Utc(ts: string, tzOffsetMinutes?: number): Date | n
   return isNaN(d.getTime()) ? null : d;
 }
 
+/**
+ * A timestamp a parser has already matched, read as UTC.
+ *
+ * Six parsers share one shape — a regex alternating an ISO-ish stamp with a
+ * yearless RFC-3164 one — and then hand whichever matched straight to
+ * `new Date()`. That is wrong on BOTH branches, and V8 makes it wrong silently:
+ *
+ *   new Date("Jul 28 14:32:11")       -> 2001-07-28   (no year -> V8 uses 2001)
+ *   new Date("2023-07-28 14:32:11")   -> the SERVER's local time, not the
+ *                                        device's, because a date-time with no
+ *                                        zone is implementation-local
+ *
+ * The first is the severe one. A record stamped 2001 is twenty-five years in
+ * the past: every time-windowed correlation rule skips it, retention drops it,
+ * and it never appears on a dashboard. The corpus has six such records, all
+ * network-switch lines — link down, 802.1X failures, telnet access denied —
+ * which is exactly the traffic a SIEM is bought for.
+ *
+ * `_parseRfc3164Utc` has always existed for the first case and the
+ * `event-time-survives-the-collectors-timezone` work fixed the second
+ * elsewhere; one parser (kerberos) already did both inline, with a comment
+ * naming this bug. The other five bypassed both. This is that parser's
+ * expression, lifted out so there is one definition rather than six chances to
+ * get it wrong.
+ */
+export function _matchedTimestampUtc(ts: unknown): Date | null {
+  if (typeof ts !== "string") return null;
+  const s = ts.trim();
+  if (!s) return null;
+  if (/^[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}/.test(s)) return _parseRfc3164Utc(s);
+  // `2023-07-28 14:32:11` and `2023-07-28T14:32:11.123` carry no zone, so they
+  // must be pinned to UTC explicitly. A stamp that already states `Z` or an
+  // offset is left exactly as the device wrote it.
+  const zoneless = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(s);
+  const d = new Date(zoneless ? `${s}Z` : s);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 /** `yyyyMMddHHmmss` with an optional fractional second — Salesforce
  *  EventLogFile's `TIMESTAMP` column, and the shape several exporters use when
  *  they flatten a date into a filename-safe integer.

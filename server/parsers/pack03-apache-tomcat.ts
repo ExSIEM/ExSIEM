@@ -4,7 +4,7 @@
 // until the barrel's dispatch chain calls it.
 import { _kvq, _kvqLoose,
   NormalizedLog, _envoyPeers, _extSyslogBody, _isJsonDoc, _nagiosCheckEndpoint, _parseRfc3164Utc, extractIPs, extractTimestamp,
-  normalizeLevel, parseCsvLine, safeIp, safePort, safeProto, safeUser, hostOnly, _isIdsAlertLine } from "./common";
+  normalizeLevel, parseCsvLine, safeIp, safePort, safeProto, safeUser, hostOnly, _matchedTimestampUtc, _isIdsAlertLine } from "./common";
 
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -592,7 +592,7 @@ export function parseExim(line: string): NormalizedLog | null {
   const isError = /\b(error|fatal|panic|alert)\b/i.test(line);
   const payload = line.replace(/^.*?exim(?:\[\d+\])?:\s*/i, "").trim();
   return {
-    timestamp: tsM ? new Date(tsM[1]) : new Date(),
+    timestamp: (tsM ? _matchedTimestampUtc(tsM[1]) : null) ?? new Date(),
     source: "exim",
     level: isError ? "error" : isReject ? "warn" : "info",
     category: "email",
@@ -1056,7 +1056,7 @@ export function parseKeycloak(line: string): NormalizedLog | null {
   const kcClient = kcVal(/clientId=(\S+)/);
   const isFailure = /LOGIN_ERROR|REFRESH_TOKEN_ERROR|LOGOUT_ERROR|CODE_TO_TOKEN_ERROR/i.test(type || line);
   return {
-    timestamp: ts ? new Date(ts[1]) : new Date(),
+    timestamp: (ts ? _matchedTimestampUtc(ts[1]) : null) ?? new Date(),
     source: "keycloak",
     level: isFailure ? "warn" : "info",
     category: "authentication",
@@ -1203,7 +1203,7 @@ export function parseExtremeXOS(line: string): NormalizedLog | null {
   const level = line.match(/\b(CRIT(?:ICAL)?|ERROR|WARN(?:ING)?|INFO|DEBUG)\b/i)?.[1] || "info";
   const src = line.match(/src\s*=\s*([0-9a-fA-F.:]+)/)?.[1];
   return {
-    timestamp: m ? new Date(m[1]) : new Date(),
+    timestamp: (m ? _matchedTimestampUtc(m[1]) : null) ?? new Date(),
     source: "extreme-networks",
     level: normalizeLevel(level),
     category: "network",
@@ -1224,7 +1224,7 @@ export function parseRuckusBrocade(line: string): NormalizedLog | null {
   const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
   const src = line.match(/src[=\s]+([0-9.]+)/i)?.[1];
   return {
-    timestamp: m ? new Date(m[1]) : new Date(),
+    timestamp: (m ? _matchedTimestampUtc(m[1]) : null) ?? new Date(),
     source: "ruckus-brocade",
     level: /error|fail|denied|critical/i.test(line) ? "error" : /warn|reject/i.test(line) ? "warn" : "info",
     category: "network",
@@ -1559,9 +1559,7 @@ export function parseKerberos(line: string): NormalizedLog | null {
     // `new Date("Oct 15 14:22:31 2026")` reads in the SERVER's local timezone —
     // the same off-by-offset bug _parseRfc3164Utc exists to prevent — and pinned
     // the current year, stamping already-passed dates into the future.
-    timestamp: (tsM
-      ? (tsM[1].includes("-") ? new Date(tsM[1] + "Z") : _parseRfc3164Utc(tsM[1]))
-      : null) ?? new Date(),
+    timestamp: (tsM ? _matchedTimestampUtc(tsM[1]) : null) ?? new Date(),
     source: "kerberos",
     level: isFail ? "warn" : "info",
     category: "authentication",
@@ -1584,7 +1582,7 @@ export function parseArubaOS(line: string): NormalizedLog | null {
   const mac = line.match(/([0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2})/i)?.[1];
   const isError = /error|fail|deauth|disassoc|blocked|denied/i.test(line);
   return {
-    timestamp: m ? new Date(m[1]) : new Date(),
+    timestamp: (m ? _matchedTimestampUtc(m[1]) : null) ?? new Date(),
     source: "aruba-os",
     level: isError ? "warn" : "info",
     category: "network",
@@ -2017,7 +2015,7 @@ export function parseNSXT(line: string): NormalizedLog | null {
   const action = line.match(/action[=:\s]+(\S+)/i)?.[1] || (line.match(/ALLOW|DENY|REJECT|DROP/i)?.[0]);
   const isBlocked = /deny|drop|reject|DENY|DROP/i.test(action || "");
   return {
-    timestamp: m ? new Date(m[1]) : new Date(),
+    timestamp: (m ? _matchedTimestampUtc(m[1]) : null) ?? new Date(),
     source: "nsx-t",
     level: isBlocked ? "warn" : "info",
     category: "microsegmentation",
@@ -2315,7 +2313,7 @@ export function parseLogRhythm(line: string): NormalizedLog | null {
   const src = line.match(/(?:src|saddr)[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
   const isAlert = /alarm|alert|ALARM|ALERT|threat/i.test(line);
   return {
-    timestamp: m ? new Date(m[1]) : new Date(),
+    timestamp: (m ? _matchedTimestampUtc(m[1]) : null) ?? new Date(),
     source: "logrhythm",
     level: isAlert ? "warn" : "info",
     category: "threat_detection",
@@ -2604,7 +2602,7 @@ export function parseSplunk(line: string): NormalizedLog | null {
   const category = line.match(/category[=:\s]+(\S+)/i)?.[1];
   const isError = /error|fail|Exception|EXCEPTION/i.test(line);
   return {
-    timestamp: m ? new Date(m[1]) : new Date(),
+    timestamp: (m ? _matchedTimestampUtc(m[1]) : null) ?? new Date(),
     source: "splunk",
     level: isError ? "error" : normalizeLevel(level),
     category: "siem",
