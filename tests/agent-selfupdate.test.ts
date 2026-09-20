@@ -22,7 +22,7 @@ import { createRequire } from "module";
 import { createHash, createHmac } from "crypto";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { basename, join } from "path";
 
 const requireCjs = createRequire(import.meta.url);
 const {
@@ -64,6 +64,9 @@ interface HarnessOpts {
   signWith?: string | null;                  // server secret used to sign the manifest
   fetchThrows?: boolean;
   extraManifestFiles?: any[];                // append raw (possibly invalid) entries
+  // An fs to inject into the module (or a factory given the dirs), for the
+  // Windows running-image model below. Default: the real one.
+  fs?: any | ((dirs: { installDir: string }) => any);
 }
 
 function makeHarness(o: HarnessOpts) {
@@ -95,6 +98,7 @@ function makeHarness(o: HarnessOpts) {
   const su = createSelfUpdate({
     currentVersion: o.currentVersion ?? "1.8.0",
     installDir, stagingDir, backupDir, markerPath,
+    fs: typeof o.fs === "function" ? o.fs({ installDir }) : o.fs,
     enabled: o.enabled ?? true,
     verifyToken: o.verifyToken ?? null,
     allowUnsignedUpgrade: o.allowUnsignedUpgrade ?? (o.verifyToken == null),
@@ -415,6 +419,134 @@ async function main() {
     assert(last.status === "rolled-back", "after >3 boots without confirm → rollback");
     assert(h.readInstall("exsiem-agent.js") === "OLD-restored", "install restored from backup on attempt-exhaustion rollback");
     assert(!h.markerExists(), "marker cleared after attempt-exhaustion rollback");
+    h.cleanup();
+  }
+
+  // ── rollback of a RUNNING executable (Windows) ────────────────────────────
+  // An agent installed as ExSIEMAgent.exe upgrades its own image. Windows will
+  // not let a running image be overwritten or deleted, but it will let it be
+  // RENAMED — so the swap displaces the running file aside and moves the new
+  // one into its name (moveInto). The rollback restored with a plain COPY
+  // (writeFileSync over the install path), which is exactly the operation
+  // Windows refuses for the now-running new image: it threw EBUSY, returned
+  // {status:"error"} before the marker was cleared or a restart requested, and
+  // the broken version kept running, re-failing on every boot with the marker
+  // still armed — on the one platform the single-executable path exists for.
+  //
+  // Nothing is really locked here (a Linux test cannot lock a running exe), so
+  // the lock is MODELLED: an fs that refuses to write to, delete, or rename
+  // over the file that is "running", and moves the lock with the file when it
+  // is renamed, as Windows does. Everything else is the real fs on real files.
+  section("rollback of a running executable uses the rename strategy (Windows)");
+  {
+    const realFs = requireCjs("fs");
+    const errno = (code: string, what: string) => Object.assign(new Error(`${code}: ${what}`), { code });
+    const makeWinFs = (initiallyRunning: string) => {
+      let running = initiallyRunning;
+      const writes: string[] = [];
+      const renames: Array<[string, string]> = [];
+      const winFs = {
+        ...realFs,
+        renameSync(src: string, dst: string) {
+          if (dst === running && realFs.existsSync(dst)) throw errno("EPERM", "operation not permitted, rename over a running image");
+          realFs.renameSync(src, dst);
+          renames.push([src, dst]);
+          if (src === running) running = dst; // the lock follows the file, not the name
+        },
+        writeFileSync(p: string, ...rest: any[]) {
+          writes.push(p);
+          if (p === running) throw errno("EBUSY", "resource busy or locked, write to a running image");
+          return (realFs.writeFileSync as any)(p, ...rest);
+        },
+        rmSync(p: string, o?: any) {
+          if (p === running) throw errno("EBUSY", "resource busy or locked, delete a running image");
+          return realFs.rmSync(p, o);
+        },
+      };
+      return { winFs, writes, renames, running: () => running, setRunning: (p: string) => { running = p; } };
+    };
+
+    const EXE = "ExSIEMAgent.exe";
+    let win!: ReturnType<typeof makeWinFs>;
+    const h = makeHarness({
+      currentVersion: "1.8.0",
+      serverFiles: { [EXE]: "IMAGE 1.9.0 (never confirms)" },
+      installFiles: { [EXE]: "IMAGE 1.8.0 (good)" },
+      fs: ({ installDir }: { installDir: string }) => { win = makeWinFs(join(installDir, EXE)); return win.winFs; },
+    });
+    const exePath = join(h.installDir, EXE);
+
+    const r = await h.su.check();
+    assert(r.status === "applied", `the upgrade applies while the old image is running (${r.status})`);
+    assert(h.readInstall(EXE) === "IMAGE 1.9.0 (never confirms)", "the new image sits at the name the scheduled task launches");
+    assert(win.running() !== exePath && /\.old-\d+$/.test(win.running()),
+      `the running old image was renamed aside, not overwritten (${basename(win.running())})`);
+    const m = h.readMarker();
+    assert(Array.isArray(m?.displaced) && m.displaced[0] === win.running(), "…and the marker records where");
+    const asideOld = win.running();
+
+    // "Restart": the task launches ExSIEMAgent.exe — now the 1.9.0 image, which
+    // becomes the locked one. It boots, never confirms, and on the boot after
+    // the budget the startup hook must roll back — on a RUNNING image.
+    await new Promise((r2) => setTimeout(r2, 5));
+    win.setRunning(exePath);
+    let restarts = 0;
+    const events: any[] = [];
+    const boot = createSelfUpdate({
+      currentVersion: "1.9.0",
+      installDir: h.installDir, stagingDir: h.stagingDir, backupDir: h.backupDir, markerPath: h.markerPath,
+      fs: win.winFs, enabled: true,
+      fetchManifest: async () => h.manifest, downloadFile: async () => {},
+      emit: (ev: any) => events.push(ev), restart: () => { restarts++; },
+    });
+    let last: any;
+    for (let i = 0; i < 4; i++) last = boot.onStartup(); // MAX_START_ATTEMPTS = 3
+    assert(last.status === "rolled-back",
+      `after the boot budget the rollback SUCCEEDS on a running image (${last.status}${last.error ? ": " + last.error : ""})`);
+    assert(h.readInstall(EXE) === "IMAGE 1.8.0 (good)", "the previous image is back at the launched name");
+    assert(!win.writes.includes(exePath), "…restored by rename, never by writing over the running image");
+    assert(win.renames.some(([s2, d]) => s2 === exePath && /\.old-\d+$/.test(d))
+      && win.renames.some(([s2, d]) => s2 === join(h.backupDir, EXE) && d === exePath),
+      "…the failed image renamed aside, the backup renamed into place — the swap's own strategy");
+    assert(!h.markerExists(), "the marker is cleared, so the restored version does not boot into another rollback");
+    assert(restarts === 1, "a restart is requested so the restored version actually runs");
+    assert(h.readBackup(EXE) === null, "the backup dir is cleaned");
+    assert(!existsSync(asideOld), "the image the swap displaced (no longer running) is deleted");
+    assert(win.running() !== exePath && existsSync(win.running()) && readFileSync(win.running(), "utf8") === "IMAGE 1.9.0 (never confirms)",
+      `the failed image, still running, survives beside the executable (${basename(win.running())}) — Windows will not delete it`);
+    assert(events.some((e) => e.metadata?.event === "rollback") && !events.some((e) => e.metadata?.event === "rollback-failed"),
+      "the rollback event is emitted, and no failure");
+    h.cleanup();
+  }
+
+  // A rollback that genuinely cannot restore says so in the SIEM instead of
+  // returning a silent {status:"error"} while the host boots a broken agent.
+  section("a rollback that cannot restore reports it");
+  {
+    const realFs = requireCjs("fs");
+    const h = makeHarness({
+      currentVersion: "1.9.0",
+      serverFiles: { "exsiem-agent.js": "NEW" },
+      installFiles: { "exsiem-agent.js": "NEW" },
+      fs: {
+        ...realFs,
+        renameSync() { throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" }); },
+        writeFileSync(p: string, ...rest: any[]) {
+          if (/exsiem-agent\.js$/.test(p) && !/backup|staging/.test(p)) throw Object.assign(new Error("EBUSY: resource busy or locked, write"), { code: "EBUSY" });
+          return (realFs.writeFileSync as any)(p, ...rest);
+        },
+      },
+    });
+    writeFileSync(h.markerPath, JSON.stringify({ fromVersion: "1.8.0", toVersion: "1.9.0", files: ["exsiem-agent.js"], attempts: 0 }));
+    mkdirSync(h.backupDir, { recursive: true });
+    writeFileSync(join(h.backupDir, "exsiem-agent.js"), "OLD");
+    let last: any;
+    for (let i = 0; i < 4; i++) last = h.su.onStartup();
+    assert(last.status === "error" && /EBUSY/.test(last.error), `the failure is returned (${last.status}: ${last.error})`);
+    assert(h.markerExists(), "the marker stays armed so the next boot retries the restore");
+    const ev = h.events.find((e) => e.metadata?.event === "rollback-failed");
+    assert(!!ev && ev.level === "error" && /EBUSY/.test(ev.message) && /retried on the next start/.test(ev.message),
+      "…and an error-level rollback-failed event says what happened and what comes next");
     h.cleanup();
   }
 

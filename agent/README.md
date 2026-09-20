@@ -118,7 +118,7 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_WATCHDOG` | No | `true` | Restore the service or scheduled task if it is removed while the agent is running, and report it either way. |
 | `WATCHDOG_INTERVAL_SECS` | No | `300` | How often to check (min 60). |
 | `EXSIEM_UNINSTALL_TOKEN` | No | _(unset)_ | When set, a local `--uninstall` must present it. The console's Uninstall & remove does not need it. |
-| `EXSIEM_PROXY` | No | _(unset)_ | Outbound proxy for everything the agent sends. Unset, it follows `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` like the rest of the box; set, it wins. **Also stored in `agent-config.json` at install time**, because a systemd unit or a scheduled task starts with essentially no environment — an agent that only read the variable at run time would work during the install and never again. https goes through a `CONNECT` tunnel, so TLS still terminates at your server and certificate pinning is unaffected. Credentials may be embedded (`http://user:pass@proxy:8080`) and are never logged. |
+| `EXSIEM_PROXY` | No | _(unset)_ | Outbound proxy for everything the agent sends. Unset, it follows `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` like the rest of the box; set, it wins. **Also stored in `agent-config.json` at install time**, because a systemd unit or a scheduled task starts with essentially no environment — an agent that only read the variable at run time would work during the install and never again. https goes through a `CONNECT` tunnel, so TLS still terminates at your server and certificate pinning is unaffected. Credentials may be embedded (`http://user:pass@proxy:8080`) and are never logged. The `CONNECT` hop is bounded by the request's own timeout (10 s by default): a proxy that accepts the connection but never answers `CONNECT`, or hangs up without answering, fails the request with `proxy <host>:<port> did not answer CONNECT … within N ms` (or `… closed the connection before answering CONNECT`) and the normal retry applies, instead of stalling every heartbeat, flush and action poll behind it forever. |
 | `NO_PROXY` | No | _(unset)_ | Hosts to reach directly. Exact host, `.suffix` or bare suffix, `host:port`, or `*`. A suffix is a suffix, not a substring — `corp.local` does not match `notcorp.local`. |
 | `ENABLE_REMOTE_UPGRADE` | No | `true` | Whether an admin can press **Update agent** in the console and have this agent upgrade itself. Same signed manifest, sha256 and rollback as the timer below — it only skips `enableAutoUpgrade`. Set `false` for a host whose software must change only through your own change process. |
 | `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
@@ -623,8 +623,9 @@ it are never loaded. Such an agent asks for `GET /api/agents/version?kind=sea`
 and receives a manifest whose one file is `ExSIEMAgent.exe`; it verifies that
 file's sha256, and because Windows will not overwrite a running image, it renames
 the running one aside before moving the new one into the name the scheduled task
-launches. The displaced copy is what a rollback restores from, and is deleted
-only once the new version has booted healthy. If the server has not built the
+launches. A rollback restores from the `.bak` backup the same way (by rename);
+the displaced copy is deleted once the new version has booted healthy or a
+rollback has put the backup back in place. If the server has not built the
 credential-free executable yet, the manifest lists **no files** and the agent
 says so instead of restarting into the same code and reporting a new version.
 
@@ -686,6 +687,20 @@ target at all, the startup hook **rolls back** from `.bak` and restarts. It neve
 throws — a failed upgrade can't take down the agent. (Honest limit: a crash that
 happens *before* the startup hook runs on every boot isn't self-healed by the
 agent alone; it relies on the service manager + the marker check.)
+
+**Rollback of a running executable.** On Windows the rollback restores
+`ExSIEMAgent.exe` the same way the upgrade installed it: Windows will not let a
+running image be overwritten, so the failed image is renamed aside and the
+backup is renamed into the name the scheduled task launches, and the agent
+restarts into it. (Earlier releases restored with a plain copy, which Windows
+refused for the running executable — the rollback failed with `EBUSY`, the
+marker stayed armed and the broken version kept running, on the one platform
+the single-executable path exists for.) The image that was still running when
+the rollback happened survives beside the executable as
+`ExSIEMAgent.exe.old-<timestamp>`; it is stale and safe to delete. A rollback
+that genuinely cannot restore emits an error-level `rollback-failed` event
+(`source: "agent-upgrade"`) and leaves the marker in place so the next start
+retries.
 
 **systemd vs bare.** Under a service manager (systemd sets `INVOCATION_ID`;
 launchd/Windows SCM via the installer, or `EXSIEM_SERVICE_MANAGED=1`) the agent
@@ -1502,6 +1517,16 @@ pin yet** (first use) is always permitted.
 - If `ENABLE_MTLS=true` but no cert files exist **and** `openssl` is not
   installed, the agent **logs once and stays Bearer-only** (nothing is pinned;
   authentication is unchanged) — honest degradation, never a hard failure.
+- An existing cert+key pair is **never regenerated**. The agent generates a
+  pair only when *neither* file exists. If the files exist but cannot be read
+  (`EACCES`, a directory in the way) or the certificate cannot be parsed, the
+  agent logs the reason (`read-failed`, `compute-failed`, or `incomplete` when
+  only one of the two files is present), leaves both files untouched and stays
+  Bearer-only — because the fingerprint of the pair on disk is the identity the
+  server pinned, and replacing it would lock the agent out of every request,
+  including the enrol call that could re-pin. To rotate the identity on
+  purpose, delete **both** files and re-pin the new fingerprint (admin API, or
+  `ALLOW_AGENT_SELF_ENROLL=true`).
 
 `enableMtls` is remote-config pushable (a config push can toggle the agent-side
 behavior fleet-wide); the pin itself lives on the agent record and is set only

@@ -33,6 +33,10 @@ const http = require("http");
 const https = require("https");
 const net = require("net");
 
+// How long the CONNECT phase may take when the request carries no `timeout` of
+// its own. Matches the agent's default request timeout.
+const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+
 /**
  * Does `host` match a NO_PROXY entry?
  *
@@ -128,14 +132,42 @@ function createTunnelAgent(proxyUrl, tlsOptions) {
       : net.connect({ host: proxyUrl.hostname, port: proxyPort });
 
     let settled = false;
-    const fail = (err) => {
-      if (settled) return;
+    let deadline = null;
+    const settle = () => {
+      if (settled) return false;
       settled = true;
+      if (deadline) clearTimeout(deadline);
+      return true;
+    };
+    const fail = (err) => {
+      if (!settle()) return;
       try { hop.destroy(); } catch {}
       callback(err);
     };
 
+    // A DEADLINE ON THE CONNECT PHASE. Until the proxy answers CONNECT this
+    // request has no socket, and a ClientRequest's `timeout` option is armed on
+    // the socket it is eventually handed — so it covers none of this phase. A
+    // proxy that accepts the TCP connection and then never answers (a wedged
+    // appliance, a captive portal swallowing CONNECT, a half-open path through
+    // a firewall) therefore hung every request behind it FOREVER: no error, no
+    // 'timeout', so no retry, and each heartbeat, flush and action poll stalled
+    // in turn with nothing in the log. The deadline covers the hop's own
+    // connect (TCP, plus TLS for an https:// proxy) and the wait for the CONNECT
+    // status line; the request's own timeout takes over from there. It reuses
+    // that timeout, so a caller that asked for 10 s gets 10 s here too.
+    const connectTimeoutMs = Number(options.timeout) > 0 ? Number(options.timeout) : DEFAULT_CONNECT_TIMEOUT_MS;
+    deadline = setTimeout(() => {
+      const err = new Error(
+        `proxy ${proxyUrl.hostname}:${proxyPort} did not answer CONNECT to ${connectHost} within ${connectTimeoutMs} ms`,
+      );
+      err.code = "ETIMEDOUT";
+      fail(err);
+    }, connectTimeoutMs);
+
     hop.once("error", (e) => fail(new Error(`proxy ${proxyUrl.hostname}:${proxyPort} unreachable: ${e.message}`)));
+    // A proxy that hangs up without answering is the same failure, known sooner.
+    hop.once("close", () => fail(new Error(`proxy ${proxyUrl.hostname}:${proxyPort} closed the connection before answering CONNECT to ${connectHost}`)));
     hop.once("connect", onHopReady);
     hop.once("secureConnect", onHopReady);
 
@@ -170,14 +202,17 @@ function createTunnelAgent(proxyUrl, tlsOptions) {
           : `proxy ${proxyUrl.hostname}:${proxyPort} refused CONNECT to ${connectHost} (HTTP ${code || "?"})`));
         return;
       }
-      if (settled) return;
-      settled = true;
+      if (!settle()) return;
       // TLS to the REAL server, over the tunnel. Every verification option the
-      // caller set is passed straight through.
+      // caller set is passed straight through. `host` is the name the server's
+      // certificate is checked against; SNI carries it too unless it is an IP
+      // address, which RFC 6066 forbids (Node warns, and its own agent sends
+      // no SNI for an IP for the same reason — the identity check is unchanged).
       const secure = tls.connect({
         ...tlsOptions,
         socket: hop,
-        servername: options.servername || targetHost,
+        host: targetHost,
+        servername: options.servername || (net.isIP(targetHost) ? "" : targetHost),
       });
       secure.once("error", (e) => { try { hop.destroy(); } catch {} callback(e); });
       callback(null, secure);
@@ -236,4 +271,5 @@ function describeProxy(targetUrl, env, cfgProxy) {
 
 module.exports = {
   resolveProxy, applyProxy, describeProxy, noProxyMatches, proxyAuthHeader, createTunnelAgent,
+  DEFAULT_CONNECT_TIMEOUT_MS,
 };
