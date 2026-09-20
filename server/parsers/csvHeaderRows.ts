@@ -28,6 +28,15 @@ const _CSV_FIELD_SYNONYMS: Record<string, string> = {
   severity: "level", level: "level", priority: "level",
 };
 
+/** The canonical field a header column maps to, or undefined. Own keys only:
+ *  a plain-object lookup answers `constructor`, `toString` and `valueOf` with
+ *  a prototype member, which counted as a "known field" and let a data row of
+ *  JS/Java method names pass for a header. */
+function canonicalField(column: string): string | undefined {
+  const k = column.toLowerCase().replace(/\s+/g, "_");
+  return Object.hasOwn(_CSV_FIELD_SYNONYMS, k) ? _CSV_FIELD_SYNONYMS[k] : undefined;
+}
+
 export function _detectCsvHeader(first: string, second: string | undefined): string[] | null {
   if (!first.includes(",") || first.length > 4096) return null;
   const cols = parseCsvLine(first).map(c => c.trim());
@@ -36,7 +45,7 @@ export function _detectCsvHeader(first: string, second: string | undefined): str
   // and at least one is a known field synonym — otherwise it's a data row.
   const identifierish = cols.filter(c => /^[A-Za-z@_][\w .@/-]{0,63}$/.test(c) && !/\d{3,}/.test(c));
   if (identifierish.length < cols.length - 1) return null;
-  const known = cols.filter(c => _CSV_FIELD_SYNONYMS[c.toLowerCase().replace(/\s+/g, "_")]).length;
+  const known = cols.filter(c => canonicalField(c) !== undefined).length;
   if (known < 2) return null;
   // The next row must agree on column count (±1 for ragged trailing commas).
   if (second && second.includes(",")) {
@@ -56,7 +65,7 @@ export function _parseCsvRowWithHeader(row: string, header: string[], rawLine: s
   }
   const get = (canon: string): string | undefined => {
     for (const [col, val] of Object.entries(out)) {
-      if (_CSV_FIELD_SYNONYMS[col.toLowerCase().replace(/\s+/g, "_")] === canon) return val;
+      if (canonicalField(col) === canon) return val;
     }
     return undefined;
   };

@@ -119,6 +119,15 @@ async function main() {
     const pa = "1,2026/07/21 14:01:02,001901000000,TRAFFIC,end,2049,2026/07/21 14:01:02,10.1.1.1,8.8.8.8,0.0.0.0,0.0.0.0";
     const paRows = parseLogFile(pa + "\n" + pa);
     ok(paRows.length === 2 && paRows[0].parserUsed !== "csv-header", "positional vendor CSV rows are not mistaken for a header");
+
+    // The synonym lookup answers OWN keys only. A plain-object lookup answered
+    // `constructor` and `__proto__` with a prototype member, which counted as
+    // two "known fields" and let a data row of member names pass for a header.
+    const { _detectCsvHeader } = await import("../server/parsers/csvHeaderRows");
+    ok(_detectCsvHeader("constructor,__proto__,ok", "1,2,3") === null, "prototype member names are not known fields, so this line is not a header");
+    ok(_detectCsvHeader("time,src_ip,ok", "1,2,3") !== null, "…while two real synonyms still make one (control)");
+    const protoRows = parseLogFile(["constructor,__proto__,ok", "1,2,3", "4,5,6"].join("\n"));
+    ok(protoRows.length === 3 && protoRows.every((r) => r.parserUsed !== "csv-header"), "…and through parseLogFile all three lines parse as lines");
   }
 
   console.log("\n═══════════════════════════════════════════");
