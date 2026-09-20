@@ -278,7 +278,16 @@ if (unwired) {
     .filter((f) => /\.ya?ml$/.test(f))
     .map((f) => stripComments(fs.readFileSync(path.join(wfDir, f), "utf8")))
     .join("\n") + "\n" + fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8");
-  files = files.filter((f) => !referenced.includes(f));
+  // A BOUNDARY match, not a bare substring. `referenced.includes(f)` counted a
+  // file as wired when only a LONGER filename containing it appeared:
+  // tests/memory-bounds.test.ts read as referenced because ci.yml names
+  // tests/distinct-rollup-memory-bounds.test.ts. No step ran it and this lane
+  // excluded it, so it had never executed in CI since it was written — a gate
+  // for the unbounded-Map OOM crashloop, dark the whole time.
+  const namedInCi = (f) => new RegExp(
+    `(?:^|[^A-Za-z0-9_.-])${f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_.-])`,
+  ).test(referenced);
+  files = files.filter((f) => !namedInCi(f));
   console.log(`[run-tests] --unwired: ${files.length} test file(s) that no workflow step or package.json script names by file`);
   if (has("--list")) { for (const f of files) console.log(f); process.exit(0); }
   if (files.length === 0) { console.log("[run-tests] every test file is wired by name — nothing to run here."); process.exit(0); }

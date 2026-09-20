@@ -1179,7 +1179,13 @@ export const RULES_PACK09: SeedRule[] = [
       // in front of it is different for every customer anyway.
       { field: "message", operator: "regex", value: "(?i)((content\\.dropboxapi\\.com|api\\.dropboxapi\\.com|api\\.onedrive\\.com|graph\\.microsoft\\.com[^\\n]{0,30}/drive|www\\.googleapis\\.com[^\\n]{0,20}/(drive|storage)|api\\.box\\.com|\\.s3[.-][a-z0-9-]{1,20}\\.amazonaws\\.com|\\.blob\\.core\\.windows\\.net|storage\\.googleapis\\.com)[^\\n]{0,200}(python-requests|curl/|Go-http-client|\\bpowershell|\\bWinHttp|\\blibcurl|\\bokhttp|Bearer\\s)|(\\bOneDrive|\\bDropbox|Google[ _-]?Drive|\\bBox|\\bS3\\b|blob[\\s_-]?storage)[^\\n]{0,40}(\\bC2|\\bbeacon|dead[\\s_-]?drop|command[ _-]?channel))" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "process_name" },
+        // `groupBy: "process_name"` resolved to "" on all three records this rule
+    // matches, and always will: the evidence is a PROXY log, and a proxy sees a
+    // client address and a URL — never a process. Every beacon in the estate
+    // shared one bucket. The client address is on every one of those records
+    // and is also what a Sysmon network-connect carries, so it is the pivot
+    // both halves of the evidence can populate.
+    ruleLogic: { threshold: 3, groupBy: "sourceIp" },
     timeWindowMinutes: 30,
     outputSeverity: "high",
     outputCategory: "Command and Control",

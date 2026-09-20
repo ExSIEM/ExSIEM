@@ -4269,3 +4269,108 @@ export function parseAlibabaCloud(line: string): NormalizedLog | null {
     parserUsed: "alibaba-cloud",
   };
 }
+
+// ══════════════════════════════════════════════════════════════════════════════
+// vsftpd
+//    <ctime with year> [pid N] [<user>] <OK|FAIL> <OP>: Client "<ip>"[, ...]
+//    <ctime with year> [pid N] CONNECT: Client "<ip>"
+//
+// The username sits in its OWN bracket, separate from the pid bracket, and the
+// client address is quoted after `Client`. `FAIL LOGIN` is the line a password
+// spray produces once per attempt, so it is the record this parser exists for.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseVsftpd(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/^(\w{3}\s+\w{3}\s+[\s\d]?\d\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+\[pid\s+(\d+)\]\s+(?:\[([^\]]{1,64})\]\s+)?(OK|FAIL|CONNECT)\b\s*([A-Z]+)?:?\s*(.*)$/);
+  if (!m) return null;
+  // `CONNECT` has no verdict of its own and no user; OK/FAIL always name an
+  // operation. Requiring one of the three keeps this off unrelated bracketed
+  // lines that happen to start with a ctime stamp.
+  const verdict = m[4], op = m[5], rest = m[6] ?? "";
+  if (verdict !== "CONNECT" && !op) return null;
+  const clientIp = rest.match(/Client\s+"([^"]+)"/i)?.[1];
+  const path = rest.match(/Client\s+"[^"]+",\s*"([^"]+)"/)?.[1];
+  const isLogin = op === "LOGIN";
+  const isFail = verdict === "FAIL";
+  return {
+    timestamp: _matchedTimestampUtc(m[1]) ?? new Date(),
+    source: "vsftpd",
+    level: isFail ? "warn" : "info",
+    category: isLogin || verdict === "CONNECT" ? "authentication" : "file",
+    message: `${verdict}${op ? ` ${op}` : ""}${m[3] ? ` user=${m[3]}` : ""}${path ? ` path=${path}` : ""}`.substring(0, 400),
+    sourceIp: safeIp(clientIp),
+    user: safeUser(m[3]),
+    // A bare `CONNECT` states that a client opened a control channel and
+    // nothing else — vsftpd has not yet decided anything about it. Filing a
+    // verdict here would answer a question the line does not ask, so the field
+    // is absent until the OK/FAIL line arrives.
+    ...(verdict === "CONNECT" ? {} : { action: isFail ? "deny" : "allow" }),
+    protocol: "ftp",
+    ...(path ? { fields: { filePath: path.slice(0, 200) } } : {}),
+    rawLine: line,
+    parserUsed: "vsftpd",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Unbound recursive DNS
+//    <syslog header> unbound[<pid>:<thread>] info: <client-ip> <qname>. <type> <class>
+//
+// The query log is the record: who asked for what. `qname` keeps its trailing
+// dot in unbound's output and is stripped here, so a query for `evil.example`
+// joins to the same indicator whichever source reported it.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseUnbound(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const tag = line.match(/\bunbound(?:\[(\d+):(\d+)\])?:?\s+(\w+):\s+(.*)$/);
+  if (!tag) return null;
+  const sev = tag[3].toLowerCase(), body = tag[4] ?? "";
+  // `info: <ip> <qname>. <TYPE> <CLASS>` is the query log; anything else from
+  // unbound is an operational message and keeps the daemon's own severity.
+  const q = body.match(/^([0-9a-fA-F.:]+)\s+(\S+?)\.?\s+(A|AAAA|CNAME|MX|NS|PTR|SOA|SRV|TXT|ANY|CAA|DS|DNSKEY|HTTPS|SVCB)\s+(IN|CH|HS)\b/);
+  return {
+    timestamp: _parseRfc3164Utc(extractTimestamp(line)) ?? vendorTime(extractTimestamp(line)),
+    source: "unbound",
+    level: normalizeLevel(sev),
+    category: "dns",
+    message: (q ? `query ${q[2]} ${q[3]} from ${q[1]}` : body).substring(0, 400),
+    sourceIp: safeIp(q?.[1]),
+    protocol: "dns",
+    ...(q ? { fields: { dnsQuery: q[2].slice(0, 253), dnsType: q[3] } } : {}),
+    rawLine: line,
+    parserUsed: "unbound",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// chronyd time synchronisation
+//    <syslog header> chronyd[<pid>]: <message>
+//
+// A clock that moves is a security record, not housekeeping: every correlation
+// window, certificate validity check and log ordering depends on it, and a
+// step backwards is one of the ways an intruder hides. `System clock wrong by`
+// and `was stepped by` are reported at warn for that reason; source selection
+// and the rest stay info.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseChronyd(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/\bchronyd(?:\[\d+\])?:\s+(.*)$/);
+  if (!m) return null;
+  const body = m[1] ?? "";
+  const stepped = /\bSystem clock (?:wrong by|was stepped by)\b/i.test(body);
+  const lost = /Can't synchronise|no selectable sources|Source .* (?:unreachable|replaced)/i.test(body);
+  const offset = body.match(/(?:wrong by|stepped by)\s+([-+]?[\d.]+)\s*seconds?/i)?.[1];
+  const peer = body.match(/\b(?:Selected source|Source)\s+([0-9a-fA-F.:]+)/)?.[1];
+  return {
+    timestamp: _parseRfc3164Utc(extractTimestamp(line)) ?? vendorTime(extractTimestamp(line)),
+    source: "chronyd",
+    level: stepped || lost ? "warn" : "info",
+    category: "system",
+    message: body.substring(0, 400),
+    sourceIp: safeIp(peer),
+    action: stepped ? "clock_step" : lost ? "sync_lost" : "info",
+    ...(offset ? { fields: { clockOffsetSeconds: offset.slice(0, 32) } } : {}),
+    rawLine: line,
+    parserUsed: "chronyd",
+  };
+}

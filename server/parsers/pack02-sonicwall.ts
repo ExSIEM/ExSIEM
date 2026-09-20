@@ -5,7 +5,7 @@
 import {
   NormalizedLog, _cbProcessFields, _flexibleEventTime, _isJsonDoc, _kvZoneSuffix, _parseRfc3164Utc, _yearlessUtcMs, checkPointSeverityLevel, decodeXmlEntities, extractHashIocs,
   extractIPs, extractTimestamp, normalizeAction, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto,
-  safeUser, worstLevel, vendorTime } from "./common";
+  safeUser, worstLevel, vendorTime, _OPENVPN_CLIENT_PREFIX } from "./common";
 import { _isMsgtrkRow } from "./pack03-apache-tomcat";
 import { parseSharePointAudit } from "./pack16-batch-33-json-parsers-email-security-pam-ide";
 
@@ -2895,7 +2895,13 @@ export function parseOpenVPN(line: string): NormalizedLog | null {
       && !/\bVERIFY (?:OK|ERROR)\b.*\bCN=/.test(line)
       && !/\bAUTH-PAM\b/.test(line)
       && !/\bTLS Auth Error\b/i.test(line)
-      && !/Auth Username\/Password verification failed/i.test(line)) return null;
+      && !/Auth Username\/Password verification failed/i.test(line)
+      // `TLS Error: TLS handshake failed` is a DIFFERENT message from `TLS Auth
+      // Error`, and it is the one an OpenVPN server writes most when a client
+      // cannot get in. The per-client prefix is what the comment above has
+      // always promised and nothing implemented.
+      && !/\bTLS Error:\s/.test(line)
+      && !_OPENVPN_CLIENT_PREFIX.test(line)) return null;
   const isFailed = /AUTH_FAILED|TLS (?:Auth )?Error|Connection reset|VERIFY ERROR|verification failed|failed to authenticate/i.test(line);
   // OpenVPN's default log stamp is ctime-style WITH the year on the end:
   //   "Fri Aug  8 14:22:31 2026 203.0.113.99:51820 SENT CONTROL ..."

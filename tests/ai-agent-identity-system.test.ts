@@ -36,7 +36,7 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import type { LayeredAgentIdentity, AttestationToken, AgentDecisionRecord } from "../server/aiAgentContract";
 const { ATTESTATION_SCOPE, bindingHash, canonicalRequest, canonicalToken, ATTESTATION_TTL_SECS, INSTANCE_TTL_SECS, CLOCK_SKEW_SECS, BEHAVIOR_ESCALATE_SCORE, BEHAVIOR_CONTAIN_SCORE } = await import("../server/aiAgentContract");
-const { newInstanceIdentity, generateInstanceKeyPair, signVerificationRequest, verifyVerificationRequest, verifyInstanceSignature, signAsInstance, getInstancePublicKey, dropInstanceKey, instanceKeyStats, sweepExpiredInstanceKeys, __setMaxInstanceKeysForTests, __resetInstanceKeysForTests, MAX_LIVE_INSTANCE_KEYS } = await import("../server/aiAgentKeys");
+const { KEY_SCOPE, newInstanceIdentity, generateInstanceKeyPair, signVerificationRequest, verifyVerificationRequest, verifyInstanceSignature, signAsInstance, getInstancePublicKey, dropInstanceKey, instanceKeyStats, sweepExpiredInstanceKeys, __setMaxInstanceKeysForTests, __resetInstanceKeysForTests, MAX_LIVE_INSTANCE_KEYS } = await import("../server/aiAgentKeys");
 import type { PolicyRule, PolicyEffect } from "../server/aiAgentContract";
 import type { PolicyContext } from "../server/aiAgentPolicy";
 import { readRouteSource } from "./_route-source";
@@ -185,9 +185,18 @@ const identity = (over: Partial<LayeredAgentIdentity> = {}): LayeredAgentIdentit
     "the contract states in code that this is NOT runtime attestation");
   ok(ATTESTATION_SCOPE.doesNotProve.some(s => /prompt-injected/.test(s)),
     "…and that a signature does not mean the agent chose the action freely");
-  const keys = read("server/aiAgentKeys.ts");
-  ok(/NOT runtime attestation/.test(keys) && /same[^.]{0,20}process/i.test(keys),
-    "the signing module names its own limitation — the key lives in the process it protects against");
+  // This section's premise is that the scope statement is MACHINE-READABLE, and
+  // this assertion was the one in it that was not: it grepped the module's
+  // header comment for "NOT runtime attestation" and for a sentence about the
+  // process, both of which a tidy-up of the prose would erase without changing
+  // anything. aiAgentKeys.ts re-exports the contract as KEY_SCOPE for exactly
+  // this reason — "so the caveat travels with the module" — so read the value.
+  // KEY_SCOPE comes from the same destructured import as the rest of the
+  // module above — a second `await import` of the file was redundant.
+  ok(KEY_SCOPE === ATTESTATION_SCOPE,
+    "the signing module re-exports the contract itself, so its limitation cannot drift from the contract's");
+  ok(KEY_SCOPE.doesNotProve.some((s: string) => /runtime holding the private key is uncompromised/.test(s)),
+    "…and the caveat that reaches a caller of the signing module says the key lives in the process it protects against");
 }
 
 // ── 4a. IPv6, and the cost of evaluating a policy ───────────────────────────

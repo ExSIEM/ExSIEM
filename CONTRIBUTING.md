@@ -276,9 +276,17 @@ after under `minifyWhitespace` and require identical output), then runs the test
 in both trees and prints every assertion that flips. Files it cannot prove it
 handled are reported as NOT COVERED rather than assumed clean.
 `tests/comment-only-assertions.test.ts` holds the result to a ratchet in
-`tests/fixtures/comment-only-assertions-baseline.json`. The number may go down,
-never up. Only the files named there have been measured — 645 test files read
-product source, so the rest is unknown rather than zero.
+`tests/fixtures/comment-only-assertions-baseline.json`, and runs as its own CI
+job because two full runs per baselined file is minutes, not seconds. The number
+may go down, never up. Only the files named there have been measured — 645 test
+files read product source, so the rest is unknown rather than zero. A file
+listed at **0** is measured clean and pinned there: gaining one fails the gate.
+
+Measured so far, and the shape of the problem: it is concentrated, not spread.
+`parser-universe.test.ts` (1,393 assertions), `microsoft-parsers`,
+`installer-base-url-guard`, `agent-host-actions` and `agent-exe-build` are all
+clean; `ai-agent-identity-system` had one, now fixed. `security-regression.test.ts`
+holds all the rest.
 
 Two things the ratchet deliberately does NOT do. It does not count a gate whose
 own message says it is pinning an explanation ("…is documented at the parser",

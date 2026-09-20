@@ -121,15 +121,14 @@ jobs:
       # other step names a destructive file bare.
       - name: Destructive gates run for real (a skipped DROP-and-replace test is a green tick over nothing)
         run: npx tsx tests/destructive-gates-run-for-real.test.ts
-      # Third member of the same family. A gate can also verify nothing by
-      # grepping for a sentence that lives only in a COMMENT next to the code:
-      # server/sourceConfigCache.ts's fail-open invariant was pinned that way,
-      # and inverting the behaviour left security-regression at 11933/0. Strips
-      # every comment out of server/, shared/ and client/src and re-runs, so
-      # anything that flips is verifying prose. ~35s, needs no database.
-      - name: Assertions read code, not comments (ratcheted — a gate a comment edit can flip is not pinning behaviour)
-        run: npx tsx tests/comment-only-assertions.test.ts
-        timeout-minutes: 20
+      # The same family one level up: not a gate that skips, but a gate no lane
+      # runs at all. --unwired decided "no step names this file" with a bare
+      # substring test, so tests/memory-bounds.test.ts read as wired because
+      # ci.yml names tests/distinct-rollup-memory-bounds.test.ts — and it had
+      # never executed in CI. Requires every test file to land in exactly one
+      # of the three lanes, asking the runner rather than reimplementing it.
+      - name: Every test file is run by exactly one lane (a file no lane runs verifies nothing, and nothing says so)
+        run: npx tsx tests/every-test-file-runs-somewhere.test.ts
       # B54-DOC-005: the published OpenAPI spec and Markdown API reference sat
       # fifty releases behind the running build, so the advertised contract
       # named a version nobody was running. Fails on any drift between VERSION,
@@ -1496,6 +1495,8 @@ jobs:
         run: npx tsx tests/a-matched-timestamp-is-read-as-utc.test.ts
       - name: Event time does not depend on where the collector runs (1,440 corpus records moved with the server's timezone)
         run: npx tsx tests/event-time-does-not-depend-on-where-the-collector-runs.test.ts
+      - name: A VPN log names who got in (strongSwan success/AUTHENTICATION_FAILED and OpenVPN TLS Error reached no parser; +vsftpd, Unbound, chronyd)
+        run: npx tsx tests/a-vpn-log-names-who-got-in.test.ts
       - name: A missing field is absent, not the word undefined (five composers wrote it into the message an analyst reads)
         run: npx tsx tests/a-missing-field-is-absent-not-the-word-undefined.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
@@ -1992,6 +1993,39 @@ jobs:
         run: node tools/run-tests.cjs --unwired --list
       - name: Run every test file no other step names
         run: node tools/run-tests.cjs --unwired
+
+  # Third member of the silent-pass family. A gate can verify nothing by
+  # grepping for a sentence that lives only in a COMMENT beside the code:
+  # server/sourceConfigCache.ts's fail-open invariant was pinned that way, and
+  # inverting the behaviour left security-regression at 11933 passed / 0 failed.
+  #
+  # This strips every comment out of server/, shared/ and client/src and re-runs
+  # each baselined test against both trees, so anything that flips was verifying
+  # prose. Two full runs per file: ~5 min for the seven files baselined today,
+  # and it grows with the baseline.
+  #
+  # ITS OWN JOB, not a step in security-gate. It lived there and the step
+  # carried `timeout-minutes: 20` inside a job capped at 10 — the job budget
+  # wins, so that number was decoration and the lane would have started timing
+  # out the moment the baseline grew past one file.
+  #
+  # No database: the scan supplies the dummy DATABASE_URL its children need
+  # (security-regression imports server/db.ts, which throws unless the variable
+  # is merely SET, and never connects).
+  comment-only-assertions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # SHA-pinned like every other job here (H-05). The first version of this
+      # lane used @v4 tag refs and main went red on the pin gate.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Assertions read code, not comments (ratcheted — a gate a comment edit can flip is not pinning behaviour)
+        run: npx tsx tests/comment-only-assertions.test.ts
 
   # Tests that DROP core tables (`alerts`, `offenses`, `tenants`, `honeypots`,
   # `threat_intel_feeds`, …) and recreate minimal stubs. They must use the real
