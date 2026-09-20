@@ -136,7 +136,7 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
-  // ── 2.1319.0 ─────────────────────────────────────────────────────────────
+  // ── 2.1320.0 ─────────────────────────────────────────────────────────────
   // "Suspicious Email Forwarding Rule" — WITHDRAWN as the third rule on one
   // event and the one still carrying `@(?!company)`, a hardcoded guess at the
   // customer's own domain. It raised CRITICAL on any forward whose destination

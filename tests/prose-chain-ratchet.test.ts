@@ -23,7 +23,7 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of 2.1319.0. Two left the class — legacy authentication and
+// The count as of 2.1320.0. Two left the class — legacy authentication and
 // email header spoofing — and a third prose rule was withdrawn outright.
 const BASELINE = 340;
 
