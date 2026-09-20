@@ -3091,7 +3091,17 @@ const pipelineStats = {
 };
 
 export function getPipelineStats() {
-  return { ...pipelineStats };
+  // Flat gauges only: this object rides the per-worker IPC stats frame, whose
+  // receiver picks named numeric fields. The full per-tenant breakdown is
+  // getThresholdSchedulerStats().
+  const sched = getThresholdSchedulerStats();
+  return {
+    ...pipelineStats,
+    thresholdChecksActive: sched.active,
+    thresholdChecksWaiting: sched.waiting,
+    thresholdWaitersDropped: sched.droppedTotal,
+    thresholdOldestWaitMs: sched.oldestWaitMs,
+  };
 }
 
 // ── Main pipeline handler ────────────────────────────────────────────────────
@@ -3114,20 +3124,123 @@ export function getPipelineStats() {
 //    window it is counted against (windows are minutes; coalescing is ms) and
 //    a burst that ends during a check can never be missed;
 //  • total in-flight checks are capped globally, so correlation can never
-//    starve the writer's connections no matter how many batches are in flight.
+//    starve the writer's connections no matter how many batches are in flight;
+//  • the WAIT for a slot is bounded too — see the waiter queue below.
+//
+// ── The waiter queue ─────────────────────────────────────────────────────────
+// The concurrency cap bounded the DB, not the process. Every NEW distinct
+// (rule|group) key that arrived while 12 checks were in flight appended a
+// promise resolver to a plain array with no cap, no age and no notion of
+// tenant: the coalescing above only folds a key into ITSELF, so traffic with
+// high group cardinality (a port scan sweeping thousands of sourceIps against a
+// per-source rule; one noisy tenant's spray) grew the array without limit, each
+// entry pinning its rule and its log. Heap grew with cardinality, a waiter
+// enqueued behind ten thousand others got its check minutes after the event,
+// and one tenant's flood delayed every other tenant's detections behind it.
+//
+// Three bounds and a fairness rule, all tunable:
+//   THRESHOLD_WAITERS_MAX             global cap on keys waiting (5,000)
+//   THRESHOLD_WAITERS_PER_TENANT_MAX  cap on one tenant's waiting keys (1,000)
+//   THRESHOLD_WAITER_MAX_AGE_MS       a waiter older than this when it reaches
+//                                     the front is discarded, not run (60 s):
+//                                     a check that late is a stale answer, and
+//                                     running it holds a slot a live one needs
+//   fairness                          one FIFO per tenant; freed slots rotate
+//                                     across tenants, so a flooding tenant gets
+//                                     1/N of the slots, not all of them
+//
+// Overload policy is REJECT-NEW, counted and logged: when a cap is hit the
+// arriving key is not admitted (it is not left in _inFlightChecks either, so
+// the next matching event re-attempts once there is room), the drop is counted
+// globally and per tenant, and a throttled warning names the tenant and rule.
+// For a multi-event rule a dropped check is late rather than lost — the next
+// matching event's window recount still sees the earlier rows. Threshold-1
+// rules on this path are also evaluated by the streaming matcher, which has its
+// own bounded queue. The counters are exported (getThresholdSchedulerStats) so
+// sustained drops are an alert, not a silence.
 const THRESHOLD_GLOBAL_CONCURRENCY = 12;
+const THRESHOLD_WAITERS_MAX = Math.max(0, parseInt(process.env.THRESHOLD_WAITERS_MAX ?? "5000", 10) || 5000);
+const THRESHOLD_WAITERS_PER_TENANT_MAX = Math.max(0, parseInt(process.env.THRESHOLD_WAITERS_PER_TENANT_MAX ?? "1000", 10) || 1000);
+const THRESHOLD_WAITER_MAX_AGE_MS = Math.max(1, parseInt(process.env.THRESHOLD_WAITER_MAX_AGE_MS ?? "60000", 10) || 60000);
 const _inFlightChecks = new Map<string, { rule: CompiledRule; log: BatchLogEntry } | null>();
 let _activeChecks = 0;
-const _checkWaiters: Array<() => void> = [];
 
-function _acquireCheckSlot(): Promise<void> {
-  if (_activeChecks < THRESHOLD_GLOBAL_CONCURRENCY) { _activeChecks++; return Promise.resolve(); }
-  return new Promise<void>((resolve) => { _checkWaiters.push(resolve); });
+type ThresholdWaiter = { key: string; tenantId: string; enqueuedAt: number; resolve: (granted: boolean) => void };
+const _waitQueues = new Map<string, ThresholdWaiter[]>(); // tenant → FIFO of waiting keys
+const _waitTenants: string[] = [];                          // tenants with a non-empty queue, in rotation order
+let _waitCursor = 0;
+let _waitingTotal = 0;
+let _waiterDroppedTotal = 0;
+const _waiterDroppedByTenant = new Map<string, number>();
+let _lastWaiterDropWarnAt = 0;
+
+// Checks run through this indirection so a gate can hold slots open and count
+// what the scheduler does with the overflow; production never changes it.
+let _thresholdRunner: (rule: CompiledRule, log: BatchLogEntry) => Promise<void> = fireIfThresholdMet;
+
+function _noteWaiterDrop(tenantId: string, ruleId: string | number, why: string): void {
+  _waiterDroppedTotal++;
+  _waiterDroppedByTenant.set(tenantId, (_waiterDroppedByTenant.get(tenantId) ?? 0) + 1);
+  const now = Date.now();
+  if (now - _lastWaiterDropWarnAt < 30_000) return;
+  _lastWaiterDropWarnAt = now;
+  plog.warn(
+    `Threshold scheduler overloaded: ${why} — check for rule ${ruleId} (tenant ${tenantId || "<none>"}) not run; ` +
+    `${_waiterDroppedTotal} dropped so far (${_waitingTotal} waiting, ${_activeChecks} active). ` +
+    `Raise THRESHOLD_WAITERS_MAX / THRESHOLD_WAITERS_PER_TENANT_MAX or reduce group cardinality.`,
+  );
 }
+
+/** Admit a waiter to its tenant's FIFO, or refuse it when a cap is hit. */
+function _enqueueWaiter(w: ThresholdWaiter): boolean {
+  if (_waitingTotal >= THRESHOLD_WAITERS_MAX) return false;
+  let q = _waitQueues.get(w.tenantId);
+  if (q && q.length >= THRESHOLD_WAITERS_PER_TENANT_MAX) return false;
+  if (!q) {
+    if (THRESHOLD_WAITERS_PER_TENANT_MAX === 0) return false;
+    q = [];
+    _waitQueues.set(w.tenantId, q);
+    _waitTenants.push(w.tenantId);
+  }
+  q.push(w);
+  _waitingTotal++;
+  return true;
+}
+
+/** Pop the next waiter, rotating across tenants so no queue starves another. */
+function _nextWaiter(): ThresholdWaiter | null {
+  if (_waitTenants.length === 0) return null;
+  if (_waitCursor >= _waitTenants.length) _waitCursor = 0;
+  const tenant = _waitTenants[_waitCursor];
+  const q = _waitQueues.get(tenant)!;
+  const w = q.shift()!;
+  _waitingTotal--;
+  if (q.length === 0) {
+    _waitQueues.delete(tenant);
+    _waitTenants.splice(_waitCursor, 1); // the cursor now points at the next tenant
+  } else {
+    _waitCursor++;
+  }
+  return w;
+}
+
 function _releaseCheckSlot(): void {
-  const next = _checkWaiters.shift();
-  if (next) next(); // hand the slot over without decrementing
-  else _activeChecks--;
+  // Hand the slot to the next live waiter. A waiter that has aged past the
+  // bound is discarded here, at the front, not at enqueue time: it is the wait
+  // that made it stale, and only now is the wait known.
+  const now = Date.now();
+  for (;;) {
+    const next = _nextWaiter();
+    if (!next) { _activeChecks--; return; }
+    if (now - next.enqueuedAt > THRESHOLD_WAITER_MAX_AGE_MS) {
+      _inFlightChecks.delete(next.key);
+      _noteWaiterDrop(next.tenantId, next.key.split("|")[0], `waiter exceeded THRESHOLD_WAITER_MAX_AGE_MS (${THRESHOLD_WAITER_MAX_AGE_MS} ms)`);
+      next.resolve(false);
+      continue;
+    }
+    next.resolve(true); // slot transferred without decrementing
+    return;
+  }
 }
 
 function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEntry): void {
@@ -3139,13 +3252,31 @@ function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEn
     if (!prev || tsOf(log) > tsOf(prev.log)) _inFlightChecks.set(key, { rule, log });
     return;
   }
-  _inFlightChecks.set(key, null); // in flight, nothing pending
+  const tenantId = log.tenantId || "";
+  let admission: Promise<boolean>;
+  if (_activeChecks < THRESHOLD_GLOBAL_CONCURRENCY) {
+    _activeChecks++;
+    admission = Promise.resolve(true);
+  } else {
+    let resolve!: (granted: boolean) => void;
+    admission = new Promise<boolean>((r) => { resolve = r; });
+    if (!_enqueueWaiter({ key, tenantId, enqueuedAt: Date.now(), resolve })) {
+      // Refused: not admitted, not remembered. The next matching event for this
+      // key schedules afresh, and gets in once the backlog has drained.
+      _noteWaiterDrop(tenantId, rule.id, _waitingTotal >= THRESHOLD_WAITERS_MAX
+        ? `THRESHOLD_WAITERS_MAX (${THRESHOLD_WAITERS_MAX}) waiting keys reached`
+        : `THRESHOLD_WAITERS_PER_TENANT_MAX (${THRESHOLD_WAITERS_PER_TENANT_MAX}) waiting keys reached for this tenant`);
+      return;
+    }
+  }
+  _inFlightChecks.set(key, null); // in flight (or waiting), nothing pending
   void (async () => {
-    await _acquireCheckSlot();
+    const granted = await admission;
+    if (!granted) return; // aged out at the front; the releaser already forgot the key
     try {
       let current: { rule: CompiledRule; log: BatchLogEntry } | null = { rule, log };
       while (current) {
-        await fireIfThresholdMet(current.rule, current.log).catch((err: any) =>
+        await _thresholdRunner(current.rule, current.log).catch((err: any) =>
           plog.error(` Threshold check failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack })
         );
         current = _inFlightChecks.get(key) ?? null; // trailing re-check if events coalesced
@@ -3156,6 +3287,70 @@ function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEn
       _releaseCheckSlot();
     }
   })();
+}
+
+/**
+ * The scheduler's live picture: how many checks are running, how many keys
+ * wait (and for which tenants), how many were refused, and how long the
+ * longest-waiting key has been waiting. `oldestWaitMs` is what to graph — it
+ * is detection latency under load — and `droppedTotal` moving is the alert.
+ */
+export function getThresholdSchedulerStats(): {
+  active: number;
+  waiting: number;
+  waitingByTenant: Record<string, number>;
+  droppedTotal: number;
+  droppedByTenant: Record<string, number>;
+  oldestWaitMs: number;
+  concurrency: number;
+  waitersMax: number;
+  waitersPerTenantMax: number;
+  waiterMaxAgeMs: number;
+} {
+  const now = Date.now();
+  let oldestWaitMs = 0;
+  const waitingByTenant: Record<string, number> = {};
+  for (const [tenant, q] of _waitQueues) {
+    waitingByTenant[tenant] = q.length;
+    // Each queue is FIFO, so its head is its oldest.
+    if (q.length > 0) oldestWaitMs = Math.max(oldestWaitMs, now - q[0].enqueuedAt);
+  }
+  return {
+    active: _activeChecks,
+    waiting: _waitingTotal,
+    waitingByTenant,
+    droppedTotal: _waiterDroppedTotal,
+    droppedByTenant: Object.fromEntries(_waiterDroppedByTenant),
+    oldestWaitMs,
+    concurrency: THRESHOLD_GLOBAL_CONCURRENCY,
+    waitersMax: THRESHOLD_WAITERS_MAX,
+    waitersPerTenantMax: THRESHOLD_WAITERS_PER_TENANT_MAX,
+    waiterMaxAgeMs: THRESHOLD_WAITER_MAX_AGE_MS,
+  };
+}
+
+/** Test seams: drive the scheduler with a controllable check runner. */
+export function _scheduleThresholdCheckForTests(key: string, rule: CompiledRule, log: BatchLogEntry): void {
+  scheduleThresholdCheck(key, rule, log);
+}
+export function _setThresholdRunnerForTests(fn: ((rule: CompiledRule, log: BatchLogEntry) => Promise<void>) | null): void {
+  _thresholdRunner = fn ?? fireIfThresholdMet;
+}
+/** Age a waiting key so the max-age discard can be exercised without sleeping. */
+export function _ageThresholdWaitersForTests(byMs: number): void {
+  for (const q of _waitQueues.values()) for (const w of q) w.enqueuedAt -= byMs;
+}
+export function _resetThresholdSchedulerForTests(): void {
+  for (const q of _waitQueues.values()) for (const w of q) w.resolve(false);
+  _waitQueues.clear();
+  _waitTenants.length = 0;
+  _waitCursor = 0;
+  _waitingTotal = 0;
+  _activeChecks = 0;
+  _inFlightChecks.clear();
+  _waiterDroppedTotal = 0;
+  _waiterDroppedByTenant.clear();
+  _lastWaiterDropWarnAt = 0;
 }
 
 // ── Event-loop cooperation ───────────────────────────────────────────────────

@@ -199,6 +199,7 @@ import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
 import { aiLoadBalancer } from './aiLoadBalancer';
 import { shouldForwardLogs, forwardLogsToManager, forwardSpoolEnabled } from "./ingestForwarder";
+import { ingestForwardOutcome } from "./lib/ingestForwardResponse";
 import { ingestQueueEnabled, enqueueToIngestQueue } from './ingestQueue';
 import { cachedIngestLookup } from './ingestAuthCache';
 import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
@@ -1903,7 +1904,12 @@ export async function processIngestedLogs(
     // has no replay, so the in-memory buffer stays their (best) copy.
     const bufferOnFailure = !(ingestSource === "beats" && !forwardSpoolEnabled());
     const result = await forwardLogsToManager(logs as any, tenantId, { bufferOnFailure });
-    const notHeld = result.held === false ? logs.length - result.forwarded : 0;
+    // Loss on this path is either everything not forwarded (nothing held: the
+    // Beats no-spool contract, or no manager configured) or what the buffer
+    // shed to make room (spool off or full) — the forwarder now reports the
+    // latter per call, so syslog/HEC/OTLP/agent surfaces on an ingest node see
+    // overflow loss in backpressureDropped too, not only the HTTP route (M-10).
+    const notHeld = result.held === false ? logs.length - result.forwarded : (result.dropped ?? 0);
     return { accepted: result.forwarded, dropped: notHeld, policyDropped: 0, backpressureDropped: notHeld, forwarded: result.forwarded, total: logs.length };
   }
   let accepted = 0, dropped = 0, policyDropped = 0, backpressureDropped = 0;
@@ -20216,7 +20222,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       const useQueue = ingestQueueEnabled();
       if (shouldForwardLogs() && !useQueue) {
         const result = await forwardLogsToManager(logs, tenantId as string);
-        return res.json({ accepted: result.forwarded, rejected: 0, batchId, total: logs.length, forwarded: true });
+        // The status code is the durability promise a shipper acts on: it treats
+        // any 2xx as an ack and never retries. This used to answer 200 whatever
+        // the forwarder did — batch parked in RAM, oldest events shed by a full
+        // buffer with the spool off, even nothing held at all — so telemetry
+        // was lost with the sender told it had been accepted. The mapping lives
+        // in one pure helper (loss or nothing held → 503 + Retry-After; held in
+        // memory → 202 durable:false; on disk or forwarded → 202/200 durable:true).
+        const outcome = ingestForwardOutcome(result, { batchId, total: logs.length });
+        if (outcome.retryAfterSeconds) res.set("Retry-After", String(outcome.retryAfterSeconds));
+        return res.status(outcome.status).json(outcome.body);
       }
 
       // Gate each log (noise filter → parser → security score → AI for unknowns).

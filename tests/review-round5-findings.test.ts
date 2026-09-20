@@ -70,7 +70,9 @@ async function main() {
     ok(/res\.flushHeaders\?\.\(\);/.test(us) && /const heartbeat = setInterval\(/.test(us) && /res\.on\("close", cleanup\);/.test(us), "the update SSE stream flushes headers, heartbeats and cleans up on res close");
     const rp = strip(read("server/realtimePipeline.ts")), dr = strip(read("server/ingestQueueDrain.ts"));
     ok(/export async function correlateDrainedRows\(/.test(rp) && /await processFlushBatch\(entries, "medium"\)/.test(rp), "drained ingest-queue rows reach the correlation engine");
-    ok(/json_agg\(claimed\)[\s\S]{0,40}AS moved_rows/.test(dr) && /await correlateDrainedRows\(movedRows\)/.test(dr), "…because the drain returns the rows it moved and hands them over");
+    // The hand-over now goes through `_correlate` (defaults to correlateDrainedRows;
+    // a test seam can swap it) so the correlation-outbox gate can make it fail.
+    ok(/json_agg\(claimed\)[\s\S]{0,40}AS moved_rows/.test(dr) && /await (?:_correlate|correlateDrainedRows)\(movedRows\)/.test(dr) && /let _correlate: typeof correlateDrainedRows = correlateDrainedRows;/.test(dr), "…because the drain returns the rows it moved and hands them over");
     ok(/CREATE TABLE IF NOT EXISTS ingest_queue_dead/.test(dr) && /async function quarantinePoisonRows\(/.test(dr) && /moved \+= await quarantinePoisonRows\(client, laneId\)/.test(dr), "a poison row is parked in ingest_queue_dead instead of wedging every lane forever");
   }
 

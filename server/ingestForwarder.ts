@@ -69,7 +69,25 @@ function noteForwardDrop(tid: string, n: number, why: string): void {
 // these segments away from the batch writer's.
 type SpooledForward = { t: string; l: any };
 
-const FWD_SPOOL_ENABLED = process.env.INGEST_SPOOL_ENABLED === "true";
+/**
+ * The same default rule as batchLogWriter: ON in production unless the operator
+ * opts out with INGEST_SPOOL_ENABLED=false; "true" turns it on anywhere; unset
+ * outside production keeps it off (dev/test byte-compat).
+ *
+ * This module used to read only the literal "true", so a production ingest node
+ * with the flag unset had NO spool while docs/CONFIGURATION.md promised "`true`
+ * in production" and the batch writer on the same build honoured exactly that.
+ * The forward path is the ONE role whose entire job is to hold logs through a
+ * manager outage, and it was the one role that silently ran without the
+ * backstop. Exported as a pure resolver so the matrix is testable in-process
+ * (the module-level constant is fixed at import).
+ */
+export function resolveForwardSpoolEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.INGEST_SPOOL_ENABLED === "true"
+    || (env.INGEST_SPOOL_ENABLED === undefined && env.NODE_ENV === "production");
+}
+
+const FWD_SPOOL_ENABLED = resolveForwardSpoolEnabled(process.env);
 const FWD_SPOOL_BASE = process.env.INGEST_SPOOL_DIR || path.join(process.cwd(), ".ingest-spool");
 const FWD_SPOOL_MAX_DISK_MB = parseInt(process.env.INGEST_SPOOL_MAX_DISK_MB ?? "10240", 10);
 const FWD_SPOOL_SEGMENT_MB = parseInt(process.env.INGEST_SPOOL_SEGMENT_MB ?? "64", 10);
@@ -109,34 +127,50 @@ export function getForwardSpoolStats(): { enabled: boolean; bytes: number; spool
 }
 
 /**
+ * What one buffering call cost a tenant: events that went durably to disk and
+ * events that were lost. Threaded OUT of shedOverflow rather than inferred from
+ * a before/after delta of the module counters, because the global cap sheds
+ * other tenants' events in the same synchronous pass and a delta would bill
+ * those to whichever shipper happened to be calling.
+ */
+type ShedAccount = { tid: string; spooled: number; dropped: number };
+
+/**
  * Events displaced from the in-memory buffer. Spool them if we can; count a drop
  * only for what disk could not hold. This is the single place forward-path loss
  * is decided, so there is no unaccounted shed path.
+ *
+ * `acct` (when its tenant matches) receives this call's spooled/dropped counts
+ * so the caller that caused the shed can tell its shipper the truth.
  */
-function shedOverflow(tid: string, overflow: any[], why: string): void {
+function shedOverflow(tid: string, overflow: any[], why: string, acct?: ShedAccount): void {
   if (overflow.length <= 0) return;
+  const bill = acct && acct.tid === tid ? acct : undefined;
+  const drop = (n: number, reason: string) => {
+    if (n <= 0) return;
+    noteForwardDrop(tid, n, reason);
+    if (bill) bill.dropped += n;
+  };
   const spool = getForwardSpool();
   if (spool) {
     const { appended, dropped, unserializable } = spool.append(overflow.map((l) => ({ t: tid, l })));
     // `dropped` is the disk cap evicting WHOLE oldest segments — the only
     // sanctioned loss, and the reason it is still counted rather than hidden.
-    if (dropped > 0) noteForwardDrop(tid, dropped, "Forward spool disk cap reached");
+    drop(dropped, "Forward spool disk cap reached");
     if (appended > 0) {
       forwardSpooledTotal += appended;
+      if (bill) bill.spooled += appended;
       // This path already did the right accounting by inference
       // (`appended < overflow.length`); append() now reports the count directly,
       // which also separates an unserializable event from a partial write.
-      if (unserializable > 0) {
-        noteForwardDrop(tid, unserializable, "Unserializable event could not be spooled");
-      }
-      const notSpooled = overflow.length - appended - unserializable;
-      if (notSpooled > 0) noteForwardDrop(tid, notSpooled, why);
+      drop(unserializable, "Unserializable event could not be spooled");
+      drop(overflow.length - appended - unserializable, why);
       return;
     }
     // appended === 0: the write itself failed (ENOSPC/EROFS/EDQUOT). Nothing was
     // durably accepted, so fall through and count the loss honestly.
   }
-  noteForwardDrop(tid, overflow.length, why);
+  drop(overflow.length, why);
 }
 
 // Re-buffer logs whose forward to the manager failed, prepending them ahead of
@@ -144,13 +178,15 @@ function shedOverflow(tid: string, overflow: any[], why: string): void {
 // full buffer spools (or counts) the overflow instead of silently discarding the
 // entire retry batch via a negative slice length; uses concat rather than
 // unshift(...spread) to avoid a stack overflow on large batches.
-function requeueFailed(tid: string, toRetry: any[]): void {
+function requeueFailed(tid: string, toRetry: any[]): ShedAccount {
+  const acct: ShedAccount = { tid, spooled: 0, dropped: 0 };
   const existing = logBufferByTenant.get(tid) ?? [];
   const room = Math.max(0, MAX_BUFFER - existing.length);
   const keep = toRetry.slice(0, room);
-  shedOverflow(tid, toRetry.slice(room), "Forward buffer full");
+  shedOverflow(tid, toRetry.slice(room), "Forward buffer full", acct);
   logBufferByTenant.set(tid, keep.concat(existing));
-  enforceGlobalCap();
+  enforceGlobalCap(acct);
+  return acct;
 }
 
 /**
@@ -160,15 +196,23 @@ function requeueFailed(tid: string, toRetry: any[]): void {
  * replay is not globally chronological. That is the right trade — events carry
  * their own timestamps and the store sorts on them, whereas the alternative is
  * losing the oldest entirely, which is what this replaces.
+ *
+ * Returns what the call cost THIS tenant (spooled / dropped), so the shipper
+ * that pushed the batch is told about the loss it caused rather than a 2xx.
+ * Because the buffer sheds oldest-first, the displaced events may predate the
+ * batch being buffered; the account is net ("accepting this batch cost N
+ * events"), not an identification of which events left.
  */
-function capBuffer(tid: string, next: any[], why: string): void {
+function capBuffer(tid: string, next: any[], why: string): ShedAccount {
+  const acct: ShedAccount = { tid, spooled: 0, dropped: 0 };
   if (next.length > MAX_BUFFER) {
-    shedOverflow(tid, next.slice(0, next.length - MAX_BUFFER), why);
+    shedOverflow(tid, next.slice(0, next.length - MAX_BUFFER), why, acct);
     logBufferByTenant.set(tid, next.slice(-MAX_BUFFER));
   } else {
     logBufferByTenant.set(tid, next);
   }
-  enforceGlobalCap();
+  enforceGlobalCap(acct);
+  return acct;
 }
 
 /**
@@ -212,7 +256,7 @@ function bufferedTotal(): number {
  * who takes the slower path; with the spool off it decides who loses data, which
  * is precisely why the fair policy is the one worth paying for.
  */
-function enforceGlobalCap(): void {
+function enforceGlobalCap(acct?: ShedAccount): void {
   let total = bufferedTotal();
   if (total <= MAX_BUFFER_TOTAL) return;
   // Bounded independently of the loop's own arithmetic: a policy bug must degrade
@@ -243,7 +287,7 @@ function enforceGlobalCap(): void {
     const take = Math.max(1, Math.min(victimLen, victimLen - floorLen));
 
     const buf = logBufferByTenant.get(victimTid) as any[];
-    shedOverflow(victimTid, buf.slice(0, take), "Global forward buffer cap reached");
+    shedOverflow(victimTid, buf.slice(0, take), "Global forward buffer cap reached", acct);
     const rest = buf.slice(take);
     if (rest.length > 0) logBufferByTenant.set(victimTid, rest);
     else logBufferByTenant.delete(victimTid);
@@ -515,6 +559,54 @@ export function forwardSpoolEnabled(): boolean {
   return FWD_SPOOL_ENABLED;
 }
 
+/**
+ * Everything the forwarder knows about THIS batch's fate, so the surface that
+ * accepted it can answer its shipper honestly (a shipper treats 2xx as an ack
+ * and never retries). One of these was never enough:
+ *
+ *   forwarded  accepted by the manager — durable there.
+ *   spooled    displaced from memory onto the durable spool (survives a crash).
+ *   dropped    lost: spool off, full, or failing. This is the number the HTTP
+ *              route used to hide behind `accepted: 0` and a 200.
+ *   buffered   held in this process's memory only — at risk on a crash.
+ *   durable    true when every event is either forwarded or on disk.
+ *
+ * The four counts sum to the batch size. The buffer sheds oldest-first, so
+ * `spooled`/`dropped` may name events that predate this batch; the account is
+ * what accepting this batch COST the tenant, which is the honest thing to tell
+ * the one caller that can still do something about it.
+ *
+ * `error` and `held` keep their old meaning for existing callers.
+ */
+export interface ForwardResult {
+  forwarded: number;
+  buffered: number;
+  spooled: number;
+  dropped: number;
+  durable: boolean;
+  error?: string;
+  held?: boolean;
+}
+
+/** Net accounting for a batch of `total` events after a buffering pass. */
+function bufferedResult(total: number, acct: ShedAccount, error: string): ForwardResult {
+  const buffered = Math.max(0, total - acct.spooled - acct.dropped);
+  return {
+    forwarded: 0,
+    buffered,
+    spooled: acct.spooled,
+    dropped: acct.dropped,
+    durable: buffered === 0 && acct.dropped === 0,
+    error,
+    held: true,
+  };
+}
+
+/** Nothing held here: the caller keeps the events (or, unconfigured, nobody does). */
+function notHeldResult(error: string): ForwardResult {
+  return { forwarded: 0, buffered: 0, spooled: 0, dropped: 0, durable: false, error, held: false };
+}
+
 export async function forwardLogsToManager(
   logs: any[],
   tenantId: string,
@@ -524,11 +616,14 @@ export async function forwardLogsToManager(
   // batch twice once the buffer drained. Default true for surfaces with no
   // replay (syslog, HEC, HTTP ingest), where the buffer is the only copy.
   opts: { bufferOnFailure?: boolean } = {},
-): Promise<{ forwarded: number; error?: string; held?: boolean }> {
+): Promise<ForwardResult> {
   const bufferOnFailure = opts.bufferOnFailure !== false;
   const managerUrl = getManagerUrl();
   if (!managerUrl) {
-    return { forwarded: 0, error: "EXSIEM_MANAGER_URL not configured" };
+    // Nothing is buffered on this path — there is no manager to ever drain it
+    // to. `held: false` says so, so the HTTP route refuses the ack instead of
+    // returning the 200 that used to make a misconfigured node a silent sink.
+    return notHeldResult("EXSIEM_MANAGER_URL not configured");
   }
 
   // Both the per-node secret AND a registered node ID are required by the
@@ -538,13 +633,13 @@ export async function forwardLogsToManager(
     // Concat instead of `buf.push(...logs)` — push-spread stack-overflows
     // once logs is in the ~100 k range, which a single forwarded batch
     // absolutely can reach during a write-amplification spike.
-    if (!bufferOnFailure) return { forwarded: 0, error: "not yet registered with manager", held: false };
+    if (!bufferOnFailure) return notHeldResult("not yet registered with manager");
     const buf = logBufferByTenant.get(tenantId) ?? [];
     // Displaced events spill to the durable spool rather than over the side; only
     // what disk cannot hold is counted as a drop. (This is the not-yet-registered
     // path, i.e. exactly the enrollment outage EX25-001 described.)
-    capBuffer(tenantId, buf.concat(logs), "Forward buffer overflow (unregistered)");
-    return { forwarded: 0, error: "not yet registered with manager — buffered", held: true };
+    const acct = capBuffer(tenantId, buf.concat(logs), "Forward buffer overflow (unregistered)");
+    return bufferedResult(logs.length, acct, "not yet registered with manager — buffered");
   }
 
   try {
@@ -558,12 +653,12 @@ export async function forwardLogsToManager(
       logBufferByTenant.delete(tenantId);
     }
 
-    return { forwarded: logs.length };
+    return { forwarded: logs.length, buffered: 0, spooled: 0, dropped: 0, durable: true };
   } catch (error: any) {
     const message = error?.message ?? "Unknown error";
     if (!bufferOnFailure) {
       fwdLog.error(`Failed to forward logs to manager: ${message} — not buffered; the shipper keeps them (ACK refused)`);
-      return { forwarded: 0, error: message, held: false };
+      return notHeldResult(message);
     }
     fwdLog.error(`Failed to forward logs to manager, buffering: ${message}`);
 
@@ -573,7 +668,7 @@ export async function forwardLogsToManager(
     // shedOverflow already logs any real loss (with the running total), so the
     // separate warn that used to sit here would double-report the same event.
     const buf = logBufferByTenant.get(tenantId) ?? [];
-    capBuffer(tenantId, buf.concat(logs), "Forward buffer overflow");
+    const acct = capBuffer(tenantId, buf.concat(logs), "Forward buffer overflow");
 
     // Start retry cycle if not already running
     if (!retryInterval) {
@@ -616,8 +711,35 @@ export async function forwardLogsToManager(
       retryInterval.unref();
     }
 
-    return { forwarded: 0, error: message, held: true };
+    return bufferedResult(logs.length, acct, message);
   }
+}
+
+/**
+ * One object with the forward path's whole loss/backlog picture, for the
+ * places that export ingest stats (the Prometheus renderer and the per-worker
+ * IPC frame). `dropped` is already published as
+ * `exsiem_forward_buffer_dropped_total`; the spool and in-memory figures are
+ * what an operator needs to tell "held safely on disk" from "held in RAM and
+ * gone on the next restart".
+ */
+export function getForwardStats(): {
+  dropped: number;
+  buffered: number;
+  spooledTotal: number;
+  spoolBytes: number;
+  spoolEnabled: boolean;
+  spoolAvailable: boolean;
+} {
+  const spool = getForwardSpoolStats();
+  return {
+    dropped: forwardBufferDropped,
+    buffered: bufferedTotal(),
+    spooledTotal: spool.spooledTotal,
+    spoolBytes: spool.bytes,
+    spoolEnabled: FWD_SPOOL_ENABLED,
+    spoolAvailable: spool.enabled,
+  };
 }
 
 /**

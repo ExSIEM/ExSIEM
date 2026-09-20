@@ -468,6 +468,35 @@ fire must not sit in the UI reporting coverage it does not provide.
 |---|---|---|
 | `CORRELATION_REGEX_BUDGET_MS` | `25` | CPU budget for one pattern's adversarial battery. Because the limit is enforced by **measuring**, it is relative to the machine: a pattern that clears it on an idle host can exceed it on a loaded one, and the cost of compiling every rule at boot (each worker, alongside seeding) is exactly when that happens. If you see `Correlation rule … DISABLED: … refused by the regex safety gate` for rules that used to work, raising this to `50`–`75` restores them without a code change; the shape gate still refuses the exponential class independently. Shipped patterns are held to 16% of the default by `tests/correlation-regex-execution-budget.test.ts`, so on a current build no shipped rule should need this. Minimum 1. |
 
+## Correlation threshold scheduler
+
+Every correlation match schedules a threshold check — a bounded database
+recount of the rule's window for that rule/group key. At most 12 checks run at
+once per worker; that bound protects the database, not the process. The keys
+waiting for a slot used to sit in an unbounded array with no age limit and no
+notion of tenant, so high-cardinality matching traffic (a port scan sweeping
+thousands of source addresses against a per-source rule, one tenant's password
+spray) grew the heap without limit and queued every other tenant's detections
+behind it. The wait is now bounded, aged and fair: one FIFO per tenant, freed
+slots rotate across tenants, and when a cap is hit the **arriving** key is
+refused — counted globally and per tenant, and logged (throttled) with the
+tenant and rule — rather than admitted to a queue that cannot drain. For a
+multi-event rule a refused check is late rather than lost: the next matching
+event's recount still sees the earlier rows. Single-event rules are also
+evaluated by the streaming matcher, which has its own bounded queue
+(`MAX_QUEUED_THRESHOLD_CHECKS`).
+
+| Variable | Default | Description |
+|---|---|---|
+| `THRESHOLD_WAITERS_MAX` | `5000` | Keys that may wait for a check slot, across all tenants, per worker. An arriving key beyond this is refused and counted. |
+| `THRESHOLD_WAITERS_PER_TENANT_MAX` | `1000` | Keys one tenant may have waiting. Bounds how far a flooding tenant can fill the global queue. |
+| `THRESHOLD_WAITER_MAX_AGE_MS` | `60000` | A key that has waited longer than this when it reaches the front is discarded (counted) instead of run: a recount that late is a stale answer, and it would hold a slot a live check needs. |
+
+`GET /api/system-status` carries `thresholdChecksActive`,
+`thresholdChecksWaiting`, `thresholdWaitersDropped` and
+`thresholdOldestWaitMs`; `thresholdWaitersDropped` moving is the alert, and
+`thresholdOldestWaitMs` is detection latency under load.
+
 ## Offense Storm Breaker
 
 Offense creation is the most amplified write in the platform: every new offense
@@ -697,6 +726,27 @@ round five changed there:
 
 `INGEST_QUEUE_POISON_PASS_MAX` (default `200`) bounds how many rows one lane
 moves individually after a failed batch before returning to batch mode.
+
+- **Correlation owed by a drained row is durable.** The move commits before
+  detection runs, and detection can fail (a database blip in the window
+  recount, a rule that throws, a crash between the commit and the call). That
+  failure used to be a log line: the row sat in `security_logs`, searchable,
+  while its alert, offense and SOAR run were never going to happen. The drain
+  now records every moved id in `correlation_outbox` **in the same statement**
+  as the move, deletes the record only when correlation succeeds, and on
+  failure stamps the attempt count, the error and an exponential backoff (5 s
+  doubling to 10 min). A sweeper — on its own 30 s timer and whenever the
+  drain is idle — retries due rows in batches of 500, re-reading the logs from
+  `security_logs`. Rows that exhaust their attempts move to
+  `correlation_outbox_dead` with the last error; inspect that table when the
+  drain stats show `correlationOutbox.deadTotal` rising. Retries are
+  at-least-once: alert fingerprint dedup absorbs a repeat, but a repeated run
+  can still bump `duplicate_count`/`trigger_count` and re-emit the live
+  `RULE_MATCH_IMMEDIATE` broadcast.
+
+`INGEST_CORRELATION_MAX_ATTEMPTS` (default `10`) is the number of correlation
+attempts (the inline one counts) before a row is parked in
+`correlation_outbox_dead`.
 
 The ClickHouse mirror is still written only on the batch-writer path; queue-mode
 rows reach PostgreSQL and the correlation engine but not ClickHouse.
@@ -1073,10 +1123,10 @@ dependency actually answered — a configured-but-unreachable Redis reads
 
 On an **ingest node** (events forwarded to the manager), a batch is acknowledged
 to the shipper only once it is held durably: forwarded, or spooled to disk with
-`INGEST_SPOOL_ENABLED=true`. When the manager is unreachable and the spool is
-off, the batch is neither buffered in memory nor acknowledged — Filebeat keeps
-it and replays. Turn the spool on for an ingest node that must absorb manager
-outages without shipper backpressure.
+the ingest spool on (the production default; see below). When the manager is
+unreachable and the spool is off, the batch is neither buffered in memory nor
+acknowledged — Filebeat keeps it and replays. Keep the spool on for an ingest
+node that must absorb manager outages without shipper backpressure.
 
 ## Ingest spool (durable buffer)
 
@@ -1085,10 +1135,23 @@ manager, acknowledged events go to an on-disk spool instead of being dropped
 and are replayed once capacity frees. An acknowledgement is a durability
 promise: production keeps the spool on unless the operator opts out.
 
+The **ingest node forward path** (`EXSIEM_MODE=ingest`, events forwarded to the
+manager) follows the **same default** and the same flag. It used to read the
+flag as "true only", so a production ingest node with the variable unset ran
+with no spool while this table said otherwise: forward-buffer overflow was shed
+and a restart during a manager outage lost the in-memory backlog. Both paths
+now resolve the flag identically (`tests/forward-spool-production-default.test.ts`).
+
+What the forward path does with a batch it could not deliver is reported to the
+sender rather than hidden behind a 200 — see `/api/logs/ingest` in
+[API.md](API.md): held on this spool is `202 durable:true`, held in memory only
+(spool off) is `202 durable:false`, and any loss is a `503` with `Retry-After`
+so the shipper re-sends. Loss is counted in `exsiem_forward_buffer_dropped_total`.
+
 | Variable | Default | Description |
 |---|---|---|
-| `INGEST_SPOOL_ENABLED` | `true` in production, off elsewhere | `false` opts a production node out; `true` turns the spool on outside production (unset there keeps it off, so development and tests behave as before). |
-| `INGEST_SPOOL_DIR` | `.ingest-spool` under the working directory | Where spool segments are written. Put it on a disk that survives a restart. |
+| `INGEST_SPOOL_ENABLED` | `true` in production, off elsewhere | `false` opts a production node out; `true` turns the spool on outside production (unset there keeps it off, so development and tests behave as before). Applies to the batch writer and to the ingest-node forward buffer alike. |
+| `INGEST_SPOOL_DIR` | `.ingest-spool` under the working directory | Where spool segments are written. Put it on a disk that survives a restart — the segments hold events that were already acknowledged to the sender. `deploy/docker-compose.yml` sets `/var/lib/exsiem/ingest-spool`, the `ingest_spool` named volume, so a recreate or image update no longer discards them with the container's writable layer; a bare-metal install spools under its install directory. |
 | `INGEST_SPOOL_MAX_DISK_MB` | `10240` | Disk the spool may occupy before the oldest segments are evicted (evictions are counted and reported). |
 | `INGEST_SPOOL_SEGMENT_MB` | `64` | Size at which a spool segment is rolled. |
 | `INGEST_SPOOL_FSYNC` | `os` | `always` fsyncs every append (durable through a power loss, at a throughput cost); `os` leaves it to the kernel's writeback. |

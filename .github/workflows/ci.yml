@@ -142,6 +142,19 @@ jobs:
         run: npx tsx tests/auth-replay-guard-fail-closed.test.ts
       - name: Production refuses a missing field-encryption key or one equal to the session secret (L-02)
         run: npx tsx tests/field-key-separation.test.ts
+      # M-10: an ingest node never answers 2xx for events it lost — loss is a
+      # 503 with Retry-After, and the forward spool follows the production
+      # default; M-11: a drained row's correlation is recorded in the same
+      # statement that stores it and retried until done or dead-lettered;
+      # M-12: the threshold-check waiter queue is capped, aged and fair.
+      - name: HTTP ingest acknowledges only what was kept, and the forward spool is on in production (M-10)
+        run: npx tsx tests/ingest-forward-ack-honesty.test.ts
+      - name: The forwarder's spool default matches the batch writer's (M-10)
+        run: npx tsx tests/forward-spool-production-default.test.ts
+      - name: Correlation owed by a drained row is durable, retried and dead-lettered (M-11)
+        run: npx tsx tests/correlation-outbox.test.ts
+      - name: The threshold scheduler's waiter queue is bounded and fair (M-12)
+        run: npx tsx tests/threshold-scheduler-bounds.test.ts
       # The documented first-run command, and the one this job just ran. An
       # override that names a direct dependency without matching its spec makes
       # `npm install` exit EOVERRIDE before installing anything — which shipped,

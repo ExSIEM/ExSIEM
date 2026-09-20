@@ -110,6 +110,15 @@ export function renderPrometheus(): string {
   out += line("exsiem_ingest_spool_bytes",
     "Bytes currently held in the durable on-disk ingest spool, summed over live workers.",
     "gauge", nodeSpoolBytes);
+  // Correlation owed by drained rows (2.1313.0 audit, M-11). Shared tables,
+  // like the queue depth: every worker reads the same numbers, so they are not
+  // summed. Both stay 0 until the first sweep samples them (queue mode only).
+  out += line("exsiem_correlation_outbox_pending",
+    "Drained logs stored in security_logs whose correlation has not yet succeeded and will be retried (shared table — not per-worker).",
+    "gauge", d.correlationOutbox?.pending ?? 0);
+  out += line("exsiem_correlation_outbox_dead",
+    "Drained logs whose correlation exhausted INGEST_CORRELATION_MAX_ATTEMPTS and was parked in correlation_outbox_dead — stored but never detected on (shared table).",
+    "gauge", d.correlationOutbox?.dead ?? 0);
 
   // ── Rates ────────────────────────────────────────────────────────────────
   out += line("exsiem_ingest_events_per_second",

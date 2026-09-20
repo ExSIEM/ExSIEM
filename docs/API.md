@@ -357,7 +357,18 @@ POST /api/logs/ingest
 
 ECS-shaped events (Filebeat) and bare syslog text are also accepted and normalized.
 
-**Response:** `{ "accepted": 100, "rejected": 0, "batchId": "uuid", "total": 100 }` — logs are enqueued in the batch writer and flushed to the store within 10–100 ms.
+**Response:** `{ "accepted": 100, "rejected": 0, "batchId": "uuid", "total": 100, "policyDropped": 0, "backpressureDropped": 0, "retryAdvised": false }` — logs are enqueued in the batch writer and flushed to the store within 10–100 ms. `policyDropped` events were judged noise (never re-send); `backpressureDropped` events were not held (re-send them; `retryAdvised` is true when there are any).
+
+**On an ingest node** (`EXSIEM_MODE=ingest`, events forwarded to the manager) the status code is the durability promise, and the body says what happened to the batch on this node — `forwarded: true` plus `accepted` / `buffered` / `spooled` / `dropped` (summing to `total`) and `durable`:
+
+| Status | Meaning |
+|---|---|
+| `200` | Forwarded to the manager (`accepted` = `total`, `durable: true`). |
+| `202` `durable: true` | Manager unreachable; held on the durable ingest spool and delivered when it returns. |
+| `202` `durable: false` | Manager unreachable; held in this node's memory only (`INGEST_SPOOL_ENABLED` off) — at risk if the node restarts first. |
+| `503` + `Retry-After: 30` | Loss (`dropped` > 0: buffer full and the spool off, full or failing) or nothing held at all (`EXSIEM_MANAGER_URL` unset). `retryable: true` / `retryAdvised: true`: re-send the batch. |
+
+A shipper treats any 2xx as an acknowledgement, so a batch the node has lost is never answered with one.
 
 ### Per-Source Ingest & Webhook Endpoints
 
