@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1327.0] - 2026-09-20
+
+### Fixed
+- **Named-month wall clocks were the last family tied to the collector's timezone.** Four vendor spellings state the month with letters, so neither the ISO nor the slash branch matched them and `new Date` read them in whatever zone the collector happened to run in: CEF `rt=` and LEEF `devTime=` (`Jun 30 2026 14:30:00`), redis (`15 Aug 2026 14:22:31.456`), Tomcat/Catalina (`28-Jul-2023 14:32:11.123`) and Apache's error log (`Wed Oct 11 14:32:52.123456 2023`, brackets included). Every one states a four-digit year and a named month, so nothing has to be inferred.
+- `_namedMonthWallClockUtc` reads all four with the configured syslog offset, range-checks day/hour/minute/second, and truncates Apache's microseconds to milliseconds the way `new Date` treats an ISO fraction.
+- `_zonelessWallClockUtc` also now accepts runs of spaces and a single-digit hour, which is MySQL's error log (`2023-10-15  3:22:41`).
+- One call site needed changing rather than just the helper: LEEF builds its `Date` in a local `const` rather than a `timestamp:` property, so the earlier sweep never touched it. Its numeric epoch-millis path is untouched — epoch millis has no zone to get wrong — and only the string path now goes through `vendorTime`.
+
+### Notes
+- The corpus count of records whose event time depends on where the collector runs, measured under `TZ=UTC` against `TZ=Asia/Tokyo` with ingest-stamped records excluded: **1,440 → 185 → 15 → 1** across four releases. Blast radius under UTC this release: **0**.
+- **The last one is meant to stay.** Microsoft DHCP writes `08/08/26` — a two-digit year whose day/month order is ambiguous. Reading it means picking an order, and picking one invents an event time rather than reporting one. The gate pins the ceiling at 1 so it can only fall, and if someone establishes DHCP's documented order, lowering it is a one-line change.
+- Shown to fail two ways: the named-month helper removed from `vendorTime` (8 failures, and the ceiling caught 14), and the LEEF string path back on `new Date` (the ceiling caught 4).
+
 ## [2.1326.0] - 2026-09-20
 
 ### Fixed — follow-ups the 2.1319.0 audit remediation recorded rather than closed
