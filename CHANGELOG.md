@@ -3,6 +3,150 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1323.0] - 2026-09-20
+
+### Fixed — not every failed sign-in is a guess at a password
+
+The previous release taught the Entra parser to read `resultType`, so records
+shipped through diagnostic settings finally compose as `FAILED sign-in: …`. That
+was right, and it fed `Password Spray - Failed Logins to Multiple Accounts` —
+CRITICAL, ten distinct users from one address inside fifteen minutes — a class
+of record it had never seen:
+
+```
+50058   the browser needs interaction: every silent token refresh, all day
+53003   Conditional Access BLOCKED the sign-in — the policy working
+50074   a strong-authentication challenge was issued
+50076   multi-factor required by policy
+500121  MFA denied, which means the password was RIGHT
+```
+
+One office NAT produces exactly the shape this rule looks for out of those, and
+none of them is somebody guessing at a password. 500121 in particular is a worse
+finding than a spray and belongs to the MFA rules, not this one.
+
+What remains is the credential guess (50126, 50034) and the lockout it produces
+(50053). A record carrying no Entra code at all — an SSH failure, a Windows
+4625, an LDAP `err=49` — is untouched, because the negation keys on the code
+being named.
+
+**The negation is written in both spellings, and the probe is why.** There are
+two ingest paths and they carry different text:
+
+```
+parsed   FAILED sign-in: … errorCode=50058 (User is not signed in …)
+pushed   {"properties": {"resultType": "50058", …}}     ← the vendor's document
+```
+
+The first version excluded only `errorCode=`, and the probe still reported
+500121 as a spray attempt on `[pushed]`. A negation written in the parser's
+spelling alone is inert for every customer using the ingest API.
+
+### Fixed — the fatigue rule was firing on people logging in normally
+
+`MFA Fatigue Attack Detected` matched `duo.*push`, so:
+
+```
+Duo success: user_approved via duo_push
+```
+
+— a push the user **approved** — counted toward eight-per-user-in-ten-minutes
+and raised a HIGH accusing that employee of being under attack. `okta.*push` had
+the same reach.
+
+Meanwhile the event a fatigue attack is actually made of raised **nothing
+anywhere in the library**: Okta emits the send as its own record,
+`system.push.send_factor_verify_push`, and Entra issues the same fact as error
+codes 50074/50076/50079.
+
+The rule now owns the pushes SENT — the attack as it happens, before anybody
+approves anything. Denials stay where they already were: `MFA Bypass or OTP
+Fatigue Attack` and `Duo MFA Bypass or Fraud Detected`, which with this rule
+were three deep on a single Duo denial.
+
+**A negation was written for it and then removed.** It excluded denied /
+rejected / fraud / approved, and the mutation that deleted it left the suite
+GREEN: the condition matches only the send and the challenge codes, and a record
+that states an outcome is a different record. No line could be found that passes
+the positive and would need rejecting.
+
+It was also actively wrong. Okta's send-push record says:
+
+```
+"outcome": {"result": "SUCCESS"}
+```
+
+which means the push was successfully **sent**, not approved by anybody — and
+negations are matched against the raw document as well as the message, so a
+`result=success` exclusion silenced the rule on the very event it was rewritten
+for. Vendors do not share a vocabulary for "the thing worked". Same call as the
+KMS service condition earlier in this session: a condition that cannot be
+exercised reads as protection and is not.
+
+### Changed — four rules withdrawn
+
+**Two prose password-spray duplicates.** Probed against five real Entra failures
+and an Okta one, `Azure AD Password Spray via REST API` and `Password Spray
+Against Cloud Identity Provider` fired on none, while `Password Spray - Failed
+Logins to Multiple Accounts` and `Okta Authentication Failure` covered all six
+between them. Their branches wanted an identity provider to write
+`AzureAD.*REST.*password.*spray` or `IdP.*multiple.*user.*same.*password.*fail`.
+
+The Azure one could not have fired anyway: `uniqueField: "target_user"` resolves
+through `user.target.name`, which an Entra sign-in does not populate — the
+subject IS the target — so its distinct count was zero on every candidate no
+matter how wide the spray. That is the third silently-zero uniqueField found in
+four releases.
+
+**Two after-hours rules**, in two packs, making one claim neither could make.
+Thirteen branches between them waited for a product to write
+`after.*hours.*admin.*login`, `3am.*admin.*activity`,
+`weekend.*admin.*access.*detect`. No system describes its own clock that way: it
+writes a timestamp, and whether that timestamp is outside business hours is a
+question about the TENANT, not about the record.
+
+The engine cannot answer it yet. `Off-Hours Access to Sensitive Systems`
+expresses the mechanism honestly — `ruleLogic.timeCondition:
+"outside_business_hours"` — and ships DISABLED, because that key has no reader
+in the correlator and at threshold 1 it fired on every info-level login at any
+hour. That rule is the placeholder for when a per-tenant business-hours gate
+lands. Two prose rules pretending to the same ability are not a second
+placeholder; they are a claim of coverage that does not exist. The gate now
+trips if `timeCondition` appears in the correlator at all, because that is when
+this reasoning stops being true.
+
+### Changed — a gate that pinned numbers by counting bytes
+
+Gate 838 (the low-and-slow spray tier must sit below the fast one) read both
+rules' `threshold` and `timeWindowMinutes` by slicing 2,500 characters from the
+rule's name. Adding one condition and its reasoning to the fast rule pushed
+`timeWindowMinutes` past that window, and the assertion failed with `NaN` on a
+change that touched neither number. It reads to the rule's closing brace now —
+a bound with a meaning.
+
+### Verified
+
+Probe: the wrong-password and lockout records still fire the spray rule; the
+Conditional Access block, the interaction-required interrupt and the MFA denial
+no longer do, on BOTH ingest paths. Okta's send-push fires the fatigue rule; the
+approved Duo push and the ordinary SSO stay quiet.
+
+Eleven mutations run. Nine red immediately; two left the suite green and led to
+the negation above being removed rather than propped up.
+
+Efficacy 1356 → **1360/1360**. False positives **0.00%**. Threshold-bench false
+positives **0**. Multiplicity **1.38** at coverage **1230**. PROVEN **743**,
+UNTESTED 587 → **583** of 1,329. Prose chains **340 → 336**, ratchet lowered in
+the same commit. Security-regression gate **12,011 passed, 0 failed**.
+`rules:verify`, `rules:reachable`, `rules:collide`, `rules:deadbranch`,
+`rules:healthy`, `parsers:claims`, `repo-integrity`, `readme-claims-match-source`,
+`category-fidelity`, `parser-universe`, and the three behavioural fire-path
+gates all green; tsc clean.
+
+Not exercised here: Docker, a live Microsoft 365 or Okta tenant, or a Duo
+deployment. Every record above is a shape written against published vendor
+formats and run through this repository's own ingest paths, parsed and pushed.
+
 ## [2.1322.0] - 2026-09-20
 
 ### Fixed

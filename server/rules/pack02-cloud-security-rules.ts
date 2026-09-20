@@ -1073,7 +1073,42 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects MFA push notification fatigue attacks where an attacker repeatedly triggers MFA requests to overwhelm the user.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mfa.*push.*sent|authentication.*request.*sent|duo.*push|okta.*push|microsoft.*authenticator.*sent)" },
+      // `duo.*push` MATCHED A PUSH THE USER APPROVED. Measured: `Duo success:
+      // user_approved via duo_push` — an ordinary successful login — fired this
+      // rule, which counts eight per user inside ten minutes and raises a HIGH
+      // named "MFA Fatigue Attack". Eight normal logins in a working morning is
+      // not an attack on anybody, and `okta.*push` had the same reach.
+      //
+      // WHAT THIS RULE IS FOR, now that it is distinguishable from its
+      // neighbours: the pushes SENT. A fatigue attack is visible before anybody
+      // approves anything — an attacker with a password hammering the prompt —
+      // and that is a different observation from a push being DENIED, which
+      // `MFA Bypass or OTP Fatigue Attack` and `Duo MFA Bypass or Fraud
+      // Detected` already own at their own severities. All three fired on one
+      // Duo denial before this change.
+      //
+      // Okta emits the send as its own event, which raised NOTHING anywhere in
+      // the library; Entra issues a challenge as error codes 50074/50076/50079,
+      // which is the same fact in Microsoft's spelling.
+      { field: "message", operator: "regex", value: "(?i)(system\\.push\\.send_factor_verify_push|\\bsend[\\s_-]?push\\b|push[\\s_-]?notification[\\s_-]{0,3}(sent|issued|requested)|Send push notification for factor|(errorCode=|resultType[\"':\\s]{1,4}\"?)(50074|50076|50079)\\b)" },
+      // THERE IS DELIBERATELY NO NEGATION HERE, and one was written before it
+      // was removed. It excluded `denied`, `rejected`, `fraud`, `approved` — the
+      // words naming what a user did with the prompt — on the reasoning that
+      // those outcomes belong to `MFA Bypass or OTP Fatigue Attack` and
+      // `Duo MFA Bypass or Fraud Detected`. Removing it left the suite GREEN,
+      // because the condition above matches only the SEND and the challenge
+      // codes, and a record that states an outcome is a different record: no
+      // line was found that passes the positive and would need rejecting.
+      //
+      // The one line that DID interact with it was interacting wrongly. Okta's
+      // send-push record says `"outcome": {"result": "SUCCESS"}` — the push was
+      // successfully SENT, not approved by anybody — and negations are matched
+      // against the raw document as well as the message, so a `result=success`
+      // exclusion silenced the rule on the very event it was rewritten for.
+      // Vendors do not share a vocabulary for "the thing worked".
+      //
+      // Same call as the KMS service condition earlier in this session: a
+      // condition that cannot be exercised reads as protection and is not.
     ],
     ruleLogic: { threshold: 8, groupBy: "user" },
     timeWindowMinutes: 10,

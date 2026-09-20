@@ -23,9 +23,11 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of 2.1320.0. Two left the class — legacy authentication and
-// email header spoofing — and a third prose rule was withdrawn outright.
-const BASELINE = 340;
+// The count as of 2.1323.0. One left the class — MFA fatigue, rewritten onto
+// the push a product actually records — and four more prose rules were
+// withdrawn outright: two password-spray duplicates and two after-hours rules
+// whose premise the engine cannot serve.
+const BASELINE = 336;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

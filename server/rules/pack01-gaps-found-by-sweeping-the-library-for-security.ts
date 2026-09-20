@@ -399,6 +399,33 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // integer-collision audit requires, because `inside:10.0.0.7/4625` is a PORT
       // and a firewall writes thousands of them an hour.
       { field: "message", operator: "regex", value: "(?i)((authentication|\\blogon|\\blogin|sign[\\s_-]?in|\\bbind|\\bpassword|\\bcredential)[\\s_-]{0,3}(failure|failed|denied|rejected|incorrect|invalid)|(\\bfailed|\\bfailure|\\binvalid|\\bincorrect|\\bbad|\\bdenied|\\brejected)[\\s_-]{0,3}(authentication|logon|login|sign[\\s_-]?in|password|credential|username|user\\s?name)|\\bauth\\w{0,10}[\\s_-]{0,3}fail|(?:^|Event\\s?ID\\D{0,4})4625\\b|err=49|\\bAccess[\\s_-]denied\\b[^\\n]{0,40}(\\blogon|\\blogin|\\bauth)|incorrect password attempt)" },
+      // NOT EVERY FAILED SIGN-IN IS A GUESS AT A PASSWORD, and this negation is
+      // here because the release before this one made that visible. The Entra
+      // parser now reads `resultType`, so records shipped through diagnostic
+      // settings finally compose as `FAILED sign-in: …` — which is correct, and
+      // which fed this rule a class of record it had never seen:
+      //
+      //   50058  the browser needs interaction — raised all day on silent token
+      //          refresh, by every user, on every device
+      //   53003  Conditional Access BLOCKED the sign-in: the policy working
+      //   50074/50076/50079  a strong-authentication CHALLENGE was issued
+      //   500121 MFA denied, which means the password was RIGHT — the MFA rules
+      //          own that, and it is a different and worse finding
+      //
+      // Ten distinct users behind one office NAT hitting 50058 inside fifteen
+      // minutes is a Tuesday, and this rule is CRITICAL. What remains is the
+      // credential guess itself (50126, 50034) and the lockout it produces
+      // (50053). A record carrying no Entra code at all — an SSH failure, a 4625
+      // — is untouched, because the negation keys on the code being NAMED.
+      //
+      // BOTH SPELLINGS, because there are two ingest paths and they carry
+      // different text. A syslog record is parsed and composes `errorCode=`; a
+      // record POSTed to the ingest API keeps the vendor's own document, where
+      // the same fact reads `"resultType": "50058"`. A negation written in only
+      // the parser's spelling is inert for every customer using the other path —
+      // measured here: 500121 was still counted as a spray attempt on the pushed
+      // path while being correctly excluded on the parsed one.
+      { field: "message", operator: "not_regex", value: "(?i)(errorCode=|resultType[\"':\\s]{1,4}\"?)(50058|50072|50074|50076|50079|50097|50125|50129|50140|50158|500121|53000|53001|53002|53003|53004)\\b" },
     ],
     ruleLogic: { threshold: 10, groupBy: "sourceIp", uniqueField: "user" },
     timeWindowMinutes: 15,
