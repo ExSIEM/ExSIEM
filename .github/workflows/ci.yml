@@ -121,6 +121,14 @@ jobs:
       # other step names a destructive file bare.
       - name: Destructive gates run for real (a skipped DROP-and-replace test is a green tick over nothing)
         run: npx tsx tests/destructive-gates-run-for-real.test.ts
+      # The same family one level up: not a gate that skips, but a gate no lane
+      # runs at all. --unwired decided "no step names this file" with a bare
+      # substring test, so tests/memory-bounds.test.ts read as wired because
+      # ci.yml names tests/distinct-rollup-memory-bounds.test.ts — and it had
+      # never executed in CI. Requires every test file to land in exactly one
+      # of the three lanes, asking the runner rather than reimplementing it.
+      - name: Every test file is run by exactly one lane (a file no lane runs verifies nothing, and nothing says so)
+        run: npx tsx tests/every-test-file-runs-somewhere.test.ts
       # B54-DOC-005: the published OpenAPI spec and Markdown API reference sat
       # fifty releases behind the running build, so the advertised contract
       # named a version nobody was running. Fails on any drift between VERSION,
