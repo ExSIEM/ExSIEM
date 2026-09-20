@@ -12428,8 +12428,23 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/const trellixUser = obj\?\.source_user \?\? obj\?\.SourceUser;/.test(lp)
      && /&& !\(policyName && \(obj\?\.trellix \|\| obj\?\.mcafee \|\| obj\?\.epo_event/.test(lp),
     "logParsers trellix-dlp: policy_name and a bare `user` no longer qualify on their own");
-  ok(/labelled Trellix DLP, with MCAS's own fields/.test(raw),
-    "…so a Defender for Cloud Apps alert is not attributed to Trellix");
+  {
+    const mcas: any = parseLogLine(JSON.stringify({ policy_name: "Mass download policy",
+      user: "jrivera@acme.com", severity: "high", action: "alert",
+      alertType: "ALERT_CABINET_EVENT_MATCH_AUDIT", entityType: "user",
+      timestamp: "2026-09-20T04:00:00Z" }));
+    // BOTH fields: parserUsed is the function name (parseTrellixDLPJson) and
+    // `source` is the product slug (trellix-dlp). Checking only parserUsed
+    // against the slug compares a value it never takes, which is how the first
+    // version of this assertion passed with the guard deliberately loosened.
+    ok(String(mcas?.source ?? "") !== "trellix-dlp" && !/Trellix/i.test(String(mcas?.parserUsed ?? "")),
+      `…so a Defender for Cloud Apps alert — policy_name plus a bare user — is not attributed to Trellix (got ${mcas?.parserUsed}/${mcas?.source})`);
+    const realTrellix: any = parseLogLine(JSON.stringify({ policy_name: "PCI card data",
+      source_user: "jrivera@acme.com", file_name: "cards.xlsx", action: "block",
+      severity: "high", timestamp: "2026-09-20T04:00:00Z" }));
+    ok(String(realTrellix?.source ?? "") === "trellix-dlp",
+      `…while a record carrying Trellix's OWN source_user and a file subject still reaches it (got ${realTrellix?.source})`);
+  }
   ok(/&& !\(obj\?\.policy_name && \(obj\?\.incident_id \|\| obj\?\.detection_server/.test(lp),
     "logParsers symantec-dlp: policy_name + a blocked action — the shape of EVERY DLP product — no longer qualifies");
   ok(/claimed a real Trellix DLP incident/.test(raw),
@@ -12685,8 +12700,18 @@ function goCaseWords(src: string, probe: string): string[] {
   // Completes the universal-field-name gate set from the previous round.
   ok(/!\(obj\.risk_score !== undefined && \(obj\.rf_id \|\| obj\.entity/.test(lp),
     "logParsers recorded-future: `risk_score` is a universal telemetry field and no longer qualifies alone");
-  ok(/filed a privileged-access alert as threat intel/.test(raw),
-    "…which is what it did to a CyberArk PTA record carrying risk_score");
+  {
+    // Behavioural, not a grep for the incident narrative: the record the
+    // comment describes, fed to the real dispatcher.
+    const pta: any = parseLogLine(JSON.stringify({ vendor: "CyberArk", product: "CyberArkPTA",
+      risk_score: 95, alert: "Suspicious password change", user: "svc_backup", timestamp: "2026-09-20T04:00:00Z" }));
+    ok(String(pta?.parserUsed ?? "") !== "recorded-future" && String(pta?.source ?? "") !== "Recorded Future Digital Risk",
+      `…and a CyberArk PTA record carrying risk_score is not filed as threat intel (got ${pta?.parserUsed})`);
+    const rf: any = parseLogLine(JSON.stringify({ rf_id: "ioc-991", risk_score: 92,
+      entity: "203.0.113.7", timestamp: "2026-09-20T04:00:00Z" }));
+    ok(String(rf?.parserUsed ?? "") === "recorded-future" || String(rf?.source ?? "").includes("Recorded Future"),
+      `…while a record carrying Recorded Future's OWN keys still reaches it (got ${rf?.parserUsed})`);
+  }
 }
 
 // ── 693. Every offered notification channel has a sender, or it says so ─────
