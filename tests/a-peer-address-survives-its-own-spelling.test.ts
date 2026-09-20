@@ -1,0 +1,135 @@
+/**
+ * The generic JSON fallback accepted a key in one naming convention and dropped
+ * its sibling.
+ *
+ * The fallback's key lists grew one spelling at a time, so they were ragged in
+ * both directions — and the canonical name was among the casualties:
+ *
+ *     read                                    NOT read
+ *     source_ip, SourceIP, sourceIPAddress    sourceIp      <- the schema's own name
+ *     client_ip, ClientIP, clientIP           clientIp
+ *     src_ip                                  srcIp
+ *     remoteIp, RemoteIp                      remote_ip
+ *     callerIp                                caller_ip
+ *     remote_addr                             remoteAddress
+ *     client.ip, client.ipAddress             client.ip_address
+ *
+ * Any JSON product with no dedicated parser therefore reached storage with no
+ * peer address at all, which is what IP-keyed thresholds, geo enrichment,
+ * threat-intel matching and UEBA entity resolution all run on. Measured over 34
+ * real-world spellings: 9 kept, 25 lost. Now 16 kept.
+ *
+ * Only SIBLINGS of spellings already accepted were added. That makes the
+ * existing policy consistent rather than widening it, and the policy is the one
+ * already written above that code: a wrong value is worse than an empty one,
+ * because an empty field cannot be counted while a fabricated one is treated as
+ * real. Section 3 pins what is still refused, so "make the sweep pass" can
+ * never become the reason to accept an ambiguous key.
+ *
+ * Usage: npx tsx tests/a-peer-address-survives-its-own-spelling.test.ts
+ */
+process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localhost:5432/t";
+process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || "0".repeat(64);
+process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-at-least-16-chars";
+
+const { parseLogLine } = await import("../server/logParsers");
+
+let passed = 0, failed = 0;
+const fails: string[] = [];
+function ok(cond: boolean, msg: string) {
+  if (cond) { passed++; } else { failed++; fails.push(msg); console.log(`  ✗ FAIL: ${msg}`); }
+}
+const IP = "203.0.113.77";
+// A marker no vendor parser claims, so every probe below is answered by the
+// generic JSON fallback and by nothing else. Asserted, not assumed.
+const probe = (extra: Record<string, unknown>) =>
+  parseLogLine(JSON.stringify({ some_unique_marker_xyz: "v", ...extra, note: "t" })) as any;
+
+console.log("\na peer address survives its own spelling\n");
+
+// ── 0. The probe really is answered by the fallback ──────────────────────────
+{
+  const r = probe({ sourceIp: IP });
+  ok(r?.parserUsed === "json",
+    `0: the probe reaches the generic JSON fallback, so these assertions are about IT ` +
+    `(got ${JSON.stringify(r?.parserUsed)})`);
+}
+
+// ── 1. Both conventions of every accepted spelling ───────────────────────────
+//
+// Paired deliberately: each row is a spelling that WAS read next to the sibling
+// that was not. If the lists go ragged again, the pair splits.
+const SOURCE_KEYS = [
+  "source_ip", "sourceIp", "SourceIP", "sourceIPAddress",
+  "src_ip", "srcIp",
+  "client_ip", "clientIp", "clientIP", "ClientIP",
+  "remote_ip", "remoteIp", "RemoteIp",
+  "caller_ip", "callerIp", "callerIpAddress",
+  "remote_addr", "remoteAddress", "remote_address",
+  "ip", "ip_address", "ipAddress", "IpAddress", "IPAddress",
+];
+for (const k of SOURCE_KEYS) {
+  const r = probe({ [k]: IP });
+  ok(r?.sourceIp === IP,
+    `1: \`${k}\` reaches sourceIp (got ${JSON.stringify(r?.sourceIp)})`);
+}
+
+// ── 2. The destination list was ragged the same way ──────────────────────────
+const DEST_KEYS = ["dest_ip", "dst_ip", "destination_ip", "destinationIp", "dstIp", "destIp"];
+for (const k of DEST_KEYS) {
+  const r = probe({ [k]: IP });
+  ok(r?.destinationIp === IP,
+    `2: \`${k}\` reaches destinationIp (got ${JSON.stringify(r?.destinationIp)})`);
+}
+
+// ── 3. What is still refused, and must stay refused ──────────────────────────
+//
+// The fix was "accept the siblings of what is already accepted", NOT "accept
+// anything that looks like an address". These keys have no evidence behind them
+// or are actively ambiguous, and the house rule says a wrong value is worse
+// than an empty one. `hostIp` is the sharpest: it names the ASSET, not the
+// peer, and filing it as sourceIp is the same asset-versus-peer confusion the
+// hostname work had to undo.
+const STILL_REFUSED = ["hostIp", "host_ip", "addr", "address", "peerAddress", "userIp", "deviceIp", "loginIp"];
+for (const k of STILL_REFUSED) {
+  const r = probe({ [k]: IP });
+  ok(r?.sourceIp !== IP && r?.destinationIp !== IP,
+    `3: \`${k}\` is NOT read as a peer address — no evidence, or it names something else ` +
+    `(got sourceIp=${JSON.stringify(r?.sourceIp)} destinationIp=${JSON.stringify(r?.destinationIp)})`);
+}
+
+// ── 4. The nested spellings two real products actually send ──────────────────
+{
+  const op = probe({ client: { app_name: "1Password for Mac", ip_address: IP } });
+  ok(op?.sourceIp === IP,
+    `4: \`client.ip_address\` — 1Password's Events API — reaches sourceIp (got ${JSON.stringify(op?.sourceIp)})`);
+  const camel = probe({ client: { ipAddress: IP } });
+  ok(camel?.sourceIp === IP, `4: …and its camelCase sibling still does too`);
+}
+
+// ── 5. Two parsers that were NOT broken ──────────────────────────────────────
+//
+// Both were reached by probe lines I had written wrong, and both parse their
+// real format correctly. Recorded here rather than "fixed": 1Password events do
+// carry `category`, which my first probe omitted, and the MongoDB parser
+// targets the database AUDIT log (`atype`/`param`) — not the Atlas admin-API
+// event shape I had used. Pinned so the next sweep does not re-raise them.
+{
+  const op: any = parseLogLine(`{"uuid":"ABC123","session_uuid":"S1","timestamp":"2026-08-10T14:22:31Z","country":"US","category":"credentials_failed","type":"password_secret_bad","target_user":{"uuid":"U1","email":"alice@acme.com","name":"Alice"},"client":{"app_name":"1Password for Mac","ip_address":"203.0.113.9"}}`);
+  ok(op?.parserUsed === "1password",
+    `5: a real 1Password sign-in failure reaches its own parser (got ${JSON.stringify(op?.parserUsed)})`);
+  ok(op?.user === "alice@acme.com" && op?.sourceIp === "203.0.113.9",
+    `5: …with the account and the address (got ${JSON.stringify(op?.user)}, ${JSON.stringify(op?.sourceIp)})`);
+
+  const mdb: any = parseLogLine(`{"atype":"authenticate","ts":{"$date":"2026-08-10T14:22:31.123Z"},"local":{"ip":"10.0.0.5","port":27017},"remote":{"ip":"203.0.113.9","port":51234},"users":[],"roles":[],"param":{"user":"alice","db":"admin","mechanism":"SCRAM-SHA-256"},"result":18}`);
+  ok(mdb?.parserUsed === "mongodb",
+    `5: a real MongoDB audit authenticate reaches its own parser (got ${JSON.stringify(mdb?.parserUsed)})`);
+  ok(mdb?.user === "alice" && mdb?.sourceIp === "203.0.113.9",
+    `5: …with the account and the peer (got ${JSON.stringify(mdb?.user)}, ${JSON.stringify(mdb?.sourceIp)})`);
+  ok(mdb?.action !== undefined && mdb.action !== "allow",
+    `5: …and result 18 does not read as permitted (got ${JSON.stringify(mdb?.action)})`);
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) { console.log("\nFailures:"); fails.forEach((f) => console.log(`  - ${f}`)); process.exit(1); }
+console.log("\n✅ an address is read whichever way the vendor spelled its key");

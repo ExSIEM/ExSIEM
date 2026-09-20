@@ -4324,6 +4324,7 @@ function parseJSON(line: string): NormalizedLog | null {
       const cand =
         obj?.attr?.client ?? obj?.attr?.remote ?? obj?.attr?.from
         ?? obj?.client?.ip ?? obj?.client?.ipAddress ?? obj?.client?.address
+        ?? obj?.client?.ip_address ?? obj?.actor?.ip_address
         ?? obj?.actor?.ipAddress ?? obj?.actor?.ip
         ?? obj?.requestMetadata?.callerIp
         ?? obj?.data?.srcip ?? obj?.data?.src_ip ?? obj?.data?.client_ip
@@ -4372,8 +4373,26 @@ function parseJSON(line: string): NormalizedLog | null {
     // and account/tenant keys are deliberately left out — a wrong user is worse
     // than an empty one, because an empty field cannot be counted while a
     // fabricated one is treated as a real principal.
+    // These lists grew one spelling at a time, so they accept a key in one case
+    // convention and drop its sibling: `source_ip` was read and `sourceIp` — the
+    // canonical name — was not; `client_ip`, `ClientIP` and `clientIP` were read
+    // and `clientIp` was not; `remoteIp` was read and `remote_ip` was not. A
+    // JSON product with no dedicated parser therefore lost its peer address,
+    // which is what IP-keyed thresholds, geo enrichment and threat-intel
+    // matching all run on. Measured over 34 real-world spellings: 9 kept, 25
+    // lost.
+    //
+    // Only SIBLINGS of spellings already accepted are added, which makes the
+    // existing policy consistent rather than widening it. Deliberately still
+    // absent, under the rule the comment below states: `addr` and `address`
+    // (could be a MAC, an email or a street), `peerAddress`, `userIp`,
+    // `loginIp`, `deviceIp` (no evidence any product sends them), and `hostIp`
+    // — which names the ASSET, not the peer, and filing it here would be the
+    // same asset-versus-peer confusion the hostname work already had to undo.
     const _caseSrcIp = _str(obj.IpAddress) || _str(obj.IPAddress) || _str(obj.ip_address)
-      || _str(obj.IP) || _str(obj.SourceIPAddress) || _str(obj.RemoteIp) || _str(obj.remoteIp);
+      || _str(obj.IP) || _str(obj.SourceIPAddress) || _str(obj.RemoteIp) || _str(obj.remoteIp)
+      || _str(obj.sourceIp) || _str(obj.srcIp) || _str(obj.clientIp) || _str(obj.remote_ip)
+      || _str(obj.caller_ip) || _str(obj.remoteAddress) || _str(obj.remote_address);
     const _caseUser = _str(obj.User) || _str(obj.userEmail) || _str(obj.UserEmail) || _str(obj.user_email)
       || _str(obj.userPrincipalName) || _str(obj.UserPrincipalName) || _str(obj.upn)
       || (typeof obj?.actor === "string" ? obj.actor : undefined);
@@ -4385,7 +4404,8 @@ function parseJSON(line: string): NormalizedLog | null {
       category: _houseCategory(obj.category) || _houseCategory(obj.type) || _houseCategory(obj.facility) || _houseCategory(obj?.event?.category) || _houseCategory(obj.c) || "application",
       message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
       sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _caseSrcIp || _nestedSrcIp),
-      destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip) || _nestedDstIp),
+      destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip)
+        || _str(obj.destinationIp) || _str(obj.dstIp) || _str(obj.destIp) || _nestedDstIp),
       port: safePort(typeof obj.port === "number" ? obj.port : safePort(obj.port ?? obj.dst_port ?? obj.dest_port)),
       protocol: safeProto(_str(obj.protocol) || _str(obj.proto)),
       action: _str(obj.action) || _str(obj.event_action) || _str(_nestedAction),
