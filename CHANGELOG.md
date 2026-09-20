@@ -3,6 +3,173 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1319.0] - 2026-09-20
+
+### Security — the 2.1313.0 external audit, remediated
+
+The audit (`ExSIEM_2.1313.0` scan report) confirmed 24 findings — 5 High, 15
+Medium, 4 Low — and held the release on the five High ones. This release
+addresses every finding. Each fix carries a gate under `tests/` that was
+shown to fail with the defect reintroduced before it was trusted, wired by
+name into the `security-gate` job. Where an auditor's claim did not reproduce,
+the commit says so and what was actually wrong.
+
+#### Release blockers
+
+- **H-01 — SAML/OIDC sessions bypassed the tenant MFA policy.** The policy was
+  an inline check in the native branch of `isAuthenticated`, keyed on TOTP
+  enrolment; the passport branch had none, and the environment-configured SSO
+  callbacks never stamped the policy at all. `server/sessionAssurance.ts` is
+  now the one predicate every login path asks, from what the session proved:
+  `mfaVerified` (stamped only where a factor was verified), a legacy clause
+  for pre-change native sessions, or the assurance the verify classified from
+  the IdP's **signed** claims — OIDC `amr` (RFC 8176, never `pwd` alone) or
+  `acr`, SAML `AuthnContextClassRef` or the ADFS `authnmethodsreferences`
+  attribute. An enrolled user in a password-only federated session gets
+  `403 {mfaStepUpRequired}` and proves the factor at `POST /api/auth/mfa-step-up`
+  (same lockout, replay claim and audit trail as login); an unenrolled one is
+  sent to setup. `SSO_ACCEPT_UPSTREAM_MFA=false` steps every federated login
+  up regardless of the IdP. Gates: `session-mfa-assurance` (26),
+  `sso-upstream-mfa-assurance` (41).
+- **H-02 — forwarders authenticated on the path identifier by default.** A
+  tenant with no forwarder secret ingested on the URL-path agent ID alone,
+  indefinitely. It is now **refused** unless the tenant holds a dated legacy
+  window (`tenants.forwarder_legacy_until`): `migrations/0034` grants 30 days to
+  tenants that exist at upgrade time so no deployed collector stops mid-upgrade;
+  `POST /api/tenants/:id/forwarder-legacy-window` grants at most 90 more
+  (refused once a secret exists; audited); `GET /api/admin/forwarder-auth-inventory`
+  lists every tenant's mode. `EXSIEM_REQUIRE_FORWARDER_SECRET=true` remains the
+  fleet cut-off and overrides every window. Gate: `forwarder-credential` (57).
+- **H-03 — the bare-metal installer served plaintext by default.** Standalone
+  and manager installs now choose a transport before the host is touched:
+  `--tls-self-signed` (recommended; a 10-year pair with the right SANs, reused
+  across re-runs so pinned agents keep working), `--tls-cert/--tls-key`, or
+  `--allow-plaintext`. A terminal is asked (plaintext must be typed); a piped
+  or `--yes` run refuses, naming the three flags, having changed nothing.
+  Plaintext opens only `Nginx HTTP`, labels every `http://` line "PLAINTEXT —
+  lab only", and the uninstaller closes exactly the profile the installer
+  opened. Gate: `installer-transport-policy` (57).
+- **H-04 — manual release dispatch bypassed provenance.** `release.yml` admits
+  `workflow_dispatch` from `main` only, proves through the Actions API that a
+  successful push-triggered CI run exists for the exact commit (on both trigger
+  paths), derives the tag from `package.json` (an explicit input must agree,
+  `VERSION` must agree), and fails on a missing CHANGELOG section instead of
+  stubbing one. The job runs under a `release` environment so required
+  reviewers can be attached in repository settings. Gate:
+  `release-workflow-provenance` (43).
+- **H-05 — mutable action tags in release-authority workflows.** All 52
+  third-party `uses:` across the five workflows are pinned to the peeled commit
+  of the newest release in the same major, with the version beside each; a gate
+  refuses any unpinned reference and Dependabot keeps the pins current. Gate:
+  `workflow-actions-sha-pinned` (168).
+
+#### Medium
+
+- **M-01 — Caddy overlay trusted zero hops.** The overlay now sets
+  `TRUSTED_PROXY_HOPS=1` (the operator's value still wins). The auditor's
+  claim that this produced a non-Secure session cookie **does not reproduce**:
+  express-session runs with `proxy: true` and reads `X-Forwarded-Proto`
+  itself. What zero hops did break — `req.ip` being Caddy's address for every
+  client, one shared rate-limit bucket, and the first-admin registration
+  locality gate passing for any internet client — is what the fix and the docs
+  now say. Gate: `compose-durable-and-proxy-trust` (21).
+- **M-02 — the Node port was reachable beside nginx.** `HOST` is honoured
+  (`server/lib/listenAddress.ts`: unset → `0.0.0.0`, unchanged for existing
+  installs; an IP literal → as given; anything else refuses to boot rather than
+  widening the port on a typo). The installer writes `HOST=127.0.0.1` and
+  `TRUSTED_PROXY_HOPS=1` for a standalone host, `0.0.0.0` + `1` for a manager
+  (ingest nodes dial the port), and `0` hops for an ingest node. Gate:
+  `server-bind-host` (30).
+- **M-03 — passkey sessions failed the MFA gate.** The predicate above reads
+  `session.mfaVerified`; a user-verified passkey login satisfies the policy
+  without TOTP enrolment, and the flag is stamped before the tenant lookup so a
+  failed policy read cannot leave a verified session unmarked.
+- **M-04 / M-05 — platform data exposed to tenant admins.** `GET /api/cluster/status`
+  (and its alias), `GET /api/system/update/stream` and `/update/history` are
+  `requireSuperAdmin` as middleware on the effective role; a tenant-scoped API
+  key is refused. The client renders those panels for superadmins only and
+  never reconnects a refused event stream. Gate:
+  `platform-status-superadmin-only` (64).
+- **M-06 — `restore_file` could not be executed by the agent.** The console
+  sends `{artifactId}` or `{sha256, path}`; the server resolves either into the
+  canonical `{sha256, path, quarantinePath?}` from a quarantine record this
+  tenant's own agent produced (the `agent_artifacts` row the result route now
+  writes, or the completed `quarantine_file` action), refuses foreign, missing
+  or already-restored records, and signs the resolved params. The endpoint
+  refuses a copy outside its quarantine directory, a symlink, a relative or
+  `..` destination, and any protected destination. Gate:
+  `restore-file-contract` (70).
+- **M-07 — Docker uninstall mishandled Compose volumes.** Resources are found
+  by Compose label (project, working dir, config files); `--keep-data` runs no
+  `docker volume rm` at all and lists what it kept; name-only matches are
+  confirmed or skipped; the hard-coded bare-name list is gone. Gate:
+  `uninstall-compose-volumes` (37).
+- **M-08 / M-09 — backups and the ingest spool were not durable in Compose.**
+  The image creates `/var/lib/exsiem/backups` and `/var/lib/exsiem/ingest-spool`
+  for the runtime user; `docker-compose.yml` mounts `app_backups` and
+  `ingest_spool` and sets `INGEST_SPOOL_DIR` explicitly.
+- **M-10 — HTTP ingest acknowledged telemetry the forwarder had lost.** The
+  forwarder reports per call what it did with the batch; `/api/logs/ingest` on
+  an ingest node answers **503 + `Retry-After`** for any loss or nothing-held,
+  `202 durable:false` for memory-only, `202 durable:true` for spooled, 200 for
+  delivered. The forwarder's spool follows the batch writer's production
+  default. Gates: `ingest-forward-ack-honesty` (30),
+  `forward-spool-production-default` (16).
+- **M-11 — correlation was lost after queue persistence.** The drain records
+  every claimed id in `correlation_outbox` in the same statement that stores
+  the row; failures back off exponentially and a cluster-safe sweeper retries
+  until success, orphaning by retention, or `INGEST_CORRELATION_MAX_ATTEMPTS`
+  (10) and a dead-letter row. Retries are at-least-once; fingerprint dedup
+  absorbs a repeat. Gate: `correlation-outbox` (44).
+- **M-12 — unbounded threshold-check waiter queue.** One FIFO per tenant with a
+  rotating cursor; `THRESHOLD_WAITERS_MAX` (5000), `THRESHOLD_WAITERS_PER_TENANT_MAX`
+  (1000), `THRESHOLD_WAITER_MAX_AGE_MS` (60 s); an arriving key over a cap is
+  refused, counted and logged; stats reach `/api/system-status`. Gate:
+  `threshold-scheduler-bounds` (28).
+- **M-13 — pnpm 11 failed inside the declared range.** The real cause is that
+  pnpm 11 no longer reads `onlyBuiltDependencies`/`ignoredBuiltDependencies`
+  (the audit named placeholder strings in `allowBuilds`; there were none). The
+  policy is now the `allowBuilds` map both majors read; `engines.pnpm` is
+  `>=10.33.0 <12`; CI installs both majors from the frozen lockfile. Gate:
+  `pnpm-build-script-policy` (38).
+- **M-14 — the Windows MSI was unsigned.** `agent-msi.yml` Authenticode-signs
+  and timestamps the package when `MSI_SIGNING_PFX_BASE64` /
+  `MSI_SIGNING_PFX_PASSWORD` and `MSI_SIGNING_SUBJECT` are configured, verifies
+  the signer identity, writes the sidecar after signing, and labels an unsigned
+  build; `tools/fetch-agent-msi.sh` refuses any package whose signer is not
+  `EXSIEM_MSI_EXPECTED_SIGNER` once that is set. No certificate exists in this
+  repository, so the signing path is verified by parsing and a shape gate only.
+  Gate: `fetch-agent-msi-signer-check` (37).
+- **M-15 — the five largest modules.** Not split in this release. A size
+  ratchet (`module-size-ratchet`) pins `routes.ts`, `logParsers.ts`,
+  `exqlEngine.ts`, `storage.ts` and `routes/productionSiem.ts` at their current
+  line counts: each may only shrink, and no sixth module may cross the
+  threshold.
+
+#### Low
+
+- **L-01** — the replay guard refuses one-time artifacts when the shared store
+  fails unless the process is provably alone (one worker, standalone, no
+  declared fleet); no environment override. Gate:
+  `auth-replay-guard-fail-closed` (25).
+- **L-02** — production refuses a missing `FIELD_ENCRYPTION_KEY` or one equal
+  to `SESSION_SECRET`; development keeps the fallback and warns once. Gate:
+  `field-key-separation` (11).
+- **L-03** — the four prefix-redundant indexes are gone from the schema and
+  dropped `CONCURRENTLY` by `migrations/0033`; a gate refuses any declared index
+  that is a strict left-prefix of another btree on the same table. Gate:
+  `schema-index-prefix-redundancy` (13).
+- **L-04** — the six harness defects: `xml-crypto` resolved from node-saml,
+  the pnpm shim launched through tsx's real entry, the abuse.ch `Auth-Key`
+  assertion, `EXSIEM_FORCE_DB_PUSH=1` in the abort test, a loud browser skip
+  that CI still enforces, and an explicit exit in the syslog test — whose
+  cause is the pg pool's idle connection, not Piscina.
+
+#### Owner actions this release cannot make from code
+
+Protection rules on the `release` GitHub environment; the MSI signing
+secrets and subject variable; a `CODEOWNERS` entry for `.github/workflows`.
+
 ## [2.1318.0] - 2026-09-20
 
 ### Fixed
