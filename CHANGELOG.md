@@ -3,6 +3,93 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1329.0] - 2026-09-20
+
+### Security — a correctness review of the audit remediation
+
+Ten files the 2.1319.0 and 2.1326.0 changes touched were reviewed against
+their callers, the sites that mint what they check, and the gates that hold
+them. Ten findings; nine are fixed here, each with its gate shown red with
+the fix reverted; the tenth is recorded under Notes.
+
+- **The MFA policy toggle was exempt from the MFA gate for writes.**
+  `/api/admin/mfa-policy` sat on the unconditional exempt list, so a session
+  that had not satisfied the tenant policy could `POST {mfaRequired: false}`
+  and switch org-wide MFA off for every user — a phished admin password
+  reached the one switch the policy exists to put behind a factor. The
+  carve-out guarded against an admin locking the tenant out by enabling the
+  policy before enrolling; the route already refuses that, and the `mfa-*`
+  paths are the self-service way through. The exemption is method-aware now:
+  the policy path is exempt for `GET`/`HEAD` only, and an unstated method
+  counts as a write.
+- **The register session never stamped how it logged in.** The bootstrap
+  register path minted a native session with no `loginMethod`; the legacy
+  clause reads an unstamped native session as pre-dating the stamp and lets
+  an enrolled user through on enrolment alone, so the operator's register
+  session passed the policy for its whole lifetime once they enrolled from
+  any other browser. It stamps `password` now, like every other native mint,
+  and the gate holds that every mint in `localAuth.ts` and `passkeys.ts`
+  does. Gate: `session-mfa-assurance` (37).
+- **The replay guard forgot what the shared store had accepted.** L-01's
+  single-worker fallback was written only on the fallback path, so a TOTP
+  code, SAML assertion id or OIDC jti claimed through Postgres at t0 could be
+  replayed at t0+10 s if the store failed in between — the fallback found no
+  entry and said "first". Every claim the store accepts is recorded in the
+  same bounded map now. Gates: the static one pins the write-through (27);
+  `auth-replay-guard-outage-after-success` (7) claims through a real
+  PostgreSQL, renames the table away, presents the artifact again and
+  expects the refusal.
+- **Outbox rows were due before the lane had correlated them.** M-11
+  inserted the row due immediately, so the 30 s sweeper — this node's or a
+  sibling's — claimed rows the lane was still correlating inline: the same
+  batch through detection twice on every hot cycle, retries counted that
+  never failed, and the lane's settle deleting rows out from under the
+  sweeper. `DRAIN_SQL` and `POISON_MOVE_SQL` write `next_attempt_at` as
+  now + the sweep lease (120 s), so a row is due only once its lane's own
+  attempt has had the same window. Gate: `correlation-outbox` (46).
+- **Two pool settings could become `NaN`, and the replica pool ignored the
+  budget clamp.** `DB_POOL_MAX` and `DB_MAX_CONNECTIONS` had no parse
+  fallback: "fifty" or "auto" sized every pool as NaN, disabled the clamp
+  (every comparison false) and, with a declared multi-node topology in
+  production, refused to boot over a "NaN/node usable budget". The replica
+  pool was sized from the raw `DB_POOL_MAX / workers` share while the main
+  pool had been clamped to fit the measured ceiling, so a node with
+  `DATABASE_REPLICA_URL` exceeded the very budget the clamp had computed. Both
+  settings fall back to their defaults; the replica pool is sized from the
+  clamped share. Gate: `cluster-connection-budget` (23), including a live
+  boot with `DB_POOL_MAX=fifty`. Both settings gain reference entries.
+- **CSV header detection counted prototype members as known fields.** A
+  truthy lookup on a plain-object synonym map answered `constructor` and
+  `__proto__` with a prototype member, so a data row of member names scored
+  two "known fields" and was taken for a header. Own keys only now. Gate:
+  `source-config-and-multiline` (29).
+- **The forwarder inventory computed the fleet cut-off itself**, with a copy
+  of the `EXSIEM_REQUIRE_FORWARDER_SECRET` regex beside a call to the
+  authenticator that already answers it; it asks `forwarderSecretRequired()`
+  now. Gate: `forwarder-credential` (58).
+- **Every setting the server reads has a reference entry, or is on a
+  baseline that may only shrink.** CLAUDE.md says every setting gets an entry
+  in `docs/CONFIGURATION.md`; nothing enforced it beyond the `[first-run]`
+  sections, and four settings the boot log tells operators to set had none.
+  `env-reference-ratchet` derives every `process.env` read in `server/` and
+  every backticked name in the reference, and holds a committed baseline of
+  the undocumented (212 of 435) that a new read cannot join and that fails
+  as stale when it shrinks without `--write`. `DB_MAX_CONNECTIONS`,
+  `DB_IDLE_TX_TIMEOUT_MS` and the six `INGEST_QUEUE_*` settings are
+  documented here.
+
+### Notes
+
+- Recorded, not fixed: the three forwarder legacy-window handlers (and the
+  forwarder-secret route) each resolve the target tenant and the caller's
+  role with a user lookup and seven duplicated lines; one
+  `resolveTenantTarget(req)` reading the server-controlled `req.user.role`
+  would replace all four. Left for a change that can move the gate's inline
+  pins with it.
+- Verified: tsc 0 errors; security-regression 12,036/0; the real server
+  booted against PostgreSQL 16 with all 51 runtime tables present; lint
+  ratchet at baseline; every touched gate green.
+
 ## [2.1328.0] - 2026-09-20
 
 ### Fixed — two pivots that put a whole estate in one bucket
