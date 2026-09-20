@@ -381,11 +381,6 @@ export function registerSamlStrategy(opts?: {
         // the user simply re-SSOs (the no-refresh path in isAuthenticated 401s cleanly).
         // TTL is env-tunable (SAML_SESSION_SECONDS), default 8h, floor 5m.
         const ttlSec = Math.max(300, Number(process.env.SAML_SESSION_SECONDS) || 8 * 3600);
-        // The principal is serialized VERBATIM into the sessions table
-        // (passport.serializeUser is the identity function). Role/tenant are
-        // re-read per request anyway, so the session needs the envelope only —
-        // never the password hash, MFA secret ciphertext or backup-code hashes.
-        const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...principal } = row as any;
         // MFA assurance, from the SIGNED assertion's AuthnContextClassRef (or
         // the ADFS/Entra authnmethodsreferences attribute): the IdP's statement
         // that a second factor was used is trusted exactly as far as the
@@ -397,6 +392,11 @@ export function registerSamlStrategy(opts?: {
         // stored config as before.
         const mfaAssurance = assuranceForSamlProfile(profile);
         const tenantMfaRequired = await lookupTenantMfaRequired((row as any).tenantId || provisioning?.tenantId || DEFAULT_TENANT_ID);
+        // The principal is serialized VERBATIM into the sessions table
+        // (passport.serializeUser is the identity function). Role/tenant are
+        // re-read per request anyway, so the session needs the envelope only —
+        // never the password hash, MFA secret ciphertext or backup-code hashes.
+        const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...principal } = row as any;
         done(null, {
           ...principal,
           claims: { sub: row.id, email: row.email },

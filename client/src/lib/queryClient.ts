@@ -239,8 +239,7 @@ export async function apiRequest(
     credentials: "include",
   }, MUTATION_TIMEOUT_MS);
 
-  // A write from a session the MFA gate has closed goes to the same page a
-  // read would; the caller still sees a failure, because the write did not happen.
+  // MFA-gated session: same redirect a read gets; the write still fails.
   if (await redirectForMfaGate(res)) throw new Error(`403: ${MFA_STEP_UP_MESSAGE}`);
   await throwIfResNotOk(res);
   return res;

@@ -119,7 +119,7 @@ console.log("\n=== source: the verdict reaches the session from the classifier o
     "completeSsoLogin stamps it only inside `if (upstreamMfa?.satisfied === true)` where upstreamMfa is the principal's assurance");
   ok(/shapePrincipal\(row, cfg, assuranceForOidcClaims\(claims\)\)/.test(sso), "the per-tenant OIDC verify attaches assuranceForOidcClaims(claims) to the principal");
   const saml = read("server/samlAuth.ts").replace(/\/\/[^\n]*/g, "");
-  ok(/const mfaAssurance = assuranceForSamlProfile\(profile\);[\s\S]{0,400}?mfaAssurance,\s*tenantMfaRequired,\s*\}\)/.test(saml), "the SAML verify attaches assuranceForSamlProfile(profile) (and the tenant policy) to the principal");
+  ok(/const mfaAssurance = assuranceForSamlProfile\(profile\);[\s\S]{0,600}?mfaAssurance,\s*tenantMfaRequired,\s*\}\)/.test(saml), "the SAML verify attaches assuranceForSamlProfile(profile) (and the tenant policy) to the principal");
   const auth = read("server/auth.ts").replace(/\/\/[^\n]*/g, "");
   ok(/user\.mfaAssurance = assuranceForOidcClaims\(claims\);/.test(auth), "the env OIDC verify attaches assuranceForOidcClaims(claims) to the principal");
   const ass = read("server/sessionAssurance.ts").replace(/\/\/[^\n]*/g, "");

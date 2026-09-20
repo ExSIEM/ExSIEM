@@ -673,6 +673,15 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["mfa", "2fa", "two factor", "totp", "authenticator", "otp", "my account", "profile", "security key"],
       },
       {
+        // Reached by the tenant MFA gate, never by browsing: an enrolled user
+        // whose session has not yet proven the factor is sent here to enter a
+        // code (H-01 step-up). Hidden like /mfa-setup, catalogued so the search
+        // index knows every routed page.
+        icon: ShieldCheck, label: "Verify Two-Factor", href: "/mfa-setup/step-up", hidden: true,
+        description: "Enter an authenticator code for this session",
+        keywords: ["mfa", "2fa", "step up", "verify", "code", "authenticator"],
+      },
+      {
         icon: Rocket, label: "Onboarding Wizard", href: "/onboarding", hidden: true,
         description: "First-run setup: sources, agents and users",
         keywords: ["onboarding", "setup", "wizard", "getting started", "first run", "install", "quickstart"],

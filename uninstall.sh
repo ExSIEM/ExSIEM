@@ -1173,7 +1173,11 @@ remove_firewall_rules() {
         # nothing is guessed and 80/443 are left, as before.
         local _marker="/etc/exsiem/installer-ufw-rules" _rule _other_sites=""
         if [[ -f "$_marker" ]]; then
-            _other_sites=$(ls -1 /etc/nginx/sites-enabled 2>/dev/null | grep -vx 'exsiem' | grep -vx 'default' | tr '\n' ' ' || true)
+            local _site
+            for _site in /etc/nginx/sites-enabled/*; do
+                [[ -e "$_site" ]] || continue
+                case "${_site##*/}" in exsiem|default) ;; *) _other_sites+="${_site##*/} " ;; esac
+            done
             while IFS= read -r _rule; do
                 case "$_rule" in
                     'Nginx HTTP'|'Nginx HTTPS'|'Nginx Full')
