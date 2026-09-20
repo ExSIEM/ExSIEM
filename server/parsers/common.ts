@@ -1358,7 +1358,10 @@ export function _zonelessWallClockUtc(s: unknown): Date | null {
   // as the ISO spelling and was read in the server's zone for the same reason.
   // Only the year-first form is accepted: `08/08/26` is ambiguous between
   // MM/DD/YY and DD/MM/YY and guessing it would invent an event time.
-  const m = s.trim().match(/^(\d{4})[-/](\d{2})[-/](\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3})\d*)?$/);
+  // The separator between date and time may be `T` or RUNS of spaces, and the
+  // hour may be a single digit: MySQL's error log writes `2023-10-15  3:22:41`,
+  // two spaces and no leading zero, which the stricter shape refused.
+  const m = s.trim().match(/^(\d{4})[-/](\d{2})[-/](\d{2})(?:T|\s+)(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d{1,3})\d*)?$/);
   if (!m) return null;
   const y = +m[1], mo = +m[2], da = +m[3], hh = +m[4], mi = +m[5], ss = +m[6];
   if (mo < 1 || mo > 12 || da < 1 || da > 31 || hh > 23 || mi > 59 || ss > 59) return null;
@@ -1390,9 +1393,59 @@ export function _zonelessWallClockUtc(s: unknown): Date | null {
  * from the raw line. Widening this is a separate decision with separate
  * evidence; this changes ONLY the case that is unambiguously wrong today.
  */
+/**
+ * A wall clock that spells its month with letters, read with the configured
+ * syslog offset rather than the server's zone.
+ *
+ * The last of the shapes that kept a corpus record's event time tied to where
+ * the collector runs. Every one states a four-digit year and a named month, so
+ * there is nothing to infer and nothing to guess:
+ *
+ *   Mon DD YYYY HH:MM:SS       CEF `rt=` and LEEF `devTime=`  Jun 30 2026 14:30:00
+ *   DD Mon YYYY HH:MM:SS.fff   redis                          15 Aug 2026 14:22:31.456
+ *   DD-Mon-YYYY HH:MM:SS.fff   Tomcat / Catalina              28-Jul-2023 14:32:11.123
+ *   Day Mon DD HH:MM:SS.ffffff YYYY   Apache error_log        Wed Oct 11 14:32:52.123456 2023
+ *
+ * What is NOT here, deliberately: Microsoft DHCP's `08/08/26`. A two-digit year
+ * with an ambiguous day/month order cannot be read without picking an order,
+ * and picking one invents an event time rather than reporting one. It stays
+ * zone-dependent and stays recorded, which is the honest outcome.
+ *
+ * The fraction is a fraction, not a millisecond count — the same trap
+ * `_zonelessWallClockUtc` documents. Apache writes six digits; the first three
+ * are milliseconds and the rest are discarded, which is what `new Date` does
+ * with an ISO stamp too.
+ */
+export function _namedMonthWallClockUtc(v: unknown): Date | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim().replace(/^\[|\]$/g, "");
+  if (!s) return null;
+  let mon: number | undefined, day: number, year: number, hh: number, mi: number, ss: number, frac = "";
+  // `Wed Oct 11 14:32:52.123456 2023` — leading weekday, trailing year.
+  let m = s.match(/^[A-Za-z]{3}\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d+))?\s+(\d{4})$/);
+  if (m) {
+    mon = _RFC3164_MONTHS[m[1]]; day = +m[2]; hh = +m[3]; mi = +m[4]; ss = +m[5]; frac = m[6] ?? ""; year = +m[7];
+  } else if ((m = s.match(/^([A-Za-z]{3})\s+(\d{1,2})\s+(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d+))?$/))) {
+    // `Jun 30 2026 14:30:00`
+    mon = _RFC3164_MONTHS[m[1]]; day = +m[2]; year = +m[3]; hh = +m[4]; mi = +m[5]; ss = +m[6]; frac = m[7] ?? "";
+  } else if ((m = s.match(/^(\d{1,2})[\s-]([A-Za-z]{3})[\s-](\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d+))?$/))) {
+    // `15 Aug 2026 14:22:31.456` and `28-Jul-2023 14:32:11.123`
+    day = +m[1]; mon = _RFC3164_MONTHS[m[2]]; year = +m[3]; hh = +m[4]; mi = +m[5]; ss = +m[6]; frac = m[7] ?? "";
+  } else {
+    return null;
+  }
+  if (mon === undefined) return null;                       // not a month name
+  if (day < 1 || day > 31 || hh > 23 || mi > 59 || ss > 59) return null;
+  const ms = frac ? Number(frac.slice(0, 3).padEnd(3, "0")) : 0;
+  const d = new Date(Date.UTC(year, mon, day, hh, mi, ss, ms) - _syslogOffsetMin() * 60_000);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 export function vendorTime(v: unknown): Date {
   const zoneless = _zonelessWallClockUtc(v);
   if (zoneless) return zoneless;
+  const named = _namedMonthWallClockUtc(v);
+  if (named) return named;
   return new Date(v as any);
 }
 

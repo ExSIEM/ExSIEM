@@ -283,8 +283,13 @@ export function parseLEEF(line: string): NormalizedLog | null {
   // LEEF devTime is commonly epoch-millis (a numeric string): new Date("1622642400000")
   // is Invalid Date. Coerce numeric strings first (mirrors the CEF `rt` handling),
   // and guard so an unparseable value falls back to ingest time instead of NaN.
+  // The numeric path stays exactly as it was — epoch millis is not a wall clock
+  // and has no zone to get wrong. Only the STRING path changes: `devTime=Jun 30
+  // 2026 14:30:00` states no zone, so `new Date` read it in the collector's.
   const leefTs = extensions.devTime
-    ? new Date(/^\d+$/.test(String(extensions.devTime)) ? parseInt(extensions.devTime, 10) : extensions.devTime)
+    ? (/^\d+$/.test(String(extensions.devTime))
+        ? new Date(parseInt(extensions.devTime, 10))
+        : vendorTime(extensions.devTime))
     : new Date();
   return {
     timestamp: isNaN(leefTs.getTime()) ? new Date() : leefTs,
