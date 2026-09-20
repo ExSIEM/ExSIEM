@@ -84,6 +84,13 @@ cp .env.example .env
 #     never hands an agent a 127.0.0.1 that resolves to the endpoint — but the
 #     answer then depends on which interface it picks. Set it and it does not.
 # BACKUP_DIR=/var/lib/exsiem/backups   <- see step 3b; unset means backups fail at first use
+# TRUSTED_PROXY_HOPS=0  <- on THIS path nothing proxies for you: browsers reach Node
+#     directly on port 5000, and the template's default of 1 lets any of them forge
+#     req.ip through X-Forwarded-For (rate limits, the first-admin locality gate).
+#     Set it back to 1 only once nginx is in front — and then HOST=127.0.0.1 so the
+#     proxy is the port's only client. install.sh does both for you, and serves
+#     HTTPS from the first boot (--tls-self-signed); this from-source path is plain
+#     HTTP on every interface, which is a lab, not a server other people log in to.
 nano .env
 
 # 3b. Provision the backup destination (from-source installs only — install.sh
@@ -143,13 +150,19 @@ pnpm build
 ```
 
 **The pnpm version matters.** `package.json` declares `engines.pnpm`, and pnpm
-enforces it — an older pnpm stops with a message telling you to upgrade rather
-than failing in a way that looks like a repository defect. Two such failures
-were reported from older versions, and neither error names its real cause:
+enforces it — a pnpm outside the range stops with a message telling you to
+change version rather than failing in a way that looks like a repository
+defect. The range is bounded (`>=10.33.0 <12` at the time of writing) and CI
+runs this exact install under every major inside it: the range once said
+`>=10.33.0` while only 10.33.0 had ever been run, and pnpm 11 — inside it —
+failed, because pnpm 11 reads the build-script policy only in its `allowBuilds`
+form. Three such failures have been reported, and none of the errors names its
+real cause:
 
 - `ERR_PNPM_IGNORED_BUILDS`, sending you to an interactive `pnpm approve-builds`
   — an older pnpm does not read the build-script policy from
-  `pnpm-workspace.yaml`, so it thinks nothing has been decided.
+  `pnpm-workspace.yaml` at all, and pnpm 11 reads only its `allowBuilds` form;
+  either way it thinks nothing has been decided.
 - `SyntaxError: Invalid or unexpected token` partway through `pnpm build` — an
   older pnpm generates a `node_modules/.bin/esbuild` shim that runs a *native*
   binary through `node`.
@@ -168,7 +181,7 @@ So the decision is committed to `pnpm-workspace.yaml` instead of left to whoever
 | `es5-ext` | **refused** | Its postinstall prints a funding banner. Nothing depends on it running. |
 | `puppeteer` | **refused** | Downloads a ~150MB Chromium used only by the optional browser sweeps, which accept a system browser via `PUPPETEER_EXECUTABLE_PATH`. |
 
-`strictDepBuilds: true` is deliberate: if a future dependency wants to run a build script, the install fails until someone adds it to `onlyBuiltDependencies` or `ignoredBuiltDependencies` with a reason — rather than being skipped behind a warning nobody reads. CI runs this exact clean install on every change (`pnpm-clean-install`).
+`strictDepBuilds: true` is deliberate: if a future dependency wants to run a build script, the install fails until someone adds it to `allowBuilds` as `true` or `false` with a reason — rather than being skipped behind a warning nobody reads. The policy is one `allowBuilds` map, not the older `onlyBuilt…`/`ignoredBuilt…` lists, because pnpm 11 no longer reads those and pnpm 10.33 reads both. CI runs this exact clean install on every change, once per pnpm major `engines.pnpm` admits (`pnpm-clean-install`).
 
 ---
 

@@ -53,6 +53,10 @@ const BOOT_CREATED_TABLES = [
   "cluster_nodes",
   "community_feed_config",
   "community_shares",
+  // Correlation debt recorded by the ingest-queue drain in its own CTE and
+  // swept by the same module (2.1313.0 audit, M-11); queue mode only.
+  "correlation_outbox",
+  "correlation_outbox_dead",
   "darkweb_provider_state",
   "data_export_hec",
   "data_export_otlp",

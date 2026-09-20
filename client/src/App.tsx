@@ -40,6 +40,7 @@ const Roles               = lazyWithReload(() => import("@/pages/roles"));
 const Notifications       = lazyWithReload(() => import("@/pages/notifications"));
 const NetworkHierarchy    = lazyWithReload(() => import("@/pages/network-hierarchy"));
 const MFASetup            = lazyWithReload(() => import("@/pages/mfa-setup"));
+const MFAStepUp           = lazyWithReload(() => import("@/pages/mfa-step-up"));
 const Offenses            = lazyWithReload(() => import("@/pages/offenses"));
 const OffenseDetail       = lazyWithReload(() => import("@/pages/offense-detail"));
 const Artifacts           = lazyWithReload(() => import("@/pages/artifacts"));
@@ -216,6 +217,8 @@ function Router() {
       <Route path="/notifications" component={Notifications} />
       <Route path="/network-hierarchy" component={NetworkHierarchy} />
       <Route path="/mfa-setup" component={MFASetup} />
+      {/* Same root as /mfa-setup on purpose: SPA roots are reserved against honeypot paths by first segment. */}
+      <Route path="/mfa-setup/step-up" component={MFAStepUp} />
       <Route path="/offenses" component={Offenses} />
       <Route path="/offenses/:id" component={OffenseDetail} />
       <Route path="/artifacts" component={Artifacts} />

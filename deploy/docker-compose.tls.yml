@@ -15,6 +15,27 @@
 # 80/443 here so Caddy owns them.
 
 services:
+  # Caddy is a real, network-facing proxy, so the app must trust exactly one
+  # hop for req.ip to be the browser. The base stack sets TRUSTED_PROXY_HOPS=0
+  # (both of its entry points are loopback-only; see the comment there), and
+  # this overlay left it at 0 (audit M-01). What that did NOT break: the
+  # session cookie was already Secure — express-session runs with proxy:true,
+  # so its Secure decision reads X-Forwarded-Proto directly, independent of the
+  # trust-proxy count. What it DID break: req.ip was Caddy's container address
+  # for every client, so all of them shared one per-IP rate-limit bucket,
+  # API-key IP allowlists matched the proxy rather than the caller, and the
+  # first-admin registration gate ("must come from the local network") passed
+  # for ANY internet client, because a Docker bridge address is private.
+  #
+  # Compose merges `environment` by key with the override winning, so this one
+  # entry replaces the base value; the operator's own deploy/.env value still
+  # wins over the default here (2 for Caddy behind a cloud load balancer). The
+  # app port stays published on the host's 127.0.0.1 only, so the one caller
+  # that could still forge X-Forwarded-For at hops=1 is already on the host.
+  exsiem:
+    environment:
+      - TRUSTED_PROXY_HOPS=${TRUSTED_PROXY_HOPS:-1}
+
   caddy:
     image: caddy:2-alpine
     container_name: exsiem-caddy

@@ -20,8 +20,13 @@
 
 	encode zstd gzip
 
-	# Preserve the real client IP / proto for the app's trust-proxy logic
-	# (the app runs with TRUSTED_PROXY_HOPS=1 behind this single proxy).
+	# Preserve the real client IP / proto for the app's trust-proxy logic.
+	# deploy/docker-compose.tls.yml sets TRUSTED_PROXY_HOPS=1 on the app for
+	# this one proxy (the base stack runs with 0, which behind Caddy made every
+	# client look like this container: one shared rate-limit bucket, and the
+	# first-admin registration gate open to the internet because a bridge
+	# address is private). The Secure session cookie never depended on it —
+	# express-session's proxy:true reads X-Forwarded-Proto on its own.
 	reverse_proxy exsiem:5000 {
 		header_up X-Forwarded-Proto {scheme}
 		header_up X-Real-IP {remote_host}

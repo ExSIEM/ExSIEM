@@ -1,6 +1,6 @@
 /**
  * Cluster-wide single-use guard for authentication artifacts (TOTP codes, SAML
- * assertion IDs).
+ * assertion IDs, OIDC id_token jti).
  *
  * Both replay caches used to be per-process in-memory Maps. ExSIEM runs multi-worker
  * (cluster.ts) and can run multi-node, so a captured-but-still-valid TOTP code or SAML
@@ -18,20 +18,30 @@
  *   - a live row                                → nobody updates, returns false (REPLAY)
  * Postgres serialises the conflicting writers, so exactly one caller can ever win.
  *
- * Failure policy: on a DB error we fall back to the in-process map and log. Failing the
- * login outright would be pointless — every auth path already needs the DB to load the
- * user, so a DB outage fails the login anyway — and the fallback still blocks the
- * same-worker replay it always did.
+ * FAILURE POLICY — fail closed (audit L-01). When the shared store cannot answer, the
+ * artifact is REFUSED (treated as a replay). The previous policy fell back to the
+ * per-process map on any error, reasoning that a DB outage fails the login anyway;
+ * but the failure that matters is not an outage — it is this ONE statement failing
+ * (a missing grant on auth_replay_guard, a dropped table, a pool that answers reads
+ * and times out on writes) while the user load beside it succeeds. Under that failure
+ * every worker and every node kept its own map, so a captured assertion or code was
+ * accepted once PER PROCESS. The only deployment in which the local map is the whole
+ * truth is a process that is provably alone — see isVerifiedSingleWorker — and only
+ * there does the fallback remain. There is deliberately no environment override: a
+ * replay store that fails on a multi-worker install is an incident to fix, and a
+ * switch that makes it quiet would be the bypass the audit described with a name.
  *
  * #StumpIndustriesLLC;)
  */
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { RESOLVED_WORKER_COUNT } from "./cluster";
 
 const log = createChildLogger("auth-replay");
 
-// Local fallback, used only when the shared store is unreachable.
+// Local fallback, used only when the shared store is unreachable AND this process is
+// verifiably the only one that could accept the artifact.
 const _local = new Map<string, number>();
 const LOCAL_MAX = 20_000;
 
@@ -44,6 +54,48 @@ function localClaim(key: string, ttlMs: number, nowMs: number): boolean {
   }
   _local.set(key, nowMs + ttlMs);
   return true;
+}
+
+// ── Topology: is this process provably the only one that could accept the artifact? ──
+
+export interface ReplayGuardTopology {
+  /** Worker processes this node runs (cluster.ts's resolution of CLUSTER_WORKERS / NODE_ENV). */
+  workerCount: number;
+  /** EXSIEM_MODE: "standalone" is one node; "manager"/"ingest" declare a fleet. */
+  mode: string;
+  /** DB_CLUSTER_NODE_COUNT: an explicitly declared multi-node topology. */
+  declaredNodeCount: number;
+}
+
+/** The running process's topology, from the same sources the server sizes itself by. */
+export function currentReplayGuardTopology(env: NodeJS.ProcessEnv = process.env): ReplayGuardTopology {
+  return {
+    workerCount: RESOLVED_WORKER_COUNT,
+    mode: String(env.EXSIEM_MODE || "standalone").trim().toLowerCase(),
+    declaredNodeCount: Math.max(1, parseInt(env.DB_CLUSTER_NODE_COUNT ?? "1", 10) || 1),
+  };
+}
+
+/**
+ * True only when every request that could present this artifact must land on THIS
+ * process, so the in-process map is the complete replay record:
+ *   • exactly one worker — cluster.ts runs the server inline in the primary when the
+ *     resolved count is 1, so there is no sibling with a cold cache;
+ *   • standalone mode — a manager or ingest node shares its session store, and so its
+ *     logins, with the other nodes of the fleet;
+ *   • no declared multi-node database topology, for the same reason.
+ * Anything else is "not verified", which means fail closed. Production auto-scales to
+ * os.cpus() workers unless CLUSTER_WORKERS=1 is set, so a default production install
+ * is NOT single-worker and gets no fallback.
+ */
+export function isVerifiedSingleWorker(t: ReplayGuardTopology): boolean {
+  return t.workerCount === 1 && t.mode === "standalone" && t.declaredNodeCount <= 1;
+}
+
+let _topologyOverride: ReplayGuardTopology | null = null;
+/** Test seam: pin the topology the failure path consults (null restores the live one). */
+export function _setReplayGuardTopologyForTests(t: ReplayGuardTopology | null): void {
+  _topologyOverride = t;
 }
 
 let _tableReady: Promise<void> | null = null;
@@ -68,9 +120,30 @@ function ensureTable(): Promise<void> {
   }
 }
 
+// A failing store during an outage would otherwise write one audit row per login
+// attempt; one per minute names the condition without flooding the trail.
+const FAILURE_AUDIT_INTERVAL_MS = 60_000;
+let _lastFailureAuditAt = 0;
+function reportSharedStoreFailure(key: string, err: unknown, refused: boolean): void {
+  const now = Date.now();
+  if (now - _lastFailureAuditAt < FAILURE_AUDIT_INTERVAL_MS) return;
+  _lastFailureAuditAt = now;
+  // Lazy import: security.ts is a large module and this file is imported by every
+  // login path; the audit hook is only needed on the failure path.
+  import("./security").then(({ auditLog, SecurityEvents }) => {
+    auditLog(SecurityEvents.SUSPICIOUS_ACTIVITY, {
+      reason: "auth_replay_store_unavailable",
+      artifact: key.split(":")[0],
+      refused,
+      error: (err as any)?.message ?? String(err),
+    });
+  }).catch(() => { /* the log line above already names the condition */ });
+}
+
 /**
  * Atomically claim `key` for `ttlMs`. Returns true when the caller is the FIRST to claim
- * it (i.e. this use is legitimate), false when a live claim already exists (a REPLAY).
+ * it (i.e. this use is legitimate), false when a live claim already exists (a REPLAY) —
+ * or when the shared store failed and this process cannot vouch for the fleet.
  */
 export async function claimOnce(key: string, ttlMs: number): Promise<boolean> {
   const nowMs = Date.now();
@@ -92,11 +165,22 @@ export async function claimOnce(key: string, ttlMs: number): Promise<boolean> {
     }
     return rows.length > 0;
   } catch (e: any) {
-    log.warn(
-      `shared replay store unavailable (${e?.message ?? String(e)}) — falling back to the per-process guard; ` +
-      `cross-worker replay is not blocked while this persists`,
+    const topology = _topologyOverride ?? currentReplayGuardTopology();
+    if (isVerifiedSingleWorker(topology)) {
+      log.warn(
+        `shared replay store unavailable (${e?.message ?? String(e)}) — single-worker standalone process, ` +
+        `so the per-process guard is the complete record; falling back to it`,
+      );
+      reportSharedStoreFailure(key, e, false);
+      return localClaim(key, ttlMs, nowMs);
+    }
+    log.error(
+      `shared replay store unavailable (${e?.message ?? String(e)}) — refusing the one-time artifact: ` +
+      `${topology.workerCount} worker(s), mode ${topology.mode}, ${topology.declaredNodeCount} node(s) declared, ` +
+      `so a per-process guard could not block a replay against a sibling. Restore auth_replay_guard to restore logins.`,
     );
-    return localClaim(key, ttlMs, nowMs);
+    reportSharedStoreFailure(key, e, true);
+    return false;
   }
 }
 

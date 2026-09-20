@@ -10,7 +10,7 @@ All configuration is done via environment variables. For Docker, pass them with 
 |---|---|---|
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql://exsiem:password@localhost/exsiem_db` |
 | `SESSION_SECRET` | Random string for session signing (min 32 chars) | `openssl rand -base64 64` |
-| `FIELD_ENCRYPTION_KEY` | Key for stored-credential encryption and tamper-evident signing — see below. **Min 32 characters with at least 8 distinct characters**; production refuses to boot on a weaker value (same rule as `SESSION_SECRET`) | `openssl rand -base64 32` |
+| `FIELD_ENCRYPTION_KEY` | Key for stored-credential encryption and tamper-evident signing — see below. **Min 32 characters with at least 8 distinct characters, and never the same value as `SESSION_SECRET`**; production refuses to boot without it, on a weaker value (same rule as `SESSION_SECRET`), or when the two are equal | `openssl rand -base64 32` |
 
 ### `FIELD_ENCRYPTION_KEY`
 
@@ -20,10 +20,18 @@ It anchors four things: encryption of stored federated-search API keys
 (`server/activeResponse.ts`), and the audit-trail seal chain
 (`server/auditSeal.ts`).
 
-Each of those falls back to `SESSION_SECRET` when it is unset, so the product
-runs without it — but the two then share one key across unrelated trust domains,
-and rotating the session secret silently invalidates every existing forensic
-signature and audit seal. Set it separately.
+**Production requires it, and requires it to be its own key.** Each of those
+consumers used to fall back to `SESSION_SECRET` when it was unset, so the
+product ran without it — but the two then shared one key across unrelated
+trust domains (a leaked cookie-signing secret also decrypted every stored
+credential), and rotating the session secret silently invalidated every
+existing forensic signature, audit seal and encrypted column. So
+`enforceStartupSecurity` now refuses to start in production when
+`FIELD_ENCRYPTION_KEY` is unset **or equal to `SESSION_SECRET`**, naming the
+variable. Outside production the `SESSION_SECRET` fallback still works for a
+laptop `.env`, and field encryption logs one warning when it is in use.
+`install.sh`, `scripts/quickstart.sh` and the Helm chart all generate a distinct
+value; a from-source install sets it by hand.
 
 **Strength is checked at boot.** In production, `FIELD_ENCRYPTION_KEY` — and
 `ORI_ENCRYPTION_KEY`, `LOG_ENCRYPTION_MASTER_KEY`, `AGENT_MANIFEST_SIGNING_KEY`,
@@ -110,11 +118,12 @@ INGEST_FAST_COMMIT=true   # ~7.6% faster ingest; loses up to ~0.5s of logs on an
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `5000` | HTTP server port |
+| `HOST` | `0.0.0.0` | Interface the HTTP listener binds — an IP literal only. Unset keeps every interface, so nothing changes for an existing install. `install.sh` writes `127.0.0.1` on a **standalone** host, where nginx is the port's only client: nothing on the network can then reach the Node port directly and skip the proxy's TLS, rate-limit zones and `X-Forwarded-*` rewriting (which is also what made `TRUSTED_PROXY_HOPS=1` forgeable). A **manager** stays on `0.0.0.0` because its ingest nodes dial the port directly; a container binds `0.0.0.0` and is narrowed on the host side. A hostname is refused at boot rather than resolved, and an invalid value never falls back to every interface. The boot line says which socket was bound. |
 | `NODE_ENV` | `development` | Set to `production` for deployment |
 | `SESSION_SECRET` | — | **Required.** Random string for cookie signing |
 | `OIDC_DOMAINS` | (none) | Comma-separated domains to enable OIDC SSO (e.g., `your-domain.com`) |
 | `CLUSTER_WORKERS` | `auto` | Worker processes. `auto` (or unset) sizes from CPU cores, capped at 8 in production: each worker holds its own database pools, and an unbounded count on a high-core host exhausted PostgreSQL's `max_connections` at boot. A number sets it explicitly — bounded by what PostgreSQL can hold, not by cores. |
-| `TRUSTED_PROXY_HOPS` | `1` | Trusted reverse-proxy hops in front of the app. Decides how `req.ip` is derived, which drives per-IP rate limiting and the first-admin registration "must come from the local network" gate. Behind the documented nginx install leave `1`; behind N chained proxies or a cloud load balancer set N; exposed directly with no proxy set `0` — with a non-zero value and no real proxy, a client can forge `req.ip` through `X-Forwarded-For`. |
+| `TRUSTED_PROXY_HOPS` | `1` | Trusted reverse-proxy hops in front of the app. Decides how `req.ip` is derived, which drives per-IP rate limiting, API-key IP allowlists and the first-admin registration "must come from the local network" gate. Behind the documented nginx install leave `1`; behind N chained proxies or a cloud load balancer set N; exposed directly with no proxy set `0` — with a non-zero value and no real proxy, a client can forge `req.ip` through `X-Forwarded-For`. `install.sh` writes it explicitly per mode (`1` for standalone and manager, `0` for an ingest node); `deploy/docker-compose.yml` passes `0` and the Caddy TLS overlay `1` — see [Reverse Proxy and TLS](#reverse-proxy-and-tls). It has no bearing on the `Secure` cookie flag, which follows `X-Forwarded-Proto` on its own. |
 | `COOKIE_SECURE` | *(unset)* | Leave unset for a normal HTTPS deployment: in production the session cookie is automatically marked `Secure`. Set `false` only on a plain-HTTP install with no TLS terminator, and never ship a copied `.env` that still says so. |
 | `AUTH_USER_CACHE_TTL_MS` | `5000` | How long (ms) an authenticated request may reuse the user row read for the previous one instead of re-reading it, so `isAuthenticated` does not hit the database on every request. A deactivation or role change takes effect within this window; the primary deactivation control (the user PATCH handler destroys the user's sessions) stays immediate. `0` disables the cache. |
 | `WORKER_INDEX` | *(set by the cluster primary)* | The slot a forked worker was given; it suffixes that worker's log files and spool lanes so workers never share a file. Not an operator setting — a process without it (the primary, or a single-process server) keeps the plain filenames. |
@@ -169,6 +178,42 @@ instead, reached at `/api/login` (OIDC) or `/api/auth/saml` (SAML).
 | `SSO_CONFIG_CACHE_TTL_MS` | `30000` | How long a stored configuration is cached per worker before it is re-read. |
 | `EXSIEM_ALLOW_INSECURE_SSO_URLS` | `false` | `true` permits `http://` IdP URLs in a stored configuration — lab only: an AuthnRequest or authorization code over plain HTTP is trivially interceptable. |
 | `EXSIEM_ALLOW_UNSIGNED_SAML_ASSERTIONS` | `false` | `true` permits `wantAssertionsSigned=false` in a stored configuration, which accepts unsigned assertions: anyone who can POST to the ACS URL can log in as anyone. Lab only; the configuration validator warns while it is set. |
+
+**Tenant MFA policy and federated logins** — applies to every SSO provider,
+environment-sourced and stored alike:
+
+A tenant's *Require MFA for all users* policy is enforced on the **session**,
+not on the login method. A SAML or OIDC session in an MFA-required tenant is
+admitted only when it has proven a second factor, one of two ways:
+
+- **Upstream assurance.** The verify reads the identity provider's own
+  statement, taken from the same signed token or assertion the identity came
+  from: an OIDC `amr` naming a non-password method (`mfa`, `mca`, `otp`, `hwk`,
+  `swk`, `sc`, `fido`, `pop`, `face`, `fpt`, `iris`, `retina`, `vbm` — never
+  `pwd` alone, and not `sms`/`tel`/`pin`/`kba`), an OIDC `acr` in the accepted
+  set (PAPE multi-factor, `phr`/`phrh`, `urn:okta:loa:2fa:any`, NIST AAL2/AAL3,
+  the SAML two-factor classes), or a SAML `AuthnContextClassRef` of
+  `TimeSyncToken`, `X509`, `SmartcardPKI`, `Smartcard`,
+  `MobileTwoFactorContract`, `MobileTwoFactorUnregistered` or Microsoft's
+  `http://schemas.microsoft.com/claims/multipleauthn` (also honoured in the
+  ADFS/Entra `authnmethodsreferences` attribute). `PasswordProtectedTransport`,
+  `Password`, `unspecified` and `Kerberos` are a password and count for nothing.
+  The vocabularies live in `server/sessionAssurance.ts`, one comment per entry.
+- **Step-up in ExSIEM.** Otherwise the session's requests answer
+  `403 { mfaStepUpRequired: true }` and the console sends the user to
+  `/mfa-setup/step-up`, where a code from the authenticator they enrolled here
+  (or a backup code) marks the session verified — `POST /api/auth/mfa-step-up`,
+  with the same lockout, replay claim and audit trail as the login-time
+  verification. A user with no authenticator enrolled gets
+  `403 { mfaSetupRequired: true }` and the enrolment page, as before.
+
+A user-verified passkey login satisfies the policy on its own (possession plus
+the PIN or biometric that unlocked it), so a passkey-only user is never asked
+to enrol a weaker TOTP factor on top of it.
+
+| Variable | Default | Description |
+|---|---|---|
+| `SSO_ACCEPT_UPSTREAM_MFA` | `true` | `false` ignores the identity provider's MFA assertion: every federated login into an MFA-required tenant must step up with an ExSIEM authenticator, whatever the IdP claims. Use it when the IdP's second factor is one you do not accept, or when the IdP marks `amr`/`AuthnContext` in a way you have not verified. |
 
 ### Agent certificate pinning (mTLS)
 
@@ -424,6 +469,35 @@ fire must not sit in the UI reporting coverage it does not provide.
 |---|---|---|
 | `CORRELATION_REGEX_BUDGET_MS` | `25` | CPU budget for one pattern's adversarial battery. Because the limit is enforced by **measuring**, it is relative to the machine: a pattern that clears it on an idle host can exceed it on a loaded one, and the cost of compiling every rule at boot (each worker, alongside seeding) is exactly when that happens. If you see `Correlation rule … DISABLED: … refused by the regex safety gate` for rules that used to work, raising this to `50`–`75` restores them without a code change; the shape gate still refuses the exponential class independently. Shipped patterns are held to 16% of the default by `tests/correlation-regex-execution-budget.test.ts`, so on a current build no shipped rule should need this. Minimum 1. |
 
+## Correlation threshold scheduler
+
+Every correlation match schedules a threshold check — a bounded database
+recount of the rule's window for that rule/group key. At most 12 checks run at
+once per worker; that bound protects the database, not the process. The keys
+waiting for a slot used to sit in an unbounded array with no age limit and no
+notion of tenant, so high-cardinality matching traffic (a port scan sweeping
+thousands of source addresses against a per-source rule, one tenant's password
+spray) grew the heap without limit and queued every other tenant's detections
+behind it. The wait is now bounded, aged and fair: one FIFO per tenant, freed
+slots rotate across tenants, and when a cap is hit the **arriving** key is
+refused — counted globally and per tenant, and logged (throttled) with the
+tenant and rule — rather than admitted to a queue that cannot drain. For a
+multi-event rule a refused check is late rather than lost: the next matching
+event's recount still sees the earlier rows. Single-event rules are also
+evaluated by the streaming matcher, which has its own bounded queue
+(`MAX_QUEUED_THRESHOLD_CHECKS`).
+
+| Variable | Default | Description |
+|---|---|---|
+| `THRESHOLD_WAITERS_MAX` | `5000` | Keys that may wait for a check slot, across all tenants, per worker. An arriving key beyond this is refused and counted. |
+| `THRESHOLD_WAITERS_PER_TENANT_MAX` | `1000` | Keys one tenant may have waiting. Bounds how far a flooding tenant can fill the global queue. |
+| `THRESHOLD_WAITER_MAX_AGE_MS` | `60000` | A key that has waited longer than this when it reaches the front is discarded (counted) instead of run: a recount that late is a stale answer, and it would hold a slot a live check needs. |
+
+`GET /api/system-status` carries `thresholdChecksActive`,
+`thresholdChecksWaiting`, `thresholdWaitersDropped` and
+`thresholdOldestWaitMs`; `thresholdWaitersDropped` moving is the alert, and
+`thresholdOldestWaitMs` is detection latency under load.
+
 ## Offense Storm Breaker
 
 Offense creation is the most amplified write in the platform: every new offense
@@ -654,6 +728,27 @@ round five changed there:
 `INGEST_QUEUE_POISON_PASS_MAX` (default `200`) bounds how many rows one lane
 moves individually after a failed batch before returning to batch mode.
 
+- **Correlation owed by a drained row is durable.** The move commits before
+  detection runs, and detection can fail (a database blip in the window
+  recount, a rule that throws, a crash between the commit and the call). That
+  failure used to be a log line: the row sat in `security_logs`, searchable,
+  while its alert, offense and SOAR run were never going to happen. The drain
+  now records every moved id in `correlation_outbox` **in the same statement**
+  as the move, deletes the record only when correlation succeeds, and on
+  failure stamps the attempt count, the error and an exponential backoff (5 s
+  doubling to 10 min). A sweeper — on its own 30 s timer and whenever the
+  drain is idle — retries due rows in batches of 500, re-reading the logs from
+  `security_logs`. Rows that exhaust their attempts move to
+  `correlation_outbox_dead` with the last error; inspect that table when the
+  drain stats show `correlationOutbox.deadTotal` rising. Retries are
+  at-least-once: alert fingerprint dedup absorbs a repeat, but a repeated run
+  can still bump `duplicate_count`/`trigger_count` and re-emit the live
+  `RULE_MATCH_IMMEDIATE` broadcast.
+
+`INGEST_CORRELATION_MAX_ATTEMPTS` (default `10`) is the number of correlation
+attempts (the inline one counts) before a row is parked in
+`correlation_outbox_dead`.
+
 The ClickHouse mirror is still written only on the batch-writer path; queue-mode
 rows reach PostgreSQL and the correlation engine but not ClickHouse.
 
@@ -682,7 +777,7 @@ row carries none of its own.
 
 | Variable | Default | Description |
 |---|---|---|
-| `BACKUP_DIR` | `/var/lib/exsiem/backups` | Directory the in-app Backup & Recovery dashboard writes backup files to. **Required first-run setting on a from-source / container install** — see below. |
+| `BACKUP_DIR` | `/var/lib/exsiem/backups` | Directory the in-app Backup & Recovery dashboard writes backup files to. **Required first-run setting on a from-source install** — see below. In the Compose stack (`deploy/docker-compose.yml`) the default path is the `app_backups` named volume, pre-created for the runtime user by the image; leave it there, because moving it puts backups back inside the container. |
 | `OBJECT_STORAGE_ENDPOINT` | (none) | Object storage endpoint URL for cloud backups (local filesystem used if unset) |
 
 For self-hosted deployments, backups are written to the local filesystem. Cloud backup to GCS/S3 can be configured in Settings → Storage Backends.
@@ -709,7 +804,7 @@ disclosed and re-take the backup under the current release.
 
 ### `BACKUP_DIR` on a from-source install
 
-`install.sh` creates `/var/lib/exsiem/backups` owned by the service user and writes an explicit `BACKUP_DIR` into `.env`. A **from-source or container** deployment does neither, so the default path exists only as root-owned territory (or not at all) and the first backup fails its write preflight with `EACCES`.
+`install.sh` creates `/var/lib/exsiem/backups` owned by the service user and writes an explicit `BACKUP_DIR` into `.env`, and `deploy/docker-compose.yml` mounts the `app_backups` volume there (the image creates the directory for uid 1001, so a fresh volume inherits it). A **from-source** deployment does neither, so the default path exists only as root-owned territory (or not at all) and the first backup fails its write preflight with `EACCES`.
 
 Before first run, either create the default path for the account ExSIEM runs as, or set `BACKUP_DIR` to one you own:
 
@@ -736,9 +831,12 @@ Mode `0700` is not cosmetic. A current (format 4) backup is ciphertext, but its 
 deletion, MFA disable, retention purge, data export. It is sealed periodically
 into signed checkpoints so that database write access alone is not enough to
 rewrite history. Sealing is on whenever a signing key exists; it uses
-`FIELD_ENCRYPTION_KEY`, falling back to `SESSION_SECRET`. With neither set,
-sealing is **disabled rather than unsigned** — an unsigned checkpoint is worse
-than none, because it looks like protection.
+`FIELD_ENCRYPTION_KEY`, which production requires (see
+[`FIELD_ENCRYPTION_KEY`](#field_encryption_key) — the boot check refuses a
+missing key, or one equal to `SESSION_SECRET`). Outside production it falls
+back to `SESSION_SECRET`. With neither set, sealing is **disabled rather than
+unsigned** — an unsigned checkpoint is worse than none, because it looks like
+protection.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -922,11 +1020,11 @@ the newest message and returns the parsed event as `sample` without storing it.
 
 The BindPlane and Fluent Bit endpoints (`POST /api/bindplane/logs/:agentId`,
 `/api/fluentbit/logs/:agentId`) take a **non-secret identifier** in the path and
-a **secret in a header**.
+a **secret in a header**. **A tenant with no secret is refused by default.**
 
 | Variable | Default | Description |
 |---|---|---|
-| `EXSIEM_REQUIRE_FORWARDER_SECRET` | `false` | Refuse identifier-only ingest for tenants that have not yet been given a forwarder secret. Leave it off during migration; set it once every collector has been updated. |
+| `EXSIEM_REQUIRE_FORWARDER_SECRET` | *(unset)* | Emergency cut-off: `true` refuses identifier-only ingest for every tenant at once, **including tenants inside a legacy window**. There is no "off" side any more — refusing is already the default; the only way identifier-only ingest is admitted is a dated per-tenant window (below). |
 
 **Generate a secret:** `POST /api/tenants/:id/forwarder-secret` (admin). The raw
 value is returned **once** — only its SHA-256 is stored, and no route can hand it
@@ -934,9 +1032,26 @@ back. Configure the collector with `X-API-Key: <secret>` (or
 `Authorization: Bearer <secret>`).
 
 Setting a secret makes it **mandatory for that tenant from the next request**,
-and there is no way back to identifier-only ingest once one exists. A tenant with
-no secret keeps ingesting on the identifier alone — so upgrading does not break
-deployed forwarders — and logs a deprecation warning hourly until one is set.
+and there is no way back to identifier-only ingest once one exists — not even an
+open legacy window reopens it.
+
+### The legacy window (migration only)
+
+A collector that exists, is ingesting, and cannot be reconfigured today can be
+given a **dated, tenant-scoped exception** instead of a fleet-wide switch:
+
+| Endpoint | Who | What |
+|---|---|---|
+| `POST /api/tenants/:id/forwarder-legacy-window` `{ "days": n }` | tenant admin / superadmin | Admit identifier-only ingest for this tenant for `n` days (1–90). Replaces any earlier end date rather than adding to it. Refused with `409` once the tenant has a secret. Audited as `forwarder_legacy_window_granted`. |
+| `DELETE /api/tenants/:id/forwarder-legacy-window` | tenant admin / superadmin | Close the window early. Audited. |
+| `GET /api/admin/forwarder-auth-inventory` | superadmin | Every tenant with its mode — `secret`, `legacy-window` (with the end date and days left) or `refusing` — plus a summary and whether the fleet cut-off is set. |
+
+Inside its window a tenant logs a warning hourly per forwarder, escalating to an
+error in the last seven days; after it closes, ingest for that tenant is refused
+with `401` and a message naming both endpoints above. **Upgrading grants thirty
+days automatically** to every tenant that already exists with no secret
+(`migrations/0034`), so the upgrade itself stops no deployed collector; a
+tenant created after the upgrade gets no window.
 
 > Why: the agent ID used to be the entire credential. A value carried in a URL
 > path is recorded by every reverse proxy and load balancer that sees the
@@ -964,6 +1079,38 @@ plain `ports: []` would *merge* with the base list and collide. If you prefer to
 terminate TLS on the host, stop the container proxy first and point your own at
 `127.0.0.1:5000`; `deploy/nginx.conf` is written for the Docker network
 (`exsiem`, `ai-service`) and is not a drop-in for `/etc/nginx/nginx.conf`.
+
+**Trusted hops in the two Compose stacks.** The base stack passes
+`TRUSTED_PROXY_HOPS=0`: both of its entry points — the bundled nginx on
+`127.0.0.1:80` and the app port on `127.0.0.1:5000` — are loopback-only, a hop
+count right for one is wrong for the other, and trusting nothing costs nothing
+there. The TLS overlay sets `1` for Caddy, a real network-facing proxy. This is
+not about the session cookie: `express-session` runs with `proxy: true`, so the
+`Secure` decision reads `X-Forwarded-Proto` whatever the hop count says, and the
+cookie behind Caddy was always `Secure`. What `0` behind Caddy did break was
+`req.ip`: every client appeared as Caddy's container address, so all of them
+shared one per-IP rate-limit bucket, API-key IP allowlists matched the proxy
+rather than the caller, and the first-admin registration gate passed for any
+internet client, because a Docker bridge address is private. Set `2` in
+`deploy/.env` when Caddy itself sits behind a load balancer.
+
+**Bare-metal (`install.sh`).** A standalone or manager install must choose how
+it is reached, before the host is touched: `--tls-self-signed` (a 10-year
+self-signed certificate is generated into `/etc/exsiem/tls/`, HTTPS from the
+first boot, replace it from *System Health → TLS Certificate*), `--tls-cert`
++ `--tls-key` (your own PEM pair), or `--allow-plaintext` (lab only — logins,
+session cookies, API keys and every log record cross the network in clear).
+With none of the three the installer asks on a terminal and refuses everywhere
+else, including under `--yes`. Either TLS choice writes `COOKIE_SECURE=true`;
+a standalone install also binds the app to loopback (`HOST=127.0.0.1`) so the
+nginx it configured is the port's only client, and `ufw` opens `Nginx Full`
+(80 + 443) with TLS but only `Nginx HTTP` (80) for plaintext — recorded in
+`/etc/exsiem/installer-ufw-rules` so `uninstall.sh` closes exactly that.
+Endpoint agents verify the server certificate by default and refuse a
+self-signed one until it is pinned (`SERVER_FINGERPRINT=<sha256>` in the
+agent's environment, `serverFingerprint` in its config), installed in the
+endpoint's trust store, or replaced; the generated `install-agent.sh` does not
+pin it for you.
 
 ## Optional AI Microservice (`deploy/ai-service`)
 
@@ -1009,10 +1156,10 @@ dependency actually answered — a configured-but-unreachable Redis reads
 
 On an **ingest node** (events forwarded to the manager), a batch is acknowledged
 to the shipper only once it is held durably: forwarded, or spooled to disk with
-`INGEST_SPOOL_ENABLED=true`. When the manager is unreachable and the spool is
-off, the batch is neither buffered in memory nor acknowledged — Filebeat keeps
-it and replays. Turn the spool on for an ingest node that must absorb manager
-outages without shipper backpressure.
+the ingest spool on (the production default; see below). When the manager is
+unreachable and the spool is off, the batch is neither buffered in memory nor
+acknowledged — Filebeat keeps it and replays. Keep the spool on for an ingest
+node that must absorb manager outages without shipper backpressure.
 
 ## Ingest spool (durable buffer)
 
@@ -1021,10 +1168,23 @@ manager, acknowledged events go to an on-disk spool instead of being dropped
 and are replayed once capacity frees. An acknowledgement is a durability
 promise: production keeps the spool on unless the operator opts out.
 
+The **ingest node forward path** (`EXSIEM_MODE=ingest`, events forwarded to the
+manager) follows the **same default** and the same flag. It used to read the
+flag as "true only", so a production ingest node with the variable unset ran
+with no spool while this table said otherwise: forward-buffer overflow was shed
+and a restart during a manager outage lost the in-memory backlog. Both paths
+now resolve the flag identically (`tests/forward-spool-production-default.test.ts`).
+
+What the forward path does with a batch it could not deliver is reported to the
+sender rather than hidden behind a 200 — see `/api/logs/ingest` in
+[API.md](API.md): held on this spool is `202 durable:true`, held in memory only
+(spool off) is `202 durable:false`, and any loss is a `503` with `Retry-After`
+so the shipper re-sends. Loss is counted in `exsiem_forward_buffer_dropped_total`.
+
 | Variable | Default | Description |
 |---|---|---|
-| `INGEST_SPOOL_ENABLED` | `true` in production, off elsewhere | `false` opts a production node out; `true` turns the spool on outside production (unset there keeps it off, so development and tests behave as before). |
-| `INGEST_SPOOL_DIR` | `.ingest-spool` under the working directory | Where spool segments are written. Put it on a disk that survives a restart. |
+| `INGEST_SPOOL_ENABLED` | `true` in production, off elsewhere | `false` opts a production node out; `true` turns the spool on outside production (unset there keeps it off, so development and tests behave as before). Applies to the batch writer and to the ingest-node forward buffer alike. |
+| `INGEST_SPOOL_DIR` | `.ingest-spool` under the working directory | Where spool segments are written. Put it on a disk that survives a restart — the segments hold events that were already acknowledged to the sender. `deploy/docker-compose.yml` sets `/var/lib/exsiem/ingest-spool`, the `ingest_spool` named volume, so a recreate or image update no longer discards them with the container's writable layer; a bare-metal install spools under its install directory. |
 | `INGEST_SPOOL_MAX_DISK_MB` | `10240` | Disk the spool may occupy before the oldest segments are evicted (evictions are counted and reported). |
 | `INGEST_SPOOL_SEGMENT_MB` | `64` | Size at which a spool segment is rolled. |
 | `INGEST_SPOOL_FSYNC` | `os` | `always` fsyncs every append (durable through a power loss, at a throughput cost); `os` leaves it to the kernel's writeback. |
@@ -1095,7 +1255,7 @@ purpose is moving data off the hot tier.
 |---|---|---|
 | `EXSIEM_MODE` | `standalone` | `standalone`, `manager` or `ingest`. An ingest node runs the collectors and forwards to the manager at `EXSIEM_MANAGER_URL`; it is also the only mode that accepts a cluster-key-authenticated update push (`POST /api/system/update`) — a manager takes updates from a superadmin session only. The layout is in [HA_AND_RECOVERY.md](HA_AND_RECOVERY.md). |
 | `EXSIEM_MANAGER_URL` | *(unset)* | The manager's base URL as an ingest node reaches it (`http://192.168.1.10:5000`; a trailing slash is ignored). Where the ingest forwarder delivers events. Its host also counts as one of the SIEM's own addresses, which a SOAR firewall block action refuses to target. |
-| `MANAGER_IP` | *(unset)* | The manager's address, reported by `GET /api/cluster/status` and counted among the SIEM's own addresses for the same firewall safety check. |
+| `MANAGER_IP` | *(unset)* | The manager's address, reported by `GET /api/cluster/status` (superadmin) and counted among the SIEM's own addresses for the same firewall safety check. |
 | `EXSIEM_NODE_NAME` | *(hostname)* | This node's label in capacity-monitor scale-out webhooks and in the ingest forwarder's identity. |
 | `CLUSTER_KEY` | *(unset)* | Shared secret an ingest node presents (`X-Cluster-Key`) to the manager for node-to-node calls, and that a manager's cluster update presents to each ingest node. Compared in constant time. Set the same value on every node; a node-to-node request must additionally satisfy the cluster mTLS policy (`EXSIEM_CLUSTER_MTLS`). |
 | `CLUSTER_LEADER_ELECTION` | `false` | Elect ONE node (Postgres advisory lock) to run the singleton engines — UEBA, alert stitching, storage tiering, the SOAR scheduler, partition/rollup refreshers. Leave off on a single node. **Set `true` on every node of a multi-node deployment**: without it each node runs every scheduled engine once per node, so a scheduled playbook can fire on each of them (only `maxConcurrentExecutions` and the cooldown then stand between a two-node cluster and a double-fired containment). Leadership is released and re-elected when the leader stops. Per-node engines (ingest drain, capacity monitor) stay per-node either way. |
@@ -1615,6 +1775,7 @@ copy per download by writing the values into the MSI's Property table with
 | `EXSIEM_AGENT_DIST_DIR` | `./agent-dist` | Directory holding `ExSIEMAgent-<agent version>.msi` (+ `.sha256`). Populate it with `bash tools/fetch-agent-msi.sh`, which downloads the package for this checkout's agent version from the GitHub Release and verifies it, or `--from <file>` on an air-gapped host. `install.sh` and `exsiem-update` run the fetch best-effort. |
 | `EXSIEM_RELEASE_TOKEN` | _(unset)_ | GitHub token used by `tools/fetch-agent-msi.sh` to download the release asset. **Required when the repository is PRIVATE**: a private repo's release assets are not served from the public `/releases/download/` URL — GitHub answers 404 for an asset that exists, which is indistinguishable from "no release carries the MSI yet". Falls back to `GITHUB_TOKEN`, then to the git credential this host already clones the repository with, so a working install usually needs nothing set. Passed as an `Authorization` header, never in a URL. |
 | `EXSIEM_RELEASE_REPO` | `Arkus626/ExSIEM-fixed` | `owner/repo` whose GitHub Releases the fetch script downloads from. Set it for a fork or a private mirror. |
+| `EXSIEM_MSI_EXPECTED_SIGNER` | _(unset)_ | The **CN** of the code-signing certificate the MSI must be Authenticode-signed with. The `.sha256` sidecar comes from the same release as the package, so it proves the bytes arrived intact and nothing about who produced them; a signature from your own certificate is a second trust domain that release authority does not hold. Set this when CI signs the package (see below) and `tools/fetch-agent-msi.sh` caches it only if `osslsigncode verify` accepts the signature **and** that CN is the signer — fail-closed once set: a missing `osslsigncode` (`apt install osslsigncode`), an unsigned package or any other signer aborts, and nothing is cached. Unset, the sidecar check alone applies, as before. Applies to `--from` files too. |
 
 Two things can be missing on a server and the Agents page reports which:
 
@@ -1627,9 +1788,20 @@ Two things can be missing on a server and the Agents page reports which:
   predates that — so this should self-heal. If it did not (no network at update
   time, apt held back): `apt install msitools`, restart.
 
-A baked MSI is unsigned by construction: baking modifies the file. Sign the
-**generic** package (`/downloads/agent/ExSIEMAgent.msi`) for fleet rollouts, and
-pass `EXSIEM_URL` / `EXSIEM_ENROLL_TOKEN` on the `msiexec` line.
+**Signing.** The generic package is Authenticode-signed and RFC 3161-timestamped
+in CI **only when the repository owner supplies the organisation's own
+certificate**: the repository secrets `MSI_SIGNING_PFX_BASE64` (the certificate
+and key as a base64-encoded PKCS#12) and `MSI_SIGNING_PFX_PASSWORD`, plus the
+repository variable `MSI_SIGNING_SUBJECT` — the exact signer subject the build
+must find on the result, or it fails (`.github/workflows/agent-msi.yml` explains
+each, and why no throwaway certificate is generated). Without them the build is
+**unsigned** and its job summary says so; sign the generic package yourself
+before a fleet rollout, then set `EXSIEM_MSI_EXPECTED_SIGNER` above so the server
+refuses anything else.
+
+A baked MSI is unsigned by construction either way: baking modifies the file.
+Use the **generic** package (`/downloads/agent/ExSIEMAgent.msi`) for fleet
+rollouts, and pass `EXSIEM_URL` / `EXSIEM_ENROLL_TOKEN` on the `msiexec` line.
 
 ---
 

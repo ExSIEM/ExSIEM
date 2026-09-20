@@ -30,7 +30,10 @@ updates:
     open-pull-requests-limit: 5
     labels: [dependencies, go]
 
-  # GitHub Actions used by the CI workflow
+  # GitHub Actions used by every workflow. Each `uses:` is pinned to a commit
+  # SHA (tests/workflow-actions-sha-pinned.test.ts refuses a mutable tag), and
+  # a pin nobody bumps is a pin to an action that stops receiving fixes — this
+  # entry is what moves them, SHA and version comment together.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

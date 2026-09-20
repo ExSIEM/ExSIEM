@@ -56,6 +56,13 @@ concurrency:
 # here signs anything an attacker could replay outside the runner.
 env:
   SESSION_SECRET: ci-only-0123456789abcdef0123456789abcdef
+  # Since the 2.1313.0 audit (L-02) a production boot refuses to start without
+  # a FIELD_ENCRYPTION_KEY of its own, or with one equal to SESSION_SECRET —
+  # and several jobs here boot dist/index.js with NODE_ENV=production inline.
+  # A CI-only value, distinct from the one above; jobs that set their own keep
+  # theirs, and the gates that prove the refusal build their child env
+  # explicitly rather than inheriting this.
+  FIELD_ENCRYPTION_KEY: ci-only-fedcba9876543210fedcba9876543210fedcba9876543210
 
 jobs:
   # ── Security gate: fast static invariant checks + injection/ReDoS suites ────
@@ -68,7 +75,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Before `npm ci`, and deliberately not in Node. When package.json carries
       # conflict markers, Node refuses to start at all
       # (ERR_INVALID_PACKAGE_CONFIG), so a TypeScript guard for it can never run
@@ -93,7 +100,7 @@ jobs:
             l=json.load(open('package-lock.json')); v=open('VERSION').read().strip(); \
             bad=[n for n,g in (('package.json',d['version']),('package-lock.json',l['version']),('package-lock.json packages[\"\"]',l['packages']['']['version'])) if g!=v]; \
             sys.exit(0) if not bad else sys.exit('VERSION is %s but %s disagree' % (v, ', '.join(bad)))"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -129,6 +136,83 @@ jobs:
       # package.json and the two artifacts the API Documentation page serves.
       - name: Published API artifacts name the build being shipped
         run: npx tsx tests/api-docs-version-matches-build.test.ts
+      # ── 2.1313.0 audit: release provenance and supply chain ────────────────
+      # H-05: every third-party action in .github/workflows is pinned to a commit
+      # (a moved tag inside a contents:write / id-token:write job is code
+      # execution with release authority); H-04: the manual release path proves
+      # CI passed for the exact commit, from main only, tag == package version,
+      # and a missing CHANGELOG section fails instead of stubbing; M-14: the MSI
+      # signer check in tools/fetch-agent-msi.sh fails closed once configured;
+      # M-13: the pnpm build-script policy is in the one form both supported
+      # majors read, and engines.pnpm admits exactly the majors this workflow
+      # installs.
+      - name: Third-party actions are pinned to commit SHAs (H-05)
+        run: npx tsx tests/workflow-actions-sha-pinned.test.ts
+      - name: The manual release path proves provenance (H-04)
+        run: npx tsx tests/release-workflow-provenance.test.ts
+      - name: The MSI fetch refuses an unexpected signer once one is expected (M-14)
+        run: npx tsx tests/fetch-agent-msi-signer-check.test.ts
+      - name: The pnpm build-script policy is one both supported majors read, and CI installs every admitted major (M-13)
+        run: npx tsx tests/pnpm-build-script-policy.test.ts
+      # M-04/M-05: cluster status and the update stream/log are platform facts,
+      # superadmin only, as middleware an audit of chains can see; M-06: a
+      # restore_file is signed over the canonical {sha256, path} the endpoint
+      # can execute, and the endpoint refuses anything outside its quarantine.
+      - name: Cluster status and update output are platform-operator only (M-04, M-05)
+        run: npx tsx tests/platform-status-superadmin-only.test.ts
+      - name: restore_file is signed over what the endpoint can execute, and the endpoint contains it (M-06)
+        run: npx tsx tests/restore-file-contract.test.ts
+      # H-01/M-03: one session-assurance predicate for native, passkey, SAML and
+      # OIDC logins — a federated password-only session is stepped up, a
+      # verified passkey is not asked for a weaker factor; L-01: the replay
+      # guard refuses one-time artifacts when the shared store fails unless the
+      # process is provably alone; L-02: production refuses a missing field
+      # key or one equal to the session secret.
+      - name: Every login path answers the tenant MFA policy from what the session proved (H-01, M-03)
+        run: npx tsx tests/session-mfa-assurance.test.ts
+      - name: Upstream IdP MFA is read from signed claims and a password-only context is not enough (H-01)
+        run: npx tsx tests/sso-upstream-mfa-assurance.test.ts
+      - name: The replay guard fails closed when the shared store fails (L-01)
+        run: npx tsx tests/auth-replay-guard-fail-closed.test.ts
+      - name: Production refuses a missing field-encryption key or one equal to the session secret (L-02)
+        run: npx tsx tests/field-key-separation.test.ts
+      # M-10: an ingest node never answers 2xx for events it lost — loss is a
+      # 503 with Retry-After, and the forward spool follows the production
+      # default; M-11: a drained row's correlation is recorded in the same
+      # statement that stores it and retried until done or dead-lettered;
+      # M-12: the threshold-check waiter queue is capped, aged and fair.
+      - name: HTTP ingest acknowledges only what was kept, and the forward spool is on in production (M-10)
+        run: npx tsx tests/ingest-forward-ack-honesty.test.ts
+      - name: The forwarder's spool default matches the batch writer's (M-10)
+        run: npx tsx tests/forward-spool-production-default.test.ts
+      - name: Correlation owed by a drained row is durable, retried and dead-lettered (M-11)
+        run: npx tsx tests/correlation-outbox.test.ts
+      - name: The threshold scheduler's waiter queue is bounded and fair (M-12)
+        run: npx tsx tests/threshold-scheduler-bounds.test.ts
+      # H-03: a bare-metal install serves HTTPS unless the operator says
+      # plaintext, in a flag or by typing it; M-02: the app binds HOST and a
+      # standalone install binds loopback behind its nginx; M-01/M-08/M-09: the
+      # Caddy overlay trusts exactly one hop and backups + the ingest spool live
+      # on named volumes; M-07: the uninstaller finds the Compose stack by label
+      # and --keep-data is authoritative.
+      - name: The installer refuses network plaintext unless told, and binds loopback behind nginx (H-03, M-02)
+        run: npx tsx tests/installer-transport-policy.test.ts
+      - name: The server binds HOST and refuses a non-IP value (M-02)
+        run: npx tsx tests/server-bind-host.test.ts
+      - name: Compose keeps backups and the ingest spool on volumes, and Caddy trusts one hop (M-01, M-08, M-09)
+        run: npx tsx tests/compose-durable-and-proxy-trust.test.ts
+      - name: The uninstaller finds the Compose stack by label and --keep-data is authoritative (M-07)
+        run: npx tsx tests/uninstall-compose-volumes.test.ts
+      # L-03: no declared index may be a strict left-prefix of another btree on
+      # the same table (the audit's six prefix-redundant groups, four indexes,
+      # dropped by migrations/0033 and never re-declared).
+      - name: No prefix-redundant index is declared, and the dropped ones stay dropped (L-03)
+        run: npx tsx tests/schema-index-prefix-redundancy.test.ts
+      # M-15: the five modules the audit named (routes, logParsers, exqlEngine,
+      # storage, routes/productionSiem) may only get smaller, and no sixth
+      # module may cross the threshold. `--write` tightens the baseline.
+      - name: The largest modules only get smaller (M-15)
+        run: npx tsx tests/module-size-ratchet.test.ts
       # The documented first-run command, and the one this job just ran. An
       # override that names a direct dependency without matching its spec makes
       # `npm install` exit EOVERRIDE before installing anything — which shipped,
@@ -482,8 +566,8 @@ jobs:
     # without letting a genuine hang sit for an hour.
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -1499,8 +1583,8 @@ jobs:
       FROZEN_STORAGE_PATH: /tmp/exsiem-ci-frozen
       DATABASE_URL: postgresql://exsiem_ci:exsiem_ci_pw@localhost:5432/exsiem_ci
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -1850,8 +1934,8 @@ jobs:
       FIELD_ENCRYPTION_KEY: c1a7e3f9b5d2c8e4a6f0b3d7e9c1a5f2b8d4e6c0a2f4b6d8e0c2a4f6b8d0e2c4
       EXSIEM_OFFLINE: "true"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -1922,8 +2006,8 @@ jobs:
       # it itself for one block and asserts real outbound requests either side.
       ALLOW_DESTRUCTIVE_DB_TESTS: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -1966,8 +2050,8 @@ jobs:
       DATABASE_URL: postgresql://exsiem_ci:exsiem_ci_pw@localhost:5432/exsiem_detect
       SESSION_SECRET: ci-detection-gates-secret-0123456789
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -2032,8 +2116,8 @@ jobs:
     env:
       DATABASE_URL: postgresql://exsiem_it:exsiem_it_pw@localhost:5432/exsiem_it
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -2394,8 +2478,8 @@ jobs:
       DATABASE_URL: postgresql://exsiem_dr:exsiem_dr_pw@localhost:5432/exsiem_src
       TARGET_DATABASE_URL: postgresql://exsiem_dr:exsiem_dr_pw@localhost:5432/exsiem_tgt
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -2434,8 +2518,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -2478,7 +2562,7 @@ jobs:
     container: node:22
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: npm ci
       - name: Confirm this lane is actually privileged (or the test proves nothing)
         # The node:22 container's default step shell is dash, which has no
@@ -2512,8 +2596,8 @@ jobs:
     env:
       DATABASE_URL: postgresql://exsiem_mn:exsiem_mn_pw@localhost:5432/exsiem_mn
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -2571,7 +2655,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Build deploy/Dockerfile — both stages, clean context
         run: |
@@ -2679,8 +2763,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           # Deliberately NO npm cache. A warm cache can install a tree the
@@ -2727,21 +2811,36 @@ jobs:
   pnpm-clean-install:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # One entry per pnpm MAJOR that package.json's engines.pnpm admits. The
+        # range said ">=10.33.0" while only 10.33.0 had ever run here, and
+        # pnpm 11 — inside the range — exited 1 with ERR_PNPM_IGNORED_BUILDS
+        # because it no longer reads the legacy build-script keys (2.1313.0
+        # audit, M-13). The floor is installed EXACTLY, because B56-INST-001/002
+        # were an older pnpm behaving differently with the same repository;
+        # every later major is installed at its newest release, which is what
+        # an operator who types "pnpm 11" gets. engines.pnpm now carries an
+        # upper bound for the same reason, and
+        # tests/pnpm-build-script-policy.test.ts fails unless the majors this
+        # matrix installs are exactly the ones the range admits — widen one,
+        # widen the other.
+        pnpm: ["10.33.0", "11"]
+    name: pnpm-clean-install (pnpm ${{ matrix.pnpm }})
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      # The version the repo REQUIRES (package.json engines.pnpm), not "latest
-      # 10" — B56-INST-001/002 were both an older pnpm behaving differently
-      # with the same repository, so the gate has to run the pinned one.
-      - name: Install the pnpm version this repo requires
+      - name: Install pnpm ${{ matrix.pnpm }}
         run: |
           set -eu
-          required="$(node -p "require('./package.json').engines.pnpm.replace(/^[^0-9]*/,'')")"
-          echo "engines.pnpm requires >= $required"
-          npm install -g "pnpm@$required"
+          npm install -g "pnpm@${{ matrix.pnpm }}"
           pnpm --version
+          # No separate range check: pnpm enforces engines.pnpm against ITSELF
+          # (ERR_PNPM_UNSUPPORTED_ENGINE), so the install below is also the
+          # proof that this version is one the repository claims to support.
       - name: The documented clean install must exit zero with no manual approval
         run: pnpm install --frozen-lockfile
       - name: Production dependency audit (pnpm audit --prod, blocking at moderate)
@@ -2751,11 +2850,18 @@ jobs:
           set -eu
           out="$(pnpm ignored-builds)"
           echo "$out"
-          # `pnpm ignored-builds` separates builds ignored BY POLICY (listed in
-          # ignoredBuiltDependencies, deliberate) from ones ignored because
-          # nobody decided — the second list is the defect this job guards.
-          if echo "$out" | sed -n '/Automatically ignored/,$p' | grep -qvE 'Automatically ignored|None|^\s*$'; then
-            echo "::error::a dependency build script is being ignored with no decision behind it — add it to onlyBuiltDependencies or ignoredBuiltDependencies in pnpm-workspace.yaml, with a reason"
+          # `pnpm ignored-builds` separates builds ignored BY POLICY (allowBuilds:
+          # false, deliberate — pnpm 11 prints those in a second block headed
+          # "Explicitly ignored") from ones ignored because nobody decided, which
+          # it lists under "Automatically ignored" — that list is the defect this
+          # job guards. Read ONLY that block, heading to first blank line: the
+          # old `sed '/Automatically ignored/,$p'` read to end of output and
+          # would have failed every pnpm 11 run on the deliberate refusals.
+          undecided="$(echo "$out" | sed -n '/Automatically ignored/,/^[[:space:]]*$/p' \
+            | grep -vE 'Automatically ignored|^[[:space:]]*None[[:space:]]*$|^[[:space:]]*$' || true)"
+          if [ -n "$undecided" ]; then
+            echo "$undecided"
+            echo "::error::a dependency build script is being ignored with no decision behind it — add it to allowBuilds in pnpm-workspace.yaml as true or false, with a reason"
             exit 1
           fi
       - name: …and the installed tree must typecheck and build
@@ -2773,8 +2879,8 @@ jobs:
       run:
         working-directory: go-processor
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go-processor/go.mod
           cache-dependency-path: go-processor/go.sum
@@ -2807,12 +2913,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go-processor/go.mod
           cache-dependency-path: go-processor/go.sum
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -2829,7 +2935,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Every shipped shell script, at WARNING severity — not just the installer at
       # error. The scan's pg-tune.sh finding (Markdown backticks executing as
       # command substitutions inside an unquoted heredoc) was a ShellCheck ERROR
@@ -2847,7 +2953,7 @@ jobs:
         run: |
           sudo apt-get install -y nginx-light -qq || sudo apt-get install -y nginx -qq
           sudo systemctl stop nginx 2>/dev/null || true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -2869,7 +2975,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Pull ClickHouse image (with retries — Docker Hub flakes on runners)
         run: |
           for i in 1 2 3 4 5; do
@@ -2960,8 +3066,8 @@ jobs:
       SCAN_EMAIL: admin@e2e.test
       SCAN_PASSWORD: E2ePassw0rd!23
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -3024,8 +3130,8 @@ jobs:
       SESSION_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
       FIELD_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm

@@ -37,13 +37,24 @@ export const tenants = pgTable("tenants", {
   // X-API-Key or `Authorization: Bearer`. Only the hash is stored; the raw value
   // is shown once at generation and never again.
   //
-  // NULL means no secret has been set yet, which is the deprecation window: those
-  // tenants still ingest on the identifier alone (with a warning) so an upgrade
-  // does not silently break every deployed forwarder. Setting a secret makes it
-  // REQUIRED for that tenant from the next request; EXSIEM_REQUIRE_FORWARDER_SECRET=true
-  // closes the window fleet-wide.
+  // NULL means no secret has been set yet. That used to be an open-ended
+  // deprecation window — identifier-only ingest, indefinitely, with a warning —
+  // and the 2.1313.0 audit rated it a release blocker (H-02): a leaked path
+  // identifier was enough to inject events into a tenant. A tenant with no
+  // secret is now REFUSED unless it holds a dated legacy window (below).
+  // Setting a secret makes it required for that tenant from the next request;
+  // EXSIEM_REQUIRE_FORWARDER_SECRET=true refuses every unconfigured tenant at
+  // once, windows included.
   forwarderSecretHash: text("forwarder_secret_hash"),
   forwarderSecretSetAt: timestamp("forwarder_secret_set_at"),
+  // The one sanctioned exception, and it expires: until this instant a tenant
+  // with no secret still ingests on the identifier alone (warned hourly, listed
+  // in the superadmin inventory). Granted for at most 90 days by
+  // POST /api/tenants/:id/forwarder-legacy-window, never extended silently.
+  // migrations/0034 grants 30 days to tenants that already exist at upgrade
+  // time, so the upgrade itself does not stop a deployed collector; a tenant
+  // created afterwards gets none.
+  forwarderLegacyUntil: timestamp("forwarder_legacy_until"),
   contactEmail: text("contact_email").notNull(),
   alertThreshold: text("alert_threshold").notNull().default("high"), // critical, high, medium, low
   emailEnabled: boolean("email_enabled").default(true),
@@ -2367,7 +2378,10 @@ export const AGENT_ACTION_TYPES = [
   //                  its original path so the move is REVERSIBLE.
   // restore_file   put a quarantined file back. Recovery must always exist:
   //                every quarantine engine eventually quarantines something it
-  //                should not have.
+  //                should not have. The console names the quarantine record
+  //                (or sha256 + original path); the server resolves that into
+  //                the signed {sha256, path, quarantinePath?} the agent acts
+  //                on — canonicalRestoreParams in server/activeResponse.ts.
   "collect_file", "quarantine_file", "restore_file",
   // Run the diagnostics the agent already knows how to assemble and send it
   // back, so a support conversation does not start with "please email me the
@@ -2514,8 +2528,11 @@ export const agentArtifacts = pgTable("agent_artifacts", {
   actionId: varchar("action_id"),
   kind: text("kind").notNull(),            // file | diagnostics | quarantine
   sourcePath: text("source_path"),          // where it came from on the endpoint
-  // Where a quarantined file now sits ON THE ENDPOINT, so restore_file can put
-  // it back without the console having to remember.
+  // Where a quarantined file now sits ON THE ENDPOINT, as the agent reported it
+  // in its quarantine_file result (the result route writes this row). A
+  // restore_file that names this row is resolved from these columns into the
+  // signed {sha256, path, quarantinePath} the agent acts on, so the console
+  // never has to remember the locator.
   quarantinePath: text("quarantine_path"),
   filename: text("filename").notNull(),
   sizeBytes: integer("size_bytes").notNull().default(0),
@@ -4018,7 +4035,9 @@ export const userTenantGrants = pgTable("user_tenant_grants", {
   createdAt: timestamp("created_at").defaultNow(),
 }, (table) => [
   uniqueIndex("uq_user_tenant_grant").on(table.userId, table.tenantId),
-  index("idx_user_tenant_grants_user").on(table.userId),
+  // No separate (user_id) index: the unique key above leads on it, so a lookup
+  // by user walks that key. The 2.1313.0 audit found the old one prefix-
+  // redundant (L-03); migrations/0033 drops it on existing installs.
 ]);
 
 export const slaConfigurations = pgTable("sla_configurations", {
@@ -4733,8 +4752,11 @@ export const securityAuditEvents = pgTable("security_audit_events", {
 }, (table) => [
   index("idx_security_events_type").on(table.eventType),
   index("idx_security_events_severity").on(table.severity),
-  index("idx_security_events_tenant").on(table.tenantId),
-  index("idx_security_events_created").on(table.createdAt),
+  // No bare (tenant_id) or (created_at) index: each was a strict prefix of a
+  // composite below — (tenant_id, created_at, id) and (created_at, id) — so
+  // the planner walked the composite for those lookups anyway while every
+  // audit write maintained the prefix too. Found by the 2.1313.0 audit (L-03);
+  // migrations/0033 drops both on existing installs.
   index("idx_security_events_user").on(table.userId),
   // (created_at, id) — the exact order auditSeal.ts seals and verifies in.
   // Measured on 350k rows: with sparse timestamps the planner ignores this and
@@ -5168,7 +5190,10 @@ export const agentIdentities = pgTable("agent_identities", {
   revokedReason: text("revoked_reason"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
-  index("idx_agent_identities_tenant").on(table.tenantId),
+  // No bare (tenant_id) index: all three composites below lead on it. Found
+  // prefix-redundant by the 2.1313.0 audit (L-03); migrations/0033 drops it on
+  // existing installs (0016 still creates it first on a fresh one, deliberately
+  // unedited — its checksum would change and it would re-run everywhere).
   index("idx_agent_identities_status").on(table.tenantId, table.status),
   index("idx_agent_identities_type").on(table.tenantId, table.agentType),
   uniqueIndex("idx_agent_identities_instance_uniq").on(table.tenantId, table.instanceId),

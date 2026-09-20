@@ -606,10 +606,13 @@ function AddNodeCard({ isSuperAdmin }: { isSuperAdmin: boolean }) {
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function ClusterManagement() {
-  // /api/cluster/nodes is superadmin-only (global infra), but this page is admin-
-  // guarded and status/ai-pool are admin-visible. Only fetch the nodes list for a
-  // superadmin so a plain admin doesn't hit a 403 + red "Failed to load nodes" box;
-  // the render shows a superadmin-only note in its place.
+  // /api/cluster/status and /api/cluster/nodes are superadmin-only: the
+  // deployment mode, node totals, fleet EPS and the manager's address are facts
+  // about the PLATFORM, not about a tenant, and a customer's admin in an MSSP
+  // deployment has no business learning the shared SIEM's manager IP. This page
+  // is admin-guarded because the AI pool is admin-visible, so the platform reads
+  // are only fetched for a superadmin — a plain admin would otherwise get a 403
+  // and a red "Failed to load" box — and a note renders in their place.
   const { isSuperAdmin } = useRole();
   const {
     data: status,
@@ -620,6 +623,7 @@ export default function ClusterManagement() {
     queryKey: ["/api/cluster/status"],
     queryFn: () => apiJson<ClusterStatus>("/api/cluster/status"),
     refetchInterval: 30_000,
+    enabled: isSuperAdmin,
   });
 
   const {
@@ -653,6 +657,14 @@ export default function ClusterManagement() {
       <PageContainer wide>
 
         {/* ── Status Banner ──────────────────────────────────────── */}
+        {!isSuperAdmin && (
+          <div className="flex items-start gap-3 px-4 py-3 rounded-lg border border-dashed border-border bg-muted/30 mb-6" data-testid="text-cluster-status-superadmin-only">
+            <Server className="w-5 h-5 text-muted-foreground shrink-0 mt-0.5" />
+            <p className="text-sm text-muted-foreground">
+              Cluster status — deployment mode, node totals, fleet EPS and the manager address — is platform-wide and visible to superadmins only.
+            </p>
+          </div>
+        )}
         {statusLoading ? (
           <div className="h-12 rounded-lg bg-muted/40 border border-border animate-pulse mb-6" />
         ) : statusError ? (

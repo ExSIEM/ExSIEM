@@ -31,9 +31,14 @@
  * loop. That generalises the fix to the whole client, since this bug class is
  * invisible until the one state transition that triggers it.
  *
- * Requires a Chrome/Chromium binary (CI installs one; PUPPETEER_EXECUTABLE_PATH
- * overrides). It FAILS rather than skips when no browser is available — a browser
- * gate that quietly no-ops is the decoration this repo's working agreements forbid.
+ * Requires a Chrome/Chromium binary for section A (CI installs one;
+ * PUPPETEER_EXECUTABLE_PATH overrides). Where the browser is mandatory — CI, or
+ * EXSIEM_REQUIRE_BROWSER=1 — its absence FAILS: a browser gate that quietly
+ * no-ops is the decoration this repo's working agreements forbid. Anywhere else
+ * a missing browser is said out loud as NOT VERIFIED, section B still runs, and
+ * the exit code reports section B alone — the first version failed instead,
+ * which made a laptop without Chrome indistinguishable from a broken component
+ * (2.1313.0 audit, L-04).
  *
  * Run:  npx tsx tests/v78-linked-case-hook-order.test.ts
  */
@@ -54,6 +59,11 @@ function ok(cond: boolean, label: string) {
   if (cond) { passed++; console.log(`  ✓ ${label}`); }
   else { failed++; failures.push(label); console.log(`  ✗ ${label}`); }
 }
+/** Set when section A could not run for want of a browser where one is not mandatory. */
+let browserNotVerified = false;
+/** CI provisions Chrome and says nothing else, so there a missing browser is a broken job, not a skip. */
+const browserRequired = () =>
+  process.env.EXSIEM_REQUIRE_BROWSER === "1" || process.env.CI === "true" || process.env.GITHUB_ACTIONS === "true";
 
 // ── Fixture ─────────────────────────────────────────────────────────────────
 // Mounts the REAL exported LinkedCaseButton. `resolveLinked` keeps the linked-case
@@ -159,8 +169,30 @@ async function renderSection() {
     try { const p = pptr.executablePath(); if (existsSync(p)) execPath = p; } catch { /* not downloaded */ }
   }
   if (!execPath && existsSync("/opt/pw-browsers/chromium")) execPath = "/opt/pw-browsers/chromium";
-  ok(execPath !== null, `a Chrome/Chromium binary is available (${execPath ?? "NONE — install one, or set PUPPETEER_EXECUTABLE_PATH"})`);
-  if (!execPath) { server.close(); return; }
+  if (execPath && !existsSync(execPath)) {
+    // An explicit path that points at nothing is an operator error, not a
+    // missing prerequisite: say which, rather than crashing inside launch().
+    ok(false, `PUPPETEER_EXECUTABLE_PATH=${execPath} does not exist`);
+    server.close();
+    return;
+  }
+  if (!execPath) {
+    server.close();
+    if (browserRequired()) {
+      ok(false, "a Chrome/Chromium binary is available (NONE — CI installs Chrome, and EXSIEM_REQUIRE_BROWSER=1 makes it mandatory; install one or set PUPPETEER_EXECUTABLE_PATH)");
+      return;
+    }
+    // No browser is a different fact from a failing render, and the two must
+    // not share a verdict. Section B still runs; the summary says what did not.
+    browserNotVerified = true;
+    console.log(
+      "\n  ⚠️  no Chrome/Chromium binary found — section A NOT VERIFIED here (static analyzer only).\n" +
+      "      This is a partial run, not a pass of the render check. CI installs Chrome and fails without it;\n" +
+      "      install one or set PUPPETEER_EXECUTABLE_PATH, or set EXSIEM_REQUIRE_BROWSER=1 to make this a failure.\n",
+    );
+    return;
+  }
+  ok(true, `a Chrome/Chromium binary is available (${execPath})`);
 
   const browser = await pptr.launch({ headless: true, executablePath: execPath, args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"] });
   try {
@@ -390,9 +422,13 @@ async function main() {
   rmSync(GATE_DIR, { recursive: true, force: true });
 
   console.log("\n═══════════════════════════════════════════════════");
-  console.log(`  v78 hook-order gate: ${passed} passed, ${failed} failed`);
+  console.log(`  v78 hook-order gate: ${passed} passed, ${failed} failed${browserNotVerified ? " — section A (browser) NOT VERIFIED" : ""}`);
   console.log("═══════════════════════════════════════════════════");
   if (failed > 0) { console.log("\nFailures:\n  - " + failures.join("\n  - ")); process.exit(1); }
+  if (browserNotVerified) {
+    console.log("\n⚠️  No client component calls a hook conditionally; the browser render of LinkedCaseButton was NOT run here.");
+    return;
+  }
   console.log("\n✅ LinkedCaseButton survives the linked-case transition, and no client component calls a hook conditionally.");
 }
 

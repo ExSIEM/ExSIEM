@@ -73,6 +73,34 @@ console.log("\n── an index on a table the file did not create is built CONCU
       : `these block every write to an existing table for the length of the build: ${offenders.join("; ")}`);
 }
 
+console.log("\n── an index is dropped CONCURRENTLY too ──");
+{
+  // The other direction has the worse lock. A plain DROP INDEX takes ACCESS
+  // EXCLUSIVE: reads wait as well as writes, and because Postgres queues lock
+  // requests in order, a DROP parked behind one long-running SELECT puts every
+  // INSERT on that table behind itself for as long as that read lasts —
+  // measured elsewhere in this repo at 22.5 s for a one-row insert. The first
+  // migration to drop an index (0033, the audit's prefix-redundant four) lands
+  // on security_audit_events, which is written on every administrative action.
+  const offenders: string[] = [];
+  let drops = 0;
+  for (const m of migs) {
+    // Statements only: a migration's header explains the lock it avoids, and
+    // "a plain DROP INDEX takes…" in a comment is not a statement.
+    const code = m.text.replace(/--[^\n]*/g, "");
+    for (const c of code.matchAll(/DROP\s+INDEX\s+(CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?"?([\w$]+)"?/gi)) {
+      const [, concurrently, idxName] = c;
+      drops++;
+      if (!concurrently) offenders.push(`${m.key}: ${idxName}`);
+    }
+  }
+  ok(drops > 0, `${drops} DROP INDEX statement(s) across the applied migrations — the scan has something to check`);
+  ok(offenders.length === 0,
+    offenders.length === 0
+      ? "every one of them is CONCURRENTLY, so reads and writes continue while the index goes"
+      : `these take ACCESS EXCLUSIVE on a live table and queue ingest behind whatever read holds it: ${offenders.join("; ")}`);
+}
+
 console.log("\n── the applier clears an invalid index rather than skipping it ──");
 {
   const src = readFileSync(resolve(root, "tools", "apply-sql-migrations.cjs"), "utf8");

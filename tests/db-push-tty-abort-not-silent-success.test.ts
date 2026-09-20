@@ -29,23 +29,38 @@
  * reproduces the abort exactly (prints the signature, exits 0). It asserts
  * db-push.cjs exits NON-ZERO and says the schema was not updated.
  *
+ * ─── Two "force" switches, and only one reaches the branch under test ───────
+ * The first version of this test passed `--force`. db-push.cjs forwards that
+ * verbatim to drizzle-kit (where it means "accept data-loss prompts") and never
+ * reads it itself. Its OWN skip — "shared/schema.ts and drizzle.config.ts are
+ * unchanged since the last successful push, skipping drizzle-kit" — is decided
+ * by a fingerprint in the schema_migrations ledger and overridden only by
+ * EXSIEM_FORCE_DB_PUSH=1. So against any database that had already been pushed
+ * once, the wrapper skipped the push, the fake npx never ran, the command
+ * exited 0 for a legitimate reason, and this test failed against a correct
+ * wrapper (2.1313.0 audit, L-04). It now sets the switch the wrapper reads.
+ *
  * Revert the guard in tools/db-push.cjs and this test fails: db-push falls
  * through to the sentinel probe, which passes against the live database, and
  * the command exits 0.
  *
+ * Needs a database — the wrapper creates extensions, reads the ledger and
+ * snapshots the index catalogue before it ever launches drizzle-kit. Without
+ * DATABASE_URL the source pins run and the live exercise is reported NOT
+ * VERIFIED (locally) or fails (in CI); it is never a silent pass.
+ *
  * Run:
  *   DATABASE_URL="postgresql://exsiem:exsiem@localhost:5432/exsiem" \
- *   SESSION_SECRET="$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")" \
  *   npx tsx tests/db-push-tty-abort-not-silent-success.test.ts
  */
 import { randomBytes } from "crypto";
 import { spawnSync } from "child_process";
-import { mkdtempSync, writeFileSync, chmodSync, rmSync } from "fs";
+import { mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
+import { requireLiveDb } from "./_require-live-db";
 
-process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@localhost:5432/exsiem";
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || randomBytes(48).toString("hex");
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -54,6 +69,22 @@ const dbPush = join(here, "..", "tools", "db-push.cjs");
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails.push(msg); console.log("  ❌ " + msg); } }
+
+// ── Source pins: hold without a database, so no run of this file is empty ────
+{
+  const src = readFileSync(dbPush, "utf8");
+  ok(/Interactive prompts require a TTY/.test(src),
+     "db-push.cjs scans drizzle-kit's output for the TTY-abort signature (the exit code cannot be trusted)");
+  ok(/process\.env\.EXSIEM_FORCE_DB_PUSH === "1"/.test(src),
+     "EXSIEM_FORCE_DB_PUSH=1 is the switch that makes the wrapper push regardless of its fingerprint — the switch this test sets");
+  ok(!/process\.argv\.includes\("--force"\)/.test(src),
+     "…and --force is not read by the wrapper at all (it is forwarded to drizzle-kit), so passing it here would prove nothing about the abort path");
+}
+
+if (!requireLiveDb("the db-push TTY-abort exercise")) {
+  console.log(`\n${passed} passed, ${failed} failed (source pins only — the live exercise was NOT VERIFIED)`);
+  process.exit(failed > 0 ? 1 : 0);
+}
 
 // The verbatim drizzle-kit abort: prompt text, the TTY error, then exit 0.
 const FAKE_NPX = `#!/usr/bin/env bash
@@ -74,12 +105,21 @@ try {
   writeFileSync(shim, FAKE_NPX, "utf8");
   chmodSync(shim, 0o755);
 
-  const res = spawnSync(process.execPath, [dbPush, "--force"], {
+  const res = spawnSync(process.execPath, [dbPush], {
     encoding: "utf8",
-    env: { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ""}` },
+    // EXSIEM_FORCE_DB_PUSH, not --force: see the header. Without it a database
+    // that has been pushed once makes the wrapper skip drizzle-kit entirely, and
+    // the abort under test never happens.
+    env: { ...process.env, EXSIEM_FORCE_DB_PUSH: "1", PATH: `${shimDir}:${process.env.PATH ?? ""}` },
     timeout: 120_000,
   });
   const out = `${res.stdout ?? ""}${res.stderr ?? ""}`;
+
+  // 0. The branch under test was actually reached — otherwise every assertion
+  //    below could pass for an unrelated reason (a refused connection also
+  //    exits non-zero without saying "schema verified").
+  ok(/pushing regardless of the fingerprint/.test(out),
+     `the wrapper ran its push branch (EXSIEM_FORCE_DB_PUSH honoured) — output was:\n${out.slice(0, 600)}`);
 
   // 1. The command MUST fail — this is the whole defect.
   ok(res.status !== 0,

@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1319.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,346 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1319.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,347 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,885 log parsers · 1,346 detection rules mapped to MITRE ATT&CK
-(1,273 out-of-box · 42 cloud · 31 AI/MCP), of which **1,331 are enabled on a fresh
+**In the box:** 3,885 log parsers · 1,347 detection rules mapped to MITRE ATT&CK
+(1,274 out-of-box · 42 cloud · 31 AI/MCP), of which **1,332 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -61,7 +61,13 @@ process-wide `SAML_*`/`OIDC_*` env config still works and is unchanged) · **pas
 (WebAuthn)** for console login — passwordless and phishing-resistant, because the browser
 will only sign for this install's real address, so a convincing copy of the login page gets
 nothing (pin `WEBAUTHN_RP_ID` before registering any: a passkey is bound to the address it
-was created for) · SCIM 2.0 user
+was created for) · **a tenant's MFA requirement that federated logins cannot skip** —
+the policy is enforced on the session, so a SAML/OIDC login into an MFA-required tenant
+is admitted only when the IdP's signed assertion says a second factor was used (OIDC
+`amr`/`acr`, SAML `AuthnContextClassRef`); otherwise the user steps up with the
+authenticator they enrolled here, and a user-verified passkey counts on its own
+(`SSO_ACCEPT_UPSTREAM_MFA=false` demands the step-up regardless of what the IdP claims —
+see [docs/CONFIGURATION.md → Single sign-on](docs/CONFIGURATION.md#single-sign-on-from-the-environment)) · SCIM 2.0 user
 provisioning, so Okta or Entra ID can create, update and deactivate accounts under a
 per-tenant role ceiling (`SCIM_ENABLED=true`; see
 [docs/USER_MANAGEMENT_GUIDE.md](docs/USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id)) ·
@@ -174,11 +180,17 @@ as not reproducing, with the evidence.
 
 ## Quick Start
 
-**Ubuntu 24.04 LTS or 26.04 LTS, one command** (installs and configures everything, including PostgreSQL):
+**Ubuntu 24.04 LTS or 26.04 LTS, one command** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
+
+`--tls-self-signed` generates a certificate so the first admin's password never
+crosses the network in clear; replace it later from **System Health → TLS
+Certificate**, or pass `--tls-cert`/`--tls-key` with your own. The installer will
+not run a standalone or manager install without a transport choice — plain HTTP
+exists only as `--allow-plaintext`, for a lab.
 
 **Docker Compose** (any host with Docker — generates secrets for you):
 
@@ -187,9 +199,11 @@ git clone https://github.com/Arkus626/ExSIEM-fixed.git && cd ExSIEM-fixed
 bash scripts/quickstart.sh        # writes .env with fresh secrets, then: docker compose up -d --build
 ```
 
-Then open `http://localhost:5000`, register the first admin at `/register` (local
-network only, by design), and follow **[First Steps After Install](#first-steps-after-install)**
-to point a syslog source at port 5514 and watch detections fire.
+Then open the URL the installer printed (`https://<your-server>`; a self-signed
+certificate warns once) — or `http://localhost:5000` for the Docker quick start —
+register the first admin at `/register` (local network only, by design), and follow
+**[First Steps After Install](#first-steps-after-install)** to point a syslog source
+at port 5514 and watch detections fire.
 
 A syslog sender with no Log Sources row is unauthenticated — UDP source
 addresses are trivially spoofed — so ExSIEM accepts unmatched senders only from
@@ -229,7 +243,7 @@ and the data volume are what you must decide) · **[Development setup](#developm
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1319.0)** — **every failed Microsoft 365 sign-in was reading as a success, and the rule named "to External Domain" had no test for external.** Entra states a sign-in's outcome in `status.errorCode` (the Graph shape) or in `resultType` (the Azure Monitor envelope, which is how a tenant actually ships these logs through diagnostic settings). Only the first was read, so `resultType: "50126"` — an invalid password — composed as **`OK sign-in: jdoe@contoso.com via Office 365`**, with no FAILED, no error code and no reason. Through that route every brute force, spray, lockout and MFA denial was indistinguishable from a successful logon on the one field rules read. It is the same defect as the Key Vault parser testing for `Failed` while Azure writes `Failure`, and it had the same consequence: evidence pointing the wrong way. **The same parser dropped `clientAppUsed`**, which is the field naming the protocol the client spoke — so `MFA Bypass Using Legacy Authentication Protocol` sat waiting for a log to say `imap.*auth.*mfa.*bypass` while a real IMAP4 sign-in raised **nothing anywhere in the library**. IMAP4, POP3, SMTP Auth and "Other clients" have nowhere to put a second factor; for a small business on Microsoft 365 that is the usual first step of a mailbox takeover, and it is now read from the field Entra has been writing all along. A legacy sign-in that FAILED is negated — a check that could not have worked before the resultType fix, because the line said OK. **And the forwarding rules were alerting on people forwarding mail to their own colleagues.** `Email Forwarding Rule Created to External Domain` had no externality test at all: the hardcoded `@(?!corp\.|company\.)` had been removed, correctly, as a guess at the customer's own name, and nothing replaced it — so `ForwardTo=assistant@contoso.com` raised it, and `Business Email Compromise Setup` raised a **CRITICAL** beside it, against a named employee. The record names both the actor and the destination, so the fix needs no guess about the customer: a **backreference** compares the two domains. The capture is pinned at its boundary because a greedy group otherwise backtracks to `contoso.co`, leaves the `m` to the filler, and matches the company's own domain as foreign — a version that passed every other test. `Suspicious Email Forwarding Rule`, a third rule on the same event and the one still carrying `@(?!company)`, is **withdrawn**; the Google Workspace event it alone caught is folded in, which also needed the SOURCE gate widened — it was rejecting `gworkspace-…` records before the message was ever read. **`Email Header Spoofing Detection` now reads what a mail server writes.** Three separate conditions on `Authentication-Results`, because SPF, DKIM and DMARC are three independent facts in whatever order the checker ran them, and all three are required: FORWARDED mail breaks SPF while the signature survives, a MAILING LIST breaks DKIM while its own SPF passes, and a bulk-mail provider fails SPF and DMARC while DKIM passes unaligned. All three are in the benign corpus — the last one was added because dropping the DKIM condition left the suite green, and it is what makes that condition load-bearing. Prose chains **342 → 340**, library 1,347 → **1,346 rules**. Efficacy 1350 → **1356/1356**, false positives **0.00%**, threshold-bench FPs **0**, multiplicity **1.38** with coverage 1224 → **1230**. PROVEN 742 → **743**, UNTESTED 589 → **587**. New gate 902, new parser gate in CI; twelve mutations shown red and restored, two of which found real holes first. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.1319.0)** — **the 2.1313.0 external audit: all five release blockers and every Medium and Low finding addressed, each with a gate that was shown red first.** The audit confirmed 24 findings and held the release on five. **A SAML or OIDC session now answers the tenant MFA policy** — one predicate (`server/sessionAssurance.ts`) decides for native, passkey and federated logins from what the *session* proved: an IdP that asserts a second factor in its signed claims (OIDC `amr`/`acr`, SAML AuthnContext) satisfies it, a password-only context is stepped up at the new `POST /api/auth/mfa-step-up`, and a verified passkey is no longer asked for a weaker factor. **A forwarder with no secret is refused by default**; compatibility is a dated, tenant-scoped window (30 days granted to tenants that exist at upgrade, at most 90 by an admin, inventoried for superadmins) rather than an open-ended bypass. **A bare-metal install serves HTTPS unless told otherwise** (`--tls-self-signed` is the recommended default; `--allow-plaintext` must be stated or typed), binds the app to loopback behind nginx and honours `HOST`. **A manual release proves its provenance** — main only, a successful push-triggered CI run for the exact commit, tag equal to the package version, a CHANGELOG section or a failure — and **every GitHub Action is pinned to a commit**. Beyond the blockers: cluster status and update output are superadmin-only; `restore_file` is signed over the canonical `{sha256, path}` the endpoint can execute and the endpoint refuses anything outside its quarantine; the Caddy overlay trusts exactly one hop (the auditor's non-Secure-cookie claim did **not** reproduce — express-session reads `X-Forwarded-Proto` itself — but `req.ip` and the first-admin locality gate were wrong, and that is stated where it matters); Compose keeps backups and the ingest spool on named volumes and the uninstaller finds them by label with `--keep-data` authoritative; an ingest node answers **503 + Retry-After** for events it lost instead of 200; a drained row's correlation is recorded in the same statement that stores it and retried until done or dead-lettered; the threshold scheduler's waiter queue is capped, aged and fair across tenants; pnpm 11 installs (the real cause was pnpm 11 no longer reading the legacy build-script keys, not placeholder strings); the MSI can be Authenticode-signed with your certificate and the fetch script refuses any other signer once one is expected; the replay guard fails closed unless the process is provably alone; production refuses a field key equal to the session secret; four prefix-redundant indexes are gone with a policy gate; the six test-harness defects are repaired; and the five largest modules are under a size ratchet. **26 new gates, every one reintroduced-and-red before it was trusted; tsc 0 errors; security-regression 11,933/0.** Not exercised here: a real install, a Docker daemon, a live IdP, a signing certificate, a GitHub runner — each is named in its commit. Owner actions that cannot come from code: protection rules on the `release` environment, the MSI signing secrets, a CODEOWNERS for `.github/workflows`. See [CHANGELOG.md](CHANGELOG.md).
 
 > **2.1318.0** — **One machine is one asset.** A Prometheus `instance` label is a scrape target, `pay-worker-14:3100`, and a bastion's `target` is `account@host` — both were filed whole into the asset column, so one box scraped on two ports became two assets and a jump host fragmented along the accounts that passed through it. Neither record joined to the syslog lines naming the same machine. Both now read a shared helper that keeps the host and drops the rest, leaving bare IPv6 addresses intact.
 
@@ -6074,17 +6088,17 @@ The installer fetches and configures **PostgreSQL** for you — it is **not** bu
 **Ubuntu 24.04 LTS / 26.04 LTS — one command, fully automated:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 Or from a downloaded copy (extract the release zip first, then run the script with `sudo` — no `chmod +x` needed when you invoke it via `bash`):
 ```bash
 unzip ExSIEM-fixed-main.zip     # or: tar -xzf ExSIEM-fixed-main.tar.gz
 cd ExSIEM-fixed-main
-sudo bash install.sh
+sudo bash install.sh --tls-self-signed      # or --tls-cert/--tls-key; --allow-plaintext is lab-only
 ```
 
-The installer automatically sets up everything: **Node.js 22**, **PostgreSQL** (16 on Ubuntu 24.04, 18 on 26.04, + optional TimescaleDB), **Nginx** reverse proxy, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open your server's IP in a browser and register your admin account.
+The installer automatically sets up everything: **Node.js 22**, **PostgreSQL** (16 on Ubuntu 24.04, 18 on 26.04, + optional TimescaleDB), **Nginx** reverse proxy serving HTTPS, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open `https://<your-server>` (the summary prints it; a self-signed certificate warns once) and register your admin account. A standalone install binds the app itself to loopback, so nginx is the only way in — see [All Install Flags](#all-install-flags) for the transport choice it insists on.
 
 For day-to-day upgrades, use **`sudo exsiem-update`** (installed automatically) — it pulls the latest code, rebuilds, migrates, and restarts with a rollback point. The installer is also **safe to re-run** for infrastructure changes (nginx, systemd, kernel tuning): it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only re-applies what changed.
 
@@ -6107,10 +6121,10 @@ ExSIEM supports four deployment modes selectable with `--mode`. The installer wi
 
 ```bash
 # Standalone (default — prompts interactively if --mode omitted)
-sudo bash install.sh --mode standalone
+sudo bash install.sh --mode standalone --tls-self-signed
 
 # Manager node
-sudo bash install.sh --mode manager
+sudo bash install.sh --mode manager --tls-self-signed
 
 # Ingest node (must have manager running first)
 sudo bash install.sh --mode ingest \
@@ -6147,13 +6161,17 @@ sudo bash install.sh [OPTIONS]
 | `--manager-port <port>` | `5000` | Manager node port (for `ingest` mode) |
 | `--node-name <name>` | `ingest-<hostname>` | Ingest node name shown in cluster view |
 | `--cluster-key <key>` | — | Shared cluster secret from manager's `.env` (required for `ingest` mode) |
-| `--tls-cert <path>` | — | PEM-encoded X.509 server cert. Enables HTTPS on port 443 via nginx. |
+| `--tls-self-signed` | `false` | Generate a 10-year self-signed cert + key into `/etc/exsiem/tls/` and serve HTTPS from the first boot (the recommended default; the interactive prompt's option 1). Replace it later from **System Health → TLS Certificate**. Agents refuse it until pinned (`SERVER_FINGERPRINT=<sha256>`, printed in the summary) or trusted. |
+| `--tls-cert <path>` | — | PEM-encoded X.509 server cert (full chain). Enables HTTPS on port 443 via nginx. |
 | `--tls-key <path>` | — | PEM-encoded private key paired with `--tls-cert`. |
-| `--tls-server-name <host>` | `_` | ServerName for the HTTPS vhost. |
+| `--allow-plaintext` | `false` | **Lab only.** Serve plain HTTP: logins, session cookies, API keys and every log record cross the network unencrypted. Every address the installer prints is labelled `PLAINTEXT — lab only`, and `ufw` opens only port 80. |
+| `--tls-server-name <host>` | `_` | ServerName for the HTTPS vhost (also a SAN of the self-signed cert). |
 | `--enable-cert-ui` | `false` | Install a scoped sudoers helper so admins can replace the TLS cert from the **System Health** page in one click (no SSH / nginx editing). See [System Health & Maintenance Alerts](#system-health--maintenance-alerts). |
 | `--yes`, `-y` | `false` | Non-interactive: accept defaults / use `--mode` without prompting (CI/IaC). |
 
-When `--tls-cert` and `--tls-key` are both set, nginx listens on 443, redirects HTTP→HTTPS (except `/api/health` which stays plaintext for load-balancer probes), enables HSTS, and the app sets `COOKIE_SECURE=true` so session cookies are HTTPS-only.
+**A standalone or manager install must choose exactly one of `--tls-self-signed`, `--tls-cert`+`--tls-key` or `--allow-plaintext`.** With none of them the installer asks on a terminal and refuses everywhere else — a pipe, CI, `--yes` — *before* it changes anything on the host, naming the three. It used to default to plain HTTP: `COOKIE_SECURE=false`, an HTTP-only nginx site, `Nginx Full` opened in `ufw`, and `http://<ip>` printed as the address to use. Ingest and database nodes have no web front door and take no transport flag.
+
+With either TLS choice, nginx listens on 443, redirects HTTP→HTTPS (except `/api/health` which stays plaintext for load-balancer probes), enables HSTS, and the app sets `COOKIE_SECURE=true` so session cookies are HTTPS-only. The generated `.env` also pins the listener: `TRUSTED_PROXY_HOPS=1` (the nginx it configured is the one trusted hop, so rate limits, API-key IP allowlists and the first-admin registration gate see real client addresses) and, on a **standalone** host, `HOST=127.0.0.1` — nginx is the Node port's only client, so nothing on the network can reach the app directly and skip the proxy. A manager keeps `HOST=0.0.0.0` because its ingest nodes dial the port directly (restrict it to them: `ufw allow from <ingest-ip> to any port 5000 proto tcp`); an ingest node gets `TRUSTED_PROXY_HOPS=0`, having no proxy at all. Both values are preserved across re-runs once set. Reference: [docs/CONFIGURATION.md → Reverse Proxy and TLS](docs/CONFIGURATION.md#reverse-proxy-and-tls).
 
 **Examples:**
 
@@ -6161,11 +6179,17 @@ When `--tls-cert` and `--tls-key` are both set, nginx listens on 443, redirects 
 # Custom directory and port
 sudo bash install.sh --dir /srv/exsiem --port 8080
 
+# HTTPS now, generated certificate; replace it from System Health later
+sudo bash install.sh --yes --mode standalone --tls-self-signed
+
 # Fully secure install with your own cert + key
 sudo bash install.sh --yes --mode standalone \
   --tls-cert /etc/letsencrypt/live/siem.acme.com/fullchain.pem \
   --tls-key  /etc/letsencrypt/live/siem.acme.com/privkey.pem \
   --tls-server-name siem.acme.com
+
+# Lab only: plain HTTP, every printed address labelled PLAINTEXT
+sudo bash install.sh --yes --mode standalone --allow-plaintext
 
 # Ingest node with all flags specified (fully non-interactive)
 sudo bash install.sh --mode ingest \
@@ -6193,9 +6217,9 @@ sudo bash install.sh --mode database \
 6. Creates PostgreSQL user and database; applies performance tuning to `postgresql.conf`
 7. Creates a dedicated `exsiem` system user and sets up `/opt/exsiem`
 8. Copies app files, runs `npm install --production`, runs `npm run db:push`
-9. Writes `.env` with generated secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`)
-10. Configures **Nginx** reverse proxy on port 80
-11. Configures **UFW** firewall (opens ports 22, 80, 443, 5514)
+9. Writes `.env` with generated secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), `COOKIE_SECURE` for the chosen transport, and the listener pins `TRUSTED_PROXY_HOPS` / `HOST` (loopback on a standalone host)
+10. Generates the self-signed certificate if asked, and configures **Nginx** as the TLS-terminating reverse proxy on 443 with an HTTP→HTTPS redirect on 80 (port 80 only with `--allow-plaintext`)
+11. If **UFW** is active, opens 5514 and the nginx profile matching the transport (`Nginx Full` with TLS, `Nginx HTTP` for plaintext), and records what it opened for the uninstaller
 12. Creates and enables a **systemd** service (`exsiem.service`)
 13. Sets kernel parameters (`sysctl`) for high-throughput log ingestion
 14. Seeds out-of-box detection rules and SOAR playbooks
@@ -6392,7 +6416,8 @@ The uninstaller auto-detects your installation settings from the existing `.env`
 - systemd service and PM2 process
 - Nginx site configuration
 - PostgreSQL database and user (unless `--keep-data`)
-- UFW firewall rules added by the installer
+- Docker containers, volumes and networks of the ExSIEM Compose project — found by **Compose label**, so the documented `deploy/` stack's `deploy_postgres_data`, `deploy_app_backups`, … are covered; anything that only *looks* ExSIEM-named is listed and confirmed, never removed unasked (volumes unless `--keep-data`)
+- UFW firewall rules added by the installer, including the nginx profile it opened (kept if another nginx site on the host still uses it)
 - `sysctl.conf` kernel tuning entries
 - `/etc/security/limits.conf` entries
 - `/var/log/exsiem*` log directories
@@ -6406,7 +6431,7 @@ sudo bash uninstall.sh [OPTIONS]
 
 | Flag | Description |
 |------|-------------|
-| `--keep-data` / `-d` | Keep the PostgreSQL database and all data — only removes app files and services |
+| `--keep-data` / `-d` | Keep the PostgreSQL database and all data — including every Docker volume: with it no `docker volume rm` runs at all, and the summary lists the volumes kept by name |
 | `--force` / `-f` | Skip interactive confirmation prompts |
 | `--remove-deps` | Also remove Node.js, PM2, PostgreSQL, and Nginx packages from the system |
 | `--remove-backups` | Also delete any ExSIEM backups found on disk |
@@ -6588,7 +6613,10 @@ git clone https://github.com/Arkus626/ExSIEM-fixed.git
 cd ExSIEM-fixed
 cp .env.example .env   # fill in DATABASE_URL (points at the Postgres above) + SESSION_SECRET
 # SESSION_SECRET and FIELD_ENCRYPTION_KEY must each be >= 32 characters with >= 8 distinct
-# characters (openssl rand -base64 48). Production refuses to boot on a weaker value and
+# characters (openssl rand -base64 48), and must be two DIFFERENT values: one signs the
+# session cookie, the other encrypts stored credentials and seals the audit trail, and
+# sharing them means a leaked cookie secret decrypts every stored credential. Production
+# refuses to boot on a weaker value, a missing FIELD_ENCRYPTION_KEY or two equal keys, and
 # names the variable; see docs/CONFIGURATION.md#field_encryption_key.
 npm install
 npm run db:push        # creates required extensions (pg_trgm) + all tables
@@ -6610,8 +6638,11 @@ Both are documented with the exact commands in **[docs/CONFIGURATION.md](docs/CO
 
 **Using pnpm?** `pnpm install --frozen-lockfile` is supported and needs no manual
 `pnpm approve-builds` step — the dependency build-script policy is committed in
-`pnpm-workspace.yaml`, and `package.json`'s `engines.pnpm` pins the version that reads
-it (pnpm enforces this and tells you to upgrade rather than failing obscurely). See
+`pnpm-workspace.yaml` as the `allowBuilds` map both pnpm 10 and 11 read, and
+`package.json`'s `engines.pnpm` names exactly the pnpm range CI installs under —
+every major from 10.33.0 up to, not including, 12 — so a version inside it has run
+this install (pnpm enforces the range and tells you to upgrade rather than failing
+obscurely). See
 **[GETTING_STARTED.md → Installing with pnpm](GETTING_STARTED.md#installing-with-pnpm)**.
 
 ---
@@ -7122,7 +7153,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,273 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,274 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -7464,10 +7495,17 @@ and the stale row needs pruning — visible and reversible, which an identity
 takeover would not be.
 
 > **The MSI is built in CI, not in this repository** — see
-> `.github/workflows/agent-msi.yml`. It is **not Authenticode-signed**: an
-> unsigned MSI that installs a SYSTEM-level scheduled task will be flagged by
-> SmartScreen and blocked by most application allowlisting, so sign it with your
-> own certificate before a production rollout.
+> `.github/workflows/agent-msi.yml`. It is **Authenticode-signed only if you give
+> CI your own certificate** (`MSI_SIGNING_PFX_BASE64` / `MSI_SIGNING_PFX_PASSWORD`
+> secrets and an `MSI_SIGNING_SUBJECT` variable the build verifies the signer
+> against; the workflow header explains). Otherwise it ships **unsigned**, the
+> build's job summary says so, and an unsigned MSI that installs a SYSTEM-level
+> scheduled task will be flagged by SmartScreen and blocked by most application
+> allowlisting — sign it with your own certificate before a production rollout.
+> On the server, `EXSIEM_MSI_EXPECTED_SIGNER=<certificate CN>` makes
+> `tools/fetch-agent-msi.sh` refuse any package not signed by that CN: the
+> `.sha256` sidecar comes from the same release and proves integrity, not origin.
+> Details: [docs/CONFIGURATION.md → Windows Agent MSI](docs/CONFIGURATION.md#windows-agent-msi).
 
 ---
 
@@ -7529,7 +7567,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,273 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,274 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -7593,8 +7631,8 @@ is honest — and the docs say so in the same words.
 - **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, lockfiles only (no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
 - **AI Incident Narratives** — One-click auto-generated structured narrative (executive summary, timeline, blast radius, MITRE techniques) stored as offense notes
 - **Deep Health Readiness** — `/api/health` reports module-level readiness (`reportScheduler`, `dataExport`, `threatHunting`) separately from core liveness — operators see exactly which modules initialized successfully
-- **Zero-Drop Durable Ingest** — Under load, a valid security log is **never dropped for performance**. When an ingest lane saturates or the database is briefly unreachable, events spill to a durable, `fsync`-policied on-disk NDJSON spool (`0o600`, per-worker, disk-MB bounded) instead of being discarded; on boot the spool is replayed **straight to storage** with an idempotent, dedup-on-`id` write path (`INSERT … ON CONFLICT (id) DO NOTHING`) so at-least-once replay lands **exactly once**. Source backpressure (TCP syslog `pause()`/`resume()` at spool high/low-water, HTTP/OTLP `503 + Retry-After`) throttles the sender rather than shedding. The only sanctioned losses are malformed/non-security lines (dead-lettered loudly) and a physically-full disk (counted, alerted). SLO: `exsiem_ingest_dropped_total == 0`. Off by default (`INGEST_SPOOL_ENABLED`), byte-for-byte identical to prior behavior when disabled
-- **Horizontal Ingest Drain (no manager SPOF)** — An optional Postgres `ingest_queue` table is drained by **N nodes concurrently** via `FOR UPDATE SKIP LOCKED` + an atomic claim→insert CTE, replacing the single-manager forward buffer that trimmed-oldest-in-heap under pressure. Add a drain node and backlog burn-down rate rises; each queued row is processed exactly once cluster-wide. Elastic drain-lane pool scales lanes up under backlog and back down when clear. Off by default (`INGEST_QUEUE_MODE=off|pg|kafka`)
+- **Zero-Drop Durable Ingest** — Under load, a valid security log is **never dropped for performance**. When an ingest lane saturates or the database is briefly unreachable, events spill to a durable, `fsync`-policied on-disk NDJSON spool (`0o600`, per-worker, disk-MB bounded) instead of being discarded; on boot the spool is replayed **straight to storage** with an idempotent, dedup-on-`id` write path (`INSERT … ON CONFLICT (id) DO NOTHING`) so at-least-once replay lands **exactly once**. Source backpressure (TCP syslog `pause()`/`resume()` at spool high/low-water, HTTP/OTLP `503 + Retry-After`) throttles the sender rather than shedding. The only sanctioned losses are malformed/non-security lines (dead-lettered loudly) and a physically-full disk (counted, alerted). SLO: `exsiem_ingest_dropped_total == 0`. On by default in production and off elsewhere (`INGEST_SPOOL_ENABLED`; `false` opts out) — the same rule on a manager's batch writer and on an ingest node's forward buffer — and byte-for-byte identical to prior behavior when disabled. An ingest node that could not hold a batch says so: any loss is a `503 + Retry-After` to the shipper, never a 200
+- **Horizontal Ingest Drain (no manager SPOF)** — An optional Postgres `ingest_queue` table is drained by **N nodes concurrently** via `FOR UPDATE SKIP LOCKED` + an atomic claim→insert CTE, replacing the single-manager forward buffer that trimmed-oldest-in-heap under pressure. Add a drain node and backlog burn-down rate rises; each queued row is processed exactly once cluster-wide, and the detection it is owed is recorded in the same transaction (`correlation_outbox`), retried with backoff and dead-lettered after `INGEST_CORRELATION_MAX_ATTEMPTS` rather than lost when the engine hiccups after the commit. Elastic drain-lane pool scales lanes up under backlog and back down when clear. Off by default (`INGEST_QUEUE_MODE=off|pg|kafka`)
 - **Capacity Signal + Scale-Out** — A capacity state machine (`healthy → backing_up → spilling → critical`) over queue depth, spool depth, and enqueue-vs-drain rate surfaces on `/api/health` as an `ingest` block that **stays HTTP 200 while spilling** (a spilling node is working — the LB must not evict it) and flips readiness only on `critical`. A debounced `INGEST_SCALEOUT_WEBHOOK` fires under sustained backlog for orchestrator-driven (k8s HPA) provisioning, while the in-node elastic lane pool provides orchestrator-independent relief. Off by default
 - **Prometheus `/metrics`** — A guarded (`METRICS_ENABLED`, optional bearer token) Prometheus text-format endpoint exposes the ingest SLO (`exsiem_ingest_dropped_total`), queue/spool depth, EPS, drain rate, and capacity state — drop-in for Grafana/Alertmanager. Off by default
 - **Distributed Leader Election** — Multi-node singleton engines (UEBA, storage tiering, SOAR schedulers, partition/rollup refreshers) are gated by a Postgres advisory-lock leader (`pg_try_advisory_lock`) instead of a process-local `workerId()` check, so a cluster runs each scheduled engine **exactly once**, not once per node; leadership is released and re-elected on failure, and late `onBecomeLeader` registrations fire immediately when already elected. Per-node engines (ingest drain, capacity monitor) stay per-node by design. Falls back to the single-node worker gate when disabled (`CLUSTER_LEADER_ELECTION`)
@@ -7704,7 +7742,7 @@ is honest — and the docs say so in the same words.
 | **SSO Config** (`/sso-config`) | SAML 2.0 with Okta, Azure AD, Ping Identity, any IdP; SP metadata export; LDAP sync trigger |
 | **Settings** | AI models, notification channels, API keys, retention policies, branding |
 | **Branding** (`/branding`) | Per-tenant logo URL, primary/accent color pickers, custom CSS — changes apply instantly across the UI; admin-only |
-| **Log Sources** (`/log-sources`) | Syslog/HEC/OTLP/agent receivers, plus the legacy BindPlane and Fluent Bit forwarders — which take a **secret in the `X-API-Key` header**, not a credential in the URL path (`POST /api/tenants/:id/forwarder-secret` mints one; see [docs/CONFIGURATION.md](docs/CONFIGURATION.md)) |
+| **Log Sources** (`/log-sources`) | Syslog/HEC/OTLP/agent receivers, plus the legacy BindPlane and Fluent Bit forwarders — which take a **secret in the `X-API-Key` header**, not a credential in the URL path (`POST /api/tenants/:id/forwarder-secret` mints one). **A tenant with no secret is refused by default**; a collector that cannot be reconfigured yet gets a dated exception of at most 90 days (`POST /api/tenants/:id/forwarder-legacy-window`), and upgrading grants existing tenants 30 days so no deployed collector stops mid-upgrade — see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#legacy-forwarder-ingest) |
 | **EDR Integrations** (`/edr-integrations`) | Pull-based collectors for CrowdStrike, SentinelOne, MS Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare — configurable poll interval, cursor-deduplication, live connectivity test. On-prem targets need `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true`, which permits RFC1918 and never cloud metadata ([docs/CONFIGURATION.md](docs/CONFIGURATION.md)) |
 | **Asset Risk** | Per-asset 0–100 risk score: criticality weight × alert severity score × exposure multiplier; top-risk summary view; auto-refreshed every 15 min |
 | **Agents** | Native endpoint agent fleet: register, monitor heartbeat/health, push remote config, generate per-OS installers (deb/rpm/PowerShell/macOS); capability badges for FIM, SCA, inventory, dep-scan |
@@ -7715,7 +7753,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,273 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,274 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more
@@ -9435,7 +9473,7 @@ Windows hosts report the security updates the Windows Update Agent says are miss
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/cluster/status` | Cluster health and node list |
+| `GET` | `/api/cluster/status` | Cluster rollup — mode, node totals, fleet EPS, manager address (superadmin; alias `/api/system/cluster-status`) |
 | `GET` | `/api/cluster/nodes` | List all cluster nodes |
 | `POST` | `/api/cluster/nodes/register` | Register a new ingest or manager node |
 | `POST` | `/api/cluster/nodes/heartbeat` | Node heartbeat (called by nodes automatically) |
@@ -9551,8 +9589,8 @@ Windows hosts report the security updates the Windows Update Agent says are miss
 | `GET` | `/api/system/update` | Admin | Check for available updates |
 | `GET` | `/api/system/update-status` | Admin | Current update status |
 | `POST` | `/api/system/update` | Admin | Apply available update |
-| `GET` | `/api/system/update/history` | Admin | Update history |
-| `GET` | `/api/system/update/stream` | Admin | SSE stream of live update progress |
+| `GET` | `/api/system/update/history` | Superadmin | The raw update log — platform installer output, not a tenant's |
+| `GET` | `/api/system/update/stream` | Superadmin | SSE stream of live update progress |
 | `POST` | `/api/system/cluster-update` | Admin | Trigger cluster-wide update |
 
 **Monitoring/Prometheus scrape config:**

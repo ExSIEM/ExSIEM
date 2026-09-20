@@ -3,7 +3,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { securityLogs } from "@shared/schema";
 import { isAuthenticated } from "./auth";
-import { requireAdmin } from "./rbac";
+import { requireSuperAdmin } from "./rbac";
 import { apiLimiter, auditLog, SecurityEvents } from "./security";
 import { enforceClusterTransport } from "./lib/clusterTls";
 import { collectLocalNodeStats, getLocalRecentAlerts } from "./fleetMonitor";
@@ -546,7 +546,17 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // BEFORE registerRoutes (so unauth heartbeat endpoints aren't shadowed),
   // which means the rewriter sits AFTER us in the Express stack and never
   // catches requests destined for our handlers.
-  app.get(["/api/cluster/status", "/api/system/cluster-status"], isAuthenticated, requireAdmin, asyncHandler(async (_req: any, res) => {
+  //
+  // Superadmin, like the per-node registry below it: the deployment mode, the
+  // node totals, the fleet's EPS and MANAGER_IP are facts about the PLATFORM,
+  // not about any tenant, and the cluster_nodes rollup here is not tenant-
+  // filtered. In an MSSP deployment a customer's admin was reading the shared
+  // SIEM's manager address and fleet size. requireSuperAdmin decides on the
+  // effective role, so an API key gets exactly the ceiling it was issued
+  // under (server/auth.ts): a key minted by a tenant admin, or by anyone from
+  // a switched MSSP view, is analyst-or-admin and is refused here; only a key
+  // that authenticates as superadmin reads platform status.
+  app.get(["/api/cluster/status", "/api/system/cluster-status"], isAuthenticated, requireSuperAdmin, asyncHandler(async (_req: any, res) => {
     try {
       const result = await db.execute(sql`
         SELECT

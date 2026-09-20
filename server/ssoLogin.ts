@@ -63,6 +63,7 @@ import { ensureTenantSamlStrategy } from "./samlAuth";
 import {
   bindableSubject, findLinkedUserId, recordSsoLink, linkedLoginRefusal, emailAutoLinkRefusal,
 } from "./ssoIdentityLinks";
+import { assuranceForOidcClaims, type MfaAssurance } from "./sessionAssurance";
 
 const log = createChildLogger("sso-login");
 
@@ -141,8 +142,13 @@ async function loadUser(userId: string): Promise<any | undefined> {
   return (await db.select().from(users).where(eq(users.id, userId)).limit(1))[0];
 }
 
-/** Strip credentials the session store must never carry; add the passport envelope. */
-function shapePrincipal(row: any, cfg: SsoConfig): any {
+/**
+ * Strip credentials the session store must never carry; add the passport
+ * envelope and the MFA assurance the IdP asserted (see sessionAssurance.ts) —
+ * the principal is serialised verbatim into the session, which is what makes
+ * that verdict session state rather than something a later request supplies.
+ */
+function shapePrincipal(row: any, cfg: SsoConfig, mfaAssurance: MfaAssurance): any {
   const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...principal } = row;
   return {
     ...principal,
@@ -150,6 +156,7 @@ function shapePrincipal(row: any, cfg: SsoConfig): any {
     expires_at: Math.floor(Date.now() / 1000) + ssoSessionSeconds(),
     ssoConfigId: cfg.id,
     ssoProtocol: cfg.protocol,
+    mfaAssurance,
   };
 }
 
@@ -236,7 +243,12 @@ function makeOidcVerify(cfg: SsoConfig) {
         const bound = await recordSsoLink({ configId: cfg.id, tenantId: cfg.tenantId, protocol: "oidc", subject, userId: row.id });
         if (!bound) throw new Error("This SSO identity is already linked to a different account");
       }
-      done(null, shapePrincipal(row, cfg));
+      // `amr`/`acr` come from the same signature-verified id_token as `sub`:
+      // an IdP that states it performed MFA is believed exactly as far as the
+      // identity is. A password-only context is NOT satisfied — the session is
+      // then stepped up in ExSIEM before it reaches an MFA-required tenant's
+      // data (audit H-01). SSO_ACCEPT_UPSTREAM_MFA=false ignores the claim.
+      done(null, shapePrincipal(row, cfg, assuranceForOidcClaims(claims)));
     } catch (err) {
       done(err);
     }
@@ -295,6 +307,12 @@ function loginFailed(req: Request, res: Response, cfg: SsoConfig, reason: string
  * MFA flag the way the native login does, record the login event and the
  * session-audit row (which applies the max-concurrent-sessions cap), then
  * redirect home. Identical for SAML and OIDC.
+ *
+ * `mfaVerified` is stamped from ONE source: the assurance the verify attached
+ * to the principal after classifying the IdP's signed claims/assertion
+ * (sessionAssurance.ts). Nothing here, and nothing in the request, can mark a
+ * federated session satisfied otherwise — a password-only IdP context leaves
+ * the flag unset and isAuthenticated steps the session up.
  */
 function completeSsoLogin(req: any, res: Response, user: any, cfg: SsoConfig): void {
   req.session.regenerate((regenErr: any) => {
@@ -314,9 +332,17 @@ function completeSsoLogin(req: any, res: Response, user: any, cfg: SsoConfig): v
       } catch (e: any) {
         log.warn(`tenant MFA flag lookup failed: ${e?.message ?? String(e)}`);
       }
+      const upstreamMfa: MfaAssurance | undefined = user.mfaAssurance;
+      if (upstreamMfa?.satisfied === true) {
+        req.session.mfaVerified = true;
+        req.session.mfaVerifiedAt = Date.now();
+      }
       req.session.ssoConfigId = cfg.id;
       req.session.loginAt = Date.now();
-      auditLog(SecurityEvents.LOGIN_SUCCESS, { method: cfg.protocol, userId: user.id, ssoConfigId: cfg.id, tenantId }, req);
+      auditLog(SecurityEvents.LOGIN_SUCCESS, {
+        method: cfg.protocol, userId: user.id, ssoConfigId: cfg.id, tenantId,
+        upstreamMfa: upstreamMfa?.satisfied === true ? (upstreamMfa.value ?? upstreamMfa.method) : "none",
+      }, req);
       await recordLoginEvent({ sub: user.id, email: user.email, tenant_id: tenantId }, true, req)
         .catch((e: any) => log.warn(`login-event record failed: ${e?.message ?? String(e)}`));
       await recordSessionCreation(req.sessionID, user.id, tenantId, req);

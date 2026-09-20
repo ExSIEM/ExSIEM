@@ -182,6 +182,12 @@ const absPathSchema = z.string().min(2).max(4096)
   .refine((p) => /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p), "must be an absolute path")
   .refine((p) => !p.split(/[\\/]+/).includes(".."), "must not contain a '..' segment");
 
+// The hash a quarantined file is filed under on the endpoint
+// (<quarantine dir>/<sha256>.quarantined). Lowercase hex only, exactly as the
+// agent emits it: the value becomes a path component, so anything looser is a
+// path-traversal vector dressed as a checksum.
+const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, "must be a 64-character lowercase hex sha256");
+
 const PARAM_SCHEMAS: Record<AgentActionType, z.ZodTypeAny> = {
   block_ip: z.object({ ip: ipSchema }).strict(),
   unblock_ip: z.object({ ip: ipSchema }).strict(),
@@ -205,12 +211,36 @@ const PARAM_SCHEMAS: Record<AgentActionType, z.ZodTypeAny> = {
   // the only one, exactly as for kill_process and disable_user.
   collect_file: z.object({ path: absPathSchema }).strict(),
   quarantine_file: z.object({ path: absPathSchema }).strict(),
-  // Either the artifact row the quarantine produced, or the original path. One
-  // of the two, never both: two ways to name the same file is two ways for the
-  // console and the endpoint to disagree about which file is being restored.
-  restore_file: z.object({ artifactId: z.string().uuid().optional(), path: absPathSchema.optional() })
-    .strict()
-    .refine((v) => Boolean(v.artifactId) !== Boolean(v.path), "exactly one of artifactId or path is required"),
+  // What the CONSOLE may send: the id of the quarantine record, or the sha256
+  // the file was quarantined under together with its original path. One form
+  // or the other, never a mix — two ways to name the same file is two ways for
+  // the console and the endpoint to disagree about which file is being
+  // restored.
+  //
+  // This is NOT what gets signed. The endpoint locates a quarantined file by
+  // its hash (<quarantine dir>/<sha256>.quarantined) and needs the original
+  // path to put it back; an artifact id means nothing to it, and a bare path
+  // is the destination, not the locator. The previous shape accepted exactly
+  // those two — {artifactId} or {path} — so every restore the server signed was
+  // one the agent could not execute, and the feature's whole justification
+  // ("every quarantine engine eventually quarantines something it should not
+  // have") failed closed. The route resolves either form into
+  // RESTORE_FILE_CANONICAL params (see canonicalRestoreParams) BEFORE signing.
+  restore_file: z.object({
+    artifactId: z.string().uuid().optional(),
+    sha256: sha256Schema.optional(),
+    path: absPathSchema.optional(),
+  }).strict().superRefine((v, ctx) => {
+    const byRecord = v.artifactId !== undefined;
+    const direct = v.sha256 !== undefined || v.path !== undefined;
+    if (byRecord && direct) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "artifactId names the quarantine record; do not also send sha256 or path" });
+    } else if (!byRecord && !direct) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "artifactId, or sha256 together with path, is required" });
+    } else if (!byRecord && (v.sha256 === undefined || v.path === undefined)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sha256 and path are both required when restoring without an artifactId — the hash locates the quarantined copy, the path is where it goes back" });
+    }
+  }),
   collect_diagnostics: z.object({}).strict().optional().transform((v) => v ?? {}),
   // No parameters. "Restart yourself" has nothing to choose.
   restart_agent: z.object({}).strict().optional().transform((v) => v ?? {}),
@@ -237,6 +267,70 @@ const PARAM_SCHEMAS: Record<AgentActionType, z.ZodTypeAny> = {
 
 export function isValidActionType(t: any): t is AgentActionType {
   return typeof t === "string" && (AGENT_ACTION_TYPES as readonly string[]).includes(t);
+}
+
+// ── restore_file: the canonical signed payload ───────────────────────────────
+
+/**
+ * What the endpoint recorded when it quarantined a file — the agent's
+ * quarantine_file result, or the agent_artifacts row the server wrote from it.
+ */
+export interface QuarantineRecord {
+  sha256: string;
+  sourcePath: string;
+  quarantinePath?: string | null;
+  size?: number;
+  filename?: string;
+}
+
+/** The ONE shape a restore_file action is signed and stored with. */
+export interface RestoreFileCanonicalParams {
+  sha256: string;
+  path: string;
+  quarantinePath?: string;
+}
+
+/**
+ * Read the agent's quarantine_file result into a record the server can later
+ * build a restore from. Null when it does not carry one — a result is DATA from
+ * an authenticated endpoint, and a row that will one day be turned into a
+ * signed instruction back to that endpoint is validated on the way in, not
+ * trusted because of who sent it.
+ */
+export function quarantineRecordFromResult(result: unknown): QuarantineRecord | null {
+  const r = (result && typeof result === "object") ? result as Record<string, unknown> : null;
+  if (!r) return null;
+  const sha256 = typeof r.sha256 === "string" ? r.sha256 : "";
+  const sourcePath = typeof r.sourcePath === "string" ? r.sourcePath : "";
+  const quarantinePath = typeof r.quarantinePath === "string" ? r.quarantinePath : undefined;
+  if (!sha256Schema.safeParse(sha256).success || !absPathSchema.safeParse(sourcePath).success) return null;
+  if (quarantinePath !== undefined && !absPathSchema.safeParse(quarantinePath).success) return null;
+  const size = typeof r.size === "number" && Number.isFinite(r.size) && r.size >= 0 ? Math.floor(r.size) : undefined;
+  const filename = typeof r.filename === "string" && r.filename.length > 0 ? r.filename.slice(0, 255) : undefined;
+  return { sha256, sourcePath, quarantinePath, size, filename };
+}
+
+/**
+ * Turn a quarantine record into the params that get SIGNED: the hash the
+ * endpoint filed the copy under, the absolute original path it goes back to,
+ * and — when the record has it — the exact locator the endpoint reported, so a
+ * restore does not depend on the quarantine directory never having moved.
+ *
+ * Every field passes the same schemas the direct form is held to. A record the
+ * database has held for a year is no more trusted than a request body.
+ */
+export function canonicalRestoreParams(rec: QuarantineRecord): { ok: true; params: RestoreFileCanonicalParams } | { ok: false; error: string } {
+  const sha = sha256Schema.safeParse(rec.sha256);
+  if (!sha.success) return { ok: false, error: "the recorded sha256 is not a lowercase 64-hex digest" };
+  const path = absPathSchema.safeParse(rec.sourcePath);
+  if (!path.success) return { ok: false, error: `the recorded original path is unusable: ${path.error.errors[0]?.message ?? "invalid"}` };
+  const params: RestoreFileCanonicalParams = { sha256: sha.data, path: path.data };
+  if (rec.quarantinePath) {
+    const q = absPathSchema.safeParse(rec.quarantinePath);
+    if (!q.success) return { ok: false, error: `the recorded quarantine path is unusable: ${q.error.errors[0]?.message ?? "invalid"}` };
+    params.quarantinePath = q.data;
+  }
+  return { ok: true, params };
 }
 
 export interface ValidatedAction {

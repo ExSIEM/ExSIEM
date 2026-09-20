@@ -228,7 +228,10 @@ console.log("\n=== the repository states which pnpm may install it ===");
   const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
   ok(typeof pkg.engines?.pnpm === "string",
     `package.json declares engines.pnpm — pnpm enforces it, so an older one is told to upgrade instead of failing in ways that read as repository defects  [${pkg.engines?.pnpm}]`);
-  const required = String(pkg.engines?.pnpm ?? "").replace(/^[^0-9]*/, "");
+  // The floor of the range, not the whole remainder: engines.pnpm carries an
+  // upper bound now (">=10.33.0 <12"), and the concrete-floor claim below is
+  // about the version an older pnpm is told to upgrade to.
+  const required = String(pkg.engines?.pnpm ?? "").match(/\d+\.\d+\.\d+/)?.[0] ?? "";
   ok(/^\d+\.\d+\.\d+$/.test(required), `…as a concrete floor  [${required}]`);
 
   const ci = readFileSync(join(ROOT, ".github", "workflows", "ci.yml"), "utf8");

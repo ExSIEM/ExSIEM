@@ -57,7 +57,9 @@ console.log("\n1. the server accepts a path and nothing else");
   ok(!validateAction("collect_file", { path: "/tmp/x", extra: 1 }).ok, "unknown parameters are refused");
   ok(validateAction("quarantine_file", { path: "C:\\x\\y.exe" }).ok, "a Windows path is accepted");
   ok(!validateAction("restore_file", { path: "/a", artifactId: "550e8400-e29b-41d4-a716-446655440000" }).ok,
-    "restore takes the artifact OR the path, never both — two ways to name one file is two ways to disagree about which file");
+    "restore takes the quarantine record OR sha256 + path, never a mix — two ways to name one file is two ways to disagree about which file");
+  ok(!validateAction("restore_file", { path: "/a" }).ok,
+    "…and a bare path is refused: it is the DESTINATION, and names nothing in quarantine (tests/restore-file-contract.test.ts has the rest)");
   ok(validateAction("collect_diagnostics", {}).ok, "diagnostics needs no parameters");
 }
 
@@ -122,8 +124,9 @@ console.log("\n3. the round trip, on a real filesystem");
     ok(existsSync(`${q.quarantinePath}.json`),
       "a sidecar records where it came from, so a restore works even if the server's row is lost");
 
-    // RESTORE puts it back.
-    const r = files.restoreFile({ quarantinePath: q.quarantinePath });
+    // RESTORE puts it back. installDir is what containment is measured against
+    // (the copy must be inside <installDir>/quarantine), so it is not optional.
+    const r = files.restoreFile({ quarantinePath: q.quarantinePath, installDir: install, platform: "linux" });
     ok(r.ok, `restore succeeds from the sidecar alone — ${r.reason ?? "ok"}`);
     ok(r.restoredTo === target && existsSync(target), "…to exactly where it came from");
     ok(readFileSync(target, "utf8") === "MZ-pretend-malware", "…byte for byte");
@@ -132,7 +135,7 @@ console.log("\n3. the round trip, on a real filesystem");
     // Restore must never clobber.
     const q2 = files.quarantineFile({ path: target, platform: "linux", installDir: install });
     writeFileSync(target, "something else got written here");
-    const clobber = files.restoreFile({ quarantinePath: q2.quarantinePath });
+    const clobber = files.restoreFile({ quarantinePath: q2.quarantinePath, installDir: install, platform: "linux" });
     ok(!clobber.ok && /already exists/.test(clobber.reason),
       "restoring over a file that now exists is refused — recovery must not become destruction");
 

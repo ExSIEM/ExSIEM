@@ -101,6 +101,17 @@ TLS_SERVER_NAME=""      # --tls-server-name <hostname> (optional; defaults to "_
 ENABLE_CERT_UI=false    # --enable-cert-ui installs a scoped sudoers helper so
                         # admins can replace the TLS cert from the System Health
                         # UI in one click (no SSH / nginx editing).
+TLS_SELF_SIGNED=false   # --tls-self-signed mints a 10-year self-signed cert + key
+                        # under /etc/exsiem/tls and continues through the exact
+                        # --tls-cert/--tls-key path.
+ALLOW_PLAINTEXT=false   # --allow-plaintext: the operator's lab-only acknowledgement
+                        # that logins, session cookies, API keys and every log
+                        # record will cross the network in clear.
+TRANSPORT_MODE=""       # tls | self-signed | plaintext — decided by
+                        # select_transport_policy for standalone/manager; stays
+                        # empty for ingest/database, which have no web front door.
+UFW_RULES_MARKER="/etc/exsiem/installer-ufw-rules"   # what install_nginx opened,
+                        # so uninstall.sh can close exactly that and nothing else.
 
 # ── Argument parser ────────────────────────────────────────────────────────────
 parse_args() {
@@ -136,6 +147,8 @@ parse_args() {
             --tls-key)       TLS_KEY_PATH="$2";      shift 2 ;;
             --tls-server-name) TLS_SERVER_NAME="$2"; shift 2 ;;
             --enable-cert-ui)  ENABLE_CERT_UI=true;  shift ;;
+            --tls-self-signed) TLS_SELF_SIGNED=true; shift ;;
+            --allow-plaintext) ALLOW_PLAINTEXT=true; shift ;;
             --help|-h)
                 echo "Usage: sudo bash install.sh [options]"
                 echo ""
@@ -177,14 +190,25 @@ parse_args() {
                 echo "  --db-host <host>          Remote database host"
                 echo "  --ai-endpoints <urls>     Comma-separated AI endpoint URLs"
                 echo ""
-                echo "TLS options (recommended for production):"
-                echo "  --tls-cert <path>         Path to PEM-encoded X.509 server cert"
-                echo "  --tls-key  <path>         Path to PEM-encoded private key"
+                echo "Transport (standalone and manager modes must choose ONE):"
+                echo "  --tls-self-signed         Generate a 10-year self-signed cert + key in"
+                echo "                            /etc/exsiem/tls and serve HTTPS from the first"
+                echo "                            boot (recommended default). Replace it later from"
+                echo "                            System Health -> TLS Certificate, or re-run with"
+                echo "                            --tls-cert/--tls-key. Agents must pin or trust it."
+                echo "  --tls-cert <path>         Path to PEM-encoded X.509 server cert (full chain)"
+                echo "  --tls-key  <path>         Path to PEM-encoded private key (with --tls-cert)"
+                echo "  --allow-plaintext         LAB ONLY. Serve plain HTTP: logins, session cookies,"
+                echo "                            API keys and every log record cross the network"
+                echo "                            unencrypted. Never on a shared network."
                 echo "  --tls-server-name <host>  ServerName for the HTTPS vhost (default: _)"
                 echo "  --enable-cert-ui          Allow admins to replace the TLS cert from the"
-                echo "                            System Health UI in one click (scoped sudoers helper)"
-                echo "  When --tls-cert and --tls-key are both set, nginx listens on 443,"
-                echo "  redirects HTTP -> HTTPS, and the app sets COOKIE_SECURE=true."
+                echo "                            System Health UI in one click (scoped root helper)"
+                echo "  Without one of the three, the installer asks on a terminal and refuses"
+                echo "  everywhere else (a pipe, --yes, CI) before changing anything on the host."
+                echo "  With TLS, nginx listens on 443, redirects HTTP -> HTTPS, and the app sets"
+                echo "  COOKIE_SECURE=true; a standalone install also binds the app to loopback."
+                echo "  Ingest and database nodes have no web front door and take no transport flag."
                 echo ""
                 echo "Env vars: EXSIEM_INSTALL_DIR, EXSIEM_PORT, EXSIEM_DB_NAME,"
                 echo "          EXSIEM_DB_USER, EXSIEM_SERVICE_USER"
@@ -672,7 +696,7 @@ preflight_checks() {
     # pre-existing nginx is fine — the installer manages its own site config.
     if command -v ss &>/dev/null; then
         local _proxy_ports=(80)
-        [[ -n "$TLS_CERT_PATH" && -n "$TLS_KEY_PATH" ]] && _proxy_ports+=(443)
+        [[ ( -n "$TLS_CERT_PATH" && -n "$TLS_KEY_PATH" ) || "$TLS_SELF_SIGNED" == true ]] && _proxy_ports+=(443)
         for _pp in "${_proxy_ports[@]}"; do
             local _row _owner
             _row=$(ss -tlnp 2>/dev/null | awk -v p=":${_pp}\$" '$4 ~ p {print $0}' | head -1)
@@ -887,6 +911,180 @@ select_deployment_mode() {
     esac
 
     echo ""
+}
+
+# ── Transport policy (audit H-03) ────────────────────────────────────────────────
+# Without --tls-cert/--tls-key the installer used to write COOKIE_SECURE=false,
+# emit an HTTP-only nginx site, open the whole 'Nginx Full' profile in ufw and
+# print http://<ip> as the address to use — a default install that served the
+# first admin's password, every session cookie, every API key and every log
+# record to whoever shares the network. Plain HTTP is still possible for a lab,
+# but it is now a choice the operator states, in a flag or by typing the word,
+# and nothing that prints an http:// address calls it production.
+#
+# Prompting: a pipe on stdin (curl … | sudo bash, a CI runner, cloud-init) is
+# not a person, and `read` there consumes the next line of whatever is on the
+# pipe — for the piped install, the script's own text. When stdin is not a
+# terminal but the process has a controlling one, ask on /dev/tty; when it has
+# neither, the decision cannot be made here and the installer stops before it
+# has changed anything, saying which flag to add.
+_can_prompt() {
+    # --yes means "ask me nothing" even on a terminal; it does not mean "pick
+    # a transport for me", so the caller then fails closed with the flag list.
+    [[ "$ASSUME_YES" != true ]] || return 1
+    [[ -t 0 ]] && return 0
+    # Root can always -r /dev/tty; only an open proves there is a controlling
+    # terminal behind it (ENXIO otherwise).
+    { exec 3<>/dev/tty; } 2>/dev/null || return 1
+    exec 3>&-
+    return 0
+}
+_ask() {   # _ask <prompt> <varname>: read from stdin when it is a terminal, else from /dev/tty
+    local __prompt="$1" __var="$2" __reply=""
+    if [[ -t 0 ]]; then
+        read -rp "$__prompt" __reply || __reply=""
+    else
+        read -rp "$__prompt" __reply </dev/tty || __reply=""
+    fi
+    printf -v "$__var" '%s' "$__reply"
+}
+
+select_transport_policy() {
+    # Only the modes that get a web front door. An ingest node serves no UI and
+    # reaches its manager over the cluster transport (see CLUSTER_TLS); a
+    # database node runs no application at all.
+    case "${DEPLOY_MODE:-standalone}" in standalone|manager) ;; *) return 0 ;; esac
+
+    if [[ -n "$TLS_CERT_PATH" || -n "$TLS_KEY_PATH" ]]; then
+        if [[ -z "$TLS_CERT_PATH" || -z "$TLS_KEY_PATH" ]]; then
+            print_error "--tls-cert and --tls-key must be given together (only one was). The old"
+            print_error "behaviour — quietly falling back to plain HTTP — is what this check exists to end."
+            exit 1
+        fi
+        [[ "$TLS_SELF_SIGNED" == true ]] && { print_error "--tls-self-signed cannot be combined with --tls-cert/--tls-key"; exit 1; }
+        [[ "$ALLOW_PLAINTEXT" == true ]] && { print_error "--allow-plaintext contradicts --tls-cert/--tls-key"; exit 1; }
+        [[ -f "$TLS_CERT_PATH" ]] || { print_error "TLS cert not found: $TLS_CERT_PATH"; exit 1; }
+        [[ -f "$TLS_KEY_PATH"  ]] || { print_error "TLS key not found: $TLS_KEY_PATH"; exit 1; }
+        TRANSPORT_MODE="tls"
+    elif [[ "$TLS_SELF_SIGNED" == true ]]; then
+        [[ "$ALLOW_PLAINTEXT" == true ]] && { print_error "--tls-self-signed and --allow-plaintext contradict each other"; exit 1; }
+        TRANSPORT_MODE="self-signed"
+    elif [[ "$ALLOW_PLAINTEXT" == true ]]; then
+        TRANSPORT_MODE="plaintext"
+    elif _can_prompt; then
+        _prompt_transport_policy
+    else
+        echo "" >&2
+        print_error "No transport chosen for this ${DEPLOY_MODE:-standalone} install, and no terminal to ask on."
+        print_error "Nothing has been changed. Re-run with exactly one of:"
+        print_error "  --tls-self-signed             HTTPS now, with a generated certificate (recommended)"
+        print_error "  --tls-cert <crt> --tls-key <key>   HTTPS with a certificate you already have"
+        print_error "  --allow-plaintext             plain HTTP — LAB ONLY, credentials and evidence in clear"
+        if [[ "$ASSUME_YES" == true ]]; then
+            print_error "--yes skips prompts; it does not choose how this server is reached."
+        fi
+        exit 1
+    fi
+
+    case "$TRANSPORT_MODE" in
+        tls)         print_success "Transport: HTTPS with the certificate at $TLS_CERT_PATH" ;;
+        self-signed) print_success "Transport: HTTPS with a self-signed certificate (generated at install time)" ;;
+        plaintext)
+            print_warning "Transport: PLAINTEXT HTTP — lab only. Logins, session cookies, API keys and"
+            echo "     every log record will cross the network unencrypted. Move to HTTPS with"
+            echo "     'sudo bash install.sh --mode ${DEPLOY_MODE:-standalone} --tls-self-signed' when this leaves the lab."
+            ;;
+    esac
+}
+
+_prompt_transport_policy() {
+    echo ""
+    echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${BOLD}  How will browsers and agents reach this server?${NC}"
+    echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    echo "  1) HTTPS, self-signed certificate — generated now (recommended). Browsers"
+    echo "     warn until it is replaced from System Health -> TLS Certificate; agents"
+    echo "     pin its fingerprint (the summary prints it)."
+    echo "  2) HTTPS, my own certificate      — you have a PEM cert (full chain) + key"
+    echo "  3) Plain HTTP — LAB ONLY          — logins, session cookies, API keys and"
+    echo "     every log record cross the network unencrypted. Never on a shared network."
+    echo ""
+    local choice="" word=""
+    _ask "  Select [1]: " choice
+    case "${choice:-1}" in
+        1) TLS_SELF_SIGNED=true; TRANSPORT_MODE="self-signed" ;;
+        2)
+            while [[ -z "$TLS_CERT_PATH" || ! -f "$TLS_CERT_PATH" ]]; do
+                _ask "  Path to the PEM certificate (full chain): " TLS_CERT_PATH
+                [[ -f "$TLS_CERT_PATH" ]] || print_warning "File not found: ${TLS_CERT_PATH:-<empty>}"
+            done
+            while [[ -z "$TLS_KEY_PATH" || ! -f "$TLS_KEY_PATH" ]]; do
+                _ask "  Path to the PEM private key: " TLS_KEY_PATH
+                [[ -f "$TLS_KEY_PATH" ]] || print_warning "File not found: ${TLS_KEY_PATH:-<empty>}"
+            done
+            TRANSPORT_MODE="tls"
+            ;;
+        3)
+            _ask "  Type 'plaintext' to confirm a lab-only, unencrypted install: " word
+            if [[ "$word" != "plaintext" ]]; then
+                print_error "Not confirmed — nothing has been changed. Re-run and pick a TLS option, or type plaintext to accept the risk."
+                exit 1
+            fi
+            ALLOW_PLAINTEXT=true; TRANSPORT_MODE="plaintext"
+            ;;
+        *)
+            print_warning "Invalid choice '$choice' — using the self-signed certificate (the safe default)."
+            TLS_SELF_SIGNED=true; TRANSPORT_MODE="self-signed"
+            ;;
+    esac
+    echo ""
+}
+
+# Mint the self-signed pair for --tls-self-signed, then hand it to the existing
+# --tls-cert/--tls-key path (configure_nginx validates and installs it as
+# /etc/exsiem/tls/server.{crt,key}; create_env_config sets COOKIE_SECURE=true).
+# Runs after the host-mutation guarantees (offline_preflight) and before the
+# .env is written. A pair from an earlier run is REUSED while it has more than
+# 30 days left: agents pin this certificate's fingerprint, and re-minting on
+# every re-run would silently cut off every pinned agent.
+setup_self_signed_tls() {
+    [[ "$TRANSPORT_MODE" == "self-signed" ]] || return 0
+    print_step "Self-signed TLS certificate"
+    command -v openssl >/dev/null 2>&1 || { print_error "openssl is required for --tls-self-signed but was not found"; exit 1; }
+    local dir=/etc/exsiem/tls crt=/etc/exsiem/tls/selfsigned.crt key=/etc/exsiem/tls/selfsigned.key
+    install -d -o root -g root -m 0750 "$dir"
+
+    if [[ -f "$crt" && -f "$key" ]] && openssl x509 -in "$crt" -noout -checkend 2592000 >/dev/null 2>&1; then
+        print_status "Reusing the self-signed certificate from a previous run ($crt) — pinned agents keep working"
+    else
+        local fqdn short ip cn san=""
+        local -a names=()
+        fqdn=$(hostname -f 2>/dev/null || true); short=$(hostname -s 2>/dev/null || true)
+        ip=$(ip route get 8.8.8.8 2>/dev/null | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}')
+        [[ -z "$ip" ]] && ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+        [[ -n "$TLS_SERVER_NAME" && "$TLS_SERVER_NAME" != "_" ]] && names+=("DNS:${TLS_SERVER_NAME}")
+        [[ -n "$fqdn" && "$fqdn" == *.* ]] && names+=("DNS:${fqdn}")
+        [[ -n "$short" ]] && names+=("DNS:${short}")
+        [[ -n "$ip" ]] && names+=("IP:${ip}")
+        names+=("DNS:localhost" "IP:127.0.0.1")
+        local n
+        for n in "${names[@]}"; do   # de-duplicate (TLS_SERVER_NAME may equal the FQDN)
+            [[ ",${san}," == *",${n},"* ]] || san="${san:+${san},}${n}"
+        done
+        cn="$TLS_SERVER_NAME"; [[ -z "$cn" || "$cn" == "_" ]] && cn="${fqdn:-${short:-exsiem}}"
+        print_status "Minting a 10-year self-signed certificate (CN=${cn}; SAN: ${san})"
+        # umask 077 at the top of this script means the key is never world-readable, even briefly.
+        if ! openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+                -subj "/CN=${cn}" -addext "subjectAltName=${san}" \
+                -keyout "$key" -out "$crt" >/dev/null 2>&1; then
+            print_error "openssl could not generate the self-signed certificate (SAN: ${san})"; exit 1
+        fi
+        chown root:root "$crt" "$key"; chmod 0644 "$crt"; chmod 0600 "$key"
+    fi
+    TLS_CERT_PATH="$crt"; TLS_KEY_PATH="$key"
+    print_success "Self-signed certificate ready: $crt"
+    openssl x509 -in "$crt" -noout -fingerprint -sha256 2>/dev/null | sed 's/^/  /'
 }
 
 # ── Cluster PKI (EX-003) ─────────────────────────────────────────────────────────
@@ -1740,10 +1938,24 @@ install_nginx() {
     svc_enable nginx
 
     if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-        ufw allow 'Nginx Full' >/dev/null
-        ufw allow 5514/udp     >/dev/null
-        ufw allow 5514/tcp     >/dev/null
-        print_status "Firewall: ports 80, 443, 5514 opened"
+        # Open only what this install will answer on. A plaintext install has
+        # no 443 listener, so the shared 'Nginx Full' profile it used to open
+        # exposed a port nothing served (H-03). What was opened is recorded so
+        # uninstall.sh can close exactly that and leave an operator's own rules
+        # alone.
+        local _ngx_profile='Nginx Full' _ngx_ports="80, 443"
+        if [[ "$TRANSPORT_MODE" == "plaintext" ]]; then
+            _ngx_profile='Nginx HTTP'; _ngx_ports="80"
+        fi
+        ufw allow "$_ngx_profile" >/dev/null
+        ufw allow 5514/udp        >/dev/null
+        ufw allow 5514/tcp        >/dev/null
+        # Create the config dir only if it is missing; never re-mode one that exists.
+        [[ -d "$(dirname "$UFW_RULES_MARKER")" ]] || install -d -o root -g root -m 0755 "$(dirname "$UFW_RULES_MARKER")"
+        { [[ -f "$UFW_RULES_MARKER" ]] && cat "$UFW_RULES_MARKER"; printf '%s\n' "$_ngx_profile" 5514/udp 5514/tcp; } \
+            | grep -v '^$' | sort -u > "${UFW_RULES_MARKER}.tmp" && mv "${UFW_RULES_MARKER}.tmp" "$UFW_RULES_MARKER"
+        chmod 0644 "$UFW_RULES_MARKER" 2>/dev/null || true
+        print_status "Firewall: '${_ngx_profile}' (${_ngx_ports}) and 5514 opened (recorded in ${UFW_RULES_MARKER})"
         # 5514 is now reachable from anywhere this host is. A syslog sender with
         # no Log Sources row is unauthenticated — UDP source addresses are
         # spoofable — so ExSIEM accepts unmatched senders only from private and
@@ -2398,7 +2610,8 @@ create_env_config() {
     print_step "Configuration"
 
     local session_secret field_enc_key cpu_count db_pool_max install_id cold_master_key
-    local public_base_url _public_base_url_block _detected_host
+    local public_base_url _public_base_url_block _detected_host _url_scheme
+    local existing_host="" existing_hops="" _listener_block _host_value _hops_value
 
     # On reinstall: preserve SESSION_SECRET, FIELD_ENCRYPTION_KEY,
     # EXSIEM_INSTALL_ID, and EXSIEM_COLD_MASTER_KEY from the existing .env so
@@ -2417,6 +2630,12 @@ create_env_config() {
         # re-add by hand — which is the same as saying nobody did.
         public_base_url=$(grep '^PUBLIC_BASE_URL='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         existing_cluster_key=$(grep '^CLUSTER_KEY='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        # Where the app listens and how many proxy hops it trusts are operator
+        # decisions once made (a manager that must stay on 0.0.0.0 for its
+        # ingest nodes, a cloud load balancer in front of nginx), so they are
+        # carried over like the secrets rather than reset to this mode's default.
+        existing_host=$(grep '^HOST='                     "$INSTALL_DIR/.env" | cut -d= -f2- | head -1 | tr -d '[:space:]')
+        existing_hops=$(grep '^TRUSTED_PROXY_HOPS='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1 | tr -d '[:space:]')
         # The file is regenerated from the template below, so anything the operator
         # added by hand (SMTP/Slack keys, AI endpoints, proxy hops, a custom
         # BACKUP_DIR …) is about to disappear. Keep a copy and say so.
@@ -2454,9 +2673,68 @@ create_env_config() {
     # from the very first boot. (configure_nginx also flips this as a safety
     # net, but the service starts before configure_nginx runs.)
     local _cookie_secure="false"
+    _url_scheme="http"
     if [[ -n "$TLS_CERT_PATH" && -n "$TLS_KEY_PATH" ]]; then
         _cookie_secure="true"
+        _url_scheme="https"
     fi
+
+    # ── Listener and proxy trust (audits H-03 / M-02) ─────────────────────────
+    # The server now honours HOST (server/lib/listenAddress.ts). On a standalone
+    # host nginx is the only client of the Node port, so the app binds loopback:
+    # nothing on the network can dial :PORT directly and skip the proxy's TLS,
+    # its rate-limit zones and its X-Forwarded-* rewriting — which is also what
+    # made TRUSTED_PROXY_HOPS=1 forgeable. A manager keeps 0.0.0.0 because ingest
+    # nodes dial its :PORT directly (EXSIEM_MANAGER_URL); an ingest node has no
+    # proxy at all, so it trusts none. The defaults apply only to a .env that
+    # never had these keys; an operator's values are carried over above.
+    case "${DEPLOY_MODE:-standalone}" in
+        manager) _host_value="${existing_host:-0.0.0.0}";   _hops_value="${existing_hops:-1}" ;;
+        ingest)  _host_value="${existing_host:-0.0.0.0}";   _hops_value="${existing_hops:-0}" ;;
+        *)       _host_value="${existing_host:-127.0.0.1}"; _hops_value="${existing_hops:-1}" ;;
+    esac
+    [[ -n "$existing_host" ]] && print_status "HOST preserved from the previous .env: ${existing_host}"
+    [[ -n "$existing_hops" ]] && print_status "TRUSTED_PROXY_HOPS preserved from the previous .env: ${existing_hops}"
+    if [[ "${DEPLOY_MODE:-standalone}" == "standalone" && "$_host_value" != "127.0.0.1" ]]; then
+        print_warning "HOST=${_host_value} carried over: the app port :${APP_PORT} stays reachable from the network beside nginx."
+        echo "     Set HOST=127.0.0.1 in ${INSTALL_DIR}/.env (or delete the line) and restart to close it."
+    fi
+    case "${DEPLOY_MODE:-standalone}" in
+        manager)
+            _listener_block="# ── Listener and proxy trust ──────────────────────────────────────────────────
+# Every interface: ingest nodes dial this manager's :${APP_PORT} directly
+# (EXSIEM_MANAGER_URL), so it cannot sit on loopback behind nginx the way a
+# standalone install does. Restrict the port to those nodes at the firewall —
+#   ufw allow from <ingest-node-ip> to any port ${APP_PORT} proto tcp
+# — because a caller that reaches it directly bypasses nginx and, with the hop
+# count below, could forge req.ip through X-Forwarded-For.
+HOST=${_host_value}
+# One trusted hop for the browser path: the nginx this installer configured,
+# which overwrites X-Forwarded-For/-Proto, so per-IP rate limits, API-key IP
+# allowlists and the first-admin registration locality gate see real clients.
+TRUSTED_PROXY_HOPS=${_hops_value}" ;;
+        ingest)
+            _listener_block="# ── Listener and proxy trust ──────────────────────────────────────────────────
+# Every interface: collectors and the manager dial this node's :${APP_PORT}
+# directly — there is no nginx on an ingest node.
+HOST=${_host_value}
+# No proxy in front means no trusted hop. With any other value a sender could
+# forge req.ip through X-Forwarded-For and dodge the per-IP ingest limits.
+TRUSTED_PROXY_HOPS=${_hops_value}" ;;
+        *)
+            _listener_block="# ── Listener and proxy trust ──────────────────────────────────────────────────
+# Loopback: nginx is the only client of the Node port on a standalone install,
+# so nothing on the network can dial :${APP_PORT} directly and skip the reverse
+# proxy's TLS, rate-limit zones and X-Forwarded-* rewriting. Change this only
+# when something other than this host's nginx must reach the port (a manager
+# keeps 0.0.0.0 because its ingest nodes do).
+HOST=${_host_value}
+# One trusted hop — the nginx this installer configured, which overwrites
+# X-Forwarded-For/-Proto — so req.ip is the browser: per-IP rate limits, API-key
+# IP allowlists and the first-admin registration locality gate see real clients.
+# With the port on loopback there is no direct caller left to forge them.
+TRUSTED_PROXY_HOPS=${_hops_value}" ;;
+    esac
 
     # ── The address other machines dial ───────────────────────────────────────
     #
@@ -2484,9 +2762,9 @@ PUBLIC_BASE_URL=${public_base_url}"
     else
         _public_base_url_block="# The address endpoints, agents and phones reach this instance at. Unset, ExSIEM
 # works one out per request and will never hand out a loopback address — but it
-# can only pick what looks best from inside this host. Uncomment to pin it, and
-# use https once you have a certificate:
-# PUBLIC_BASE_URL=http://${_detected_host}"
+# can only pick what looks best from inside this host. Uncomment to pin it
+# (prefer a DNS name your certificate covers):
+# PUBLIC_BASE_URL=${_url_scheme}://${_detected_host}"
     fi
 
     case "$DEPLOY_MODE" in
@@ -2512,10 +2790,13 @@ ${_public_base_url_block}
 # HTTP_PROXY=http://proxy.corp.example:3128
 # NO_PROXY=localhost,127.0.0.1
 # EXSIEM_OFFLINE=false
-# Set COOKIE_SECURE=true after enabling HTTPS/TLS (certbot) and restart the service
+# true when this install serves HTTPS (any --tls-* option); re-run the installer
+# with one to move a plaintext install to TLS — it rewrites this line.
 COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
+
+${_listener_block}
 
 # ── Backups ───────────────────────────────────────────────────────────────────
 # Directory the in-app backup API writes to. Defaults to /var/lib/exsiem/backups
@@ -2660,6 +2941,9 @@ ${_public_base_url_block}
 COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
+
+${_listener_block}
+
 CLUSTER_KEY=${CLUSTER_KEY}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
@@ -2764,6 +3048,9 @@ ${_public_base_url_block}
 COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
+
+${_listener_block}
+
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
 EXSIEM_REGISTRATION_URL=
@@ -4580,6 +4867,7 @@ display_summary() {
 
     # ── Ingest mode summary ──────────────────────────────────────────────────
     if [[ "$DEPLOY_MODE" == "ingest" ]]; then
+        local mgr_scheme="http"; [[ "$CLUSTER_TLS" == "yes" ]] && mgr_scheme="https"
         echo ""
         echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
         echo -e "${GREEN}${BOLD}║      ExSIEM installed successfully!              ║${NC}"
@@ -4590,9 +4878,9 @@ display_summary() {
         echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
         echo ""
         echo -e "  Node Name    → ${BOLD}${NODE_NAME}${NC}"
-        echo -e "  Manager      → http://${MANAGER_IP}:${MANAGER_PORT}"
+        echo -e "  Manager      → ${mgr_scheme}://${MANAGER_IP}:${MANAGER_PORT}$([[ "$mgr_scheme" == http ]] && echo '   (cluster TLS off — PLAINTEXT to the manager)')"
         echo -e "  Syslog       → UDP/TCP ${ip}:5514"
-        echo -e "  HTTP Ingest  → http://${ip}:${APP_PORT}/api/logs/ingest"
+        echo -e "  HTTP Ingest  → http://${ip}:${APP_PORT}/api/logs/ingest   PLAINTEXT — no proxy on an ingest node; keep collectors on a trusted network"
         echo ""
         echo -e "  Logs are forwarded to Manager automatically."
         echo -e "  This node does NOT run the web UI."
@@ -4615,20 +4903,24 @@ display_summary() {
 
     # ── Standalone and Manager mode summary ──────────────────────────────────
 
-    # Determine the actual port the UI is reachable on.
-    # Probe nginx first (port 80), then fall back to the direct app port.
-    local ui_url app_url
-    if curl -sf --max-time 3 "http://127.0.0.1/api/health" >/dev/null 2>&1; then
-        ui_url="http://${ip}"
-        app_url="http://${ip}/api/logs/ingest"
-    elif curl -sf --max-time 3 "http://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then
-        ui_url="http://${ip}:${APP_PORT}"
-        app_url="http://${ip}:${APP_PORT}/api/logs/ingest"
+    # The address people use is nginx's — never the app port. On a standalone
+    # install that port is loopback-only now; on a manager it is open for the
+    # ingest nodes and bypasses nginx, so it is not something to hand out either.
+    # What the scheme is, and whether a plain-HTTP address may be printed
+    # without saying what it is, follows the transport decision (H-03).
+    local scheme="http" ui_host="$ip" ui_url app_url plaintext_label="" nginx_note=""
+    if [[ "$TRANSPORT_MODE" == "tls" || "$TRANSPORT_MODE" == "self-signed" ]]; then
+        scheme="https"
+        [[ -n "$TLS_SERVER_NAME" && "$TLS_SERVER_NAME" != "_" ]] && ui_host="$TLS_SERVER_NAME"
+        curl -skf --max-time 3 "https://127.0.0.1/api/health" >/dev/null 2>&1 \
+            || nginx_note="   (nginx not answering on 443 yet — check: nginx -t && systemctl status nginx)"
     else
-        # Neither responded in time — default to nginx URL; nginx may still be starting.
-        ui_url="http://${ip}"
-        app_url="http://${ip}/api/logs/ingest"
+        plaintext_label="   PLAINTEXT — lab only"
+        curl -sf --max-time 3 "http://127.0.0.1/api/health" >/dev/null 2>&1 \
+            || nginx_note="   (nginx not answering on 80 yet — check: nginx -t && systemctl status nginx)"
     fi
+    ui_url="${scheme}://${ui_host}"
+    app_url="${scheme}://${ui_host}/api/logs/ingest"
 
     # Choose the right log-viewing command: journal when systemd is available,
     # flat file otherwise.
@@ -4644,9 +4936,13 @@ display_summary() {
     echo -e "${GREEN}${BOLD}║      ExSIEM installed successfully!              ║${NC}"
     echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
     echo ""
-    echo -e "  Web UI    →  ${BOLD}${ui_url}${NC}"
-    echo "  Web UI (loopback) →  http://127.0.0.1:${APP_PORT} (local only)"
-    echo "  Web UI (network)  →  http://${ip}:${APP_PORT}"
+    echo -e "  Web UI    →  ${BOLD}${ui_url}${NC}${plaintext_label}${nginx_note}"
+    if [[ "$DEPLOY_MODE" == "manager" ]]; then
+        echo "  App port  →  :${APP_PORT} on every interface, for ingest nodes only (bypasses nginx —"
+        echo "               restrict it: ufw allow from <ingest-ip> to any port ${APP_PORT} proto tcp)"
+    else
+        echo "  App port  →  http://127.0.0.1:${APP_PORT} (loopback only — nginx is its one client)"
+    fi
     echo -e "  Syslog    →  UDP/TCP  ${ip}:5514"
     echo ""
 
@@ -4657,7 +4953,11 @@ display_summary() {
         echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
         echo ""
         echo -e "  CLUSTER_KEY  → ${BOLD}${CLUSTER_KEY}${NC}   <- save this for ingest nodes"
-        echo -e "  Manager URL  → http://${MANAGER_IP}:${APP_PORT}"
+        if [[ "$CLUSTER_TLS" == "yes" ]]; then
+            echo -e "  Manager URL  → https://${MANAGER_IP}:${APP_PORT}   (cluster TLS + mTLS)"
+        else
+            echo -e "  Manager URL  → http://${MANAGER_IP}:${APP_PORT}   PLAINTEXT cluster transport — re-run with cluster TLS before ingest nodes cross an untrusted network"
+        fi
         echo ""
         echo -e "  To add an Ingest Node:"
         echo -e "    1. Run install.sh on the new host"
@@ -4697,15 +4997,31 @@ display_summary() {
     echo "     are unrecoverable. To use a KMS file instead, clear that var"
     echo "     and set EXSIEM_COLD_MASTER_KEY_FILE=/path/to/key, then restart."
     echo ""
-    echo "  4. Enable SSL/TLS with a free certificate:"
-    echo "     apt install certbot python3-certbot-nginx"
-    echo "     certbot --nginx -d your-domain.com"
-    echo "     Then set COOKIE_SECURE=true in ${INSTALL_DIR}/.env and restart:"
-    if _has_systemd; then
-        echo "     systemctl restart exsiem"
-    else
-        echo "     /etc/init.d/exsiem restart"
-    fi
+    case "$TRANSPORT_MODE" in
+        plaintext)
+            echo "  4. This install is PLAINTEXT — lab only. Logins and evidence cross the network in clear."
+            echo "     Move to HTTPS (the installer rewrites COOKIE_SECURE and the nginx site itself):"
+            echo "       sudo bash install.sh --mode ${DEPLOY_MODE} --tls-self-signed"
+            echo "       sudo bash install.sh --mode ${DEPLOY_MODE} --tls-cert <fullchain.pem> --tls-key <privkey.pem>"
+            ;;
+        self-signed)
+            echo "  4. HTTPS is on with a SELF-SIGNED certificate (/etc/exsiem/tls/server.crt)."
+            echo "     Browsers warn until you replace it: System Health → TLS Certificate (paste the"
+            echo "     new cert + key; one click with --enable-cert-ui, otherwise it hands you a single"
+            echo "     root command), or re-run install.sh with --tls-cert/--tls-key. Once DNS points"
+            echo "     here, 'certbot --nginx -d <fqdn>' works on this nginx site too."
+            echo "     Endpoint agents verify the server certificate and will REFUSE this one until"
+            echo "     you either pin it — SERVER_FINGERPRINT=<sha256 below> in each agent's environment"
+            echo "     (serverFingerprint in its config) — install server.crt in the endpoint's trust"
+            echo "     store, or replace the certificate. install-agent.sh does not pin it for you;"
+            echo "     fetch it with curl --cacert /etc/exsiem/tls/server.crt until the cert is trusted."
+            echo "     Fingerprint: $(openssl x509 -in /etc/exsiem/tls/server.crt -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)"
+            ;;
+        *)
+            echo "  4. HTTPS is on with your certificate (/etc/exsiem/tls/server.crt). Replace it"
+            echo "     from System Health → TLS Certificate, or re-run with --tls-cert/--tls-key."
+            ;;
+    esac
     echo ""
     echo "  5. Point your devices to ExSIEM:"
     echo "     Endpoints, forwarders and phones reach this instance at ${app_url}"
@@ -4713,8 +5029,8 @@ display_summary() {
     if ! grep -q '^PUBLIC_BASE_URL=' "$INSTALL_DIR/.env" 2>/dev/null; then
         echo "     ExSIEM works this out per request and will never hand out a loopback"
         echo "     address, but it can only pick what looks best from inside this host."
-        echo "     To pin it (recommended once you have a hostname or a certificate):"
-        echo "       set PUBLIC_BASE_URL in ${INSTALL_DIR}/.env and restart."
+        echo "     To pin it (recommended once you have a hostname your certificate covers):"
+        echo "       set PUBLIC_BASE_URL=${scheme}://<hostname> in ${INSTALL_DIR}/.env and restart."
     fi
     echo "     Syslog → ${ip}:5514 (UDP or TCP)"
     echo "     HTTP   → ${app_url}"
@@ -4750,9 +5066,15 @@ display_summary() {
     echo "  sudo bash ${INSTALL_DIR}/tools/validate-install.sh --fix → audit + auto-fix safe gaps"
     echo ""
     echo -e "${YELLOW}Security reminders:${NC}"
-    echo "  Enable firewall:     ufw allow 22,80,443/tcp && ufw allow 5514 && ufw enable"
-    echo "  Enable HTTPS:        apt install certbot python3-certbot-nginx && certbot --nginx -d your-domain.com"
-    echo "  After HTTPS:         set COOKIE_SECURE=true in ${INSTALL_DIR}/.env"
+    if [[ "$TRANSPORT_MODE" == "plaintext" ]]; then
+        echo "  THIS INSTALL SERVES LOGINS AND EVIDENCE OVER HTTP — lab only (--allow-plaintext)."
+        echo "  Move to HTTPS:       sudo bash install.sh --mode ${DEPLOY_MODE} --tls-self-signed   (or --tls-cert/--tls-key)"
+        echo "  Enable firewall:     ufw allow 22/tcp && ufw allow 'Nginx HTTP' && ufw allow 5514 && ufw enable"
+    else
+        echo "  Enable firewall:     ufw allow 22/tcp && ufw allow 'Nginx Full' && ufw allow 5514 && ufw enable"
+        [[ "$TRANSPORT_MODE" == "self-signed" ]] && echo "  Self-signed cert:    replace it from System Health → TLS Certificate; pin it on agents until then (step 4)"
+    fi
+    [[ "$DEPLOY_MODE" == "manager" ]] && echo "  Manager app port:    ufw allow from <ingest-ip> to any port ${APP_PORT} proto tcp   (it bypasses nginx)"
     echo "  Review .env secrets: chmod 600 ${INSTALL_DIR}/.env  (already set)"
     echo ""
     echo "  Install log saved to: $INSTALL_LOG"
@@ -4765,6 +5087,11 @@ display_summary() {
     echo -e "${GREEN}${BOLD}│   ExSIEM is ready. Open this URL in your browser:  │${NC}"
     echo -e "${GREEN}${BOLD}│                                                     │${NC}"
     echo -e "${GREEN}${BOLD}│     >>  ${BOLD}${ui_url}${GREEN}${BOLD}$(printf '%*s' $((37 - ${#ui_url})) '')│${NC}"
+    if [[ "$TRANSPORT_MODE" == "plaintext" ]]; then
+        echo -e "${GREEN}${BOLD}│         PLAINTEXT — lab only, not production        │${NC}"
+    elif [[ "$TRANSPORT_MODE" == "self-signed" ]]; then
+        echo -e "${GREEN}${BOLD}│         (self-signed certificate — browser warns)   │${NC}"
+    fi
     echo -e "${GREEN}${BOLD}│                                                     │${NC}"
     echo -e "${GREEN}${BOLD}│   Register your admin account on first visit.       │${NC}"
     echo -e "${GREEN}${BOLD}│                                                     │${NC}"
@@ -4902,6 +5229,10 @@ main() {
     # database-only nodes can skip Node.js entirely.
     select_deployment_mode
 
+    # How the web front door is reached (H-03): decided — or refused — here,
+    # while the host is still untouched, so a missing flag costs nothing.
+    select_transport_policy
+
     # F-002: in offline mode, validate ALL prerequisites before any host mutation
     # (tune_os writes sysctl/limits below). Fails fast + leaves the host unchanged.
     offline_preflight
@@ -4928,6 +5259,7 @@ main() {
     create_system_user
     setup_database
     setup_application
+    setup_self_signed_tls
     create_env_config
     init_database
     setup_mock_ai

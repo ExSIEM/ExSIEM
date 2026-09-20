@@ -18,6 +18,13 @@ that stops recording — for as long as the build takes, which for a trigram GIN
 Indexing a table the same file `CREATE TABLE`s is fine and stays plain: nothing
 else can be writing to it yet, and the file keeps its all-or-nothing semantics.
 
+The same goes for **dropping** one, and the lock is worse: a plain `DROP INDEX`
+takes ACCESS EXCLUSIVE, so reads wait as well as writes, and a drop parked behind
+one long-running SELECT queues every INSERT on that table behind itself for as
+long as that read lasts. `DROP INDEX CONCURRENTLY IF EXISTS` — see `0033`, which
+removes the four prefix-redundant indexes the 2.1313.0 audit found — is
+independently re-runnable, which the next rule requires.
+
 ## A file containing CONCURRENTLY is applied statement-by-statement
 
 `CREATE INDEX CONCURRENTLY` refuses to run inside a transaction block, and a

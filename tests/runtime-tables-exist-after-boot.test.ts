@@ -69,6 +69,12 @@ const FIRST_USE: Record<string, string> = {
   firewall_connectors: "read and written only by firewallConnectors.ts, which creates it before use",
   ingest_queue: "the only outside consumer, ingestQueueDrain.ts, calls ensureIngestQueueTable() first; created when queue mode is enabled",
   ingest_queue_dead: "read and written only by ingestQueueDrain.ts, which creates it before use",
+  // The correlation outbox (2.1313.0 audit, M-11) lives beside the queue it
+  // records debt for: written in the drain's own CTE and swept by the same
+  // module, which creates both tables before its first statement; a
+  // deployment that never enables queue mode never has them.
+  correlation_outbox: "read and written only by ingestQueueDrain.ts, which creates it before use; queue mode only",
+  correlation_outbox_dead: "read and written only by ingestQueueDrain.ts, which creates it before use; queue mode only",
   investigation_reports: "the only outside consumer, autoInvestigationTrigger.ts, treats a missing table as 'not yet investigated' by design, and investigateOffense() creates it",
   sso_configs: "read and written only by ssoConfig.ts, which creates it before use",
   storage_disk_tiers: "read and written only by storageDiskTiers.ts, whose ensureRegistry() runs before either",

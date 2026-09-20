@@ -201,7 +201,7 @@ async function main() {
   const mock = startMockAI();
   console.log(`Mock AI on :${AI_PORT}. Booting dist/index.js …`);
   const server: ChildProcess = spawn("node", ["dist/index.js"], {
-    env: { ...process.env, NODE_ENV: "production", PORT: String(PORT), CLUSTER_WORKERS: "1", WEB_CONCURRENCY: "1", EXSIEM_OFFLINE: "true", COOKIE_SECURE: "false", EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS: "true", SESSION_SECRET: crypto.randomBytes(24).toString("hex") },
+    env: { ...process.env, NODE_ENV: "production", PORT: String(PORT), CLUSTER_WORKERS: "1", WEB_CONCURRENCY: "1", EXSIEM_OFFLINE: "true", COOKIE_SECURE: "false", EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS: "true", SESSION_SECRET: crypto.randomBytes(24).toString("hex"), FIELD_ENCRYPTION_KEY: process.env.FIELD_ENCRYPTION_KEY ?? crypto.randomBytes(32).toString("hex") },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const tail: string[] = [];

@@ -8,11 +8,23 @@ name: Release
 #     yet, it tags that exact green commit and publishes a GitHub Release with
 #     notes extracted from the matching CHANGELOG.md section. If the release
 #     already exists, it no-ops — so ordinary pushes don't re-release.
-#   * Can also be run manually (Actions tab → Release → Run workflow), with an
-#     optional explicit tag.
+#   * Can also be run manually (Actions tab → Release → Run workflow) — from
+#     `main` only, for the commit at its head, and only once a push-triggered
+#     CI run has succeeded for that exact commit. The optional `tag` input is a
+#     confirmation, not a choice: it has to equal v<package.json version>.
 #
 # Net effect: "update CHANGELOG.md + bump package.json version + push to main"
-# IS the release process; nothing can get tagged that didn't pass all CI jobs.
+# IS the release process; nothing can get tagged that didn't pass all CI.
+#
+# Why the manual path is this strict (2.1313.0 audit, H-04). It used to be
+# admitted unconditionally: any ref the dispatcher picked, whatever github.sha
+# that resolved to, any tag matching v[0-9]*, and a missing CHANGELOG section
+# papered over with a stub. A principal allowed to dispatch workflows could
+# therefore publish a release from an arbitrary workflow-bearing branch without
+# proving the commit had passed CI or matched the package version — and the
+# tag, once pushed, is the one part of a release that cannot be corrected.
+# Every one of those gaps is now a hard failure, on BOTH trigger paths where
+# it applies, and tests/release-workflow-provenance.test.ts keeps them so.
 on:
   workflow_run:
     workflows: [CI]
@@ -21,12 +33,18 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to create (default: v<version from package.json>)"
+        description: "Confirmation only — must equal v<version from package.json>; leave empty to use it"
         required: false
         type: string
 
 permissions:
   contents: write # create tag + release
+  # Listing CI runs to prove the release commit passed them. A workflow-level
+  # permissions block sets every scope it does not name to none, so without
+  # this the proof step's `gh api …/actions/workflows/ci.yml/runs` call answers
+  # 403 for the very token that is meant to ask it — and a release path that
+  # fails on its own provenance check is one somebody will be tempted to bypass.
+  actions: read
 
 concurrency:
   group: release
@@ -42,13 +60,28 @@ jobs:
     # reads ITS package.json version and CHANGELOG, and publishes a release
     # targeting it with `contents: write`. The event and repository checks close
     # that: a push event can only come from someone with write access here.
+    #
+    # For workflow_dispatch: from main only. github.ref is the ref the
+    # dispatcher picked in the "Run workflow" dialog and github.sha its head, so
+    # any other branch is refused here, before anything is checked out. Being
+    # on main is not the same as having passed CI — a push whose CI run is
+    # still in flight, or failed, is on main too — so the steps below then
+    # prove that exact commit has a successful push-triggered CI run.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
+    # A deployment environment, so the repository owner can put required reviewers
+    # and a deployment-branch rule (main only) in front of every release, under
+    # Settings → Environments → release. GitHub creates the
+    # environment on first use with NO protection rules, and the rules cannot
+    # be declared from this file — which is exactly why the job names it, so
+    # there is something to attach them to. A required reviewer applies to the
+    # automatic path as well; that is the point, not a side effect.
+    environment: release
     timeout-minutes: 10
     outputs:
       # Consumed by the asset jobs below, which must attach to the tag this job
@@ -56,29 +89,71 @@ jobs:
       tag: ${{ steps.ver.outputs.tag }}
       skip: ${{ steps.gate.outputs.skip }}
     steps:
-      - name: Resolve the commit to release (the green CI head, or current ref)
+      - name: Resolve the commit to release (the green CI head, or main's head)
         id: sha
         run: |
-          SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
+          set -eu
+          case "${{ github.event_name }}" in
+            workflow_run)      SHA="${{ github.event.workflow_run.head_sha }}" ;;
+            workflow_dispatch) SHA="${{ github.sha }}" ;;
+            *) echo "::error::unexpected event '${{ github.event_name }}'"; exit 1 ;;
+          esac
+          [ -n "$SHA" ] || { echo "::error::could not resolve a commit to release"; exit 1; }
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "Candidate commit: $SHA"
 
-      - uses: actions/checkout@v4
+      - name: Prove a push-triggered CI run succeeded for that exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -eu
+          # Asked of the API on BOTH paths, deliberately. On workflow_run the job
+          # condition already saw conclusion == success; on dispatch nothing has,
+          # and "the commit is on main" is a different claim. head_sha is an
+          # exact match, not a branch, so the run must be for this commit; and
+          # event=push excludes a pull_request run over the same tree, which
+          # runs with a fork's permissions and is not the gate main is held to.
+          count="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&status=success&event=push&per_page=1" --jq '.total_count')"
+          echo "Successful push-triggered CI runs for $SHA: ${count:-0}"
+          if [ "${count:-0}" -lt 1 ]; then
+            echo "::error::no successful push-triggered CI run exists for $SHA — a release must come from a commit that passed CI on main"
+            exit 1
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ steps.sha.outputs.sha }}
 
-      - name: Resolve tag from input or package.json
+      - name: Resolve the tag from package.json (an explicit input must agree)
         id: ver
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          TAG="${{ inputs.tag }}"
-          if [ -z "$TAG" ]; then
-            TAG="v$(node -p "require('./package.json').version")"
+          set -eu
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          FILE_VERSION="$(tr -d '[:space:]' < VERSION)"
+          # tools/release-notes.mjs writes VERSION and package.json in one pass.
+          # The two disagreeing means the version was bumped by hand, which has
+          # broken main three times already; refuse rather than pick one.
+          if [ "$PKG_VERSION" != "$FILE_VERSION" ]; then
+            echo "::error::package.json says $PKG_VERSION but VERSION says $FILE_VERSION — the release surfaces disagree; cut the version with tools/release-notes.mjs"
+            exit 1
           fi
+          TAG="v$PKG_VERSION"
           case "$TAG" in
-            v[0-9]*) ;;
-            *) echo "::error::Tag '$TAG' must look like v1.2.3"; exit 1 ;;
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::package.json version '$PKG_VERSION' is not X.Y.Z"; exit 1 ;;
           esac
+          # The dispatch input is a confirmation, not a choice. A tag naming any
+          # other version would publish a release whose tag, notes and package
+          # version disagree — and the tag is the part nobody can change after.
+          if [ -n "$INPUT_TAG" ] && [ "$INPUT_TAG" != "$TAG" ]; then
+            echo "::error::input tag '$INPUT_TAG' does not equal '$TAG' (v<package.json version>) — the tag is not a free choice"
+            exit 1
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Tag: $TAG"
 
       - name: Skip if this version is already released
         id: gate
@@ -92,9 +167,10 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Extract release notes from CHANGELOG.md
+      - name: Extract release notes from CHANGELOG.md (a missing section is a failure)
         if: steps.gate.outputs.skip == 'false'
         run: |
+          set -eu
           TAG="${{ steps.ver.outputs.tag }}"
           VERSION="${TAG#v}"
           # Grab the "## [X.Y.Z]" section: from its heading to the next "## [".
@@ -104,8 +180,13 @@ jobs:
             found { print }
           ' CHANGELOG.md > RELEASE_NOTES.md
           if [ ! -s RELEASE_NOTES.md ]; then
-            echo "No CHANGELOG section found for $VERSION — using a stub." | tee RELEASE_NOTES.md
-            echo "See CHANGELOG.md for details." >> RELEASE_NOTES.md
+            # No stub. tools/release-notes.mjs writes the CHANGELOG section in
+            # the same pass as the version bump, so a version with no section
+            # is a release cut outside the tool — and a release published with
+            # "see CHANGELOG.md" for a section that does not exist is a release
+            # whose provenance nobody can read back.
+            echo "::error::CHANGELOG.md has no '## [$VERSION]' section — cut the version with tools/release-notes.mjs, which writes it"
+            exit 1
           fi
           echo "--- notes preview ---"; head -20 RELEASE_NOTES.md
 

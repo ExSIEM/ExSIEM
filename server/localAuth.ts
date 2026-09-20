@@ -25,6 +25,32 @@ export async function consumeBackupCode(userId: string, storedValue: string): Pr
     RETURNING id`);
   return ((res as any).rowCount ?? (res as any).rows?.length ?? 0) > 0;
 }
+
+/**
+ * The STORED value matching a presented backup code, or null. Same matcher
+ * mfa-login-verify applies inline: sha256-hashed codes (64 hex chars) and the
+ * legacy plaintext rows, both compared timing-safe. Shared with the in-session
+ * step-up endpoint so the two paths cannot drift in what they accept; the
+ * caller then claims the returned value through consumeBackupCode.
+ */
+export function findMatchingBackupCode(backupCodes: unknown, presented: string): string | null {
+  const codes: string[] = Array.isArray(backupCodes) ? backupCodes.filter((c): c is string => typeof c === "string") : [];
+  const trimmed = presented.trim();
+  if (!trimmed) return null;
+  const hashed = createHash('sha256').update(trimmed).digest('hex');
+  for (const stored of codes) {
+    try {
+      if (stored.length === 64) {
+        const a = Buffer.from(stored), b = Buffer.from(hashed);
+        if (a.length === b.length && timingSafeEqual(a, b)) return stored;
+        continue;
+      }
+      const a = Buffer.from(stored), t = Buffer.from(trimmed.padEnd(stored.length).slice(0, stored.length));
+      if (stored.length === trimmed.length && timingSafeEqual(a, t)) return stored;
+    } catch { /* malformed stored value: not a match */ }
+  }
+  return null;
+}
 import { authLimiter as authRateLimiter, decryptMfaSecret, encryptField, isEncrypted } from './security';
 import { seedOutOfBoxRules } from './outOfBoxRules';
 import { seedOutOfBoxPlaybooks } from './outOfBoxPlaybooks';
@@ -448,6 +474,12 @@ export function setupLocalAuth(app: Express) {
       );
       (req.session as any).nativeUserId = user.id;
       (req.session as any).loginAt = Date.now();
+      // A password-only session, and stamped as such: sessionAssurance's
+      // legacy clause treats an UNSTAMPED native session of an enrolled user as
+      // MFA-satisfied (it predates the flag and could only have come through
+      // mfa-login-verify). Naming the method here keeps a password-only session
+      // out of that clause should the user enrol from another browser later.
+      (req.session as any).loginMethod = "password";
 
       // Cache tenant MFA requirement in session so isAuthenticated can check without a DB round-trip
       const userTenantId = (user as any).tenantId;
@@ -605,6 +637,13 @@ export function setupLocalAuth(app: Express) {
       );
       (req.session as any).nativeUserId = user.id;
       (req.session as any).loginAt = Date.now();
+      // The second factor was verified above (TOTP with the replay claim, or an
+      // atomically consumed backup code): this session has PROVEN it, and the
+      // flag is what sessionAssurance reads — for every login path alike —
+      // rather than inferring it from the user's enrolment state.
+      (req.session as any).loginMethod = "password+mfa";
+      (req.session as any).mfaVerified = true;
+      (req.session as any).mfaVerifiedAt = Date.now();
       const mfaTenantId = (user as any).tenantId;
       if (mfaTenantId) {
         const [mfaTenantRow] = await db.select({ mfaRequired: tenants.mfaRequired }).from(tenants).where(eq(tenants.id, mfaTenantId)).limit(1);

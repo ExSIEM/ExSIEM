@@ -452,7 +452,10 @@ console.log("\n=== the durable setting survives an upgrade ===");
     "…and writes it back, rather than leaving the operator to remember");
   ok(installer.split("${_public_base_url_block}").length - 1 >= 3,
     "…in every deployment mode's .env, not just standalone");
-  ok(installer.includes("# PUBLIC_BASE_URL=http://${_detected_host}"),
+  // The scheme follows the transport the installer was run with (https once a
+  // certificate is configured); what must not change is that the line is a
+  // COMMENT.
+  ok(installer.includes("# PUBLIC_BASE_URL=${_url_scheme}://${_detected_host}") && /_url_scheme="https"/.test(installer),
     "a fresh install writes the detected address COMMENTED — a wrong static value would override the correct runtime answer");
 }
 

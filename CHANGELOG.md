@@ -5,163 +5,170 @@ All notable changes to ExSIEM will be documented in this file.
 
 ## [2.1319.0] - 2026-09-20
 
-### Fixed — every failed Microsoft 365 sign-in read as a success
+### Security — the 2.1313.0 external audit, remediated
 
-Entra states the outcome of a sign-in in two places, depending on how the tenant
-ships its logs:
+The audit (`ExSIEM_2.1313.0` scan report) confirmed 24 findings — 5 High, 15
+Medium, 4 Low — and held the release on the five High ones. This release
+addresses every finding. Each fix carries a gate under `tests/` that was
+shown to fail with the defect reintroduced before it was trusted, wired by
+name into the `security-gate` job. Where an auditor's claim did not reproduce,
+the commit says so and what was actually wrong.
 
-```
-Graph / bare shape       status.errorCode   50126     (a number)
-Azure Monitor envelope   resultType         "50126"   (a string)
-```
+#### Release blockers
 
-The parser read only the first. Diagnostic settings — which is how an M365
-tenant actually exports sign-in logs — produced:
+- **H-01 — SAML/OIDC sessions bypassed the tenant MFA policy.** The policy was
+  an inline check in the native branch of `isAuthenticated`, keyed on TOTP
+  enrolment; the passport branch had none, and the environment-configured SSO
+  callbacks never stamped the policy at all. `server/sessionAssurance.ts` is
+  now the one predicate every login path asks, from what the session proved:
+  `mfaVerified` (stamped only where a factor was verified), a legacy clause
+  for pre-change native sessions, or the assurance the verify classified from
+  the IdP's **signed** claims — OIDC `amr` (RFC 8176, never `pwd` alone) or
+  `acr`, SAML `AuthnContextClassRef` or the ADFS `authnmethodsreferences`
+  attribute. An enrolled user in a password-only federated session gets
+  `403 {mfaStepUpRequired}` and proves the factor at `POST /api/auth/mfa-step-up`
+  (same lockout, replay claim and audit trail as login); an unenrolled one is
+  sent to setup. `SSO_ACCEPT_UPSTREAM_MFA=false` steps every federated login
+  up regardless of the IdP. Gates: `session-mfa-assurance` (26),
+  `sso-upstream-mfa-assurance` (41).
+- **H-02 — forwarders authenticated on the path identifier by default.** A
+  tenant with no forwarder secret ingested on the URL-path agent ID alone,
+  indefinitely. It is now **refused** unless the tenant holds a dated legacy
+  window (`tenants.forwarder_legacy_until`): `migrations/0034` grants 30 days to
+  tenants that exist at upgrade time so no deployed collector stops mid-upgrade;
+  `POST /api/tenants/:id/forwarder-legacy-window` grants at most 90 more
+  (refused once a secret exists; audited); `GET /api/admin/forwarder-auth-inventory`
+  lists every tenant's mode. `EXSIEM_REQUIRE_FORWARDER_SECRET=true` remains the
+  fleet cut-off and overrides every window. Gate: `forwarder-credential` (57).
+- **H-03 — the bare-metal installer served plaintext by default.** Standalone
+  and manager installs now choose a transport before the host is touched:
+  `--tls-self-signed` (recommended; a 10-year pair with the right SANs, reused
+  across re-runs so pinned agents keep working), `--tls-cert/--tls-key`, or
+  `--allow-plaintext`. A terminal is asked (plaintext must be typed); a piped
+  or `--yes` run refuses, naming the three flags, having changed nothing.
+  Plaintext opens only `Nginx HTTP`, labels every `http://` line "PLAINTEXT —
+  lab only", and the uninstaller closes exactly the profile the installer
+  opened. Gate: `installer-transport-policy` (57).
+- **H-04 — manual release dispatch bypassed provenance.** `release.yml` admits
+  `workflow_dispatch` from `main` only, proves through the Actions API that a
+  successful push-triggered CI run exists for the exact commit (on both trigger
+  paths), derives the tag from `package.json` (an explicit input must agree,
+  `VERSION` must agree), and fails on a missing CHANGELOG section instead of
+  stubbing one. The job runs under a `release` environment so required
+  reviewers can be attached in repository settings. Gate:
+  `release-workflow-provenance` (43).
+- **H-05 — mutable action tags in release-authority workflows.** All 52
+  third-party `uses:` across the five workflows are pinned to the peeled commit
+  of the newest release in the same major, with the version beside each; a gate
+  refuses any unpinned reference and Dependabot keeps the pins current. Gate:
+  `workflow-actions-sha-pinned` (168).
 
-```
-OK sign-in: jdoe@contoso.com via Office 365
-```
+#### Medium
 
-for an invalid password. No FAILED, no error code, no reason. Through that route
-every brute force, password spray, lockout and MFA denial was indistinguishable
-from a successful logon on the one field rules read, and the record was filed at
-`info` with `action: sign_in_success`.
+- **M-01 — Caddy overlay trusted zero hops.** The overlay now sets
+  `TRUSTED_PROXY_HOPS=1` (the operator's value still wins). The auditor's
+  claim that this produced a non-Secure session cookie **does not reproduce**:
+  express-session runs with `proxy: true` and reads `X-Forwarded-Proto`
+  itself. What zero hops did break — `req.ip` being Caddy's address for every
+  client, one shared rate-limit bucket, and the first-admin registration
+  locality gate passing for any internet client — is what the fix and the docs
+  now say. Gate: `compose-durable-and-proxy-trust` (21).
+- **M-02 — the Node port was reachable beside nginx.** `HOST` is honoured
+  (`server/lib/listenAddress.ts`: unset → `0.0.0.0`, unchanged for existing
+  installs; an IP literal → as given; anything else refuses to boot rather than
+  widening the port on a typo). The installer writes `HOST=127.0.0.1` and
+  `TRUSTED_PROXY_HOPS=1` for a standalone host, `0.0.0.0` + `1` for a manager
+  (ingest nodes dial the port), and `0` hops for an ingest node. Gate:
+  `server-bind-host` (30).
+- **M-03 — passkey sessions failed the MFA gate.** The predicate above reads
+  `session.mfaVerified`; a user-verified passkey login satisfies the policy
+  without TOTP enrolment, and the flag is stamped before the tenant lookup so a
+  failed policy read cannot leave a verified session unmarked.
+- **M-04 / M-05 — platform data exposed to tenant admins.** `GET /api/cluster/status`
+  (and its alias), `GET /api/system/update/stream` and `/update/history` are
+  `requireSuperAdmin` as middleware on the effective role; a tenant-scoped API
+  key is refused. The client renders those panels for superadmins only and
+  never reconnects a refused event stream. Gate:
+  `platform-status-superadmin-only` (64).
+- **M-06 — `restore_file` could not be executed by the agent.** The console
+  sends `{artifactId}` or `{sha256, path}`; the server resolves either into the
+  canonical `{sha256, path, quarantinePath?}` from a quarantine record this
+  tenant's own agent produced (the `agent_artifacts` row the result route now
+  writes, or the completed `quarantine_file` action), refuses foreign, missing
+  or already-restored records, and signs the resolved params. The endpoint
+  refuses a copy outside its quarantine directory, a symlink, a relative or
+  `..` destination, and any protected destination. Gate:
+  `restore-file-contract` (70).
+- **M-07 — Docker uninstall mishandled Compose volumes.** Resources are found
+  by Compose label (project, working dir, config files); `--keep-data` runs no
+  `docker volume rm` at all and lists what it kept; name-only matches are
+  confirmed or skipped; the hard-coded bare-name list is gone. Gate:
+  `uninstall-compose-volumes` (37).
+- **M-08 / M-09 — backups and the ingest spool were not durable in Compose.**
+  The image creates `/var/lib/exsiem/backups` and `/var/lib/exsiem/ingest-spool`
+  for the runtime user; `docker-compose.yml` mounts `app_backups` and
+  `ingest_spool` and sets `INGEST_SPOOL_DIR` explicitly.
+- **M-10 — HTTP ingest acknowledged telemetry the forwarder had lost.** The
+  forwarder reports per call what it did with the batch; `/api/logs/ingest` on
+  an ingest node answers **503 + `Retry-After`** for any loss or nothing-held,
+  `202 durable:false` for memory-only, `202 durable:true` for spooled, 200 for
+  delivered. The forwarder's spool follows the batch writer's production
+  default. Gates: `ingest-forward-ack-honesty` (30),
+  `forward-spool-production-default` (16).
+- **M-11 — correlation was lost after queue persistence.** The drain records
+  every claimed id in `correlation_outbox` in the same statement that stores
+  the row; failures back off exponentially and a cluster-safe sweeper retries
+  until success, orphaning by retention, or `INGEST_CORRELATION_MAX_ATTEMPTS`
+  (10) and a dead-letter row. Retries are at-least-once; fingerprint dedup
+  absorbs a repeat. Gate: `correlation-outbox` (44).
+- **M-12 — unbounded threshold-check waiter queue.** One FIFO per tenant with a
+  rotating cursor; `THRESHOLD_WAITERS_MAX` (5000), `THRESHOLD_WAITERS_PER_TENANT_MAX`
+  (1000), `THRESHOLD_WAITER_MAX_AGE_MS` (60 s); an arriving key over a cap is
+  refused, counted and logged; stats reach `/api/system-status`. Gate:
+  `threshold-scheduler-bounds` (28).
+- **M-13 — pnpm 11 failed inside the declared range.** The real cause is that
+  pnpm 11 no longer reads `onlyBuiltDependencies`/`ignoredBuiltDependencies`
+  (the audit named placeholder strings in `allowBuilds`; there were none). The
+  policy is now the `allowBuilds` map both majors read; `engines.pnpm` is
+  `>=10.33.0 <12`; CI installs both majors from the frozen lockfile. Gate:
+  `pnpm-build-script-policy` (38).
+- **M-14 — the Windows MSI was unsigned.** `agent-msi.yml` Authenticode-signs
+  and timestamps the package when `MSI_SIGNING_PFX_BASE64` /
+  `MSI_SIGNING_PFX_PASSWORD` and `MSI_SIGNING_SUBJECT` are configured, verifies
+  the signer identity, writes the sidecar after signing, and labels an unsigned
+  build; `tools/fetch-agent-msi.sh` refuses any package whose signer is not
+  `EXSIEM_MSI_EXPECTED_SIGNER` once that is set. No certificate exists in this
+  repository, so the signing path is verified by parsing and a shape gate only.
+  Gate: `fetch-agent-msi-signer-check` (37).
+- **M-15 — the five largest modules.** Not split in this release. A size
+  ratchet (`module-size-ratchet`) pins `routes.ts`, `logParsers.ts`,
+  `exqlEngine.ts`, `storage.ts` and `routes/productionSiem.ts` at their current
+  line counts: each may only shrink, and no sixth module may cross the
+  threshold.
 
-This is the Key Vault defect again — the parser tested for `Failed` while Azure
-wrote `Failure` — and it has the same shape and the same cost: not a missing
-record, but evidence pointing the wrong way.
+#### Low
 
-`tests/a-failed-sign-in-must-say-failed.test.ts` drives `parseLogLine` on both
-envelopes, in both directions. The failure mode of a fix like this is a parser
-that now calls everything failed: `resultType: "0"` is the SUCCESSFUL case and
-it is a string, so a truthiness test on it would mark every good sign-in as a
-failure. That case is pinned too, along with a record carrying no outcome field
-at all.
+- **L-01** — the replay guard refuses one-time artifacts when the shared store
+  fails unless the process is provably alone (one worker, standalone, no
+  declared fleet); no environment override. Gate:
+  `auth-replay-guard-fail-closed` (25).
+- **L-02** — production refuses a missing `FIELD_ENCRYPTION_KEY` or one equal
+  to `SESSION_SECRET`; development keeps the fallback and warns once. Gate:
+  `field-key-separation` (11).
+- **L-03** — the four prefix-redundant indexes are gone from the schema and
+  dropped `CONCURRENTLY` by `migrations/0033`; a gate refuses any declared index
+  that is a strict left-prefix of another btree on the same table. Gate:
+  `schema-index-prefix-redundancy` (13).
+- **L-04** — the six harness defects: `xml-crypto` resolved from node-saml,
+  the pnpm shim launched through tsx's real entry, the abuse.ch `Auth-Key`
+  assertion, `EXSIEM_FORCE_DB_PUSH=1` in the abort test, a loud browser skip
+  that CI still enforces, and an explicit exit in the syslog test — whose
+  cause is the pg pool's idle connection, not Piscina.
 
-### Fixed — the protocol the client spoke reached no rule
+#### Owner actions this release cannot make from code
 
-The same parser dropped `clientAppUsed`. Entra records it on every sign-in, and
-for mailbox takeover it is the whole question: IMAP4, POP3, SMTP Auth and "Other
-clients" have nowhere to put a second factor, so a password alone gets in and
-Conditional Access never runs.
-
-`MFA Bypass Using Legacy Authentication Protocol` was waiting for the identity
-provider to announce its own failure — `IMAP.*auth.*mfa.*bypass`,
-`smtp.*auth.*no.*mfa`, `basic.*auth.*bypass.*mfa`. A real IMAP4 sign-in and a
-real SMTP Auth sign-in were measured MISS against the whole library. The rule
-reads the field now.
-
-A legacy sign-in that FAILED is negated — it bypassed nothing, and it is the
-spray rules' business. That check could not have worked before this release:
-through diagnostic settings the failure composed as `OK`.
-
-Exchange ActiveSync and Exchange Web Services are deliberately absent. Both are
-legacy, and both are also how an old phone and a backup tool legitimately
-connect; the four kept here have no such routine use.
-
-### Fixed — a rule named "to External Domain" with no test for external
-
-```
-New-InboxRule by jdoe@contoso.com Name=To my assistant ForwardTo=assistant@contoso.com
-```
-
-An employee forwarding their own mail to their assistant raised `Email
-Forwarding Rule Created to External Domain`, and `Business Email Compromise
-Setup` raised a **CRITICAL** beside it, against a named employee.
-
-The hardcoded `@(?!corp\.|company\.)` had been removed from this rule as a guess
-at the customer's own domain — correctly, since it is wrong for every customer
-not called corp or company — and nothing replaced it.
-
-Nothing needed to. The record names the actor AND the destination, so the two
-domains can be compared to each other:
-
-```
-by …@([A-Za-z0-9.-]{1,60})(?![A-Za-z0-9.-]) … ForwardTo=…@(?!\2(?![A-Za-z0-9.-]))
-```
-
-The pin on the capture is the fix inside the fix: a greedy group backtracks to
-`contoso.co`, leaves the `m` to the filler, and the lookahead then declares the
-company's own domain foreign. That version passed every test but the one that
-mattered, and the mutation which unpins it is in the gate.
-
-Known and accepted: a forward to a SUBDOMAIN reads as external. A record cannot
-say which subdomains a tenant owns.
-
-Two branches complete it — a consumer mail host, which is external by
-construction, and Google Workspace's `email_forwarding_out_of_domain`, where
-Google performs the test itself. The Google branch needed the rule's SOURCE gate
-widened as well: it listed Exchange, Office365, Gmail and O365, and rejected
-`gworkspace-user_accounts` before the message was read. That is the second time
-in this repo a `source contains` clause has silently made a rule dark for one
-provider's customers.
-
-**`Suspicious Email Forwarding Rule` is withdrawn**, declared in
-`RETIRED_RULE_NAMES`. It was the third rule on one event and the one still
-carrying `@(?!company)` — CRITICAL on any forward whose destination domain was
-not literally the word "company".
-
-`Business Email Compromise Setup` keeps the half that is its own and is the
-stronger half: the rule that HIDES ITSELF. A mailbox rule named `.` that deletes
-what it forwards, or files it into RSS Feeds and marks it read; SendAs or
-FullAccess on somebody else's mailbox; and forwarding set with **no copy
-retained**, which is a fact that needs no domain comparison — that last branch
-came back because the efficacy suite went red on a raw Exchange audit line that
-names no actor at all.
-
-Its permission window widened 60 → 120 characters: the composed message is
-`Add-MailboxPermission by attacker@corp Identity=ceo@corp AccessRights=FullAccess`,
-and 60 fell two characters short of the evidence. It had never been exercised on
-a real line.
-
-### Fixed — header spoofing, as a mail server actually records it
-
-Six prose chains wanted SPF, DKIM and DMARC in one fixed word order with the
-conclusion attached. A mail server writes:
-
-```
-spf=fail (sender IP is 203.0.113.7) smtp.mailfrom=ceo@contoso.com;
-dkim=none header.d=contoso.com; dmarc=fail action=quarantine header.from=contoso.com
-```
-
-Three separate conditions, because they are three independent facts and the
-order is the checker's business. **All three are required, and that is the
-discrimination rather than caution:**
-
-- FORWARDED mail breaks SPF while the DKIM signature survives.
-- A MAILING LIST rewrites the body so DKIM breaks while its own SPF passes.
-- A BULK-MAIL PROVIDER fails SPF, passes DKIM on its own domain, and fails
-  DMARC on alignment — three-quarters of the way to a spoof, on the newsletter
-  a small business sends every month.
-
-All three are in the benign corpus. The third was added mid-batch: dropping the
-DKIM condition left the suite green, because every other benign line was already
-rejected by SPF or DMARC alone. It is what makes that condition load-bearing.
-
-### Verified
-
-Probe: both legacy-auth sign-ins, all three forwarding records and the
-three-way authentication failure now fire where they raised nothing; the
-internal forward, the internal archive forward, the filing rule, the browser
-sign-in and the passing mail stay quiet.
-
-Twelve mutations run, all red — two only after a real hole in the gate was
-closed first (the DKIM condition above, and a stale length pin in gate 891 that
-was failing on a fix rather than on a defect).
-
-Efficacy 1350 → **1356/1356**. False positives **0.00%**. Threshold-bench false
-positives **0**. Multiplicity **1.38** with coverage 1224 → **1230**. PROVEN
-742 → **743**, UNTESTED 589 → **587** of 1,333. Prose chains **342 → 340**,
-ratchet lowered in the same commit. Security-regression gate **12,000 passed, 0
-failed**. `rules:verify`, `rules:reachable`, `rules:collide`, `rules:deadbranch`,
-`rules:healthy`, `parsers:claims`, `repo-integrity`, `readme-claims-match-source`,
-`category-fidelity`, `parser-universe`, `log-category-canonical`,
-`a-missing-field-is-absent-not-the-word-undefined`,
-`destructive-gates-run-for-real` all green; tsc clean.
-
-Not exercised here: Docker, a live Microsoft 365 tenant, or a real mail server.
-Every record above is a shape written against published vendor formats and run
-through this repository's own ingest paths.
+Protection rules on the `release` GitHub environment; the MSI signing
+secrets and subject variable; a `CODEOWNERS` entry for `.github/workflows`.
 
 ## [2.1318.0] - 2026-09-20
 

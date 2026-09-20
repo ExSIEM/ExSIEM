@@ -25,16 +25,28 @@
  * constant time. The raw value is returned once, at generation, and never again —
  * the same contract as the platform's API keys.
  *
- * THE DEPRECATION WINDOW, and why it exists. Requiring the header immediately
- * would break every already-deployed forwarder the moment an operator upgraded —
- * silently, since ingest failure is a background condition, and on the one
- * component whose job is to not lose events. So a tenant with NO secret set
- * still ingests on the identifier alone, and says so in the log. Setting a
- * secret makes it mandatory for that tenant from the next request; there is no
- * mixed state and no way to "fall back" once a secret exists, which is what
- * makes this a window rather than a permanent bypass. An operator who wants the
- * window closed fleet-wide before every collector is migrated sets
- * EXSIEM_REQUIRE_FORWARDER_SECRET=true and unconfigured tenants start refusing.
+ * THE LEGACY WINDOW, and why it is dated. Requiring the header the moment an
+ * operator upgraded would break every already-deployed forwarder — silently,
+ * since ingest failure is a background condition, and on the one component
+ * whose job is to not lose events. So the first version of this module let a
+ * tenant with NO secret keep ingesting on the identifier alone, indefinitely,
+ * with an hourly warning, until EXSIEM_REQUIRE_FORWARDER_SECRET=true closed the
+ * window fleet-wide. The 2.1313.0 audit rated that default a release blocker
+ * (H-02): a leaked path identifier was still, by default, enough to inject
+ * events into a tenant.
+ *
+ * The default is now to REFUSE an unconfigured tenant. Compatibility survives as
+ * a tenant-scoped exception that expires: `tenants.forwarder_legacy_until`. A
+ * tenant inside its window ingests on the identifier alone and is warned
+ * hourly (louder in the last week); a tenant outside it is refused with the
+ * two endpoints that fix it in the message. migrations/0034 grants 30 days to
+ * tenants that exist at upgrade time, so the upgrade itself stops no collector;
+ * an admin can grant at most MAX_LEGACY_WINDOW_DAYS more, audited, and the
+ * superadmin inventory (GET /api/admin/forwarder-auth-inventory) lists every
+ * tenant still inside one. Setting a secret ends the window for good — there is
+ * no path back once a secret exists, which is what makes this a window and not
+ * a bypass. EXSIEM_REQUIRE_FORWARDER_SECRET=true still refuses every
+ * unconfigured tenant at once, windows included: the emergency cut-off.
  *
  * #StumpIndustriesLLC;)
  */
@@ -76,15 +88,60 @@ function hashesMatch(a: string, b: string): boolean {
   return timingSafeEqual(ba, bb);
 }
 
-/** True when unconfigured tenants must be refused rather than warned about. */
+/**
+ * True when EVERY unconfigured tenant must be refused, legacy windows included.
+ * This is the fleet-wide emergency cut-off; it no longer has an "off" side,
+ * because the default is already to refuse — the per-tenant window is the only
+ * way identifier-only ingest is admitted.
+ */
 export function forwarderSecretRequired(): boolean {
   return /^(1|true|yes|on)$/i.test(process.env.EXSIEM_REQUIRE_FORWARDER_SECRET ?? "");
 }
 
+/** The longest legacy window an admin may grant in one call. */
+export const MAX_LEGACY_WINDOW_DAYS = 90;
+
+/** Warnings escalate to errors inside this many days of a window closing. */
+export const LEGACY_WINDOW_EXPIRY_NOTICE_DAYS = 7;
+
+/** The tenant fields this module reads; a full tenant row satisfies it. */
+export interface ForwarderTenant {
+  id: string;
+  forwarderSecretHash?: string | null;
+  forwarderLegacyUntil?: Date | string | null;
+}
+
+/** The instant a tenant's legacy window closes, or null when it has none. */
+export function legacyWindowEndsAt(tenant: Pick<ForwarderTenant, "forwarderLegacyUntil">): Date | null {
+  const raw = tenant.forwarderLegacyUntil;
+  if (!raw) return null;
+  const d = raw instanceof Date ? raw : new Date(raw);
+  return Number.isFinite(d.getTime()) ? d : null;
+}
+
+/** True while a tenant's dated legacy window is still open. */
+export function legacyWindowActive(tenant: Pick<ForwarderTenant, "forwarderLegacyUntil">, now: number = Date.now()): boolean {
+  const ends = legacyWindowEndsAt(tenant);
+  return ends !== null && ends.getTime() > now;
+}
+
+export type ForwarderAuthMode = "secret" | "legacy-window" | "refusing";
+
+/**
+ * How a tenant's forwarders authenticate right now, for the inventory. The
+ * same decision authenticateForwarder makes, minus the presented header.
+ */
+export function forwarderAuthMode(tenant: ForwarderTenant, now: number = Date.now()): ForwarderAuthMode {
+  if (typeof tenant.forwarderSecretHash === "string" && tenant.forwarderSecretHash.length > 0) return "secret";
+  if (!forwarderSecretRequired() && legacyWindowActive(tenant, now)) return "legacy-window";
+  return "refusing";
+}
+
 export type ForwarderAuthResult =
   | { ok: true; mode: "secret" }
-  | { ok: true; mode: "legacy-identifier-only" }
-  | { ok: false; status: 401 | 403; message: string };
+  | { ok: true; mode: "legacy-identifier-only"; windowEndsAt: Date }
+  | { ok: false; status: 401 | 403; message: string;
+      reason: "secret_missing" | "secret_invalid" | "fleet_cutoff" | "no_window" | "window_expired" };
 
 /**
  * Authenticate a legacy forwarder request against its tenant.
@@ -94,7 +151,7 @@ export type ForwarderAuthResult =
  */
 export function authenticateForwarder(
   req: Request,
-  tenant: { id: string; forwarderSecretHash?: string | null },
+  tenant: ForwarderTenant,
   forwarder: "bindplane" | "fluentbit",
 ): ForwarderAuthResult {
   const configured = typeof tenant.forwarderSecretHash === "string" && tenant.forwarderSecretHash.length > 0;
@@ -102,48 +159,70 @@ export function authenticateForwarder(
 
   if (configured) {
     if (!presented) {
-      return { ok: false, status: 401, message: "This tenant requires a forwarder secret. Send it as X-API-Key or Authorization: Bearer." };
+      return { ok: false, status: 401, reason: "secret_missing", message: "This tenant requires a forwarder secret. Send it as X-API-Key or Authorization: Bearer." };
     }
     if (!hashesMatch(hashForwarderSecret(presented), tenant.forwarderSecretHash as string)) {
       log.warn(`${forwarder}: rejected an invalid forwarder secret for tenant ${tenant.id}`);
-      return { ok: false, status: 403, message: "Invalid forwarder secret." };
+      return { ok: false, status: 403, reason: "secret_invalid", message: "Invalid forwarder secret." };
     }
     return { ok: true, mode: "secret" };
   }
 
-  // No secret configured for this tenant.
+  // No secret configured for this tenant. The default is to refuse; only a
+  // dated window admits the identifier alone, and the fleet cut-off overrides
+  // even that.
   if (forwarderSecretRequired()) {
     return {
       ok: false,
       status: 401,
+      reason: "fleet_cutoff",
       message: "EXSIEM_REQUIRE_FORWARDER_SECRET is set and this tenant has no forwarder secret. " +
                "Generate one at POST /api/tenants/:id/forwarder-secret and configure the collector to send it.",
     };
   }
 
-  // A presented-but-unverifiable secret is NOT an error here: a collector may
-  // have been configured ahead of the tenant. It is also not a pass — nothing
-  // checked it — so the mode reported is the honest one.
-  warnLegacyOnce(tenant.id, forwarder);
-  return { ok: true, mode: "legacy-identifier-only" };
+  const windowEndsAt = legacyWindowEndsAt(tenant);
+  if (!windowEndsAt || windowEndsAt.getTime() <= Date.now()) {
+    log.warn(`${forwarder}: refused identifier-only ingest for tenant ${tenant.id} — no forwarder secret and ${windowEndsAt ? `its legacy window closed at ${windowEndsAt.toISOString()}` : "no legacy window"}`);
+    return {
+      ok: false,
+      status: 401,
+      reason: windowEndsAt ? "window_expired" : "no_window",
+      message: (windowEndsAt
+        ? `This tenant's legacy window closed at ${windowEndsAt.toISOString()} and it has no forwarder secret. `
+        : "This tenant has no forwarder secret. ") +
+        "Generate one at POST /api/tenants/:id/forwarder-secret and configure the collector to send it as X-API-Key. " +
+        `A collector that cannot be reconfigured yet can be given a dated exception at POST /api/tenants/:id/forwarder-legacy-window (at most ${MAX_LEGACY_WINDOW_DAYS} days).`,
+    };
+  }
+
+  // Inside the window. A presented-but-unverifiable secret is NOT an error
+  // here: a collector may have been configured ahead of the tenant. It is also
+  // not a pass — nothing checked it — so the mode reported is the honest one.
+  warnLegacyOnce(tenant.id, forwarder, windowEndsAt);
+  return { ok: true, mode: "legacy-identifier-only", windowEndsAt };
 }
 
 // One warning per tenant/forwarder per hour. A collector posts continuously, so
-// an unthrottled deprecation warning would itself become the outage.
+// an unthrottled deprecation warning would itself become the outage. Inside the
+// last week of a window the line is an error, not a warning: what follows the
+// window is refused ingest, and that should not be the first anyone hears of it.
 const _warned = new Map<string, number>();
 const WARN_INTERVAL_MS = 60 * 60 * 1000;
-function warnLegacyOnce(tenantId: string, forwarder: string): void {
+function warnLegacyOnce(tenantId: string, forwarder: string, windowEndsAt: Date): void {
   const key = `${tenantId}:${forwarder}`;
   const now = Date.now();
   const last = _warned.get(key) ?? 0;
   if (now - last < WARN_INTERVAL_MS) return;
   _warned.set(key, now);
-  log.warn(
+  const daysLeft = (windowEndsAt.getTime() - now) / 86_400_000;
+  const line =
     `${forwarder} ingest for tenant ${tenantId} is authenticating on the URL-path agent ID alone — ` +
     `a credential that leaks through proxy logs, browser history and support bundles. ` +
-    `Generate a forwarder secret (POST /api/tenants/${tenantId}/forwarder-secret) and set X-API-Key on the collector. ` +
-    `Set EXSIEM_REQUIRE_FORWARDER_SECRET=true to refuse identifier-only ingest.`,
-  );
+    `Its legacy window closes ${windowEndsAt.toISOString()} (${daysLeft.toFixed(1)} days), after which ingest is REFUSED. ` +
+    `Generate a forwarder secret (POST /api/tenants/${tenantId}/forwarder-secret) and set X-API-Key on the collector before then.`;
+  if (daysLeft <= LEGACY_WINDOW_EXPIRY_NOTICE_DAYS) log.error(line);
+  else log.warn(line);
 }
 
 /** Test/ops hook: forget the warn throttle. */

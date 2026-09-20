@@ -3,7 +3,6 @@ import { customCssProblem } from "./brandingCss";
 import { localStoragePathProblem } from "./lib/localStoragePath";
 import {
   resolveInstallerBaseUrl,
-  installerAddressCandidates,
   InstallerBaseUrlError,
   type ResolvedInstallerBaseUrl,
 } from "./lib/installerBaseUrl";
@@ -199,6 +198,7 @@ import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
 import { aiLoadBalancer } from './aiLoadBalancer';
 import { shouldForwardLogs, forwardLogsToManager, forwardSpoolEnabled } from "./ingestForwarder";
+import { ingestForwardOutcome } from "./lib/ingestForwardResponse";
 import { ingestQueueEnabled, enqueueToIngestQueue } from './ingestQueue';
 import { cachedIngestLookup } from './ingestAuthCache';
 import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
@@ -236,7 +236,7 @@ import { registerScheduledReportRoutes } from './routes/scheduledReports';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
-import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken } from './activeResponse';
+import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken, quarantineRecordFromResult, canonicalRestoreParams } from './activeResponse';
 import { rolloutTick, haltRollout } from './agentRollout';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
@@ -258,7 +258,7 @@ import { requireScope, ipAllowed, keyHasScope, apiKeyRateExceeded, recordApiKeyU
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
 import { isPublicFetchUrlSafe, safeFetchJson, guardedFetch } from './lib/ssrfGuard';
-import { authenticateForwarder, generateForwarderSecret } from './forwarderAuth';
+import { authenticateForwarder, generateForwarderSecret, forwarderAuthMode, legacyWindowEndsAt, MAX_LEGACY_WINDOW_DAYS, LEGACY_WINDOW_EXPIRY_NOTICE_DAYS } from './forwarderAuth';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification, isAllowedWebhookUrl } from './integrationService';
 import { resolveGrantedCapabilities, newAgentRun, computePolicyHash } from './aiAgentIdentity';
@@ -1033,7 +1033,7 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
         // Single log entry
         logContent = typeof parsedData === 'object' ? JSON.stringify(parsedData) : String(parsedData);
       }
-    } catch (parseError) {
+    } catch (_parseError) {
       // If not valid JSON, treat as raw text
       logContent = logData.toString();
     }
@@ -1903,7 +1903,12 @@ export async function processIngestedLogs(
     // has no replay, so the in-memory buffer stays their (best) copy.
     const bufferOnFailure = !(ingestSource === "beats" && !forwardSpoolEnabled());
     const result = await forwardLogsToManager(logs as any, tenantId, { bufferOnFailure });
-    const notHeld = result.held === false ? logs.length - result.forwarded : 0;
+    // Loss on this path is either everything not forwarded (nothing held: the
+    // Beats no-spool contract, or no manager configured) or what the buffer
+    // shed to make room (spool off or full) — the forwarder now reports the
+    // latter per call, so syslog/HEC/OTLP/agent surfaces on an ingest node see
+    // overflow loss in backpressureDropped too, not only the HTTP route (M-10).
+    const notHeld = result.held === false ? logs.length - result.forwarded : (result.dropped ?? 0);
     return { accepted: result.forwarded, dropped: notHeld, policyDropped: 0, backpressureDropped: notHeld, forwarded: result.forwarded, total: logs.length };
   }
   let accepted = 0, dropped = 0, policyDropped = 0, backpressureDropped = 0;
@@ -2008,11 +2013,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // probe — database latency, replica state, heap, module readiness. Admin-gated
   // because that is precisely why the public body omits them.
   app.get('/api/health/detailed', apiLimiter, isAuthenticated, requireAdmin, detailedHealthCheck);
-  app.get('/health', healthCheck);
+  app.get('/health', (req, res) => { void healthCheck(req, res); });
   app.get('/api/readiness', readinessCheck);
-  app.get('/ready', readinessCheck);
+  app.get('/ready', (req, res) => { void readinessCheck(req, res); });
   app.get('/api/liveness', livenessCheck);
-  app.get('/alive', livenessCheck);
+  app.get('/alive', (req, res) => { void livenessCheck(req, res); });
 
   // Prometheus scrape endpoint — zero-drop SLO (exsiem_ingest_dropped_total) +
   // ingest queue/spool depth, EPS, drain rate, capacity state. Self-guards on
@@ -2047,7 +2052,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!clickhouse.isEnabled) return res.json({ enabled: false, message: "CLICKHOUSE_URL not configured" });
       const alive = await clickhouse.ping();
       res.json({ enabled: true, connected: alive });
-    } catch (err: any) {
+    } catch (_err: any) {
       res.json({ enabled: true, connected: false, error: "ClickHouse unreachable" });
     }
   });
@@ -4588,6 +4593,133 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
+  // Three `void (async () => …)()` bodies below: each answers on every path, and one more `async (req, res) =>` per route would push the file's lint ratchet over its recorded no-misused-promises count.
+  // A dated exception to "a forwarder secret is required" (2.1313.0 audit,
+  // H-02), for the one case that justifies it: a collector that exists, is
+  // ingesting, and cannot be reconfigured today. It is tenant-scoped, capped
+  // at MAX_LEGACY_WINDOW_DAYS, audited, listed in the superadmin inventory
+  // below, and refused outright once a secret exists — a window that could
+  // reopen identifier-only ingest for a tenant that already has a credential
+  // would be a downgrade path, and the whole point of a secret is that there
+  // is no path back. Granting again REPLACES the end date rather than adding
+  // to it, so nobody can accumulate a year of exceptions ninety days at a time
+  // without each grant being a deliberate, logged act.
+  app.post("/api/tenants/:id/forwarder-legacy-window", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, (req: any, res) => { void (async () => {
+    try {
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
+      const isSuper = currentUser?.role === "superadmin";
+      const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
+      if (!id) return res.status(400).json({ message: "Tenant context required" });
+      if (!isSuper && id !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
+      const tenant = await storage.getTenantById(id);
+      if (!tenant) return res.status(404).json({ message: "Tenant not found" });
+      if ((tenant as any).forwarderSecretHash) {
+        return res.status(409).json({ message: "This tenant already has a forwarder secret; a legacy window cannot reopen identifier-only ingest. Configure the collector with the secret instead." });
+      }
+      const days = Number(req.body?.days);
+      if (!Number.isInteger(days) || days < 1 || days > MAX_LEGACY_WINDOW_DAYS) {
+        return res.status(400).json({ message: `days must be an integer from 1 to ${MAX_LEGACY_WINDOW_DAYS}` });
+      }
+      const until = new Date(Date.now() + days * 86_400_000);
+      await db.update(tenantsTable)
+        .set({ forwarderLegacyUntil: until } as any)
+        .where(eq(tenantsTable.id, id));
+      try {
+        const c = CacheService.getInstance();
+        c.delete("query", "tenants:all");
+        c.delete("query", `tenant:${id}`);
+      } catch { /* cache delete is best-effort */ }
+
+      auditLog(SecurityEvents.CONFIG_CHANGED, {
+        action: "forwarder_legacy_window_granted",
+        resourceType: "tenant",
+        resourceId: id,
+        tenantId: id,
+        days,
+        until: until.toISOString(),
+        previousUntil: legacyWindowEndsAt(tenant as any)?.toISOString() ?? null,
+      }, req);
+
+      res.json({
+        until: until.toISOString(),
+        days,
+        warning: "Identifier-only ingest is accepted for this tenant until the date above and REFUSED after it. " +
+                 "Generate a forwarder secret (POST /api/tenants/:id/forwarder-secret) and configure the collector before then.",
+      });
+    } catch (error: any) {
+      routeLog.error(`POST /api/tenants/:id/forwarder-legacy-window failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to grant forwarder legacy window" });
+    }
+  })(); });
+
+  // Close a window early. Same boundary as granting one.
+  app.delete("/api/tenants/:id/forwarder-legacy-window", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, (req: any, res) => { void (async () => {
+    try {
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
+      const isSuper = currentUser?.role === "superadmin";
+      const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
+      if (!id) return res.status(400).json({ message: "Tenant context required" });
+      if (!isSuper && id !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
+      const tenant = await storage.getTenantById(id);
+      if (!tenant) return res.status(404).json({ message: "Tenant not found" });
+      await db.update(tenantsTable)
+        .set({ forwarderLegacyUntil: null } as any)
+        .where(eq(tenantsTable.id, id));
+      try {
+        const c = CacheService.getInstance();
+        c.delete("query", "tenants:all");
+        c.delete("query", `tenant:${id}`);
+      } catch { /* cache delete is best-effort */ }
+      auditLog(SecurityEvents.CONFIG_CHANGED, {
+        action: "forwarder_legacy_window_closed",
+        resourceType: "tenant",
+        resourceId: id,
+        tenantId: id,
+        previousUntil: legacyWindowEndsAt(tenant as any)?.toISOString() ?? null,
+      }, req);
+      res.json({ closed: true });
+    } catch (error: any) {
+      routeLog.error(`DELETE /api/tenants/:id/forwarder-legacy-window failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to close forwarder legacy window" });
+    }
+  })(); });
+
+  // The inventory the audit asked for alongside the exception: which tenants
+  // still authenticate their forwarders on an identifier, and until when.
+  // Platform-wide by construction, so superadmin only. Nothing here can hand
+  // back a secret — the row is reduced to a mode and two dates.
+  app.get("/api/admin/forwarder-auth-inventory", isAuthenticated, apiLimiter, requireSuperAdmin, enforceTenantIsolation, (_req: any, res) => { void (async () => {
+    try {
+      const now = Date.now();
+      const tenantsList = await storage.getTenants();
+      const rows = tenantsList.map((t: any) => {
+        const mode = forwarderAuthMode(t, now);
+        const ends = legacyWindowEndsAt(t);
+        const daysLeft = ends ? Math.max(0, (ends.getTime() - now) / 86_400_000) : null;
+        return {
+          id: t.id,
+          name: t.name,
+          mode,
+          secretSetAt: t.forwarderSecretSetAt ? new Date(t.forwarderSecretSetAt).toISOString() : null,
+          legacyWindowEndsAt: ends ? ends.toISOString() : null,
+          legacyWindowDaysLeft: mode === "legacy-window" && daysLeft !== null ? Number(daysLeft.toFixed(1)) : null,
+          expiringSoon: mode === "legacy-window" && daysLeft !== null && daysLeft <= LEGACY_WINDOW_EXPIRY_NOTICE_DAYS,
+        };
+      });
+      const summary = { secret: 0, legacyWindow: 0, refusing: 0, expiringSoon: 0 };
+      for (const r of rows) {
+        if (r.mode === "secret") summary.secret++;
+        else if (r.mode === "legacy-window") summary.legacyWindow++;
+        else summary.refusing++;
+        if (r.expiringSoon) summary.expiringSoon++;
+      }
+      res.json({ generatedAt: new Date(now).toISOString(), fleetCutoff: /^(1|true|yes|on)$/i.test(process.env.EXSIEM_REQUIRE_FORWARDER_SECRET ?? ""), summary, tenants: rows });
+    } catch (error: any) {
+      routeLog.error(`GET /api/admin/forwarder-auth-inventory failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to build forwarder auth inventory" });
+    }
+  })(); });
+
   app.post("/api/tenants/:id/rotate-agent-id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const currentUser = await storage.getUser((req as any).user?.claims?.sub || (req as any).user?.id);
@@ -5280,6 +5412,59 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const result = (req.body?.result && typeof req.body.result === "object") ? req.body.result : {};
       const updated = await storage.updateAgentActionStatus(actionId, status, result);
       await storage.updateAgentLastSeen(agent.id, req.ip);
+
+      // The quarantine's RECORD. The agent reports where the copy went, what it
+      // hashed to and where it came from; that is what a later restore_file is
+      // built from, so it is written to agent_artifacts as the row the schema
+      // always described and nothing had been writing. Guarded on the action
+      // still having been in flight when this result arrived: a replayed report
+      // must not mint a second record for the same quarantine.
+      const wasInFlight = ["pending", "sent", "acknowledged"].includes(String(action.status));
+      if (wasInFlight && status === "completed" && action.actionType === "quarantine_file") {
+        const rec = quarantineRecordFromResult(result);
+        if (!rec) {
+          routeLog.warn(`quarantine_file ${actionId} completed but its result carries no restorable record (sha256/sourcePath) — restore by id will not be possible`);
+        } else {
+          try {
+            await storage.createAgentArtifact({
+              tenantId: action.tenantId,
+              agentId: agent.id,
+              actionId: action.id,
+              kind: "quarantine",
+              sourcePath: rec.sourcePath,
+              quarantinePath: rec.quarantinePath ?? null,
+              filename: rec.filename ?? (rec.sourcePath.split(/[\\/]+/).pop() || "quarantined"),
+              sizeBytes: rec.size ?? 0,
+              sha256: rec.sha256,
+              storagePath: null,
+              status: "quarantined",
+              reason: action.reason ?? null,
+              requestedBy: (action as any).requestedBy ?? null,
+            } as any);
+          } catch (e: any) {
+            // The file IS quarantined; only the index row failed. The action's own
+            // result still holds the record, and restore-by-id falls back to it.
+            routeLog.error(`quarantine record for action ${actionId} could not be written: ${e?.message ?? String(e)}`);
+          }
+        }
+      }
+      // A restored file is no longer in quarantine: close the record so the
+      // same id cannot be used to sign a second restore of a copy that is gone.
+      if (wasInFlight && status === "completed" && action.actionType === "restore_file") {
+        const sha = String((action.params as any)?.sha256 ?? "");
+        if (/^[0-9a-f]{64}$/.test(sha)) {
+          try {
+            const rows = await storage.getAgentArtifacts(action.tenantId, { agentId: agent.id, limit: 500 });
+            for (const r of rows) {
+              if (r.kind === "quarantine" && r.status === "quarantined" && r.sha256 === sha) {
+                await storage.updateAgentArtifactStatus(r.id, "restored");
+              }
+            }
+          } catch (e: any) {
+            routeLog.warn(`could not mark quarantine ${sha.slice(0, 12)}… restored for agent ${agent.id}: ${e?.message ?? String(e)}`);
+          }
+        }
+      }
 
       // The endpoint says it removed itself. Finish the job here rather than
       // leaving a row an operator has to notice and clean up: "Uninstall &
@@ -6055,6 +6240,49 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       }
       const ttl = Number.isInteger(ttlSecs) ? Math.min(Math.max(ttlSecs, 60), 86400) : 900;
 
+      // What gets signed is what the ENDPOINT executes, and for restore_file the
+      // two were never the same thing. The console names a quarantine by its
+      // record id (or by sha256 + original path); the agent locates the copy by
+      // hash under its quarantine directory and needs the original path to put
+      // it back. Resolve the console's form into that canonical shape HERE,
+      // from a record this tenant's own agent produced, and sign the result —
+      // a signature over a shape the agent cannot act on is a tamper-evident
+      // way of failing.
+      let signedParams: Record<string, any> = validated.params!;
+      if (validated.actionType === "restore_file") {
+        const p = validated.params as { artifactId?: string; sha256?: string; path?: string };
+        if (p.artifactId) {
+          // The quarantine record: the agent_artifacts row written from the
+          // agent's quarantine_file result, or — for quarantines recorded before
+          // that row existed — the completed quarantine_file action itself. Both
+          // must belong to THIS tenant and THIS agent; a foreign or missing id
+          // gets the same 404 so an id is not an oracle for other tenants' rows.
+          const owned = (row: any) => row && row.agentId === agent.id && row.tenantId === (agent as any).tenantId;
+          const art = await storage.getAgentArtifactById(p.artifactId);
+          let record: ReturnType<typeof quarantineRecordFromResult> = null;
+          if (art) {
+            if (!owned(art)) return res.status(404).json({ message: "No quarantine record with that id on this agent" });
+            if (art.kind !== "quarantine") return res.status(400).json({ message: `Artifact ${p.artifactId} is a ${art.kind} record, not a quarantine — only a quarantined file can be restored` });
+            if (art.status !== "quarantined") return res.status(400).json({ message: `That quarantine is already ${art.status} — there is nothing in quarantine to restore` });
+            record = quarantineRecordFromResult({ sha256: art.sha256, sourcePath: art.sourcePath, quarantinePath: art.quarantinePath, size: art.sizeBytes, filename: art.filename });
+          } else {
+            const qa = await storage.getAgentActionById(p.artifactId);
+            if (!owned(qa) || qa!.actionType !== "quarantine_file" || qa!.status !== "completed") {
+              return res.status(404).json({ message: "No completed quarantine with that id on this agent" });
+            }
+            record = quarantineRecordFromResult(qa!.result);
+          }
+          if (!record) return res.status(400).json({ message: "That quarantine record does not carry a restorable sha256 and original path" });
+          const canon = canonicalRestoreParams(record);
+          if (!canon.ok) return res.status(400).json({ message: `That quarantine record cannot be restored: ${canon.error}` });
+          signedParams = canon.params;
+        } else {
+          // Direct form, already validated: the hash locates the copy, the path is
+          // where it goes back. Rebuilt field by field so nothing else rides along.
+          signedParams = { sha256: p.sha256!, path: p.path! };
+        }
+      }
+
       // Active-response blast-radius breaker (default OFF). Destructive actions
       // (isolate_host / kill_process / disable_user / block_ip) disrupt endpoints;
       // a compromised or rogue admin session could mass-issue them across a tenant's
@@ -6094,7 +6322,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const signature = computeActionSignature({
         agentId: agent.id,
         actionType: validated.actionType!,
-        params: validated.params!,
+        params: signedParams,
         createdAt,
         ttlSecs: ttl,
       });
@@ -6103,7 +6331,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         tenantId: (agent as any).tenantId,
         agentId: agent.id,
         actionType: validated.actionType!,
-        params: validated.params!,
+        params: signedParams,
         status: "pending",
         reason: reason.trim().slice(0, 2000),
         requestedBy: userId,
@@ -9082,7 +9310,7 @@ Be specific, actionable, and concise. Use security terminology.`;
               details: {}
             };
           }
-        } catch (error: any) {
+        } catch (_error: any) {
           testResult = { success: false, message: "GCS connection failed. Check your service account credentials and bucket permissions.", details: {} };
         }
       } else if (storageBackend === 's3' || storageBackend === 'minio' || storageBackend === 'azure_blob') {
@@ -15246,6 +15474,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         backupCodes: hashedCodes,
       });
 
+      // The code just verified IS a second factor presented in this session:
+      // mark it satisfied so a user who enrolled because the tenant policy
+      // sent them here is not immediately asked to step up with the
+      // authenticator they just proved (sessionAssurance.ts reads this flag).
+      if (req.session) {
+        req.session.mfaVerified = true;
+        req.session.mfaVerifiedAt = Date.now();
+        await new Promise<void>((resolve) => req.session.save(() => resolve()));
+      }
+
       // Audit: MFA state changes are security-relevant — this is a SIEM, so its own
       // correlation must be able to see a factor being enabled/disabled/rebound.
       auditLog(SecurityEvents.MFA_CONFIGURATION, { action: "mfa_enabled", userId, backupCodesIssued: plainCodes.length }, req);
@@ -15319,6 +15557,105 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.status(500).json({ message: "Failed to disable MFA" });
     }
   });
+
+  // In-session STEP-UP: prove the second factor for a session that has not
+  // yet (sessionAssurance.ts answers 403 { mfaStepUpRequired: true } until it
+  // has). The case it exists for is a federated login into an MFA-required
+  // tenant whose IdP asserted a password-only context (audit H-01): the user
+  // is enrolled here, so they present a code from their authenticator — or a
+  // backup code — and the session is marked verified. Same lockout, replay
+  // claim and audit trail as mfa-login-verify, because it is the same act:
+  // a wrong guess here must count against the account exactly as it does at
+  // login, or a hijacked federated session becomes an unthrottled TOTP oracle.
+  // The body is an async function the route calls with `void`: it answers on
+  // every path itself (the try/catch below is the whole body), so nothing is
+  // dropped — and the file's lint ratchet holds no-misused-promises at its
+  // recorded count, which one more `async (req, res) =>` would exceed.
+  const mfaStepUpHandler = async (req: any, res: any): Promise<void> => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        res.status(401).json({ message: "Not authenticated" });
+        return;
+      }
+      const rawCode = req.body?.code;
+      if (typeof rawCode !== "string" || !rawCode.trim()) {
+        res.status(400).json({ message: "Verification code is required" });
+        return;
+      }
+      const cleanCode = rawCode.replace(/\s/g, '');
+
+      const user = await storage.getUser(userId);
+      if (!user) {
+        res.status(404).json({ message: "User not found" });
+        return;
+      }
+      if (!(user as any).mfaEnabled || !user.mfaSecret) {
+        // Nothing to step up with: the client sends this user to enrolment.
+        res.status(400).json({ mfaSetupRequired: true, message: "Two-factor authentication is not set up on this account" });
+        return;
+      }
+      if (user.lockedUntil && new Date() < user.lockedUntil) {
+        const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
+        res.status(429).json({ message: `Account temporarily locked. Try again in ${mins} minute(s).` });
+        return;
+      }
+
+      const ip = req.ip || (req.socket as any)?.remoteAddress || 'unknown';
+      const userAgent = req.get?.('User-Agent') || 'unknown';
+      const stepUpAudit = (outcome: 'success' | 'failure', reason: string, severity: string) => {
+        auditLog(outcome === 'success' ? SecurityEvents.LOGIN_SUCCESS : SecurityEvents.LOGIN_FAILURE,
+          { step: 'mfa_step_up', userId, reason }, req);
+        storage.createSecurityAuditEvent({
+          eventType: outcome === 'success' ? 'login_success' : 'login_failure',
+          severity, source: 'authentication',
+          description: `MFA step-up ${outcome} for ${user.email}: ${reason}`,
+          details: { userId, email: user.email, ip, step: 'mfa_step_up', reason },
+          userId, tenantId: (user as any).tenantId || '', ipAddress: ip, userAgent, outcome,
+        } as any).catch((err: any) => routeLog.error(`Failed to record MFA step-up audit event: ${err?.message ?? String(err)}`));
+      };
+      const fail = async (reason: string, message: string): Promise<void> => {
+        await storage.registerAuthFailure(userId); // atomic increment + conditional lock
+        stepUpAudit('failure', reason, 'high');
+        res.status(401).json({ message });
+      };
+
+      const stepUp = new OTPAuth.TOTP({
+        issuer: "ExSIEM",
+        label: user.email || userId,
+        algorithm: "SHA1",
+        digits: 6,
+        period: 30,
+        secret: OTPAuth.Secret.fromBase32(decryptMfaSecret(user.mfaSecret)),
+      });
+      const delta = stepUp.validate({ token: cleanCode, window: 1 });
+      let backupCodeUsed = false;
+      if (delta !== null) {
+        if (await claimTotpCode(userId, cleanCode)) return fail('totp_replayed', 'TOTP code already used');
+      } else {
+        // Backup code, mirroring mfa-login-verify: the matcher is shared with
+        // it and the claim is the same single atomic UPDATE. Loaded lazily —
+        // localAuth.ts is already resident; this avoids widening the module's
+        // static import surface for one handler.
+        const { findMatchingBackupCode, consumeBackupCode } = await import("./localAuth");
+        const stored = findMatchingBackupCode(user.backupCodes, rawCode);
+        if (!stored) return fail('invalid_code', 'Invalid verification code');
+        if (!(await consumeBackupCode(userId, stored))) return fail('backup_code_replayed', 'Backup code already used');
+        backupCodeUsed = true;
+      }
+
+      req.session.mfaVerified = true;
+      req.session.mfaVerifiedAt = Date.now();
+      await new Promise<void>((resolve) => req.session.save(() => resolve()));
+      await storage.updateUser(userId, { loginAttempts: 0 }).catch(() => { /* counter reset is best-effort */ });
+      stepUpAudit('success', backupCodeUsed ? 'backup_code' : 'totp', 'low');
+      res.json({ success: true, backupCodeUsed });
+    } catch (error: any) {
+      routeLog.error(`Error verifying MFA step-up: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "MFA verification failed" });
+    }
+  };
+  app.post('/api/auth/mfa-step-up', authLimiter, isAuthenticated, requireInteractiveSession, (req: any, res) => { void mfaStepUpHandler(req, res); });
 
   app.post('/api/auth/mfa-backup-codes', authLimiter, isAuthenticated, requireInteractiveSession, async (req: any, res) => {
     try {
@@ -19885,7 +20222,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       const useQueue = ingestQueueEnabled();
       if (shouldForwardLogs() && !useQueue) {
         const result = await forwardLogsToManager(logs, tenantId as string);
-        return res.json({ accepted: result.forwarded, rejected: 0, batchId, total: logs.length, forwarded: true });
+        // The status code is the durability promise a shipper acts on: it treats
+        // any 2xx as an ack and never retries. This used to answer 200 whatever
+        // the forwarder did — batch parked in RAM, oldest events shed by a full
+        // buffer with the spool off, even nothing held at all — so telemetry
+        // was lost with the sender told it had been accepted. The mapping lives
+        // in one pure helper (loss or nothing held → 503 + Retry-After; held in
+        // memory → 202 durable:false; on disk or forwarded → 202/200 durable:true).
+        const outcome = ingestForwardOutcome(result, { batchId, total: logs.length });
+        if (outcome.retryAfterSeconds) res.set("Retry-After", String(outcome.retryAfterSeconds));
+        return res.status(outcome.status).json(outcome.body);
       }
 
       // Gate each log (noise filter → parser → security score → AI for unknowns).

@@ -10,6 +10,7 @@ import { randomUUID, createHash } from "crypto";
 import { XMLParser } from "fast-xml-parser";
 import { createChildLogger } from "./logger";
 import { claimOnce } from "./authReplayGuard";
+import { assuranceForSamlProfile, lookupTenantMfaRequired } from "./sessionAssurance";
 import { isEmailDomainAllowed, resolveProvisionedRole, samlClaim, ssoCallbackUrl, type SsoConfig } from "./ssoConfig";
 import {
   ENV_SAML_LINK_CONFIG_ID, bindableSubject, findLinkedUserId, recordSsoLink,
@@ -385,10 +386,23 @@ export function registerSamlStrategy(opts?: {
         // re-read per request anyway, so the session needs the envelope only —
         // never the password hash, MFA secret ciphertext or backup-code hashes.
         const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...principal } = row as any;
+        // MFA assurance, from the SIGNED assertion's AuthnContextClassRef (or
+        // the ADFS/Entra authnmethodsreferences attribute): the IdP's statement
+        // that a second factor was used is trusted exactly as far as the
+        // identity it signed. PasswordProtectedTransport is not satisfied and
+        // the session is stepped up in ExSIEM (audit H-01). The tenant policy
+        // rides on the principal too, because the env callback in routes.ts
+        // never stamped it on the session and the requirement never applied
+        // to an env-configured SAML login; completeSsoLogin stamps it for a
+        // stored config as before.
+        const mfaAssurance = assuranceForSamlProfile(profile);
+        const tenantMfaRequired = await lookupTenantMfaRequired((row as any).tenantId || provisioning?.tenantId || DEFAULT_TENANT_ID);
         done(null, {
           ...principal,
           claims: { sub: row.id, email: row.email },
           expires_at: Math.floor(Date.now() / 1000) + ttlSec,
+          mfaAssurance,
+          tenantMfaRequired,
         });
       } catch (err) {
         done(err);

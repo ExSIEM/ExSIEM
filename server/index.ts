@@ -11,6 +11,7 @@ import { createChildLogger } from "./logger";
 // Egress proxy for every raw fetch() in the process — wrapped once, before any
 // module has a chance to call it. No proxy configured → fetch is untouched.
 import { installGlobalFetchProxy, describeEgress } from "./lib/egressProxy";
+import { resolveListenHost, describeListenHost } from "./lib/listenAddress";
 installGlobalFetchProxy();
 const startLog = createChildLogger("start");
 if (TZ_WAS_OVERRIDDEN) {
@@ -952,6 +953,17 @@ async function startServer(): Promise<void> {
   }
 
   const port = parseInt(process.env.PORT || "5000", 10);
+  // HOST is honoured (audit M-02): install.sh binds a standalone host to
+  // loopback so nginx is the only client of the Node port. Unset keeps the
+  // 0.0.0.0 every existing install runs with; an invalid value refuses to boot
+  // rather than quietly binding every interface — see server/lib/listenAddress.
+  const _apiHost = (() => {
+    try { return resolveListenHost(); }
+    catch (e: any) {
+      startLog.error(`[startup] ${e?.message ?? String(e)}`);
+      process.exit(1);
+    }
+  })();
   const sessionStore = getSessionStore();
   wsManager.initialize(server, sessionStore, process.env.SESSION_SECRET);
 
@@ -972,7 +984,7 @@ async function startServer(): Promise<void> {
         const r = workerRole();
         server.listen(r === "ingest"
           ? { port: 0, host: "127.0.0.1" }
-          : { port, host: "0.0.0.0", reusePort: true });
+          : { port, host: _apiHost.host, reusePort: true });
       }, 1000);
       return;
     }
@@ -1002,7 +1014,7 @@ async function startServer(): Promise<void> {
   // latency on this node no longer depends on which worker answers.
   const _role = workerRole();
   const _listenPort = _role === "ingest" ? 0 : port;
-  const _listenHost = _role === "ingest" ? "127.0.0.1" : "0.0.0.0";
+  const _listenHost = _role === "ingest" ? "127.0.0.1" : _apiHost.host;
 
   // The boot sequence, run once the listener is up. node never awaits a listen
   // callback, so this is invoked with `void` below: a rejection here was always
@@ -1013,7 +1025,7 @@ async function startServer(): Promise<void> {
     const label = wid ? `Worker ${wid}` : "Server";
     log(_role === "ingest"
       ? `${label} [ingest] — syslog/NetFlow/Beats only, no API traffic`
-      : `${label}${_role === "api" ? " [api]" : ""} serving on port ${port}`);
+      : `${label}${_role === "api" ? " [api]" : ""} serving on port ${port}, bound to ${describeListenHost(_apiHost)}`);
     // House tag on the boot line, once per node. Log text only — never a wire field.
     if (wid <= 1) log(`${BRAND_PRODUCT} — ${BRAND_VENDOR} ${BRAND_HASHTAG}`);
     // Where OUTBOUND traffic goes — feeds, update checks, AI providers,

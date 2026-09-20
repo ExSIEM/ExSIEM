@@ -171,24 +171,73 @@ function quarantineFile(o) {
   return { ok: true, sourcePath: filePath, quarantinePath: dest, sha256, size: st.size, filename: nodePath.basename(filePath) };
 }
 
-/** Put a quarantined file back where it came from. */
+/**
+ * Is `candidate` inside the quarantine directory of `installDir`? Lexical, on
+ * the resolved path, with the platform's own rules (case-insensitive on
+ * Windows). A restore MOVES a file out of quarantine and from nowhere else:
+ * without this, a payload that could name the quarantine path could name
+ * /etc/shadow as "the quarantined copy" and have it moved to a path of its
+ * choosing.
+ */
+function insideQuarantineDir(platform, installDir, candidate) {
+  const P = platform === "win32" ? nodePath.win32 : nodePath.posix;
+  if (!installDir || !candidate) return false;
+  const dir = P.resolve(P.join(String(installDir), "quarantine"));
+  const target = P.resolve(String(candidate));
+  if (String(candidate).split(/[\\/]+/).includes("..")) return false;
+  const a = normalizeForCompare(platform, target);
+  const b = normalizeForCompare(platform, dir + P.sep);
+  return a.startsWith(b) && a.length > b.length;
+}
+
+/**
+ * Put a quarantined file back where it came from.
+ *
+ * The server signs {sha256, path, quarantinePath?} and the caller
+ * (agent/exsiem-agent.js) turns that into the path of the quarantined copy.
+ * What this checks is the part only the endpoint can: that the copy really is
+ * a regular file filed under this agent's own quarantine directory — not a
+ * symlink planted there, not a path that merely mentions the directory — and
+ * that the destination is an absolute path the machine can afford to have
+ * written to. quarantineAllowed() is the same list quarantine_file refuses to
+ * take FROM: nothing was ever quarantined out of /usr/bin, so a restore INTO
+ * it is not a restore.
+ */
 function restoreFile(o) {
   const fs = o.fs || nodeFs;
+  const platform = o.platform || process.platform;
+  const P = platform === "win32" ? nodePath.win32 : nodePath.posix;
+  const installDir = String(o.installDir || "");
   const qPath = String(o.quarantinePath || "");
   let originalPath = String(o.originalPath || "");
 
+  if (!installDir) return { ok: false, reason: "no install directory given — cannot tell where quarantine is, so cannot tell whether this path is in it" };
+  if (!qPath) return { ok: false, reason: "no quarantine path given — nothing says which quarantined copy to restore" };
+  if (!insideQuarantineDir(platform, installDir, qPath)) {
+    return { ok: false, reason: `${qPath} is not inside ${P.join(installDir, "quarantine")} — a restore moves files out of quarantine and from nowhere else` };
+  }
+  let st;
+  try { st = fs.lstatSync(qPath); } catch (e) { return { ok: false, reason: `${qPath} is not in quarantine on this endpoint: ${e.message}` }; }
+  if (st.isSymbolicLink()) return { ok: false, reason: `${qPath} is a symlink — this agent files quarantined copies as regular files, so it did not put this there` };
+  if (!st.isFile()) return { ok: false, reason: `${qPath} is not a regular file` };
+
   if (!originalPath) {
-    // Fall back to the sidecar, which is why it is written.
+    // Fall back to the sidecar, which is why it is written. It is held to the
+    // same rules as a path the server sent: it is a file on disk, not a fact.
     try { originalPath = String(JSON.parse(fs.readFileSync(`${qPath}.json`, "utf8")).originalPath || ""); } catch { /* none */ }
   }
   if (!originalPath) return { ok: false, reason: "the original path is not known — nothing says where this file came from" };
-  if (!fs.existsSync(qPath)) return { ok: false, reason: `${qPath} is not in quarantine on this endpoint` };
+  if (originalPath.includes("\0") || !P.isAbsolute(originalPath) || originalPath.split(/[\\/]+/).includes("..")) {
+    return { ok: false, reason: `${originalPath} is not an absolute path free of '..' segments — refusing to guess where it means` };
+  }
+  const allowed = quarantineAllowed(platform, originalPath, installDir);
+  if (!allowed.ok) return { ok: false, reason: `refusing to restore into ${originalPath}: ${allowed.reason}` };
   if (fs.existsSync(originalPath)) {
     return { ok: false, reason: `${originalPath} already exists — refusing to overwrite it with the quarantined copy` };
   }
 
   try {
-    if (!fs.existsSync(nodePath.dirname(originalPath))) fs.mkdirSync(nodePath.dirname(originalPath), { recursive: true });
+    if (!fs.existsSync(P.dirname(originalPath))) fs.mkdirSync(P.dirname(originalPath), { recursive: true });
     fs.renameSync(qPath, originalPath);
   } catch (e) {
     try { fs.writeFileSync(originalPath, fs.readFileSync(qPath)); fs.rmSync(qPath, { force: true }); }
@@ -199,6 +248,6 @@ function restoreFile(o) {
 }
 
 module.exports = {
-  collectFile, quarantineFile, restoreFile, quarantineAllowed, quarantineDir,
+  collectFile, quarantineFile, restoreFile, quarantineAllowed, quarantineDir, insideQuarantineDir,
   PROTECTED_PREFIXES, MAX_COLLECT_BYTES,
 };

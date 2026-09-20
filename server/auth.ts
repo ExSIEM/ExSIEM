@@ -14,6 +14,7 @@ import { auditLog, securityLog, performanceLog, errorLog } from "./logger";
 import { SecurityEvents, authLimiter } from "./security";
 import { apiKeyEffectiveRole } from "./rbac";
 import { PLACEHOLDER_CREDENTIAL_RE } from "./securityHardening";
+import { evaluateMfaGate, assuranceForOidcClaims, lookupTenantMfaRequired } from "./sessionAssurance";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 
 // Fail fast at module load when SESSION_SECRET is missing, too short, or an
@@ -409,7 +410,17 @@ export async function setupAuth(app: Express) {
       // fall through to the untrusted IdP claim (defense-in-depth for the many
       // reverse-order role reads across the route layer).
       if (!user.role) user.role = "viewer";
-      
+      // MFA assurance for the session this principal becomes. `amr`/`acr` are
+      // read from the SIGNATURE-VERIFIED id_token claims (tokens.claims()), so
+      // an IdP that states it performed MFA is believed exactly as far as the
+      // identity is; a password-only context is not satisfied and the session
+      // is stepped up in ExSIEM (audit H-01). The tenant policy rides along
+      // because this callback never stamped `tenantMfaRequired` on the session
+      // the way the native and per-tenant SSO paths do, so the requirement
+      // never applied to an env-configured OIDC login at all.
+      user.mfaAssurance = assuranceForOidcClaims(claims);
+      user.tenantMfaRequired = await lookupTenantMfaRequired(user.tenantId || DEFAULT_TENANT_ID);
+
       // Log successful authentication
       auditLog(
         SecurityEvents.LOGIN_SUCCESS,
@@ -741,28 +752,17 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
         };
         performanceLog('auth_check', 0, { userId: dbUser.id, method: 'native_session' });
 
-        // Enforce tenant-wide MFA requirement — exempt MFA setup and logout
-        // paths. Also exempt /api/admin/mfa-policy: without this carve-out,
-        // an admin who flipped org-wide MFA on before configuring their own
-        // 2FA would lock themselves (and every other user) out of the
-        // application with no self-service recovery. They could no longer
-        // reach the very endpoint needed to turn the requirement off again.
-        const mfaExemptPaths = [
-          '/api/auth/mfa-',
-          '/api/auth/logout',
-          '/api/auth/user',
-          '/api/admin/mfa-policy',
-        ];
-        const pathExempt = mfaExemptPaths.some(p => req.path.startsWith(p));
-        if (!pathExempt) {
-          const tenantMfaRequired = (req.session as any).tenantMfaRequired;
-          if (tenantMfaRequired && !dbUser.mfaEnabled) {
-            return res.status(403).json({
-              mfaSetupRequired: true,
-              message: "Two-factor authentication is required by your organization. Please set up 2FA to continue.",
-            });
-          }
-        }
+        // Tenant-wide MFA requirement. One predicate (sessionAssurance.ts)
+        // decides for this branch AND the passport branch below, from what the
+        // SESSION has proven — not from TOTP enrolment alone, which is how a
+        // user-verified passkey login (mfaVerified stamped, no TOTP) was being
+        // bounced into enrolling a weaker second factor (audit M-03). The
+        // exempt paths (mfa-*, logout, /api/auth/user, the policy toggle) live
+        // there too; the policy-toggle carve-out is what stops an admin who
+        // flipped org-wide MFA on before configuring their own 2FA from locking
+        // the whole tenant out with no self-service recovery.
+        const mfaGate = evaluateMfaGate(req, dbUser);
+        if (mfaGate) return res.status(403).json(mfaGate);
 
         // Tenant session-policy enforcement (idle timeout + IP binding). No-op unless an
         // admin configured a policy (default idle 0 / ipBinding false). Exempt logout so a
@@ -983,6 +983,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
     // are frozen at login for the whole session TTL — a user downgraded or deprovisioned
     // in the DB (offboarding/incident) would retain their old (possibly superadmin /
     // cross-tenant) access, and token refresh silently preserves the stale role.
+    let passportDbUser: any = null;
     try {
       const dbUser = await storage.getUser(userId);
       if (!dbUser) return res.status(401).json({ message: "Unauthorized" });
@@ -992,9 +993,19 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
       if ((dbUser as any).isActive === false) return res.status(401).json({ message: "Account deactivated" });
       (user as any).role = dbUser.role || "viewer";
       if ((dbUser as any).tenantId) (user as any).tenantId = (dbUser as any).tenantId;
+      passportDbUser = dbUser;
     } catch {
       (user as any).role = "viewer";
     }
+    // Tenant-wide MFA requirement — the SAME predicate the native branch uses.
+    // This branch had no MFA check at all (audit H-01): a password-only SAML or
+    // OIDC identity received ordinary access in an MFA-required tenant. The
+    // policy comes from the session (or the principal's login-time copy) and
+    // the verdict from what THIS session proved: an IdP-asserted second factor
+    // (amr/acr/AuthnContext, carried on the principal by the verify) or an
+    // in-session step-up. Enrolled users are told to step up, others to enrol.
+    const mfaGate = evaluateMfaGate(req, passportDbUser);
+    if (mfaGate) return res.status(403).json(mfaGate);
     // Log performance metrics for auth check
     const [seconds, nanoseconds] = process.hrtime(startTime);
     const duration = seconds * 1000 + nanoseconds / 1000000;
@@ -1049,6 +1060,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
     // the token fields, so without this a deprovisioned/downgraded OIDC user
     // would get one more request at their stale (login-time) role/tenant on the
     // request that triggers the refresh.
+    let refreshedDbUser: any = null;
     try {
       const dbUser = await storage.getUser(userId);
       if (!dbUser) return res.status(401).json({ message: "Unauthorized" });
@@ -1058,9 +1070,14 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
       if ((dbUser as any).isActive === false) return res.status(401).json({ message: "Account deactivated" });
       (user as any).role = dbUser.role || "viewer";
       if ((dbUser as any).tenantId) (user as any).tenantId = (dbUser as any).tenantId;
+      refreshedDbUser = dbUser;
     } catch {
       (user as any).role = "viewer";
     }
+    // The refresh request is still a request: same MFA gate as the valid-token
+    // branch, or a refresh would hand out one ungated request per token TTL.
+    const refreshMfaGate = evaluateMfaGate(req, refreshedDbUser);
+    if (refreshMfaGate) return res.status(403).json(refreshMfaGate);
 
     // Log successful token refresh
     auditLog(

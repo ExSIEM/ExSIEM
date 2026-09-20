@@ -466,7 +466,7 @@ install:
 | `EXSIEM_TSDB_CODENAME=<codename>` | Use this Timescale apt channel instead of the host codename (a private mirror, or a channel published under another name). Disables the previous-LTS fallback. |
 
 ```bash
-sudo EXSIEM_ALLOW_UNSUPPORTED_OS=1 bash install.sh --yes --offline
+sudo EXSIEM_ALLOW_UNSUPPORTED_OS=1 bash install.sh --yes --offline --tls-self-signed
 ```
 
 ### Coverage — which modules no test reads
@@ -701,8 +701,22 @@ Releasing is automatic: update `CHANGELOG.md`, bump the `version` in
 publishes a GitHub Release with notes pulled from the matching `CHANGELOG.md`
 section. If a release for the current version already exists it does nothing,
 so ordinary pushes never re-release. It can also be run manually (Actions tab
-→ Release → Run workflow), optionally with an explicit tag. Nothing can get
-tagged that didn't pass all CI jobs.
+→ Release → Run workflow), but only from `main`, for the commit at its head,
+and only after a push-triggered CI run for that exact commit has succeeded —
+the job asks the Actions API rather than trusting the branch. The optional
+`tag` input is a confirmation, not a choice: it must equal
+`v<package.json version>`, `VERSION` must agree, and a missing `CHANGELOG.md`
+section fails the run instead of being stubbed (each of these was an open gap
+an external audit found in the manual path). The job runs in the `release`
+deployment environment: put required reviewers and a `main`-only
+deployment-branch rule on it under **Settings → Environments → release** —
+those rules cannot be declared from the workflow file, which is why the job
+names the environment. Nothing can get tagged that didn't pass all CI jobs.
+`tests/release-workflow-provenance.test.ts` holds all of this in place.
+
+Every third-party action the workflows run is pinned to a commit SHA with its
+release in a trailing comment; Dependabot bumps both together, and
+`tests/workflow-actions-sha-pinned.test.ts` refuses a mutable tag.
 
 ### Release assets are attached by workflows the Release job CALLS
 

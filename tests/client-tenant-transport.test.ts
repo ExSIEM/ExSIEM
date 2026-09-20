@@ -188,7 +188,7 @@ console.log("\nEventSource stream clients:");
     { path: "/api/stream/ingest-metrics",
       why: "process/cluster ingest counters (batchLogWriter + getClusterStats), not per-tenant; isAuthenticated + requireAdmin" },
     { path: "/api/system/update/stream",
-      why: "self-update build output; explicitly gated on roleAtLeast(role, 'admin') in updateService.ts" },
+      why: "self-update build output; gated isAuthenticated + requireSuperAdmin in updateService.ts" },
   ];
 
   const offenders: string[] = [];

@@ -31,6 +31,16 @@
 # carries no entry for the package, aborts — the same rule the agent installers
 # apply to the Node runtime, for the same reason: this file is executed as
 # SYSTEM on every Windows endpoint it reaches.
+#
+# The checksum proves the bytes arrived intact. It does not prove WHO produced
+# them: the .sha256 comes from the same release as the package, so whoever can
+# publish one can publish both. When the build is Authenticode-signed with the
+# organisation's own certificate (.github/workflows/agent-msi.yml), set
+#   EXSIEM_MSI_EXPECTED_SIGNER=<the certificate's CN>
+# and the package is cached only if `osslsigncode verify` accepts its signature
+# and that CN is the signer — a second trust domain, independent of release
+# authority. Fail-closed once set: a missing osslsigncode, an unsigned package
+# or a different signer all abort. Unset, behaviour is unchanged.
 
 set -euo pipefail
 
@@ -184,6 +194,43 @@ fi
 # Sanity: an MSI is an OLE compound document and starts with D0 CF 11 E0.
 magic="$(head -c 4 "$tmp/$ASSET" | od -An -tx1 | tr -d ' \n')"
 [ "$magic" = "d0cf11e0" ] || { echo "$ASSET is not an MSI (bad magic $magic) — a proxy or catch-all page answered instead." >&2; exit 1; }
+
+# Authenticode signer check — optional, fail-closed once asked for (see the
+# header). Applies to the --from path too: the file is what is being trusted,
+# not where it came from.
+if [ -n "${EXSIEM_MSI_EXPECTED_SIGNER:-}" ]; then
+  want_cn="$EXSIEM_MSI_EXPECTED_SIGNER"
+  command -v osslsigncode >/dev/null 2>&1 || {
+    echo "EXSIEM_MSI_EXPECTED_SIGNER is set but osslsigncode is not installed — refusing to cache an unverified package (apt install osslsigncode)." >&2; exit 1; }
+  # Exit status AND the verdict line: osslsigncode has printed per-signature
+  # results and still exited 0 in some versions, so neither alone is trusted.
+  # (No pipelines here: under pipefail a reader that stops early can turn a
+  # match into a failure, and this check must not fail for a reason of its own.)
+  sig_rc=0
+  sig_out="$(osslsigncode verify -in "$tmp/$ASSET" 2>&1)" || sig_rc=$?
+  case "$sig_out" in
+    *"Signature verification: ok"*) ;;
+    *) sig_rc=$(( sig_rc == 0 ? 1 : sig_rc )) ;;
+  esac
+  if [ "$sig_rc" -ne 0 ]; then
+    echo "$ASSET has no valid Authenticode signature (osslsigncode exit $sig_rc) — refusing to cache it because EXSIEM_MSI_EXPECTED_SIGNER is set." >&2
+    tail -n 5 <<< "$sig_out" >&2
+    exit 1
+  fi
+  # The signer's subject as osslsigncode prints it, the first one after the
+  # "Signer's certificate" heading: "Subject: /C=US/O=Example/CN=Example Corp".
+  signer_subject="$(awk '/Signer.s certificate/ { in_signer = 1 }
+                         in_signer && sub(/^[[:space:]]*Subject:[[:space:]]*/, "") { print; exit }' <<< "$sig_out")"
+  [ -n "$signer_subject" ] || { echo "Could not read the signer subject from osslsigncode's output — refusing to cache $ASSET." >&2; exit 1; }
+  # A valid signature from the wrong certificate is exactly what a compromised
+  # release path would produce, so the CN has to match, whole and exactly, in
+  # either subject spelling (slash-separated or comma-separated).
+  case "$signer_subject" in
+    *"/CN=$want_cn"|*"/CN=$want_cn/"*|"CN=$want_cn"|"CN=$want_cn,"*|*", CN=$want_cn"|*", CN=$want_cn,"*) ;;
+    *) echo "$ASSET was signed by '$signer_subject', not by CN=$want_cn (EXSIEM_MSI_EXPECTED_SIGNER) — refusing to cache it." >&2; exit 1 ;;
+  esac
+  echo "  verified Authenticode signature by CN=$want_cn"
+fi
 
 install -m 0644 "$tmp/$ASSET" "$OUT_DIR/$ASSET"
 [ -f "$tmp/$ASSET.sha256" ] && install -m 0644 "$tmp/$ASSET.sha256" "$OUT_DIR/$ASSET.sha256" || true

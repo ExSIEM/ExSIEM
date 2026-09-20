@@ -120,6 +120,9 @@ async function main() {
       // talks HTTP with the same setting — otherwise no session cookie is issued.
       COOKIE_SECURE: "false",
       SESSION_SECRET: process.env.SESSION_SECRET ?? crypto.randomBytes(24).toString("hex"),
+      // Production boot refuses a missing FIELD_ENCRYPTION_KEY, or one equal to
+      // SESSION_SECRET (audit L-02) — a real install always has its own; so does this boot.
+      FIELD_ENCRYPTION_KEY: process.env.FIELD_ENCRYPTION_KEY ?? crypto.randomBytes(32).toString("hex"),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
