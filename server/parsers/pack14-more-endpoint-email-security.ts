@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { _kvqLoose, NormalizedLog, _hashIocs, _isJsonDoc, _lokiEmbeddedPeers, extractHashIocs, safeIp, safePort, safeProto, safeUser } from "./common";
+import { _kvqLoose, NormalizedLog, _hashIocs, _isJsonDoc, _lokiEmbeddedPeers, extractHashIocs, hostOnly, safeIp, safePort, safeProto, safeUser } from "./common";
 
 
 // ── Batch 27 — More Endpoint & Email Security (Harfanglab, Cynet, Blackpoint, CP Harmony, Sublime, Cofense, Ironscales, Sekoia) ──
@@ -502,7 +502,9 @@ export function parseGrafanaLoki(line: string): NormalizedLog | null {
     level: isError ? "error" : /warn/i.test(level) ? "warn" : "info",
     category: "application",
     message: `[Loki] job=${labels.job || labels.service_name || ""} instance=${labels.instance || ""} ${message}`,
-    hostname: labels.instance,
+    // `instance` is the scrape target, `<host>:<port>` — the port names an
+    // exporter, not a machine. The full label stays in `message`.
+    hostname: hostOnly(labels.instance),
     // NO action. This product REPORTS; it permits and refuses nothing, so a
     // hardcoded verdict asserted a fact it never stated. `allow` is the more
     // dangerous direction — a rule reading "not blocked" would treat every

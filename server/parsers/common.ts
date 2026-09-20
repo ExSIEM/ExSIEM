@@ -276,6 +276,39 @@ export function safeIp(val: unknown): string | undefined {
  * placeholder instead of admitting it does not know. Found on real Palo Alto,
  * FortiGate, Hillstone and Keycloak lines in the corpus audit.
  */
+/**
+ * The machine out of an endpoint that names more than the machine.
+ *
+ * Two shapes reach the asset column carrying something that is not part of a
+ * host's name, and both split one machine into several:
+ *
+ *   Prometheus/Loki `instance`   pay-worker-14:3100   the scrape TARGET
+ *   WALLIX Bastion  `target`     root@db01.internal   the account being assumed
+ *
+ * The port belongs to an exporter, not a host: the same box scraped on `:3100`
+ * and `:9100` becomes two assets, and neither joins to the syslog records that
+ * name it `pay-worker-14` — which the corpus holds, under authlog, for that
+ * exact machine. The `user@` prefix is worse on a bastion, where the whole
+ * point of the record is which privileged account was assumed on which host:
+ * `root@db01.internal` and `dba@db01.internal` are one server, filed as two.
+ *
+ * A bare IPv6 address is left alone. `fe80::1` is all colons and no port, so
+ * the port is stripped only when what remains carries no colon of its own;
+ * the bracketed form Prometheus writes, `[::1]:3100`, is unwrapped explicitly.
+ */
+export function hostOnly(val: unknown): string | undefined {
+  if (typeof val !== "string") return undefined;
+  let s = val.trim();
+  if (!s) return undefined;
+  const at = s.lastIndexOf("@");
+  if (at > 0 && at < s.length - 1) s = s.slice(at + 1);
+  const bracketed = s.match(/^\[([0-9A-Fa-f:.]+)\](?::\d{1,5})?$/);
+  if (bracketed) return bracketed[1];
+  const withPort = s.match(/^([^:]+):(\d{1,5})$/);
+  if (withPort) s = withPort[1];
+  return s || undefined;
+}
+
 export const _USER_PLACEHOLDER = /^(?:-+|n\/?a|null|none|unknown|undefined|nil|\?+|\*+|empty|<none>|not_available)$/i;
 export function safeUser(val: unknown): string | undefined {
   if (typeof val !== "string") return undefined;
