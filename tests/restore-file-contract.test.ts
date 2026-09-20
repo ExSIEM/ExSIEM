@@ -152,12 +152,20 @@ console.log("\n3. the enqueue route resolves the record before computeActionSign
 // ───────────────────────── 4. the endpoint, with an injected filesystem
 console.log("\n4. the endpoint refuses what only it can see");
 
-/** An in-memory fs with the handful of calls restoreFile makes. */
-function fakeFs(seed: Record<string, { content?: string; symlink?: string; dir?: true }>) {
+/** An in-memory fs with the handful of calls restoreFile makes. `links` maps a
+ *  directory to what it really is, for the realpath the endpoint resolves
+ *  through before the protected-prefix check. */
+function fakeFs(seed: Record<string, { content?: string; symlink?: string; dir?: true }>, links?: Record<string, string>) {
   const entries = new Map(Object.entries(seed));
   const enoent = (op: string, p: string) => { const e: any = new Error(`ENOENT: no such file or directory, ${op} '${p}'`); e.code = "ENOENT"; return e; };
+  const realpathSync = (p: string) => {
+    for (const [from, to] of Object.entries(links || {})) { if (p === from || p.startsWith(from + "/")) return to + p.slice(from.length); }
+    if (!entries.has(p)) throw enoent("realpath", p);
+    return p;
+  };
   return {
     entries,
+    ...(links ? { realpathSync } : {}),
     lstatSync(p: string) {
       const f = entries.get(p);
       if (!f) throw enoent("lstat", p);
@@ -243,6 +251,25 @@ const derive = (sha: string) => join(files.quarantineDir(INSTALL), `${sha}.quara
   ok(!w.ok && /refusing to restore into/.test(w.reason), `Windows: a restore into System32 is refused, whatever the case or slashes — ${w.reason}`);
   const wok = files.restoreFile({ quarantinePath: wQ, originalPath: "C:\\Users\\jane\\evil.exe", installDir: wInstall, platform: "win32", fs: wfs });
   ok(wok.ok, `Windows: a restore into a user profile succeeds — ${wok.reason ?? "ok"}`);
+}
+{
+  // The destination is checked as what it RESOLVES to. "/home/jane" spelled
+  // outside every protected prefix, but a symlink to /usr/bin, would have put
+  // the quarantined copy INTO /usr/bin — the lexical check let it through.
+  const fs = fakeFs({ [QDIR]: { dir: true }, [QPATH]: { content: "x" }, "/home/jane": { symlink: "/usr/bin" }, "/usr/bin": { dir: true } }, { "/home/jane": "/usr/bin" });
+  const r = files.restoreFile({ quarantinePath: QPATH, originalPath: "/home/jane/evil.exe", installDir: INSTALL, platform: "linux", fs });
+  ok(!r.ok && /refusing to restore into/.test(r.reason) && /resolves to \/usr\/bin\/evil\.exe/.test(r.reason),
+    `a destination under a symlinked parent is refused for what it resolves to — ${r.reason}`);
+  ok(fs.entries.has(QPATH), "…and the quarantined copy stays where it is");
+
+  // The same for the copy itself: a symlinked directory INSIDE quarantine/
+  // would let a lexically-inside path name a file anywhere on the disk.
+  const inner = `${QDIR}/sub/shadow.quarantined`;
+  const fs2 = fakeFs({ [QDIR]: { dir: true }, [`${QDIR}/sub`]: { symlink: "/etc" }, [inner]: { content: "root:x" }, "/etc/shadow": { content: "root:x" }, "/home/jane": { dir: true } }, { [`${QDIR}/sub`]: "/etc", [INSTALL]: INSTALL });
+  const r2 = files.restoreFile({ quarantinePath: inner, originalPath: "/home/jane/shadow", installDir: INSTALL, platform: "linux", fs: fs2 });
+  ok(!r2.ok && /resolves to \/etc\/shadow\.quarantined/.test(r2.reason) && /from nowhere else/.test(r2.reason),
+    `a quarantine path that resolves outside the quarantine directory is refused — ${r2.reason}`);
+  ok(!fs2.entries.has("/home/jane/shadow"), "…and nothing moved");
 }
 {
   // The sidecar is a file on disk, not a fact: it is held to the same rules.

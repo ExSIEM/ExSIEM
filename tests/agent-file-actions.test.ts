@@ -24,7 +24,7 @@
  *   npx tsx tests/agent-file-actions.test.ts
  */
 import { createRequire } from "module";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, statSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -84,6 +84,35 @@ console.log("\n2. the endpoint refuses to make itself unbootable");
   ok(!refuse("linux", "/tmp/evil", "/opt/exsiem-agent"), "/tmp is allowed");
   ok(!refuse("linux", "/usr/binary-thing", "/opt/exsiem-agent"),
     "a protected prefix is a PATH prefix, not a string prefix — /usr/binary-thing is not inside /usr/bin");
+
+  // The path is checked as what it RESOLVES to, not as it was spelled. The
+  // compare used to run on the raw string, so "/tmp/../usr/bin/ls" began with
+  // "/tmp/" and was allowed — and it IS /usr/bin/ls.
+  const why = (pl: string, p: string) => files.quarantineAllowed(pl, p, "/opt/exsiem-agent").reason ?? "";
+  ok(refuse("linux", "/tmp/../usr/bin/ls", "/opt/exsiem-agent"), "THE DEFECT: '/tmp/../usr/bin/ls' is refused — it is /usr/bin/ls however it is spelled");
+  ok(/'\.\.'/.test(why("linux", "/tmp/../usr/bin/ls")), "…and a '..' segment is refused outright, not resolved and reasoned about");
+  ok(refuse("linux", "/home/./../boot/vmlinuz", "/opt/exsiem-agent") && refuse("win32", "C:\\Temp\\..\\Windows\\System32\\x.dll", winInstall),
+    "…on either platform");
+  ok(refuse("linux", "/usr/lib64/libc.so.6", "/opt/exsiem-agent") && refuse("linux", "/lib64/ld-linux-x86-64.so.2", "/opt/exsiem-agent"),
+    "/usr/lib64 and /lib64 are refused — that is glibc and the dynamic loader on RHEL, Fedora and SUSE");
+  ok(refuse("linux", "/usr/libexec/openssh/sshd-session", "/opt/exsiem-agent") && refuse("linux", "/usr/lib32/libc.so.6", "/opt/exsiem-agent"),
+    "…and /usr/libexec (sshd's and sudo's helpers on Fedora/RHEL) and Debian's multilib /usr/lib32");
+  ok(!refuse("linux", "/usr/lib64-not/x", "/opt/exsiem-agent") && !refuse("linux", "/usr/local/bin/tool", "/opt/exsiem-agent"), "…still as path prefixes");
+
+  // macOS spells its directories in mixed case and its default filesystem is
+  // case-insensitive, so /System IS /system. The list is lower-case and the
+  // compare used to be case-sensitive only on Windows: no real macOS path
+  // ever matched /system or /library/launchdaemons.
+  ok(refuse("darwin", "/System/Library/CoreServices/launchd", "/opt/exsiem-agent"),
+    "THE DEFECT: macOS /System is refused as macOS spells it");
+  ok(refuse("darwin", "/Library/LaunchDaemons/com.evil.plist", "/opt/exsiem-agent"), "…and /Library/LaunchDaemons");
+  ok(refuse("darwin", "/usr/bin/ls", "/opt/exsiem-agent") && refuse("darwin", "/usr/libexec/opendirectoryd", "/opt/exsiem-agent") && refuse("darwin", "/usr/sbin/sshd", "/opt/exsiem-agent"),
+    "…/usr/bin, /usr/libexec and /usr/sbin");
+  ok(refuse("darwin", "/OPT/EXSIEM-AGENT/exsiem-agent.js", "/opt/exsiem-agent"), "…and the agent's own directory in any case");
+  ok(!refuse("darwin", "/Users/jane/Downloads/evil", "/opt/exsiem-agent") && !refuse("darwin", "/Library/LaunchAgents/com.evil.plist", "/opt/exsiem-agent"),
+    "a user's download and a LaunchAgent (not on the list) are allowed");
+  ok(refuse("linux", "/usr/bin/ls", "/opt/exsiem-agent") && !refuse("linux", "/USR/BIN/ls", "/opt/exsiem-agent"),
+    "Linux stays case-sensitive: /USR/BIN is a different directory there");
 }
 
 // ───────────────────────── 3. collect, quarantine, restore, on a real filesystem
@@ -141,6 +170,31 @@ console.log("\n3. the round trip, on a real filesystem");
 
     const protectedRes = files.quarantineFile({ path: "/usr/bin/ls", platform: "linux", installDir: install });
     ok(!protectedRes.ok, "the guardrail is enforced by the operation itself, not only by the caller");
+
+    // A symlinked PARENT: "/tmp/x/bindir/ls" is spelled outside every protected
+    // prefix and IS /usr/bin/ls. Only the filesystem can say so, and this is
+    // the real one. The CHECK is what is exercised here, never the move: run
+    // against a module without the resolution, quarantineFile would move the
+    // real /usr/bin/ls into a temp directory this block then deletes — which
+    // is exactly what happened once, so the destructive call below is made
+    // only on a throwaway file inside the temp directory.
+    const bindir = join(work, "bindir");
+    symlinkSync("/usr/bin", bindir);
+    const viaLink = files.quarantineAllowed("linux", join(bindir, "ls"), install, { realpathSync });
+    ok(!viaLink.ok && /resolves to \/usr\/bin\/ls/.test(viaLink.reason ?? "") && /inside \/usr\/bin/.test(viaLink.reason ?? ""),
+      `THE DEFECT: a path through a symlinked parent is refused for what it resolves to — ${viaLink.reason}`);
+
+    // The agent's own directory reached through a different spelling: the
+    // install dir is a symlink, the file is named by its real path. This IS a
+    // quarantineFile call, so it proves the operation passes its fs to the
+    // check — on a throwaway file, where a broken module moves nothing that
+    // matters.
+    const agentLink = join(work, "agent-link");
+    symlinkSync(install, agentLink);
+    writeFileSync(join(install, "self.js"), "module.exports = 1");
+    const self = files.quarantineFile({ path: join(install, "self.js"), platform: "linux", installDir: agentLink });
+    ok(!self.ok && /keep reporting/.test(self.reason ?? ""), `quarantineFile resolves through the real fs: the agent's own directory is refused whichever spelling names it — ${self.reason}`);
+    ok(existsSync(join(install, "self.js")), "…and the agent file is untouched");
   } finally { rmSync(work, { recursive: true, force: true }); }
 }
 

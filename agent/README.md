@@ -460,6 +460,14 @@ Three rules the endpoint enforces itself, because the server cannot:
   `/boot`, `System32`, …) and **anything belonging to the agent** — an agent that
   can be told to quarantine itself is a remote uninstall with no audit trail. The
   server can check a path is well-formed; only the endpoint knows what is on it.
+  The protected-path check is made on what the path **resolves to**, not how it
+  is spelled: a `..` segment is refused outright, symlinked parents are followed
+  (`/tmp/link/ls` where `link → /usr/bin` is `/usr/bin/ls`), and on macOS the
+  comparison is case-insensitive like the filesystem (`/System`,
+  `/Library/LaunchDaemons`). Also protected on Linux: `/lib64`, `/usr/lib64`,
+  `/lib32`, `/libx32`, `/usr/lib32`, `/usr/libx32`, `/usr/libexec`; on macOS
+  `/usr/libexec` and `/usr/sbin`. The same rule governs where `restore_file`
+  may put a file back.
 - **Symlinks are refused.** `collect /tmp/innocent` pointing at `/etc/shadow` is
   the oldest trick there is, and the endpoint is the only place that can see it.
 - **Restore never overwrites.** If something now occupies the original path the
@@ -1623,8 +1631,8 @@ event per action.
 | `unblock_ip` | `iptables -D INPUT/-D OUTPUT …` | `netsh advfirewall firewall delete rule name="ExSIEM Block <ip>"` |
 | `kill_process` | `kill -9 <pid>` or `pkill -9 -x <name>` | `taskkill /F /PID <pid>` or `taskkill /F /IM <name>` |
 | `disable_user` | `usermod -L <u>` + `usermod --expiredate 1 <u>` | `net user <u> /active:no` |
-| `isolate_host` | snapshot via `iptables-save`, then default-drop policy that permits only the SIEM link, DNS, DHCP, loopback and established connections | `netsh advfirewall export` snapshot, then `blockinbound,blockoutbound` + allow rules for SIEM/DNS/DHCP |
-| `unisolate_host` | `iptables-restore` from the snapshot | `netsh advfirewall import` the snapshot |
+| `isolate_host` | snapshots the current ruleset with `iptables-save` **and** `ip6tables-save`, then a default-drop policy in both families that permits only the SIEM link, DNS, DHCP/DHCPv6, ICMPv6 neighbour discovery, loopback and established connections. A host without `ip6tables` is isolated for IPv4 only and the result says so (`warnings`). Idempotent: an isolate while already isolated re-applies the ruleset and **keeps** the original snapshot. | `netsh advfirewall export` snapshot, then `blockinbound,blockoutbound` + allow rules for SIEM/DNS/DHCP; a repeat keeps the export and re-creates the `ExSIEM Isolate` rules without duplicates |
+| `unisolate_host` | `iptables-restore` / `ip6tables-restore` from the snapshots, which are then removed. Fails explicitly if there is no snapshot (the host is not isolated by this agent). | `netsh advfirewall import` the snapshot, then remove it |
 
 `disable_user` and isolation are **reversible-ish**: `disable_user` locks and
 expires the account (re-enable with `usermod -U` / `net user … /active:yes`);
@@ -1653,6 +1661,20 @@ expired by its TTL — plus a hard set of **guardrails**:
   the restrictive policy explicitly allowlists the SIEM `ip:port`, DNS and DHCP
   so isolation never severs the SIEM link, and the prior policy is snapshotted so
   `unisolate_host` can restore it.
+- **No shell, ever.** Every action runs as an argv array (`execFileSync`); the
+  agent never hands a username, process name or address to `/bin/sh` or
+  `cmd.exe`. Names are limited to `A–Z a–z 0–9 . _ @ -` (plus a trailing `$`
+  for Windows machine accounts): a backslash or any shell metacharacter is
+  refused before anything runs, and the name compared against the
+  protected-account list is byte-for-byte the name `usermod`/`pkill` receive.
+- **`block_ip` of an IPv6 address uses `ip6tables`**; if it is not installed the
+  action fails and names the tool rather than reporting a block that did not
+  happen.
+- **Upgrading from an agent older than this change:** the old `unisolate_host`
+  left `agent-isolation-snapshot.rules` in the agent's working directory. If
+  that file exists on a host that is *not* isolated, delete it once — otherwise
+  the next `isolate_host` treats the host as already isolated and keeps that
+  stale file as its restore target.
 
 Every action is fully wrapped: a failed command reports status `failed` with the
 error (stdout/stderr/exitCode/message), and an executor bug or a thrown `exec`
@@ -1666,6 +1688,21 @@ action requires a free-text **reason** that is stored for audit, viewable in the
 per-agent **History** dialog.
 
 ---
+
+**remove_persistence** takes the `{surface, id}` the agent itself reported and
+acts only on an entry it can still see. For systemd it runs `systemctl disable
+--now` (never deletes the unit file) **and refuses** any unit whose file lives
+under `/lib/systemd`, `/usr/lib/systemd`, `/usr/local/lib/systemd` or
+`/run/systemd` (the distribution's units, not an attacker's — those go under
+`/etc/systemd/system`), and any unit the host boots, logs in, reaches the
+network or reports with (`sshd`, `systemd-*`, `dbus*`, `network*`/NetworkManager,
+`cron*`, `getty@*`, `polkit`, `udev`, rsyslog/journald, auditd, the firewall
+services, display managers, `exsiem*`, …). The refusal is a failed result that
+says why; nothing runs. A crontab entry is matched by re-parsing the file with
+the same parser that produced the record (so `/etc/crontab`, `/etc/cron.d/*`
+and tab-separated lines match), and the whole-file backup under
+`<install dir>/quarantine/persistence/` is written only when exactly one line
+matches.
 
 ### Live Query (osquery-style on-demand interrogation)
 
