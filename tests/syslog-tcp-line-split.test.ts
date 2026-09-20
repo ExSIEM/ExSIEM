@@ -56,15 +56,15 @@ async function main() {
   ok(!/buf\.split\(/.test(tcp), "…and no longer re-splits the whole retained buffer");
 
   console.log(`\n  Syslog TCP line split: ${passed} passed, ${failed} failed`);
-  // End the run explicitly. Importing server/syslogServer pulls in server/db.ts,
-  // and when DATABASE_URL names a reachable database its pool keeps an idle
-  // connection open (pool `min` is 2 and nothing sets allowExitOnIdle), so the
-  // event loop never drains and the process sits here after the last
-  // assertion. Measured with a live database: 8/8 passed and the file never
-  // exited, and the only ref'd handle was the TCP socket to Postgres. The
-  // parser pool is not it — Piscina unrefs an idle worker — and that
-  // connection's lifecycle belongs to db.ts, not to line splitting, so this
-  // file reports and exits like every other test that imports server modules.
+  // End the run explicitly with the verdict as the exit code, like every other
+  // test that imports server modules. This line once also worked around the
+  // pg pool holding the event loop open after the last assertion — pool `min`
+  // is 2 and nothing set allowExitOnIdle, so the idle connection to Postgres
+  // was the one ref'd handle left (measured with a live database: 8/8 passed
+  // and the file never exited; Piscina was not it, it unrefs an idle worker).
+  // server/db.ts now sets allowExitOnIdle on every pool, and
+  // tests/db-pool-exits-on-idle.test.ts holds that, so an importer that simply
+  // returns exits too; the explicit exit here is the exit CODE, not the exit.
   process.exit(failed > 0 ? 1 : 0);
 }
 main().catch((e) => { console.error(e); process.exit(1); });

@@ -393,6 +393,15 @@ const DB_CLUSTER_NODE_COUNT = Math.max(1, parseInt(process.env.DB_CLUSTER_NODE_C
   }
 }
 
+// Every pool below is allowExitOnIdle. pg-pool then unrefs an idle client (and
+// its idle timer), so a pool keeps the process alive only while a query is in
+// flight. The server does not notice: its listeners and timers hold it up as
+// they always did. What changes is a one-shot importer of this module — a
+// tool, a test, a migration script — which used to sit on its idle connection
+// forever (pool `min` is 2, so the client is never reaped) and had to be
+// process.exit'ed by whoever noticed; it now terminates when its work is done.
+// tests/db-pool-exits-on-idle.test.ts imports this file in a child, runs one
+// query, and expects that child to exit on its own.
 let pool: any;
 let db: any;
 
@@ -402,6 +411,7 @@ if (isNeon) {
   const ws = (await import('ws')).default;
   neonConfig.webSocketConstructor = ws;
   pool = new Pool({
+    allowExitOnIdle: true,
     connectionString: process.env.DATABASE_URL,
     max: POOL_PER_WORKER,
     min: POOL_MIN,
@@ -417,6 +427,7 @@ if (isNeon) {
   const { Pool } = await import('pg');
   const { drizzle } = await import('drizzle-orm/node-postgres');
   pool = new Pool({
+    allowExitOnIdle: true,
     connectionString: process.env.DATABASE_URL,
     // Durable commits: this pool writes alerts, offenses, audit records and
     // lockout state. See the commit-durability note above.
@@ -438,6 +449,7 @@ let copyPool: any;
 if (isNeon) {
   const { Pool: NeonPool } = await import('@neondatabase/serverless');
   copyPool = new NeonPool({
+    allowExitOnIdle: true,
     connectionString: process.env.DATABASE_URL,
     max: COPY_POOL_SIZE,
     min: 1,
@@ -449,6 +461,7 @@ if (isNeon) {
 } else {
   const { Pool: PgPool } = await import('pg');
   copyPool = new PgPool({
+    allowExitOnIdle: true,
     connectionString: process.env.DATABASE_URL,
     // The ONE pool that trades commit durability for bulk-log throughput.
     options: COPY_POOL_OPTIONS,
@@ -493,6 +506,7 @@ if (isNeon) {
   const { Pool: NeonPool } = await import('@neondatabase/serverless');
   const { drizzle } = await import('drizzle-orm/neon-serverless');
   interactivePool = new NeonPool({
+    allowExitOnIdle: true,
     connectionString: process.env.DATABASE_URL,
     max: INTERACTIVE_POOL_SIZE,
     min: 1,
@@ -507,6 +521,7 @@ if (isNeon) {
   const { Pool: PgPool } = await import('pg');
   const { drizzle } = await import('drizzle-orm/node-postgres');
   interactivePool = new PgPool({
+    allowExitOnIdle: true,
     connectionString: process.env.DATABASE_URL,
     // Durable commits: the session store writes here. A session or lockout row
     // lost to a crash is an authentication-state loss, not a throughput concern.
@@ -539,6 +554,7 @@ if (isNeon) {
   const { Pool: NeonPool } = await import('@neondatabase/serverless');
   const { drizzle } = await import('drizzle-orm/neon-serverless');
   ddlPool = new NeonPool({
+    allowExitOnIdle: true,
     connectionString: process.env.DATABASE_URL,
     max: 1,
     min: 0,
@@ -554,6 +570,7 @@ if (isNeon) {
   const { Pool: PgPool } = await import('pg');
   const { drizzle } = await import('drizzle-orm/node-postgres');
   ddlPool = new PgPool({
+    allowExitOnIdle: true,
     connectionString: process.env.DATABASE_URL,
     options: DURABLE_POOL_OPTIONS,
     max: 1,
@@ -642,12 +659,12 @@ if (REPLICA_URL) {
   if (replicaIsNeon) {
     const { Pool: NeonPool } = await import('@neondatabase/serverless');
     const { drizzle: neonDrizzle } = await import('drizzle-orm/neon-serverless');
-    replicaPool = new NeonPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS, application_name: APP_NAME("replica") });
+    replicaPool = new NeonPool({ allowExitOnIdle: true, connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS, application_name: APP_NAME("replica") });
     replicaDb = neonDrizzle({ client: replicaPool, schema });
   } else {
     const { Pool: PgPool } = await import('pg');
     const { drizzle: pgDrizzle } = await import('drizzle-orm/node-postgres');
-    replicaPool = new PgPool({ connectionString: REPLICA_URL, options: UTC_POOL_OPTION, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS, application_name: APP_NAME("replica") });
+    replicaPool = new PgPool({ allowExitOnIdle: true, connectionString: REPLICA_URL, options: UTC_POOL_OPTION, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS, application_name: APP_NAME("replica") });
     replicaDb = pgDrizzle({ client: replicaPool, schema });
   }
   replicaPool.on?.("error", (err: any) => {

@@ -1885,6 +1885,8 @@ jobs:
         run: npx tsx tests/startup-ddl-lock-wait.test.ts
       - name: Runtime-created tables exist after boot (drops them, boots the real server, polls up to 4 min)
         run: npx tsx tests/runtime-tables-exist-after-boot.test.ts
+      - name: A process that imports db.ts exits on its own once its work is done (every pool allows exit on idle)
+        run: npx tsx tests/db-pool-exits-on-idle.test.ts
       # Per-tenant SSO: boots the real server against a throwaway IdP (SAML with
       # an openssl-generated certificate, OIDC with a local JWKS issuer) and
       # drives whole logins. The cross-tenant claim is the one that needs a live
