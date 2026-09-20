@@ -1284,7 +1284,17 @@ export const RULES_PACK09: SeedRule[] = [
       // which is exactly why the remote qualifier has to be there.
       { field: "message", operator: "regex", value: "(?i)((^|\\D)1074\\D[^\\n]{0,200}(remote|\\\\\\\\[A-Za-z0-9_-]{2,})|shutdown(\\.exe)?[^\\n]{0,60}[\\/-]m\\s{0,2}\\\\\\\\|(Restart|Stop)-Computer[^\\n]{0,60}-ComputerName|(shutdown|reboot|restart)[^\\n]{0,50}(initiat|request)\\w{0,3}[^\\n]{0,50}(remote|by[^\\n]{0,20}\\\\\\\\)|wmic[^\\n]{0,60}\\bos\\b[^\\n]{0,30}(shutdown|reboot))" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
+    // `groupBy: "src_ip"` resolved to "" on all three matching records. A
+    // Windows 1074 names the process, the COMPUTER and the account that asked
+    // for the shutdown — never an address — and `Restart-Computer -ComputerName`
+    // is a command line. Every shutdown in the estate therefore shared one
+    // bucket, and the rule's own alert title says MASS, which needs a subject.
+    //
+    // The two facts the records do carry are the actor and the machine, so this
+    // counts the way `Ransomware Network Propagation` counts: one account,
+    // three or more DIFFERENT computers, inside five minutes. Rebooting one
+    // server three times is patching; rebooting three servers is the claim.
+    ruleLogic: { threshold: 3, groupBy: "user", uniqueField: "hostname" },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Impact",

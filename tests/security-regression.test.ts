@@ -23225,6 +23225,59 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 905. Two more pivots that put a whole estate in one bucket ───────────────
+//
+// `rules:pivots` grew a `--rule` flag that prints the lines behind a lead, and
+// these two were settled by reading them. Neither could fire on the subject it
+// names, because the field it grouped by does not exist in the records it
+// matches — an address, in two rules about things people do to computers.
+{
+  const rules = stripComments(readRuleSource());
+  const logicOf = (name: string) => {
+    const at = rules.indexOf(`name: "${name}"`);
+    ok(at >= 0, `905: the rule "${name}" is in the library`);
+    return rules.slice(at, rules.indexOf("timeWindowMinutes", at));
+  };
+
+  // A Windows 4720 is written by the domain controller performing the creation
+  // and `useradd` is local: neither carries a source address, so five accounts
+  // created ANYWHERE in the estate inside ten minutes shared one empty bucket
+  // and raised a CRITICAL attributed to nobody.
+  {
+    const l = logicOf("Multiple Account Creations");
+    ok(/groupBy: "hostname"/.test(l), "905: bulk account creation is grouped by the HOST that recorded it");
+    ok(!/groupBy: "sourceIp"/.test(l), "905: …and not by a source address, which an account-creation record does not carry");
+  }
+
+  // A 1074 names the process, the computer and the account that asked for the
+  // shutdown. The rule's own title says MASS, which needs a subject to be mass
+  // OF something: one account, three or more DIFFERENT computers.
+  {
+    const l = logicOf("System Shutdown Initiated Remotely");
+    ok(/groupBy: "user"/.test(l) && /uniqueField: "hostname"/.test(l),
+      "905: mass remote shutdown counts DISTINCT computers per account, the way the ransomware fan-out rule counts hosts");
+    ok(!/groupBy: "src_ip"/.test(l), "905: …and not by a source address, which a 1074 does not carry");
+  }
+
+  // And the record behind that rule had no entry in the Windows event map, so a
+  // real shutdown composed as `[EventID 1074] Windows Event 1074` — naming
+  // neither the machine, the account, nor the fact that anything shut down.
+  {
+    const win = read("server/parsers/pack01-cef.ts");
+    ok(/"1074": \{ level: "warn",  category: "system",            desc: "System shutdown or restart initiated" \}/.test(win),
+      "905: event 1074 has a description, so the message says what happened");
+    ok(win.includes("has initiated/i)") && win.includes("of computer ("),
+      "905: …and the initiating process and the target computer reach it");
+  }
+
+  // The instrument that found them, and the flag that made the leads readable.
+  {
+    const tool = read("tools/rule-pivot-audit.mjs");
+    ok(/--rule/.test(tool) && /show the lines behind one lead/.test(tool),
+      "905: the pivot audit can print the lines behind a single lead, which is how each of these was judged");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
