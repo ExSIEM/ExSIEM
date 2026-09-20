@@ -1,0 +1,8 @@
+{
+  "_what": "Assertions that pass at HEAD and fail when every comment is removed from the product source. Comments carry no behaviour, so each one is verifying prose. Produced by tools/comment-only-assertions.mjs; the gate is tests/comment-only-assertions.test.ts.",
+  "_rule": "A number here may go DOWN, never up. A test file not listed must have none at all.",
+  "_measured": "2026-09-20. Only the files listed have been measured; 645 test files read product source and the rest are unknown, not zero.",
+  "measured": {
+    "security-regression.test.ts": 194
+  }
+}

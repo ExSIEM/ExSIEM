@@ -4593,10 +4593,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
-  // The three handlers below run as `void (async () => …)()` bodies: each
-  // answers on every path itself (the try/catch is the whole body), and the
-  // file's lint ratchet holds no-misused-promises at its recorded count, which
-  // one more `async (req, res) =>` per route would exceed.
+  // Three `void (async () => …)()` bodies below: each answers on every path, and one more `async (req, res) =>` per route would push the file's lint ratchet over its recorded no-misused-promises count.
   // A dated exception to "a forwarder secret is required" (2.1313.0 audit,
   // H-02), for the one case that justifies it: a collector that exists, is
   // ingesting, and cannot be reconfigured today. It is tenant-scoped, capped

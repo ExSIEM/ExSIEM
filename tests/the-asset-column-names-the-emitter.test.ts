@@ -122,6 +122,68 @@ for (const [what, line, want] of HEADERLESS) {
     `5: the dispatcher still uses the shared pattern for its own backfill`);
 }
 
+// ── 6. The column, not just the helper ───────────────────────────────────────
+//
+// Sections 1-5 call `extractHostname` directly. That is not what this file's
+// title claims, and the difference is measurable: with `parseLogLine` replaced
+// by a `throw`, sections 1-5 pass 21/0 — the gate stayed green with parsing
+// entirely disabled, because nothing here went through the pipeline.
+//
+// A helper that returns the right answer proves nothing if the caller drops it.
+// Both ways that has already happened are live: the dispatcher's backfill used
+// to overwrite the result with the body domain, and a parser can simply stop
+// calling the helper and fill `hostname` from its own scan. Either one leaves
+// sections 1-5 green. So these assert the `hostname` field of the parsed
+// record, through the real dispatcher, for the same lines and for real corpus
+// samples that route to vendor parsers.
+{
+  const { parseLogLine } = await import("../server/logParsers");
+
+  const THROUGH_THE_PIPELINE: Array<[string, string, string]> = [
+    // The three lines from section 1 — here the body names a different host,
+    // so a record carrying the body's answer is visibly wrong.
+    ["WatchGuard's own body domain", BODY_WINS_NO_MORE[0][1], "fw-edge-02"],
+    ["squid's Host: in prose", BODY_WINS_NO_MORE[1][1], "proxy-07"],
+    ["postfix's peer", BODY_WINS_NO_MORE[2][1], "relay-01"],
+    // Host-severity-tag framing, which the BSD pattern has to allow for.
+    ["F5's host-severity-tag framing",
+     `Jul  2 14:35:00 bigip-ltm01 notice mcpd[5544]: 01070638:5: Pool member monitor status down`,
+     "bigip-ltm01"],
+    // Real corpus lines, each routing to a different vendor parser, all
+    // PRI-prefixed — the framing the old anchored-at-^ header branch missed.
+    ["pfsense filterlog",
+     `<134>Aug  8 14:22:31 fw-edge-01 filterlog[48221]: 5,,,1000000103,igb0,match,block,in,4,0x0,,64,18291,0,DF,6,tcp,60,203.0.113.99,10.44.2.117,55123,3389,0,S,3689149554,,64240,,mss;sackOK;TS;nop;wscale`,
+     "fw-edge-01"],
+    ["RFC 5424 with structured data",
+     `<165>1 2026-08-08T14:22:31.847Z fw-edge-01 exsiem-agent 1847 ID47 [exampleSDID@32473 iut="3" eventSource="Application" eventID="1011"] BOMAn application event log entry`,
+     "fw-edge-01"],
+    ["an HP printer repeating itself in the body",
+     `<134>Aug 11 14:22:31 mfp-fl4-02 HP: mfp-fl4-02: DEVICE ERROR: 49.4c02 SERVICE ERROR - firmware update from 10.44.2.117 failed integrity check`,
+     "mfp-fl4-02"],
+    ["OPNsense filterlog",
+     `<134>Jul 22 10:15:30 OPNsense.localdomain filterlog: block,match,igb1,in,4,6,tcp,52,203.0.113.45,192.0.2.10,50841,443`,
+     "OPNsense.localdomain"],
+    ["Pulse Secure, whose body carries a second address",
+     `<134>Jan 15 10:25:30 vpn01 PulseSecure: AUT24603 primaryUsername=baduser remoteAddr=10.20.30.55 msg="Primary authentication denied for baduser"`,
+     "vpn01"],
+  ];
+
+  for (const [what, line, want] of THROUGH_THE_PIPELINE) {
+    const rec: any = await parseLogLine(line);
+    ok(rec?.hostname === want,
+      `6: ${what} — the parsed record's hostname column is ${JSON.stringify(want)} ` +
+      `(got ${JSON.stringify(rec?.hostname)} from ${JSON.stringify(rec?.parserUsed)})`);
+  }
+
+  // And the negative: a line with no host slot must not have had one invented
+  // for it by the time it reaches a record either.
+  const tagOnly: any = await parseLogLine(
+    `Aug  8 14:22:31 dhcpd DHCPACK on 10.0.0.5 to 00:11:22:33:44:55`);
+  ok(tagOnly?.hostname !== "dhcpd",
+    `6: a tag-only line does not reach a record with its program name as the asset ` +
+    `(got ${JSON.stringify(tagOnly?.hostname)})`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); fails.forEach((f) => console.log(`  - ${f}`)); process.exit(1); }
 console.log("\n✅ the header names the machine; the body names everyone else");

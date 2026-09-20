@@ -1368,21 +1368,14 @@ export const RULES_PACK07: SeedRule[] = [
   // ── Geopolitical & Nation-State TTPs ─────────────────────────────────────
 
   // ── Deception Technology Integration ──────────────────────────────────────
-  {
-    name: "Canary File Accessed - Data Exfiltration Alert",
-    description: "Detects access to canary/honey files placed in sensitive directories to detect exfiltration.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(canary.*file.*accessed|honey.*file.*open.*detect|decoy.*document.*access|canary.*doc.*read.*trigger|deception.*file.*open.*alert)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Collection",
-    alertTitle: "Canary/Honey File Accessed - Possible Data Theft",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1005"],
-  },
+  // WITHDRAWN: "Canary File Accessed - Data Exfiltration Alert" — the fourth
+  // rule for one event, and the third written for the decoy FILE specifically.
+  // All five branches asked a file-audit record to describe the file as a canary
+  // (`canary.*file.*accessed`, `deception.*file.*open.*alert`); Windows 4663
+  // writes an ObjectName and an AccessMask, and whether that object is a decoy
+  // is something only the site knows. That is why the survivor carries the decoy
+  // NAMING CONVENTION instead — a filename the site chose is the one thing in
+  // the record that can say "decoy".
 
   // ── Advanced Endpoint Threats ─────────────────────────────────────────────
   {

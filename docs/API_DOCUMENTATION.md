@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1314.0 · 1164 endpoints · generated from the live route table.
+> Version 2.1318.0 · 1165 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -454,6 +454,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/auth/mfa-generate` | Create mfa generate |
 | `POST` | `/api/auth/mfa-login-verify` | Create mfa login verify |
 | `GET` | `/api/auth/mfa-status` | List mfa status |
+| `POST` | `/api/auth/mfa-step-up` | Prove the second factor for the current session (tenant MFA step-up) |
 | `GET` | `/api/auth/mfa/status` | Get statu statu |
 | `GET` | `/api/auth/passkeys` | List passkeys |
 | `DELETE` | `/api/auth/passkeys/:id` | Delete passkey by id |

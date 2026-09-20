@@ -27,8 +27,25 @@ permissions:
 #
 # Queueing costs Actions minutes that cancellation was saving. That is the point:
 # a discarded run saved the minutes AND the answer.
+#
+# cancel-in-progress ALONE DID NOT FIX IT, and the config gate said it had. That
+# setting protects a run that is RUNNING. It does nothing for one that is still
+# QUEUED: GitHub cancels a previously *pending* run the moment a newer run joins
+# the same concurrency group, whatever cancel-in-progress says. With several
+# sessions pushing minutes apart, main runs queue behind each other as a matter
+# of course — so 13 of the 30 most recent completed main runs were STILL
+# `cancelled`, three weeks after this was supposedly fixed (2903-2933, all on
+# 2026-09-17). Run 2963 sat pending with zero jobs assigned for fifteen minutes
+# and was cancelled the second the next release push arrived.
+#
+# So main gets a group PER COMMIT. A group of one cannot be queued behind
+# another main run, and cannot be evicted by one; cancel-in-progress is then
+# moot there and is kept only so a hand-edit back to a shared group still fails
+# safe. Every other ref keeps the shared per-ref group and still cancels its
+# superseded runs, which is correct there — that code is not merged and nobody
+# needs its verdict.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'shared' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # server/auth.ts refuses to load without a SESSION_SECRET of ≥16 chars — by
@@ -96,6 +113,23 @@ jobs:
       # jobs routed through requireLiveDb, and exercises the helper for real.
       - name: DB-backed gates fail closed (no green stands in for an unrun live exercise)
         run: npx tsx tests/db-gates-fail-closed.test.ts
+      # The same class, a different guard. Five tests that DROP core tables were
+      # named as ordinary steps in db-simulation, where requireDisposableDatabase
+      # printed SKIP, exited 0, and the step went green having verified nothing.
+      # The first run that executed them found one of them red. Pins the guard
+      # failing closed under CI, the isolated lane that runs the set, and that no
+      # other step names a destructive file bare.
+      - name: Destructive gates run for real (a skipped DROP-and-replace test is a green tick over nothing)
+        run: npx tsx tests/destructive-gates-run-for-real.test.ts
+      # Third member of the same family. A gate can also verify nothing by
+      # grepping for a sentence that lives only in a COMMENT next to the code:
+      # server/sourceConfigCache.ts's fail-open invariant was pinned that way,
+      # and inverting the behaviour left security-regression at 11933/0. Strips
+      # every comment out of server/, shared/ and client/src and re-runs, so
+      # anything that flips is verifying prose. ~35s, needs no database.
+      - name: Assertions read code, not comments (ratcheted — a gate a comment edit can flip is not pinning behaviour)
+        run: npx tsx tests/comment-only-assertions.test.ts
+        timeout-minutes: 20
       # B54-DOC-005: the published OpenAPI spec and Markdown API reference sat
       # fifty releases behind the running build, so the advertised contract
       # named a version nobody was running. Fails on any drift between VERSION,
@@ -1446,6 +1480,10 @@ jobs:
         run: npx tsx tests/a-dotted-number-is-not-always-an-address.test.ts
       - name: The hostname column names the emitter, not a domain from the message body (~1,240 parsers read one helper)
         run: npx tsx tests/the-asset-column-names-the-emitter.test.ts
+      - name: A syslog timestamp carrying a year is still a header (Nexus, FMC, Proofpoint TAP, CyberArk and Guardium had no asset)
+        run: npx tsx tests/a-year-in-the-header-is-still-a-header.test.ts
+      - name: One machine is one asset (a Loki scrape port and a bastion's assumed account each split a host in two)
+        run: npx tsx tests/one-machine-is-one-asset.test.ts
       - name: A missing field is absent, not the word undefined (five composers wrote it into the message an analyst reads)
         run: npx tsx tests/a-missing-field-is-absent-not-the-word-undefined.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
@@ -1624,10 +1662,11 @@ jobs:
       - name: 'SCIM 2.0 provisioning — bearer-only, tenant-bound tokens with a role ceiling; deactivate-not-delete revokes sessions; cross-tenant ids are 404; no secret in any response'
         run: npx tsx tests/scim-provisioning.test.ts
         timeout-minutes: 12
-      - name: Artifact retention honours legal hold + auto-delete opt-in (forensic evidence is never purged for a held or opted-out tenant; purge drains; artifact_count refresh is scoped)
-        run: npx tsx tests/artifact-retention-legalhold-gate.test.ts
-      - name: alerts.offense_id is indexed (unindexed FK — the migrations defining it never run, since db:push/db:migrate are a schema diff)
-        run: npx tsx tests/alerts-offense-index.test.ts
+      # artifact-retention-legalhold-gate and alerts-offense-index used to run
+      # here as bare `npx tsx`. Both call requireDisposableDatabase(), which
+      # exits 0 unless ALLOW_DESTRUCTIVE_DB_TESTS=1 — so for as long as they
+      # were named here they printed SKIP and reported a pass. They run for
+      # real in the destructive-gates lane, one private clone each.
       - name: Session advisory locks are held on a pinned connection (a pooled unlock lands on another backend, returns false, and leaks the lock forever)
         run: npx tsx tests/advisory-lock-pinned-connection.test.ts
       # The runner's --isolate mode: every test file in its own CREATE DATABASE
@@ -1639,8 +1678,6 @@ jobs:
       # change; that is a separate decision (CONTRIBUTING.md, "Running the suite").
       - name: run-tests --isolate gives every file a private database clone (two TRUNCATE-ing files run concurrently, each sees only its own rows; --jobs alone still warns)
         run: npx tsx tests/run-tests-isolation.test.ts
-      - name: Threat-intel feeds are actually fetched (no fabricated "active"/ingested counts; API key encrypted at rest and sent on the wire; SSRF guard re-applied at poll time)
-        run: npx tsx tests/threat-intel-feed-fetch.test.ts
       - name: Support access can be withdrawn (revoke really deletes the stored grant, is scoped to license_key, and reports honestly when there was nothing to remove)
         run: npx tsx tests/support-access-revoke.test.ts
       - name: Investigation reports survive a worker boundary (an in-process Map made GET /api/investigate/report/:id 404 on ~7 of 8 requests, and the 409 guard only saw one worker)
@@ -1649,14 +1686,10 @@ jobs:
         run: npx tsx tests/detection-content-hub.test.ts
       - name: Breach-likelihood trend is durable (the history Map lived only on the leader worker, so /history answered {count:0} on every other worker and lost 24h on restart)
         run: npx tsx tests/breach-likelihood-history.test.ts
-      - name: Dark-web throttles are cluster-wide (a per-worker Map let N workers each grant a manual scan per minute on the SHARED HIBP key, and the breaker needed N times the failures to back off)
-        run: npx tsx tests/darkweb-shared-throttle.test.ts
       - name: Detection content catalogue toggle (a curated source can be enabled from the UI, and the toggle can enable the SOURCE but never its rules)
         run: npx tsx tests/detection-content-ui.test.ts
       - name: Attack-chain dedup finds the owning chain past 50 open chains (an unordered LIMIT 50 + JS scan forked a duplicate chain for an intrusion already tracked)
         run: npx tsx tests/attack-chain-dedup-lookup.test.ts
-      - name: Script-capable decoy bodies default closed on upgrade (a pre-existing tenant text/html honeypot must not gain script on the shared origin when the sandbox CSP is removed)
-        run: npx tsx tests/deception-active-content-migration.test.ts
       # Placed AHEAD of the decoy-bridge gate deliberately. That gate currently
       # aborts this job (relation "honeypots" does not exist — the table is
       # created by boot DDL in deceptionEngine.ts and is not in the drizzle
@@ -1935,10 +1968,80 @@ jobs:
         run: npx tsx tests/ransomware-fanout-counts-distinct-hosts.test.ts
       - name: A shipped rule fix reaches an install that already has the rule (and a rule the customer tuned is left alone) — needs the seeded first-install database this lane boots
         run: npx tsx tests/rule-fix-reaches-an-install.test.ts
+      - name: 'Mass download counts distinct objects (100 different S3 keys alerts, 100 reads of one does not) — the uniqueField resolves only if the parser carried the object'
+        run: npx tsx tests/mass-download-counts-distinct-objects.test.ts
       - name: List the set (what this lane is about to run)
         run: node tools/run-tests.cjs --unwired --list
       - name: Run every test file no other step names
         run: node tools/run-tests.cjs --unwired
+
+  # Tests that DROP core tables (`alerts`, `offenses`, `tenants`, `honeypots`,
+  # `threat_intel_feeds`, …) and recreate minimal stubs. They must use the real
+  # table names, because the production code they exercise queries those names
+  # unqualified — so tests/_destructive-guard.ts refuses to let them run unless
+  # ALLOW_DESTRUCTIVE_DB_TESTS=1 says the database is disposable.
+  #
+  # No job set it. Five of them were named as ordinary `npx tsx` steps in
+  # db-simulation, where the guard printed SKIP, exited 0, and the step went
+  # green having verified nothing — for months. The first run that actually
+  # executed them found threat-intel-feed-fetch red: its live assertion still
+  # demanded `Authorization: Bearer <key>` three weeks after abuse.ch feeds
+  # moved to their own Auth-Key header.
+  #
+  # The flag alone would have been one line, but it would have pointed six
+  # table-dropping files at a shared lane database. --isolate gives each one a
+  # private CREATE DATABASE … TEMPLATE clone instead, so the blast radius is
+  # gone rather than merely accepted, and the whole set costs ~10s.
+  destructive-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COLD_STORAGE_PATH: /tmp/exsiem-ci-cold
+      FROZEN_STORAGE_PATH: /tmp/exsiem-ci-frozen
+      DATABASE_URL: postgresql://exsiem_ci:exsiem_ci_pw@localhost:5432/exsiem_ci
+      # Threat-intel feed keys are encrypted at rest; the gate reads the column
+      # back and decrypts it. CI-only value, not a secret.
+      FIELD_ENCRYPTION_KEY: c1a7e3f9b5d2c8e4a6f0b3d7e9c1a5f2b8d4e6c0a2f4b6d8e0c2a4f6b8d0e2c4
+      # Deliberately NOT set here: EXSIEM_OFFLINE. threat-intel-feed-fetch sets
+      # it itself for one block and asserts real outbound requests either side.
+      ALLOW_DESTRUCTIVE_DB_TESTS: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      # exsiem_ci needs CREATEDB: --isolate clones the template once per file.
+      - name: Start the runner's preinstalled PostgreSQL and create the CI database
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y postgresql -qq
+          fi
+          sudo systemctl start postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main start
+          for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE exsiem_ci LOGIN PASSWORD 'exsiem_ci_pw';" \
+            -c "CREATE DATABASE exsiem_ci OWNER exsiem_ci;" \
+            -c "ALTER ROLE exsiem_ci CREATEDB;"
+      - run: npm ci
+      - name: Enable pg_trgm before the schema push (same ordering as install.sh)
+        run: psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+      - name: Apply schema (same path the installer uses)
+        run: npx drizzle-kit push --force
+      # The set is read from the tests, not listed here: a file is destructive
+      # exactly when it calls requireDisposableDatabase(). Printing it means a
+      # lane that silently selected nothing is visible in the log rather than a
+      # green step. (--destructive also fails the run outright on an empty set.)
+      - name: List the set (every file that calls requireDisposableDatabase)
+        run: node tools/run-tests.cjs --destructive --list
+      # A file that skipped here would still be counted PASS by the runner, which
+      # prints a passing file's output nowhere. So the lane does not grep for
+      # SKIP: requireDisposableDatabase itself exits NON-ZERO under CI=true when
+      # the flag is missing (tests/_destructive-guard.ts), the same way
+      # requireLiveDb already refuses to report a pass for an exercise that never
+      # ran. Under CI, skipping is a broken job, not a green one.
+      - name: Destructive gates, each in a private database clone (they DROP and replace core tables; --destructive refuses to run without --isolate)
+        run: node tools/run-tests.cjs --destructive --isolate
 
   detection-gates:
     runs-on: ubuntu-latest

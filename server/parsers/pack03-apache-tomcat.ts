@@ -4,7 +4,7 @@
 // until the barrel's dispatch chain calls it.
 import { _kvq, _kvqLoose,
   NormalizedLog, _envoyPeers, _extSyslogBody, _isJsonDoc, _nagiosCheckEndpoint, _parseRfc3164Utc, extractIPs, extractTimestamp,
-  normalizeLevel, parseCsvLine, safeIp, safePort, safeProto, safeUser, _isIdsAlertLine } from "./common";
+  normalizeLevel, parseCsvLine, safeIp, safePort, safeProto, safeUser, hostOnly, _isIdsAlertLine } from "./common";
 
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -4201,7 +4201,10 @@ export function parseWALLIX(line: string): NormalizedLog | null {
               sourceIp ? `source=${sourceIp}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     sourceIp: safeIp(sourceIp),
-    hostname: target,
+    // `target` is `account@host` — the account being assumed is the point of
+    // the record, but it is not part of the server's name. It stays in
+    // `message` as `target=`.
+    hostname: hostOnly(target),
     protocol: safeProto(protocol),
     action: isSuspicious ? "deny" : "allow",
     rawLine: line,

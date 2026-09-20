@@ -2601,10 +2601,28 @@ export function parseAWSS3Json(obj: any): NormalizedLog | null {
     source: "aws-s3",
     level: lvl,
     category: "cloud",
-    message: `AWS S3 ${eventName} bucket=${bucket} key=${key} requester=${requester} src=${srcIp} error=${errorCode}`,
+    // Every clause was unconditional, so a SUCCESSFUL GetObject — the most
+    // common record S3 emits — ended `error=` with nothing after it, claiming an
+    // empty error rather than no error. Same for an anonymous read (`requester=`)
+    // and a bucket-level call with no key (`key=`). A clause is dropped when the
+    // record does not carry the value.
+    message: [`AWS S3 ${eventName}`,
+              bucket ? `bucket=${bucket}` : "",
+              key ? `key=${key}` : "",
+              requester ? `requester=${requester}` : "",
+              srcIp ? `src=${srcIp}` : "",
+              errorCode ? `error=${errorCode}` : "",
+             ].filter(Boolean).join(" "),
     user: safeUser(requester),
     sourceIp: safeIp(srcIp),
     action: eventName,
+    // …and the object identity reached no field at all, so `file.path` was
+    // empty and a rule counting distinct objects downloaded counted zero. See
+    // the same fix in the CloudTrail composer.
+    fields: {
+      ...(bucket ? { bucket: String(bucket) } : {}),
+      ...(key ? { objectKey: String(key).slice(0, 200) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAWSS3Json",
   };
@@ -2622,21 +2640,50 @@ export function parseAzureBlobJson(obj: any): NormalizedLog | null {
   const operationName = azureText(obj.operationName ?? obj.operation_name);
   if (!category.startsWith("Storage") && !/^(GetBlob|PutBlob|DeleteBlob|ListBlobs)/i.test(operationName)) return null;
   if (!operationName) return null;
-  const container = obj.properties?.containerName ?? obj.container ?? "";
-  const blobPath = obj.properties?.objectKey ?? obj.blob ?? "";
-  const user = obj.identity?.claims?.["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn"] ?? obj.callerObjectId ?? "";
-  const srcIp = obj.callerIpAddress ?? obj.caller_ip ?? "";
-  const status = obj.resultType ?? obj.statusCode ?? "";
+  // WHAT THE RECORD ACTUALLY CARRIES. An Azure Storage resource log names the
+  // blob in `uri` — `https://acct.blob.core.windows.net/<container>/<blob>` —
+  // and the two keys read here (`properties.containerName`, `properties.objectKey`)
+  // are not fields Azure emits for a blob read at all. Measured on a real
+  // `GetBlob`: container and blob both came out empty, so the composed message
+  // was `Azure Blob GetBlob container= blob= user= src=203.0.113.7 status=` —
+  // four clauses claiming an empty value where the record simply had none, and
+  // the object's identity, which was sitting in `uri` the whole time, reached
+  // nothing. The explicit keys keep priority; the URI is the fallback.
+  const firstStr = (...vals: unknown[]): string => {
+    for (const v of vals) if (typeof v === "string" && v) return v;
+    return "";
+  };
+  const uri = firstStr(obj.uri, obj.requestUrl, obj.properties?.uri);
+  const uriParts = /^[a-z][a-z0-9+.-]*:\/\/[^/]+\/([^/?#]+)(?:\/([^?#]*))?/i.exec(uri);
+  const container = firstStr(obj.properties?.containerName, obj.container, uriParts?.[1]);
+  const blobPath = firstStr(obj.properties?.objectKey, obj.blob, uriParts?.[2]);
+  const user = firstStr(obj.identity?.claims?.["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn"],
+    obj.identity?.claim?.upn, obj.callerObjectId);
+  const srcIp = firstStr(obj.callerIpAddress, obj.caller_ip);
+  const status = firstStr(obj.resultType, obj.statusCode, typeof obj.statusCode === "number" ? String(obj.statusCode) : "");
   const lvl: "error" | "warn" | "info" = /Delete|fail|4[0-9]{2}/i.test(operationName + String(status)) ? "warn" : "info";
   return {
     timestamp: obj.time ? new Date(obj.time) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "azure-blob",
     level: lvl,
     category: "cloud",
-    message: `Azure Blob ${operationName} container=${container} blob=${blobPath} user=${user} src=${srcIp} status=${status}`,
+    message: [`Azure Blob ${operationName}`,
+              container ? `container=${container}` : "",
+              blobPath ? `blob=${blobPath}` : "",
+              user ? `user=${user}` : "",
+              srcIp ? `src=${srcIp}` : "",
+              status ? `status=${status}` : "",
+             ].filter(Boolean).join(" "),
     user: safeUser(user),
     sourceIp: safeIp(srcIp),
     action: operationName,
+    // `blobName` is one of the cloud-storage spellings `resolveFilePath` maps to
+    // `file.path`, which is how a rule counting distinct objects read finds an
+    // identity to count. Without it every Azure Blob candidate resolved to "".
+    fields: {
+      ...(container ? { container } : {}),
+      ...(blobPath ? { blobName: blobPath.slice(0, 200) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAzureBlobJson",
   };

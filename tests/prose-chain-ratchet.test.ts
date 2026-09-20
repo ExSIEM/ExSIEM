@@ -23,9 +23,10 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of 2.1314.0. Three more rules left the class: Azure Key Vault
-// export, the AWS KMS control plane, and Secrets Manager rotation.
-const BASELINE = 345;
+// The count as of 2.1317.0. Three left the class: the deception survivor, the
+// DNS canary rule and cloud-storage mass download. Four more prose rules were
+// withdrawn outright, which is why the library total moves too.
+const BASELINE = 342;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

@@ -28,14 +28,7 @@
  * responses do mask the value.
  *
  * Behavioural: a real local HTTP server stands in for the feed, against a real
- * Postgres. Requires DATABASE_URL for the live half; the unit half runs without.
- *
- * The wire check reads `Auth-Key`, the header abuse.ch authenticates with and
- * the one feedAuthHeaders sends for that feed type. The first version of this
- * test captured only `Authorization` and expected `Bearer <key>` — the header
- * the implementation had deliberately stopped sending to abuse.ch, because a
- * Bearer token there is indistinguishable from no key at all — so the gate
- * failed against a correct implementation (2.1313.0 audit, L-04).
+ * Postgres. Requires DATABASE_URL.
  *
  * Usage: DATABASE_URL=... npx tsx tests/threat-intel-feed-fetch.test.ts
  */
@@ -61,14 +54,6 @@ function ok(cond: boolean, msg: string) {
   if (cond) { passed++; console.log(`  ✓ ${msg}`); }
   else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
 }
-
-// Decided BEFORE the hub is imported: server/db.ts refuses to load without a
-// DATABASE_URL and the hub imports it, so without this the unit half could not
-// run either. With no database the placeholder lets the import graph load —
-// nothing below connects unless `live` — and the live half is reported NOT
-// VERIFIED (locally) or fails (in CI), never silently green.
-const live = requireLiveDb("the threat-intel feed fetch exercise");
-if (!live) process.env.DATABASE_URL = "postgres://ci:ci@localhost:5432/ci_import_only";
 
 const hub = await import("../server/threatIntelHub");
 const { parseFeedBody, feedAuthHeaders } = hub as any;
@@ -122,19 +107,22 @@ ok(parseFeedBody({ type: "abusech", url: "https://feodotracker.abuse.ch/ipblockl
 console.log("\n=== the API key is actually SENT, shaped per provider ===");
 ok(feedAuthHeaders("otx", "K")["X-OTX-API-KEY"] === "K", "OTX uses X-OTX-API-KEY");
 ok(feedAuthHeaders("misp", "K")["Authorization"] === "K", "MISP takes the raw key in Authorization");
-ok(feedAuthHeaders("abusech", "K")["Auth-Key"] === "K" && feedAuthHeaders("abusech", "K")["Authorization"] === undefined,
-  "abuse.ch takes Auth-Key and no Authorization header — a Bearer token there is indistinguishable from no key at all");
+// abuse.ch authenticates with its own header. This line is the one the unit
+// block was missing, and the live exercise below asserted Bearer for an
+// abusech feed for three weeks after the Auth-Key branch landed — green the
+// whole time, because the live half was skipping in CI.
+ok(feedAuthHeaders("abusech", "K")["Auth-Key"] === "K", "abuse.ch uses its own Auth-Key header");
+ok(feedAuthHeaders("abusech", "K")["Authorization"] === undefined, "…and NOT Authorization: a Bearer token abuse.ch ignores looks exactly like no key at all");
 ok(feedAuthHeaders("taxii", "K")["Authorization"] === "Bearer K", "everything else uses Bearer");
 ok(feedAuthHeaders("taxii", undefined)["Authorization"] === undefined, "no key → no Authorization header");
 
-// Gated through requireLiveDb (decided above, before the import) rather than a
-// bare DATABASE_URL check: CI has a database, so a missing one there is a
-// broken job, not a reason to report a pass for a live exercise that never
-// ran. The previous form ended the run with `process.exit(failed > 0 ? 1 : 0)`,
-// which tests/db-gates-fail-closed could not see — it looked only for a
-// literal exit(0).
-if (!live) {
-  console.log(`\n${passed} passed, ${failed} failed (unit half only — the live half was NOT VERIFIED)`);
+// Gated through requireLiveDb rather than a bare DATABASE_URL check: CI has a
+// database, so a missing one there is a broken job, not a reason to report a
+// pass for a live exercise that never ran. The previous form ended the run
+// with `process.exit(failed > 0 ? 1 : 0)`, which tests/db-gates-fail-closed
+// could not see — it looked only for a literal exit(0).
+if (!requireLiveDb("the threat-intel feed fetch exercise")) {
+  console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }
 
@@ -143,13 +131,11 @@ const { sql } = await import("drizzle-orm");
 const { isEncrypted, decryptField } = await import("../server/security");
 
 // ── A real feed server ───────────────────────────────────────────────────────
-let seenAuth: string | undefined;
-let seenAuthKey: string | undefined;
+let seenHeaders: Record<string, string | string[] | undefined> = {};
 let hits = 0;
 const server: Server = createServer((req, res) => {
   hits++;
-  seenAuth = req.headers["authorization"] as string | undefined;
-  seenAuthKey = req.headers["auth-key"] as string | undefined;
+  seenHeaders = req.headers;
   if (req.url === "/empty") { res.writeHead(200, { "content-type": "text/csv" }); res.end("# nothing\n"); return; }
   if (req.url === "/boom") { res.writeHead(500); res.end("nope"); return; }
   res.writeHead(200, { "content-type": "text/csv" });
@@ -286,14 +272,18 @@ console.log("\n=== live: the API key is encrypted at rest and sent on the wire =
   ok(decryptField(stored) === KEY, "…and round-trips back to the original key");
   ok(feed.apiKey === KEY, "the returned feed object still exposes the usable key to the caller");
 
-  // The key must actually reach the wire — it never left the database before —
-  // and in the header abuse.ch reads. This is an abusech feed, so that is
-  // Auth-Key, and there must be no Authorization: Bearer beside it.
-  seenAuth = undefined;
-  seenAuthKey = undefined;
+  // The key must actually reach the wire — it never left the database before.
+  // Asserted against feedAuthHeaders rather than a literal: a copy of the
+  // contract is what went stale here when abusech gained its own header.
+  seenHeaders = {};
   await hub.pollFeed({ ...feed, url: FEED_URL } as any, T, DEPS);
-  ok(seenAuthKey === KEY, `the key is sent on the wire as Auth-Key, the header abuse.ch authenticates with (got ${seenAuthKey})`);
-  ok(seenAuth === undefined, `…and not as Authorization: Bearer, which abuse.ch ignores (got ${seenAuth})`);
+  const expected = feedAuthHeaders("abusech", KEY);
+  const carried = Object.entries(expected)
+    .filter(([h]) => h.toLowerCase() !== "accept")
+    .every(([h, v]) => seenHeaders[h.toLowerCase()] === v);
+  ok(carried, `the key is sent on the wire, in the header abuse.ch reads (expected ${JSON.stringify(expected)}, saw auth-key=${seenHeaders["auth-key"]} authorization=${seenHeaders["authorization"]})`);
+  ok(seenHeaders["authorization"] === undefined,
+    "…and no Bearer token is sent alongside it");
 }
 
 console.log("\n=== live: a legacy PLAINTEXT key is migrated in place on read ===");

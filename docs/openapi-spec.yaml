@@ -3,7 +3,7 @@
 openapi: 3.0.3
 info:
   title: ExSIEM API
-  version: 2.1314.0
+  version: 2.1318.0
   description: "Complete REST API for the ExSIEM SIEM platform. Every endpoint the server serves is listed here (generated from the live route table via GET /api/meta/routes). All responses are JSON; the API is rate-limited, audited, and tenant-isolated."
   license:
     name: GPL-2.0
@@ -443,6 +443,35 @@ paths:
           description: Not found
         500:
           description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/admin/forwarder-auth-inventory:
+    get:
+      tags:
+        - admin
+      summary: Per-tenant forwarder authentication mode and legacy-window inventory (superadmin)
+      operationId: get_api_admin_forwarder_auth_inventory
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
       security:
         -
           cookieAuth: []
@@ -4942,6 +4971,35 @@ paths:
           description: Not found
         500:
           description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/auth/mfa-step-up:
+    post:
+      tags:
+        - auth
+      summary: Prove the second factor for the current session (tenant MFA step-up)
+      operationId: post_api_auth_mfa_step_up
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
       security:
         -
           cookieAuth: []
@@ -30586,6 +30644,79 @@ paths:
         - tenants
       summary: Forwarder secret forwarder secret
       operationId: post_api_tenants_id_forwarder_secret
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/tenants/{id}/forwarder-legacy-window:
+    post:
+      tags:
+        - tenants
+      summary: Grant a dated legacy window for identifier-only forwarder ingest (max 90 days)
+      operationId: post_api_tenants_id_forwarder_legacy_window
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    delete:
+      tags:
+        - tenants
+      summary: Close a forwarder legacy window early
+      operationId: delete_api_tenants_id_forwarder_legacy_window
       responses:
         200:
           description: Success

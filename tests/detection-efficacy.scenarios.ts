@@ -2001,4 +2001,18 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1098.001", desc: "An AWS KMS key policy rewritten to allow every principal", line: "{\"eventVersion\": \"1.08\", \"eventSource\": \"kms.amazonaws.com\", \"eventName\": \"PutKeyPolicy\", \"userIdentity\": {\"userName\": \"attacker\"}, \"requestParameters\": {\"keyId\": \"abc-123\", \"policy\": \"{\\\"Principal\\\":{\\\"AWS\\\":\\\"*\\\"}}\"}, \"sourceIPAddress\": \"203.0.113.7\"}" },
   { technique: "T1486", desc: "…and the key disabled, which makes everything it encrypted unreadable", line: "{\"eventVersion\": \"1.08\", \"eventSource\": \"kms.amazonaws.com\", \"eventName\": \"DisableKey\", \"userIdentity\": {\"userName\": \"attacker\"}, \"requestParameters\": {\"keyId\": \"abc-123\"}, \"sourceIPAddress\": \"203.0.113.7\"}" },
   { technique: "T1098.001", desc: "Secrets Manager rotation cancelled on a production secret, so the credential stops changing", line: "{\"eventVersion\": \"1.08\", \"eventSource\": \"secretsmanager.amazonaws.com\", \"eventName\": \"CancelRotateSecret\", \"userIdentity\": {\"type\": \"IAMUser\", \"userName\": \"attacker\"}, \"requestParameters\": {\"secretId\": \"prod/db/master\"}, \"sourceIPAddress\": \"203.0.113.7\"}" },
+
+  // Somebody touched a decoy. Four rules claimed this ground; the appliance a
+  // small business actually buys raised nothing in any of them, because a
+  // Thinkst Canary writes a bracketed product tag and then an incident name
+  // that is about SMB or SSH and never about canaries.
+  { technique: "T1083", desc: "A Thinkst Canary reporting the decoy file share was opened", line: "<13>Oct 01 09:20:00 canary1 canary: [Canary] Incident: Shared File Opened, Canary: fileserver-canary (10.0.0.50), Attacker: 203.0.113.7, File: \\\\FILESRV\\Finance\\salaries-2026.xlsx" },
+  { technique: "T1083", desc: "…and the same appliance on an SMB open, whose incident name says nothing about canaries", line: "<13>Oct 01 09:20:01 canary1 canary: [Canary] Incident: SMB File Open, Canary: fileserver-canary (10.0.0.50), Attacker: 203.0.113.7" },
+  { technique: "T1083", desc: "…and a deception platform reporting engagement with a decoy host", line: "{\"alert_type\": \"Decoy Engagement\", \"attacker_ip\": \"203.0.113.7\", \"decoy\": \"FILESRV-DECOY\", \"severity\": \"high\", \"service\": \"SMB\"}" },
+
+  // The objects themselves leaving. Every line here was measured MISS against
+  // the whole library: the rule named for it wanted the log to say "bulk".
+  { technique: "T1530", desc: "An S3 object read, which is the record a mass download is made of", line: "{\"eventVersion\": \"1.08\", \"eventSource\": \"s3.amazonaws.com\", \"eventName\": \"GetObject\", \"userIdentity\": {\"type\": \"IAMUser\", \"userName\": \"attacker\"}, \"requestParameters\": {\"bucketName\": \"contoso-finance\", \"key\": \"exports/customers.csv\"}, \"sourceIPAddress\": \"203.0.113.7\"}" },
+  { technique: "T1530", desc: "…and an Azure blob read, whose container and object live in the request URI", line: "{\"category\": \"StorageRead\", \"operationName\": \"GetBlob\", \"uri\": \"https://contosostore.blob.core.windows.net/backups/db.bak\", \"callerIpAddress\": \"203.0.113.7\", \"identity\": {\"type\": \"OAuth\", \"tokenHash\": \"a1\"}}" },
+  { technique: "T1530", desc: "…and a Dropbox shared-content download", line: "{\"event_type\": {\".tag\": \"shared_content_download\"}, \"actor\": {\"user\": {\"email\": \"attacker@corp.com\"}}, \"ip_address\": \"203.0.113.7\", \"details\": {\".tag\": \"shared_content_download_details\"}}" },
 ];

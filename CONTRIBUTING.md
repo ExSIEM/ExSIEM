@@ -245,17 +245,53 @@ and `tsx` do not read them.
 
 ## Testing Guidelines
 
+### A gate that greps source must grep CODE
+
+Many gates pin an invariant no runtime test reaches cheaply by searching the
+source that implements it. That is fine, and it has one failure mode: the
+pattern gets matched by the explanatory comment next to the code rather than by
+the code. Delete the implementation, keep the comment, and the gate stays green.
+
+This is not hypothetical. `server/sourceConfigCache.ts` was guarded by
+
+```ts
+ok(/keep serving the previous snapshot/i.test(scc),
+   "sourceConfigCache: refresh failure must fail-open (never drop traffic over a config read)");
+```
+
+and that sentence appears in the file exactly once — in a comment. Replacing the
+catch body with `_byIp = new Map(); _cidrs = []; throw err;`, which fails CLOSED
+and discards the snapshot, left `tests/security-regression.test.ts` reporting
+**11933 passed, 0 failed**.
+
+So: **anchor on code.** A `slice()` between two markers, an `indexOf`, a regex —
+every one of them should name something the compiler sees. If you want to pin an
+explanation as well, say so in the assertion message ("…is documented at the
+parser"), so the next reader knows the comment *is* the subject.
+
+`node tools/comment-only-assertions.mjs --files <t>.test.ts` runs the check:
+it mirrors the working tree, deletes every comment from `server/`, `shared/` and
+`client/src`, proves per file that only comments went (transpile before and
+after under `minifyWhitespace` and require identical output), then runs the test
+in both trees and prints every assertion that flips. Files it cannot prove it
+handled are reported as NOT COVERED rather than assumed clean.
+`tests/comment-only-assertions.test.ts` holds the result to a ratchet in
+`tests/fixtures/comment-only-assertions-baseline.json`. The number may go down,
+never up. Only the files named there have been measured — 645 test files read
+product source, so the rest is unknown rather than zero.
+
 ### Running the suite
 
 Every file under `tests/` is a standalone `tsx` script; `tools/run-tests.cjs`
 runs a set of them and reports a summary (`node tools/run-tests.cjs --help`
-lists the flags). Two modes matter:
+lists the flags). The modes that matter:
 
 ```bash
 node tools/run-tests.cjs                      # serial, one shared database — what CI's db lanes do today
 node tools/run-tests.cjs --isolate --jobs 3   # parallel, SAFE: one CREATE DATABASE … TEMPLATE clone per file
 node tools/run-tests.cjs --isolate --keep-failed --filter offense   # keep a failing file's clone, debug it in place
 node tools/run-tests.cjs --jobs 3             # parallel, UNSAFE: files share one database, and the runner says so
+node tools/run-tests.cjs --destructive --isolate   # the files that DROP core tables — what CI's destructive-gates lane runs
 ```
 
 **Why serial is the default.** About 490 of the files need a live Postgres, and
@@ -278,13 +314,40 @@ does can reach another file, so `--jobs N` is safe and the runner's tenant-leak
 report attributes exactly (the clone was private; the purge is the drop). The
 clone is disposable by construction, so the runner sets
 `ALLOW_DESTRUCTIVE_DB_TESTS=1` for it, and the six files behind
-`tests/_destructive-guard.ts` actually run — against a shared database they skip.
+`tests/_destructive-guard.ts` actually run.
 Requirements: the role needs `CREATEDB` (CI's `exsiem_ci` has it), `postgres` or
 `template1` must be connectable for the maintenance connection, and the template
 must have no other session — a server left running, a `psql` in another terminal.
 The runner waits 10 s for a just-killed process's backends to go, then aborts and
 lists the sessions; it never works around a busy template. The detail is in the
 header of `tools/run-tests.cjs`.
+
+**The destructive files.** Six tests DROP core tables (`alerts`, `offenses`,
+`tenants`, `honeypots`, `threat_intel_feeds`, `ingest_queue`) and recreate
+minimal stubs. They must use the real names, because the production code they
+exercise queries those names unqualified, so they can only run against a
+disposable database. Three rules keep that honest, and
+`tests/destructive-gates-run-for-real.test.ts` pins all three:
+
+- **A shared run excludes them**, and says which it excluded. `npm run test:all`
+  and the `--unwired` lane both used to sweep them up — and the runner hands
+  every child it launches `ALLOW_DESTRUCTIVE_DB_TESTS=1`, so the guard did not
+  stop them there, it waved them through into the database every other file in
+  the run was using. `--isolate` lifts the exclusion (a private clone absorbs
+  anything), and `--files` names an exact set and is taken at its word.
+- **`--destructive` selects them from the tests, not from a list**: a file is
+  destructive exactly when it calls `requireDisposableDatabase("…")`. A new one
+  joins CI's `destructive-gates` lane the moment it is written, and the flag
+  refuses to run without `--isolate`.
+- **Under CI the guard fails closed.** Off CI a missing
+  `ALLOW_DESTRUCTIVE_DB_TESTS` skips green, so your own database survives; under
+  `CI=true` it exits non-zero, because a skip there is not a courtesy but an
+  unverified claim. Five of these were named as ordinary `npx tsx` steps in
+  `ci.yml` and printed SKIP on every run for months — five green ticks over
+  gates that executed nothing. The first run that actually executed them found
+  `threat-intel-feed-fetch` red: its live assertion still demanded
+  `Authorization: Bearer <key>` three weeks after abuse.ch feeds moved to their
+  own `Auth-Key` header.
 
 **Measured** (September 2026; 4 vCPU shared with other work, PostgreSQL 16,
 30 MB template). The 12 files: `ingest-queue-resend-charge` (TRUNCATE),

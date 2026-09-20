@@ -1,5 +1,5 @@
 {
-  "total": 3452,
+  "total": 3451,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 419,
     "@typescript-eslint/no-misused-promises": 1954,
@@ -13,7 +13,7 @@
     "no-loss-of-precision": 1,
     "no-sparse-arrays": 3,
     "no-unused-vars": 25,
-    "no-useless-assignment": 87,
+    "no-useless-assignment": 86,
     "no-useless-catch": 2,
     "prefer-const": 64
   },
@@ -377,7 +377,7 @@
     "tests/forward-spool-durability.test.ts": 2,
     "tests/full-install-simulation.ts": 7,
     "tests/harness-hardware.test.ts": 4,
-    "tests/installer-update-helpers-refresh.test.ts": 2,
+    "tests/installer-update-helpers-refresh.test.ts": 1,
     "tests/integration-http.test.ts": 1,
     "tests/licensing-consistency.test.ts": 3,
     "tests/live-log-publish-gating.test.ts": 5,

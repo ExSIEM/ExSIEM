@@ -132,6 +132,8 @@ const USAGE = `Usage:
   node tools/run-tests.cjs --unwired --list   # print that set and exit
   node tools/run-tests.cjs --db-free          # only files that never mention a database (no DATABASE_URL needed)
   node tools/run-tests.cjs --db-free --list   # print that set and exit
+  node tools/run-tests.cjs --destructive --isolate  # only the files that DROP/TRUNCATE shared tables (requires --isolate)
+  node tools/run-tests.cjs --destructive --list     # print that set and exit
   node tools/run-tests.cjs --tail 6000        # chars of output printed per failing file (default 2500)
   node tools/run-tests.cjs --help             # this list
 
@@ -163,6 +165,17 @@ const keepFailed = has("--keep-failed");
 const timeoutMs = parseInt(flag("--timeout", "300000"), 10) || 300_000;
 const TAIL_CHARS = parseInt(flag("--tail", "2500"), 10) || 2500;
 const dbFree = has("--db-free");
+const destructive = has("--destructive");
+
+// --destructive without --isolate is the destructive act itself: these files
+// DROP core tables and recreate minimal stubs, so a shared database is left
+// with `tenants` holding 2 of its 12 columns and every later file failing on a
+// missing column. The only safe way to run them is one private clone each.
+if (destructive && !isolate && !has("--list")) {
+  console.error("[run-tests] --destructive needs --isolate: these files DROP and replace core tables, so they may only run against a private clone.");
+  console.error("[run-tests] (--destructive --list prints the set without running anything.)");
+  process.exit(1);
+}
 
 if (keepFailed && !isolate) {
   console.error("[run-tests] --keep-failed only means something with --isolate: without it there is no clone to keep.");
@@ -170,9 +183,10 @@ if (keepFailed && !isolate) {
 }
 // --db-free selects the files that never mention a database, so it is the one
 // mode that legitimately runs with no DATABASE_URL (npm run coverage uses it).
-if (!process.env.DATABASE_URL && !dbFree) {
+// --list prints a selection and runs nothing, so it needs no database either.
+if (!process.env.DATABASE_URL && !dbFree && !has("--list")) {
   console.error("[run-tests] DATABASE_URL is not set — most tests need a live Postgres. Aborting.");
-  console.error("[run-tests] (--db-free runs only the files that never mention one.)");
+  console.error("[run-tests] (--db-free runs only the files that never mention one; --list prints a selection without running it.)");
   process.exit(1);
 }
 if (!process.env.SESSION_SECRET) {
@@ -206,6 +220,54 @@ if (dbFree) {
   });
   console.log(`[run-tests] --db-free: ${files.length} test file(s) mention neither ${DB_MARKERS.join(" nor ")}`);
   if (has("--list")) { for (const f of files) console.log(f); process.exit(0); }
+}
+
+// The destructive set is read from the tests themselves — a file is destructive
+// exactly when it calls requireDisposableDatabase. Nothing has to remember to
+// add a new one to a list in ci.yml; the lane picks it up the moment it is
+// written. (tests/destructive-gates-run-for-real.test.ts pins that.)
+const DESTRUCTIVE_MARKER = "requireDisposableDatabase";
+// The DOCUMENTED call shape — the name, then `(`, then the test-name string
+// literal — not a mention. Three files in tests/ name the guard without
+// dropping anything, and each is excluded by a different part of this:
+//   • review-round2-findings asserts on another file's call site, carrying the
+//     name inside a regex literal (`requireDisposableDatabase\(` — a backslash
+//     where `\s*\(` needs a paren, so it does not match);
+//   • run-tests-isolation names the guard MODULE in an assertion message (no
+//     call parenthesis at all);
+//   • destructive-gates-run-for-real writes `…requireDisposableDatabase()` in
+//     prose and reaches the export through a computed property (no opening
+//     quote after the paren).
+// A plain substring swept all three into a lane that assumes a file drops
+// tables, and the last one selected ITSELF.
+const DESTRUCTIVE_CALL = /\brequireDisposableDatabase\s*\(\s*["'`]/;
+const isDestructive = (f) =>
+  DESTRUCTIVE_CALL.test(fs.readFileSync(path.join(TESTS_DIR, f), "utf8"));
+
+// A SHARED run never includes a destructive file. They DROP `alerts`,
+// `offenses`, `tenants`, `honeypots` and recreate minimal stubs, and the runner
+// hands every child it launches ALLOW_DESTRUCTIVE_DB_TESTS=1 — so in shared
+// mode the guard does not stop them, it waves them through into the database
+// every other file in the run is using. `npm run test:all` and the --unwired
+// lane were both doing this. Under --isolate they are safe by construction, so
+// the exclusion lifts there; --files names an exact set and is taken at its
+// word; --destructive is the lane built for them.
+if (!isolate && !destructive && !explicitFiles) {
+  const swept = files.filter(isDestructive);
+  if (swept.length) {
+    files = files.filter((f) => !isDestructive(f));
+    console.log(`[run-tests] ${swept.length} destructive file(s) excluded from this SHARED run — run them with --destructive --isolate: ${swept.join(", ")}`);
+  }
+}
+
+if (destructive) {
+  files = files.filter(isDestructive);
+  console.log(`[run-tests] --destructive: ${files.length} test file(s) call ${DESTRUCTIVE_MARKER}()`);
+  if (has("--list")) { for (const f of files) console.log(f); process.exit(0); }
+  if (files.length === 0) {
+    console.error(`[run-tests] no test file calls ${DESTRUCTIVE_MARKER}() — the lane has nothing to run, which is not a pass.`);
+    process.exit(1);
+  }
 }
 
 const unwired = has("--unwired");

@@ -136,6 +136,24 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1317.0 ─────────────────────────────────────────────────────────────
+  // FOUR RULES FOR ONE EVENT: somebody touched a decoy. They sat in three packs
+  // — pack03, pack07 and pack11 — written by different hands, and between them
+  // they carried twenty-two branches of which exactly ONE was live: the two
+  // decoy filenames in "Honey File Accessed", which are folded into the
+  // survivor. Everything else asked a file-audit or firewall record to describe
+  // the asset as a decoy, which is knowledge only the site has.
+  //
+  // `Honeypot / Canary Token Triggered` is the survivor — already the survivor
+  // of five, now of nine — and it was itself dark on the appliance a small
+  // business actually buys: a Thinkst Canary writes `[Canary] Incident: Shared
+  // File Opened`, which raised nothing anywhere in the library. Fixed in the
+  // same commit as these withdrawals, so the coverage moves before the rules
+  // holding the ground are removed.
+  "Honey File Accessed": null,
+  "Honeyfile Access Detected": null,
+  "Canary File Accessed - Data Exfiltration Alert": null,
+  "Honeynet Traffic - Internal Attacker Detected": null,
   // ── 2.1312.0 ─────────────────────────────────────────────────────────────
   // "Additional Cloud Credentials Added to Identity" — WITHDRAWN as a measured
   // duplicate. Probed against four real credential-addition records (Entra
