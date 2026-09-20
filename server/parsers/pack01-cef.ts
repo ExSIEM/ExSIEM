@@ -4019,7 +4019,24 @@ export function parseCloudTrail(obj: any): NormalizedLog | null {
     action: obj.errorCode
       ? (/AccessDenied|Unauthorized|Forbidden|NotAuthorized/i.test(String(obj.errorCode)) ? "block" : "fail")
       : obj.eventName,
-    fields: { operation: String(obj.eventName ?? ""), outcome: obj.errorCode ? "failure" : "success" },
+    // The S3 object identity reached the MESSAGE (`bucket=…  objectKey=…`, see
+    // cloudTrailReqMarkers) and stopped there. `fields` is what becomes the
+    // normalized payload, and `resolveFilePath` already lists `objectKey` among
+    // the cloud-storage spellings it maps to `file.path` — it was never handed
+    // one. Measured on a real `GetObject` data event: `file` normalized to null
+    // and `labels` held `operation` alone, so a rule counting DISTINCT objects
+    // downloaded (`uniqueField: "object_key"`, which resolves through
+    // `file.path`) resolved every candidate to "" and counted ZERO no matter
+    // how many objects were pulled. That is the mass-exfiltration signal for
+    // cloud storage, and it could not fire.
+    fields: {
+      operation: String(obj.eventName ?? ""),
+      outcome: obj.errorCode ? "failure" : "success",
+      ...(typeof obj.requestParameters?.bucketName === "string" && obj.requestParameters.bucketName
+        ? { bucket: obj.requestParameters.bucketName } : {}),
+      ...(typeof obj.requestParameters?.key === "string" && obj.requestParameters.key
+        ? { objectKey: obj.requestParameters.key.slice(0, 200) } : {}),
+    },
     // CloudTrail's recipientAccountId is the target AWS account; promote it
     // to hostname so cross-account abuse is visible in the standard field.
     hostname: obj.recipientAccountId,

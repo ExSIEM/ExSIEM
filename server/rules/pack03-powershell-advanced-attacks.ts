@@ -957,7 +957,40 @@ export const RULES_PACK03: SeedRule[] = [
       // touched. The union crosses every noun (pot, net, token, file, credential,
       // account, user, asset, service) with every verb, so a fifth spelling does
       // not need a sixth rule. A honeypot being DEPLOYED stays quiet.
-      { field: "message", operator: "regex", value: "(?i)((honey|canary|decoy|deception|trap)[\\s_-]?(pot|net|token|file|credential|account|user|asset|service)[^\\n]{0,50}(trigger|access|used|open|login|logon|auth|\\bhit\\b|interact)|(trigger|access|used|login|auth)\\w{0,4}[^\\n]{0,40}(honeypot|honeytoken|canary[\\s_-]?(token|file|account))|canarytokens?\\.(com|org|net|io)|\\bthinkst\\b[^\\n]{0,30}canary)" },
+      //
+      // NOW THE SURVIVOR OF NINE. Four more were measured against real deception
+      // output and withdrawn into this one: "Honey File Accessed" (whose only
+      // live branch was two decoy FILENAMES, folded in below), "Honeyfile Access
+      // Detected", "Canary File Accessed - Data Exfiltration Alert" and
+      // "Honeynet Traffic - Internal Attacker Detected" — the last three pure
+      // prose, and none of them fired on anything a product writes.
+      //
+      // THE PROBE ALSO FOUND THIS RULE DARK ON THE PRODUCT IT IS NAMED FOR. A
+      // Thinkst Canary — the deception appliance a small business actually buys,
+      // and the highest-fidelity signal it will ever have — reports:
+      //
+      //   [Canary] Incident: Shared File Opened, Canary: fileserver-canary
+      //   [Canary] Incident: SMB File Open, Attacker: 10.0.0.55
+      //
+      // Neither raised anything in the whole library. The noun list above wants
+      // `canary` followed by pot/net/token/file; the appliance writes `[Canary]`
+      // and then its incident NAME, which is about SMB or SSH or HTTP and never
+      // about canaries. `\[canary\]…incident` reads the bracketed product tag.
+      //
+      // A deception platform's own alert is the other shape: `[Decoy Engagement]
+      // attacker=… decoy=FILESRV-DECOY`. The alert TYPE is not always about
+      // decoys — a platform that calls it "Lateral Movement" says decoy only in
+      // the field naming the asset — so `decoy=` is read as evidence in itself.
+      //
+      // THERE IS NO NEGATION FOR CANARY DEPLOYMENTS, and one was drafted. A
+      // progressive-delivery rollout is the obvious false positive for the word
+      // canary — Argo writes `Rollout finance-api step 2/4 setWeight canary
+      // weight 25%`, Flagger `canary deployment … promoted` — but neither
+      // matches any branch here: both new branches require the bracketed
+      // `[Canary]` tag with an incident, or a `decoy` field. Both lines are
+      // asserted quiet in the gate instead, which is the check that would catch
+      // a future branch loose enough to need the guard.
+      { field: "message", operator: "regex", value: "(?i)((honey|canary|decoy|deception|trap)[\\s_-]?(pot|net|token|file|cred|account|user|asset|service)[^\\n]{0,50}(trigger|access|used|open|log[io]n|auth|\\bhit\\b|interact)|(trigger|access|used|login|auth)\\w{0,4}[^\\n]{0,40}(honeypot|honeytoken|canary[\\s_-]?(token|file|account))|canarytokens?\\.(com|org|net|io)|\\bthinkst\\b[^\\n]{0,30}canary|\\[canary\\][^\\n]{0,20}\\bincident\\b|\\bdecoy\\b(\\s*[=:]\\s*\\S|[^\\n]{0,30}(engag|interact|touch|access))|aaaa_passwords\\.xlsx|zzzz_apikeys\\.txt)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -967,21 +1000,16 @@ export const RULES_PACK03: SeedRule[] = [
     mitreTactics: ["TA0007"],
     mitreTechniqueIds: ["T1083"],
   },
-  {
-    name: "Honey File Accessed",
-    description: "Detects access to strategically placed decoy files (honey files) with enticing names, indicating reconnaissance or ransomware activity.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(honey.*file.*accessed|decoy.*document.*opened|canary.*file.*read|trap.*file.*touched|aaaa_passwords\\.xlsx|zzzz_apikeys\\.txt)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Honey File Accessed",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1083"],
-  },
+  // WITHDRAWN: "Honey File Accessed". Five of its six branches were prose —
+  // `honey.*file.*accessed`, `decoy.*document.*opened`, `canary.*file.*read`,
+  // `trap.*file.*touched` — each a spelling of what the rule above already
+  // matches, in a word order no product commits to. The sixth was real and is
+  // the reason this rule existed: two decoy FILENAMES, `aaaa_passwords.xlsx`
+  // and `zzzz_apikeys.txt`, named to sort to the top and bottom of a directory
+  // listing. Measured: a Windows 4663 on `C:\Finance\aaaa_passwords.xlsx` fired
+  // this rule and nothing else deception-related. Both filenames are folded
+  // into the survivor, which also carries CRITICAL rather than this rule's HIGH
+  // — a decoy being opened is not a "maybe".
 
   // ── Multi-Stage Attack Correlation ────────────────────────────────────────
   {

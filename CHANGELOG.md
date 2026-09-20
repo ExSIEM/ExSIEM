@@ -3,6 +3,167 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1317.0] - 2026-09-20
+
+### Fixed — four rules for one decoy, and none of them heard the appliance
+
+`rules:prose` put the deception cluster on the worklist. Five rules claimed the
+same event — somebody touched a decoy — across three packs:
+
+```
+pack03  Honeypot / Canary Token Triggered              (already the survivor of five)
+pack03  Honey File Accessed
+pack07  Canary File Accessed - Data Exfiltration Alert
+pack11  Honeyfile Access Detected
+pack11  Honeynet Traffic - Internal Attacker Detected
+```
+
+Twenty-two branches between the four duplicates, of which **exactly one was
+live**: two decoy FILENAMES, `aaaa_passwords.xlsx` and `zzzz_apikeys.txt`, named
+to sort to either end of a directory listing. A Windows 4663 against one of them
+fired `Honey File Accessed` and nothing else deception-related; both filenames
+are folded into the survivor, which carries CRITICAL rather than HIGH, because a
+decoy being opened is not a "maybe".
+
+Everything else asked a file-audit or firewall record to describe the asset as a
+decoy — `honey.*file.*accessed`, `decoy.*document.*opened`, `honeypot.*traffic.*internal`.
+Whether an object is a decoy is knowledge only the site has. A firewall line
+carrying the honeynet as a rule comment was measured against the whole library:
+it raised `Port Scan - Single Source Hitting Many Destination Ports` and
+`Firewall Deny Burst From One Source` — both real, both about the traffic — and
+nothing from the rule written for it.
+
+All four are withdrawn and declared in `RETIRED_RULE_NAMES`, so their rows are
+deleted rather than orphaned in databases that already have them.
+
+**And the survivor was dark on the product a small business actually buys.** A
+Thinkst Canary reports:
+
+```
+[Canary] Incident: Shared File Opened, Canary: fileserver-canary (10.0.0.50), Attacker: 10.0.0.55
+[Canary] Incident: SMB File Open, Canary: fileserver-canary (10.0.0.50)
+```
+
+Both raised **nothing anywhere in the library**. The rule wanted `canary`
+followed by pot/net/token/file; the appliance writes a bracketed product tag and
+then an incident name that is about SMB or SSH and never about canaries. A
+deception platform's `[Decoy Engagement] attacker=… decoy=FILESRV-DECOY` missed
+for the same reason, and its alert TYPE is not always about decoys — a platform
+that calls it "Lateral Movement" says decoy only in the field naming the asset,
+so `decoy=` is read as evidence in itself.
+
+**No canary-deployment negation was written, and one was drafted.** The obvious
+false positive for the word is progressive delivery — Argo's `Rollout finance-api
+step 2/4 setWeight canary weight 25%`, Flagger's `canary deployment … promoted` —
+and this rule is CRITICAL. But neither line matches any branch here: the new ones
+require the bracketed `[Canary]` tag with an incident, or a `decoy` field. That
+is a claim rather than an assumption, so all three lines are asserted quiet in
+the gate and both are in the benign corpus, which is where a future branch loose
+enough to need the guard would be caught.
+
+`DNS Canary Token Resolution` was narrowed in the same pass. `(canary|honey)token
+… (trigger|fired|alert)` is not DNS evidence, so a single `Canarytoken triggered:`
+line raised two alerts — one of them named for a resolution that never happened.
+The verbs left are the ones a resolver writes; the token domains stay, because
+seeing one in a query IS the event.
+
+### Fixed — the mass-download rule matched every S3 read and could never have fired
+
+`Cloud Storage Mass File Download` wanted `S3.*GetObject.*bulk`,
+`cloud.*storage.*mass.*download`, `object.*storage.*exfil.*download`. No object
+store writes "bulk": each read is one flat record, and "mass" is what the
+threshold is for — 100 distinct objects from one user inside ten minutes. The
+rule asked a single event to know what only the counter can know, and missed a
+real S3 `GetObject` data event, a real Azure `GetBlob` and a Dropbox
+`shared_content_download` against the whole library.
+
+Rewritten onto the object-read APIs it matched all three — **and would still
+never have fired.**
+
+```
+uniqueField: "object_key"   → resolves through file.path / file.name
+CloudTrail S3 GetObject     → file: null,  labels: { operation: "GetObject" }
+```
+
+A uniqueField that resolves to `""` on every candidate counts ZERO forever. The
+CloudTrail composer put the object into the MESSAGE (`bucket=… objectKey=…`) and
+into no field, and `fields` is what becomes the normalized payload. The probe
+said HIT; the rule was inert. **Matching and counting are different questions,
+and nothing in this repo was asking the second one.**
+
+Three composers were repaired, each measured on a real record:
+
+- **CloudTrail** carries `bucket` and `objectKey` in `fields`, which
+  `resolveFilePath` already knew how to map — it had simply never been handed one.
+- **Azure Blob** read `properties.containerName` and `properties.objectKey`,
+  which Azure does not emit for a blob read. The container and blob are in `uri`,
+  and the composed message was `Azure Blob GetBlob container= blob= user= src=…
+  status=` — four clauses claiming an empty value with the answer sitting in the
+  record the whole time. It parses the URI now.
+- **S3** ended every SUCCESSFUL read with `error=` and carried no object at all.
+
+`tests/mass-download-counts-distinct-objects.test.ts` is the gate, and it drives
+the real fire path — insert rows, call `fireIfThresholdMet`, read the alerts
+table — because no other gate in the suite can see this class of failure:
+
+```
+100 DIFFERENT objects by one user   → alerts
+100 reads of the SAME object        → does not
+99 objects                          → does not
+```
+
+Deleting the CloudTrail field fix turns the first of those red while the probe
+still says HIT, which is the whole point of the file.
+
+**The ledger's `accumulatesOnBenign` count rose 15 → 16, and the baseline was
+moved deliberately.** An application reading its own configuration object out of
+S3 is in the clean corpus and matches this pattern — as it must, since a mass
+download is made of ordinary reads. The discrimination is entirely the distinct
+count, which the test above measures directly, and
+`tools/bench-threshold-false-positives.ts` reports 0 threshold rules firing on
+attack-free traffic.
+
+The M365 and Google Drive download events are deliberately left alone: `High
+Volume File Download Before Resignation` already counts those and fired on both
+in the same probe run. This rule owns the object-storage APIs, which never say
+"download".
+
+### Changed — a mutation found a hole in the new gate
+
+Ten mutations were run. Nine went red immediately. Widening the S3 branch from
+`AWS S3 GetObject` to `AWS S3 (Get|Put)Object` left the suite GREEN: every write
+asserted in the gate was the CloudTrail form, so the branch written for the
+S3-specific parser's output had no negative case at all. That shape is asserted
+now, and the mutation was rerun red.
+
+### Verified
+
+Probe: the two Thinkst appliance incidents, the decoy engagement, the S3 read,
+the Azure read and the Dropbox download all fire where they raised nothing
+before; the Argo and Flagger canary-deployment lines, an S3 `PutObject` and a
+SharePoint upload stay quiet.
+
+Efficacy 1344 → **1350/1350**. False positives **0.00%**. Threshold-bench false
+positives **0**. Multiplicity **1.38** with coverage 1221 → **1224**. PROVEN
+741 → **742**, UNTESTED 594 → **589** of 1,334. Prose chains **345 → 342**,
+ratchet lowered in the same commit. Security-regression gate **11,955 passed, 0
+failed**. `rules:verify`, `rules:reachable`, `rules:collide`, `rules:deadbranch`,
+`rules:healthy`, `parsers:claims`, `repo-integrity`, `readme-claims-match-source`,
+`category-fidelity`, `parser-universe`, `log-category-canonical`,
+`first-run-docs-coverage`, `a-missing-field-is-absent-not-the-word-undefined`,
+`api-reference-matches-routes`, `destructive-gates-run-for-real` all green; tsc
+clean.
+
+Not exercised here: Docker, a live cloud provider, or a real Thinkst Canary,
+CloudTrail or Azure Storage feed. Every record above is a shape written against
+published vendor formats and run through this repository's own ingest paths,
+both parsed and pushed.
+
+Two leads recorded rather than fixed: a Google Drive `download` event carries its
+document identity in `doc_title` / `doc_id` and reaches no field, and a Dropbox
+download names no file at all — so for those two providers the distinct-object
+count still has nothing to count.
+
 ## [2.1316.0] - 2026-09-20
 
 ### Fixed

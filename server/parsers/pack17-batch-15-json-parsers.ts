@@ -282,7 +282,20 @@ export function parseDeception(obj: any): NormalizedLog | null {
     source: obj.product || "deception",
     level: /critical|high/i.test(sev) ? "error" : /medium/i.test(sev) ? "warn" : "info",
     category: "deception",
-    message: `[${obj.alert_type}] attacker=${obj.attacker_ip} victim=${obj.victim_ip || ""} sev=${obj.severity || "?"}`,
+    // `victim=${obj.victim_ip || ""}` printed an empty clause on every alert
+    // that named no victim — which is most of them, because the thing touched
+    // is a DECOY and the platform names it as one. The decoy's own name was
+    // dropped entirely, so `[Lateral Movement] attacker=10.0.0.55 victim= sev=high`
+    // carried nothing to say the target was a decoy at all: an analyst reading
+    // the message, and a rule matching on it, both had to take the parser's
+    // `category: "deception"` on trust. Name the decoy; drop the clause the
+    // record cannot fill.
+    message: [`[${obj.alert_type}] attacker=${obj.attacker_ip}`,
+              obj.victim_ip ? `victim=${obj.victim_ip}` : "",
+              (obj.decoy || obj.decoy_name || obj.decoy_host)
+                ? `decoy=${String(obj.decoy || obj.decoy_name || obj.decoy_host).slice(0, 80)}` : "",
+              `sev=${obj.severity || "?"}`,
+             ].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.attacker_ip),
     destinationIp: safeIp(obj.victim_ip),
     action: "deny",

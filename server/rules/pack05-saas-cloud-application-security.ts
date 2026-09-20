@@ -1593,7 +1593,38 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     description: "Detects bulk downloads from cloud storage services indicating data exfiltration.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(S3.*GetObject.*bulk|GCS.*download.*bulk|Azure.*Blob.*mass.*download|cloud.*storage.*mass.*download|object.*storage.*exfil.*download)" },
+      // WHAT THIS REPLACED: five prose chains that each required the log to have
+      // already reached this rule's conclusion — `S3.*GetObject.*bulk`,
+      // `cloud.*storage.*mass.*download`, `object.*storage.*exfil.*download`.
+      // No object store writes the word "bulk". Each read is one flat record,
+      // and "mass" is what the THRESHOLD on this rule is for — 100 distinct
+      // objects from one user inside ten minutes. The rule was asking a single
+      // event to know what only the counter can know.
+      //
+      // Measured MISS against the whole library on a real S3 `GetObject` data
+      // event, a real Azure `GetBlob`, and a Dropbox `shared_content_download`.
+      // The M365 and Google Drive download events are deliberately NOT here:
+      // "High Volume File Download Before Resignation" already counts those and
+      // fired on both in the same run. This rule owns the object-storage APIs,
+      // which say nothing about "downloading" at all.
+      //
+      // Both orders of the S3 branch are written out because the composed
+      // message puts the operation FIRST (`GetObject by jdoe service=s3…`) while
+      // the raw record puts the service first — a field-ORDER assumption has
+      // silently disabled rules in this repo before.
+      //
+      // THIS RULE NOW MATCHES BENIGN TRAFFIC, DELIBERATELY, and the ledger's
+      // `accumulatesOnBenign` count rose 15 → 16 because of it. An application
+      // reading its own configuration object out of S3 is in the clean corpus
+      // and matches this pattern, as it must: a mass download is MADE of
+      // ordinary reads, and no pattern can separate the hundredth from the
+      // first. The whole discrimination is `uniqueField: "object_key"`, and
+      // that is measured rather than argued —
+      // tests/mass-download-counts-distinct-objects.test.ts drives the real
+      // fire path and shows 100 reads of ONE object raising nothing, while 100
+      // DIFFERENT objects alert. tools/bench-threshold-false-positives.ts
+      // reports 0 threshold rules firing on attack-free traffic.
+      { field: "message", operator: "regex", value: "(?i)(\"?eventName\"?[\"'\\s:=]{1,4}GetObject\\b|\\bGetObject\\b[^\\n]{0,80}s3\\.amazonaws\\.com|s3\\.amazonaws\\.com[^\\n]{0,80}\\bGetObject\\b|\\bAWS S3 GetObject\\b|operationName[\"'\\s:=]{1,4}GetBlob\\b|\\bAzure Blob GetBlob\\b|\\bstorage\\.objects\\.get\\b|\\bshared_content_download\\b|\"?event_type\"?[\"'\\s:=]{1,6}\"?DOWNLOAD\\b)" },
     ],
     ruleLogic: { threshold: 100, groupBy: "user", uniqueField: "object_key" },
     timeWindowMinutes: 10,

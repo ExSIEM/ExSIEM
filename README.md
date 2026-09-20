@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1316.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,351 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1317.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,347 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,885 log parsers · 1,351 detection rules mapped to MITRE ATT&CK
-(1,278 out-of-box · 42 cloud · 31 AI/MCP), of which **1,336 are enabled on a fresh
+**In the box:** 3,885 log parsers · 1,347 detection rules mapped to MITRE ATT&CK
+(1,274 out-of-box · 42 cloud · 31 AI/MCP), of which **1,332 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -229,7 +229,9 @@ and the data volume are what you must decide) · **[Development setup](#developm
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1316.0)** — **A stamped year hid the machine that stamped it.** Syslog has no year field, so a device told to add one writes it wherever its vendor chose — `2026 Aug 23 10:21:00` on Cisco NX-OS, `Aug 23 2026 10:21:00` on IOS and ESET. Neither shape matched the shared host-slot pattern, so on those lines the header was not read as a header and the asset column came out empty on records from Nexus switches, Firepower FMC, Proofpoint TAP, CyberArk and Guardium — lines whose header is the only statement of the device. Nine corpus records now name their emitter; nothing else moved.
+> **Latest (2.1317.0)** — **four rules claimed the decoy and none of them heard the appliance; the mass-download rule matched every S3 read and could never have fired on any of them.** `Honey File Accessed`, `Honeyfile Access Detected`, `Canary File Accessed - Data Exfiltration Alert` and `Honeynet Traffic - Internal Attacker Detected` sat in three packs, written by different hands, carrying **twenty-two branches of which exactly one was live** — two decoy FILENAMES, which are folded into the survivor. **All four are withdrawn**, declared in `RETIRED_RULE_NAMES` so the rows are deleted rather than orphaned. **And the survivor was dark on the product a small business actually buys.** A Thinkst Canary writes `[Canary] Incident: Shared File Opened` and then an incident name that is about SMB or SSH and never about canaries; both real appliance lines raised **nothing anywhere in the library**, as did a deception platform's `[Decoy Engagement]`. It reads the bracketed product tag and the decoy field now. No canary-*deployment* negation was written — an Argo or Flagger rollout matches no branch here — so those lines are asserted quiet in the gate instead, which is the check that would catch a future branch loose enough to need the guard. **`Cloud Storage Mass File Download` was a different kind of broken, and the interesting one.** Its five branches wanted the log to say `bulk`; no object store does, because a mass download is made of ordinary reads and "mass" is what the threshold is for. Rewritten onto the real APIs — S3 `GetObject`, Azure `GetBlob`, GCS `storage.objects.get`, Dropbox `shared_content_download` — it then **matched every one and would still never have fired**, because its `uniqueField: "object_key"` resolved to `""` on every record. **The CloudTrail composer put the object key in the message and in no field**, so the normalized record had `file: null`; the Azure Blob parser read two keys Azure does not emit for a blob read and produced `container= blob= user= status=` — four clauses claiming an empty value with the answer sitting in `uri` the whole time; the S3 parser ended every SUCCESSFUL read with `error=`. Matching and counting are different questions, and only a test that drives the real fire path asks the second: `tests/mass-download-counts-distinct-objects.test.ts` inserts rows and calls the engine — 100 different objects alert, 100 reads of ONE object do not, 99 stay quiet. Deleting the parser fix leaves the rule matching and silent, which is what that test exists to catch. The ledger's `accumulatesOnBenign` count rose **15 → 16** and the baseline was moved deliberately: an application reading its own config object out of S3 matches this pattern and must, since the whole discrimination is the distinct count. `DNS Canary Token Resolution` also stopped raising a second alert on canarytoken firings that involve no DNS. Prose chains **345 → 342**, library 1,351 → **1,347 rules**. Efficacy 1344 → **1350/1350**, false positives **0.00%**, threshold-bench FPs **0**, multiplicity **1.38** with coverage 1221 → **1224**. PROVEN 741 → **742**, UNTESTED 594 → **589**. New gate 901, new CI gate; ten mutations shown red and restored — one of which found a real hole in the new gate and was rerun after it was closed. See [CHANGELOG.md](CHANGELOG.md).
+
+> **2.1316.0** — **A stamped year hid the machine that stamped it.** Syslog has no year field, so a device told to add one writes it wherever its vendor chose — `2026 Aug 23 10:21:00` on Cisco NX-OS, `Aug 23 2026 10:21:00` on IOS and ESET. Neither shape matched the shared host-slot pattern, so on those lines the header was not read as a header and the asset column came out empty on records from Nexus switches, Firepower FMC, Proofpoint TAP, CyberArk and Guardium — lines whose header is the only statement of the device. Nine corpus records now name their emitter; nothing else moved.
 
 > **2.1315.0** — **A gate that could not fail.** One of this project's own parser gates passed 21/0 with `parseLogLine` replaced by a `throw` — it imported only the `extractHostname` helper and never exercised the pipeline, while its title claimed something about the hostname column. Nine sibling gates went red under the same sabotage; this one did not, which is what identified it. It now asserts the parsed record's hostname through the real dispatcher for nine lines, five of them real corpus samples across five vendor parsers, and has been shown to fail three separate ways. No behaviour changed.
 
@@ -7116,7 +7118,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,278 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,274 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -7523,7 +7525,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,278 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,274 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -7709,7 +7711,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,278 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,274 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

@@ -1856,6 +1856,8 @@ jobs:
         run: npx tsx tests/ransomware-fanout-counts-distinct-hosts.test.ts
       - name: A shipped rule fix reaches an install that already has the rule (and a rule the customer tuned is left alone) — needs the seeded first-install database this lane boots
         run: npx tsx tests/rule-fix-reaches-an-install.test.ts
+      - name: 'Mass download counts distinct objects (100 different S3 keys alerts, 100 reads of one does not) — the uniqueField resolves only if the parser carried the object'
+        run: npx tsx tests/mass-download-counts-distinct-objects.test.ts
       - name: List the set (what this lane is about to run)
         run: node tools/run-tests.cjs --unwired --list
       - name: Run every test file no other step names

@@ -2434,4 +2434,20 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"category": "AuditEvent", "operationName": "CertificateGet", "resourceId": "/SUBSCRIPTIONS/A1/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/CORPVAULT", "identity": {"claim": {"upn": "jdoe@corp.com"}}, "callerIpAddress": "10.0.0.{i}", "resultSignature": "Forbidden"}` },
   { id: "aws-kms-routine-decrypt", bucket: "clean", why: "An ordinary KMS decrypt — the thing the key exists for, thousands of times a day. The rule used to count these as a compromise indicator.",
     line: `{"eventVersion": "1.08", "eventSource": "kms.amazonaws.com", "eventName": "Decrypt", "userIdentity": {"userName": "svc_app"}, "requestParameters": {"keyId": "abc-12{i}"}, "sourceIPAddress": "10.0.0.{i}"}` },
+
+  // The word "canary" belongs to progressive delivery too, and the deception
+  // rule that just gained a `[Canary]` branch is CRITICAL. These are the lines
+  // that must stay quiet for that to be safe.
+  { id: "argo-rollout-canary-weight", bucket: "clean", why: "An Argo Rollouts canary step — progressive delivery, the other meaning of the word, on a schedule that repeats all day.",
+    line: `<14>Oct 01 09:20:00 argocd rollouts-controller: Rollout finance-api step 2/4 setWeight canary weight {i}% healthy` },
+  { id: "flagger-canary-deployment-promoted", bucket: "clean", why: "A Flagger canary deployment being promoted after analysis passed.",
+    line: `<14>Oct 01 09:20:01 deploy1 flagger: canary deployment finance-api promoted to primary after successful analysis (run {i})` },
+
+  // Cloud storage being read normally. The mass-download rule is a threshold on
+  // 100 DISTINCT objects, so an application reading the same object all day is
+  // the case it must not mistake for an exfiltration.
+  { id: "s3-application-config-read", bucket: "clean", why: "A service reading its own configuration object out of S3, over and over. The rule counts distinct keys precisely so this cannot accrue.",
+    line: `{"eventVersion": "1.08", "eventSource": "s3.amazonaws.com", "eventName": "GetObject", "userIdentity": {"type": "AssumedRole", "userName": "svc_app"}, "requestParameters": {"bucketName": "app-config", "key": "config/app-settings.json"}, "sourceIPAddress": "10.0.0.{i}"}` },
+  { id: "s3-backup-putobject", bucket: "clean", why: "A nightly backup WRITING to S3. An object being put is not an object being taken, and the prose the rule used to carry could not tell them apart.",
+    line: `{"eventVersion": "1.08", "eventSource": "s3.amazonaws.com", "eventName": "PutObject", "userIdentity": {"type": "AssumedRole", "userName": "svc_backup"}, "requestParameters": {"bucketName": "contoso-backups", "key": "nightly/db-{i}.dump"}, "sourceIPAddress": "10.0.0.{i}"}` },
 ];

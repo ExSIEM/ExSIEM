@@ -854,21 +854,17 @@ export const RULES_PACK11: SeedRule[] = [
   // referenced any `SOAR:` title, this one included.
 
   // ── Deception Technology ──────────────────────────────────────────────────────
-  {
-    name: "Honeynet Traffic - Internal Attacker Detected",
-    description: "Detects traffic to internal honeypots from internal network indicating insider threat or lateral movement.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(honeypot.*traffic.*internal|internal.*honeynet.*probe|honey.*system.*internal.*connect|deception.*asset.*internal.*probe|honeynet.*lateral.*movement.*detect|honeypot.*scan.*internal.*host)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Internal Honeypot Traffic - Lateral Movement Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1018"],
-  },
+  // WITHDRAWN: "Honeynet Traffic - Internal Attacker Detected". Every branch
+  // needed a log to say both `honeypot`/`honeynet` AND `internal`, in one of six
+  // word orders — `honeypot.*traffic.*internal`, `honeynet.*lateral.*movement.*detect`.
+  // Nothing composes that sentence. A firewall line carrying the honeynet as a
+  // rule comment (`DENY … DPT=445 comment="honeynet segment"`) was measured
+  // against the whole library: it raised "Port Scan - Single Source Hitting Many
+  // Destination Ports" and "Firewall Deny Burst From One Source" — both real,
+  // both about the traffic — and nothing from this rule. Where the honeypot
+  // itself reports the touch, "Honeypot / Canary Token Triggered" owns it at
+  // CRITICAL. The internal-versus-external distinction this rule was for is a
+  // property of the source address, which every alert already carries.
   {
     name: "DNS Canary Token Resolution",
     description: "Detects resolution of DNS canary tokens embedded in documents, email, or code to detect exfiltration.",
@@ -877,7 +873,14 @@ export const RULES_PACK11: SeedRule[] = [
       // Was `DNS.*canary.*token.*resolve`. A canary token is a domain: seeing
       // canarytokens.com or a .canary.tools name in a DNS query IS the event, and
       // no further wording is needed. That is the whole point of the control.
-      { field: "message", operator: "regex", value: "(?i)(canarytokens?\\.(com|org|net|io)|\\.canary\\.tools\\b|(canary|honey)[\\s_-]?token[^\\n]{0,40}(resolv|trigger|query|fired|alert))" },
+      // NARROWED TO DNS. `(canary|honey)token … (trigger|fired|alert)` is not DNS
+      // evidence — it is any canarytoken firing by any channel — so this rule and
+      // "Honeypot / Canary Token Triggered" both raised an alert on a single
+      // `Canarytoken triggered:` line, measured in one probe run. Two alerts for
+      // one event, one of them named for a resolution that never happened. The
+      // verbs left are the ones a RESOLVER writes; the token domains stay,
+      // because seeing one in a query IS the event and needs no further wording.
+      { field: "message", operator: "regex", value: "(?i)(canarytokens?\\.(com|org|net|io)|\\.canary\\.tools\\b|(canary|honey)[\\s_-]?token[^\\n]{0,40}(resolv|\\bquery|\\blookup|\\bdns\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -887,21 +890,12 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1071.004"],
   },
-  {
-    name: "Honeyfile Access Detected",
-    description: "Detects access to honeyfiles (fake decoy files) placed in sensitive directories to detect unauthorized access.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(honeyfile.*accessed|decoy.*file.*open|honey.*document.*access.*detect|fake.*credential.*file.*open|decoy.*sensitive.*file.*access|honey.*data.*file.*open.*alert)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 1,
-    outputSeverity: "high",
-    outputCategory: "Unauthorized Access",
-    alertTitle: "Honeyfile Accessed - Unauthorized File Access",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
+  // WITHDRAWN: "Honeyfile Access Detected" — a third rule for the decoy file,
+  // beside "Honey File Accessed" in pack03 and "Canary File Accessed - Data
+  // Exfiltration Alert" in pack07, all six branches prose. Nothing here was
+  // live: not one of them fired on the Windows 4663 against a decoy file that
+  // the pack03 rule's literal filename caught. "Honeypot / Canary Token
+  // Triggered" is the survivor of all of them.
 
   // ── Extended Windows Event ID Coverage ────────────────────────────────────────
   {
