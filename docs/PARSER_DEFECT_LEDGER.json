@@ -3210,6 +3210,27 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "Closes the ceiling recorded two releases ago, 15 -> 1. Four vendor spellings of a wall clock spell the month with letters, so neither the ISO nor the slash branch read them and `new Date` took them in the collector's zone: CEF `rt=` and LEEF `devTime=` (`Jun 30 2026 14:30:00`), redis (`15 Aug 2026 14:22:31.456`), Tomcat/Catalina (`28-Jul-2023 14:32:11.123`) and Apache error_log (`Wed Oct 11 14:32:52.123456 2023`, brackets included). Each states a four-digit year and a named month, so nothing is inferred. `_namedMonthWallClockUtc` reads all four with the configured syslog offset and range-checks day/hour/minute/second; Apache's microseconds truncate to milliseconds the way `new Date` treats an ISO fraction. `_zonelessWallClockUtc` was also relaxed to accept runs of spaces and a single-digit hour, which is MySQL's error log (`2023-10-15  3:22:41`). One call site needed changing rather than just the helper: LEEF builds its Date in a `const leefTs` rather than a `timestamp:` property, so the earlier sweep never touched it \u2014 its numeric epoch-millis path is untouched and only the STRING path now goes through vendorTime. Blast radius under UTC: 0. STILL NOT READ, deliberately and now the only one left: Microsoft DHCP's `08/08/26`, a two-digit year whose day/month order is ambiguous. Picking an order would invent an event time. Shown to fail two ways \u2014 the named-month helper removed from vendorTime (8 failures, ceiling caught 14) and the LEEF string path back on `new Date` (ceiling caught 4)."
+    },
+    {
+      "id": "strongswan-dispatch-required-an-outcome-word-that-excluded-success-and-failure",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The strongSwan dispatch required `established|failed|deleting|rekeying` ON TOP of the charon marker, and an IPsec log exists to answer two questions neither of which contains any of those words. `authentication of 'CN=alice' with RSA signature successful` says who got in. `received AUTHENTICATION_FAILED notify error` says who was refused \u2014 and `\\bfailed\\b` cannot match inside it, because `_` is a word character so there is no boundary before `FAILED`. A gate that named `failed` therefore missed every IKE authentication failure. `IKE_SA ... deleted` (not `deleting`) and the EAP identity lines went the same way, all to generic syslog with no vpn category, no user and no action. The marker is now the whole gate, with `charon` required as the SYSLOG TAG (`charon:` / `charon[1234]:`) rather than as bare prose so a sentence mentioning it cannot claim the line. Blast radius over the corpus: 0."
+    },
+    {
+      "id": "openvpn-gate-named-tls-auth-error-but-not-tls-error",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`TLS Auth Error` and `TLS Error:` are different OpenVPN messages, and the gate listed only the first. `TLS Error: TLS handshake failed` and `TLS Error: TLS key negotiation failed to occur within 60 seconds` are the two lines an OpenVPN server writes most when a client cannot get in, and both reached `raw`. Separately, parseOpenVPN's own comment has always claimed it matches 'the user/ip:port prefix that openvpn-server stamps each line with' and nothing implemented it \u2014 that prefix carries the USERNAME on every per-client line, so inactivity timeouts, restarts and route pushes were anonymous. `_OPENVPN_CLIENT_PREFIX` now implements it in common.ts, fully specified (ctime stamp with year, slash-joined name, dotted quad with port) so it cannot claim a URL, a path or a CIDR block; the gate asserts five negatives for that. Of 15 real lines across the two VPN products, 8 reached no vendor parser before this. Blast radius: 0."
+    },
+    {
+      "id": "three-products-whose-real-lines-reached-no-parser-at-all",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "vsftpd, Unbound and chronyd had no parser: real lines reached `raw` or generic syslog. Added with the fields each record is useful for \u2014 vsftpd's `[pid N] [user] FAIL LOGIN: Client \"ip\"` (the line a password spray writes once per attempt), Unbound's query log (who asked for what, with the trailing dot stripped so an indicator joins across sources), and chronyd, where a clock step is reported at warn because every correlation window, certificate check and log ordering depends on the clock. A bare vsftpd `CONNECT` is given NO action: it states that a control channel opened and nothing else, and inventing a verdict there is the class the observer-parsers gate forbids. A TRAP CAUGHT BEFORE SHIPPING: the dispatch prefilter `NG.has(...)` is a NECESSARY condition, so a literal absent from real lines makes the parser unreachable while looking correct \u2014 and vsftpd never writes the word 'vsftpd' in its own log. Keyed on `[pid` instead. The gate's section 5 now checks every prefilter pair in the dispatcher agrees with the literal it claims to stand for; note that section cannot catch this particular trap (a self-consistent hash for an absent literal), which is why the behavioural assertions in section 4 are the ones that do. 3,885 -> 3,888 parser identities, README and the two docs updated in the same commit."
     }
   ]
 }

@@ -1491,6 +1491,8 @@ jobs:
         run: npx tsx tests/a-matched-timestamp-is-read-as-utc.test.ts
       - name: Event time does not depend on where the collector runs (1,440 corpus records moved with the server's timezone)
         run: npx tsx tests/event-time-does-not-depend-on-where-the-collector-runs.test.ts
+      - name: A VPN log names who got in (strongSwan success/AUTHENTICATION_FAILED and OpenVPN TLS Error reached no parser; +vsftpd, Unbound, chronyd)
+        run: npx tsx tests/a-vpn-log-names-who-got-in.test.ts
       - name: A missing field is absent, not the word undefined (five composers wrote it into the message an analyst reads)
         run: npx tsx tests/a-missing-field-is-absent-not-the-word-undefined.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)

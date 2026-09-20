@@ -1441,6 +1441,23 @@ export function _namedMonthWallClockUtc(v: unknown): Date | null {
   return isNaN(d.getTime()) ? null : d;
 }
 
+/**
+ * OpenVPN's per-client line prefix: its ctime stamp with the year, then
+ * `<common-name>/<ip>:<port>`.
+ *
+ * parseOpenVPN's own comment has always claimed it matches "the user/ip:port
+ * prefix that openvpn-server stamps each line with". Nothing implemented it,
+ * and that prefix is what carries the USERNAME on every per-client line — so
+ * inactivity timeouts, restarts and route pushes reached `raw` with no user, no
+ * category and no action.
+ *
+ * Fully specified rather than loose: a ctime stamp, a slash-joined name with no
+ * spaces or further slashes, and a dotted quad with a port. A line that merely
+ * contains a slash cannot match.
+ */
+export const _OPENVPN_CLIENT_PREFIX =
+  /^\w{3}\s+\w{3}\s+[\s\d]?\d\s+\d{2}:\d{2}:\d{2}\s+\d{4}\s+[^\s/]{1,64}\/\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\s/;
+
 export function vendorTime(v: unknown): Date {
   const zoneless = _zonelessWallClockUtc(v);
   if (zoneless) return zoneless;

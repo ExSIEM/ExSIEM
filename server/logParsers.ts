@@ -18,7 +18,7 @@
 
 import { foldLogCategory } from "@shared/logCategory";
 import {
-  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _restorePrimitiveCoercion, _parseRfc3164Utc, _str, extractIPs, extractTimestamp, vendorTime,
+  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _restorePrimitiveCoercion, _parseRfc3164Utc, _str, extractIPs, extractTimestamp, vendorTime, _OPENVPN_CLIENT_PREFIX,
   normalizeAction, normalizeLevel, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
   USER_PROSE_STOPWORDS, _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO,
 } from "./parsers/common";
@@ -49,14 +49,14 @@ import {
   parseBlueCoatProxySG, parseBomgar, parseBroadcomPAM, parseCassandra, parseCatoNetworks, parseCentrify, parseCeph, parseCircleCI,
   parseCiscoACI, parseCiscoCatalyst, parseCiscoDNAC, parseCiscoESA, parseCiscoIosXE, parseCiscoNXOS, parseCiscoSDWAN, parseCiscoSNA,
   parseCiscoUmbrellaCSV, parseCiscoWebex, parseCloudWatchText, parseCommvault, parseConsul, parseHashiCorpHclogJson, parseOracleEBSSyslog, parseContainerRuntimeLogfmt, parseCortexAnalytics, parseDB2,
-  parseDatadogAgent, parseDelinea, parseDovecot, parseDuoText, parseElasticsearchLog, parseEnvoy, parseExchange, parseExim,
+  parseChronyd, parseDatadogAgent, parseDelinea, parseDovecot, parseDuoText, parseElasticsearchLog, parseEnvoy, parseExchange, parseExim,
   parseExtremeXOS, parseFMC, parseFTP, parseFalcoText, parseForescout, parseForgeRock, parseGitlabRunner, parseGlobalProtect,
   parseGrafana, parseHPEiLO, parseHadoop, parseInfobloxNIOS, parseInsightConnect, parseIvanti, parseIvantiVPN, parseJBoss,
   parseJFrogXray, parseJenkins, parseJuniperMist, parseJuniperSRX, parseK8sEvent, parseKafka, parseKerberos, parseKeycloak,
   parseLambdaReport, parseLibreNMS, parseLiteSpeedError, parseLogRhythm, parseMacosASL, parseManageEngine, parseMcAfeeWebGateway, parseMikrotik,
   parseNSXT, parseNagios, parseNetBackup, parseNginxIngress, parseNikto, parseNomad, parseNutanix, parseOpenLDAP,
   parseOpenVAS, parseOsqueryText, parsePRTG, parsePacker, parsePaloAltoAuth, parsePanorama, parsePingOne, parsePowerDNS,
-  parseRSASecurID, parseRabbitMQ, parseRedis, parseRuckusBrocade, parseSAP, parseSamba, parseSangfor, parseShibboleth,
+  parseRSASecurID, parseRabbitMQ, parseRedis, parseUnbound, parseVsftpd, parseRuckusBrocade, parseSAP, parseSamba, parseSangfor, parseShibboleth,
   parseSolarWinds, parseSonatypeNexus, parseSpark, parseSplunk, parseSpringBoot, parseTeamCity, parseTeleport, parseTomcat,
   parseTraefik, parseTraefikText, parseTrellixNSP, parseTripwire, parseTrustwave, parseVaultAudit, parseVeeam, parseVenafi,
   parseVersa, parseWALLIX, parseWebLogic, parseWebSphere, parseWildFire, parseWindowsDNSDebug, parseXSOAR, parseZabbix,
@@ -5199,7 +5199,17 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
       || /\bAUTH-PAM\b/.test(trimmed)
       || /\bTLS Auth Error\b/i.test(trimmed)
       || /\[AF_INET\d?\]/i.test(trimmed)
-      || /Auth Username\/Password verification failed/i.test(trimmed)) {
+      || /Auth Username\/Password verification failed/i.test(trimmed)
+      // `TLS Error: TLS handshake failed` and `TLS Error: TLS key negotiation
+      // failed to occur within 60 seconds` are the two lines an OpenVPN server
+      // writes most when a client cannot get in, and neither carries any token
+      // above — `TLS Auth Error` is a DIFFERENT message. Both reached `raw`.
+      || /\bTLS Error:\s/.test(trimmed)
+      // The comment on parseOpenVPN has always said it matches "the user/ip:port
+      // prefix that openvpn-server stamps each line with". Nothing implemented
+      // it. That prefix is what carries the USERNAME on every per-client line,
+      // so inactivity timeouts, restarts and route pushes were anonymous.
+      || _OPENVPN_CLIENT_PREFIX.test(trimmed)) {
     const parsed = parseOpenVPN(trimmed);
     if (parsed) return _memoHit(parseOpenVPN, parsed);
   }
@@ -5492,6 +5502,29 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6582134)) && /*lit:dovecot*/ /dovecot:/i.test(trimmed)) {
     const parsed = parseDovecot(trimmed);
     if (parsed) return _memoHit(parseDovecot, parsed);
+  }
+
+  // 65b. vsftpd — `[pid N] [user] FAIL LOGIN: Client "ip"`
+  // The prefilter literal has to be one the LINE carries, not the product's
+  // name: vsftpd never writes "vsftpd" in its own log, so keying on it made the
+  // gate unreachable — the prefilter is a NECESSARY condition, so a literal
+  // that is absent silently skips the parser. `[pid` is on every vsftpd line,
+  // CONNECT and OK/FAIL alike.
+  if ((NG.has(5992553)) && /*lit:[pid*/ /\[pid\s+\d+\]/.test(trimmed) && /\b(?:OK|FAIL|CONNECT)\b/.test(trimmed)) {
+    const parsed = parseVsftpd(trimmed);
+    if (parsed) return _memoHit(parseVsftpd, parsed);
+  }
+
+  // 65c. Unbound recursive DNS query log
+  if ((NG.has(7695970)) && /*lit:unbound*/ /\bunbound(?:\[\d+:\d+\])?:?\s+\w+:/.test(trimmed)) {
+    const parsed = parseUnbound(trimmed);
+    if (parsed) return _memoHit(parseUnbound, parsed);
+  }
+
+  // 65d. chronyd time synchronisation
+  if ((NG.has(6514802)) && /*lit:chronyd*/ /\bchronyd(?:\[\d+\])?:/.test(trimmed)) {
+    const parsed = parseChronyd(trimmed);
+    if (parsed) return _memoHit(parseChronyd, parsed);
   }
 
   // 66. Microsoft ADFS
@@ -11262,7 +11295,20 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 338. StrongSwan / charon IPsec syslog
-  if ((NG.has(6514785)||NG.has(7566450)||NG.has(6908773)||NG.has(6514793)) && /*lit:charon,strongswan,ike_sa,child_sa*/ /\b(?:charon|strongswan|IKE_SA|CHILD_SA)\b/i.test(trimmed) && /\b(?:established|failed|deleting|rekeying)\b/i.test(trimmed)) {
+  // The outcome vocabulary that used to be REQUIRED here excluded the two
+  // records an IPsec log exists for. `authentication of 'CN=alice' with RSA
+  // signature successful` says who got in and contains none of those words; and
+  // `received AUTHENTICATION_FAILED notify error` says who was refused, where
+  // `\bfailed\b` cannot match because `_` is a word character, so there is no
+  // boundary before `FAILED`. Both fell through to generic syslog: no vpn
+  // category, no user, no action. `IKE_SA ... deleted` (not `deleting`) and the
+  // EAP identity lines went the same way.
+  //
+  // The marker alone is enough and is now the whole gate — but `charon` is a
+  // common enough word that it is required as the SYSLOG TAG (`charon:` or
+  // `charon[1234]:`), not as bare prose, so a sentence mentioning it cannot
+  // claim the line.
+  if ((NG.has(6514785)||NG.has(7566450)||NG.has(6908773)||NG.has(6514793)) && /*lit:charon,strongswan,ike_sa,child_sa*/ /(?:\bcharon(?:-systemd)?(?:\[\d+\])?:)|\b(?:strongswan|IKE_SA|CHILD_SA)\b/i.test(trimmed)) {
     const parsed = parseStrongSwan(trimmed);
     if (parsed) return _memoHit(parseStrongSwan, parsed);
   }
