@@ -3,6 +3,186 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1331.0] - 2026-09-20
+
+### Security — the endpoint agent and its server contract, reviewed against their callers
+
+Thirty defects across the agent (28,600 lines of JavaScript that run as root
+on customer hosts) and the server modules that enroll, command, update and
+roll it out, found by three adversarial reviews of the modules against the
+code that calls them, the sites that mint what they check, and the gates
+that hold them. Every fix carries a gate that was shown red on the pre-fix
+file and green after; what could only be modelled (a Windows file lock, a
+live firewall) is said so.
+
+#### The agent's privileged actions
+
+- **Active response ran through a shell, and its name filter let a backslash
+  through.** `/bin/sh` strips backslashes, so a server-supplied `ro\ot`
+  passed the protected-account guard and reached `usermod` as `root`;
+  `no\de` passed the self-process guard and reached `pkill` as `node`. Every
+  action is an argv array now (`execFileSync`, redirects replaced by captured
+  stdout and stdin), the name charset is strict, and the guard compares the
+  exact string the tool receives.
+- **`remove_persistence` could disable sshd, networking or the agent itself.**
+  It ran `systemctl disable --now` for any unit the enumerator listed, and the
+  enumerator lists every vendor unit. Units under the distribution's
+  directories (lexically or through a symlink) and a protected-name list are
+  refused with the reason and nothing executed. The cron remover never matched
+  `/etc/crontab`, `/etc/cron.d` or a tab-separated line (it compared a
+  collapsed record against the raw text) and wrote its whole-file backup
+  before checking; it re-parses with the collector's parser and backs up only
+  on exactly one match.
+- **Quarantine containment checked the path as spelled.** `/tmp/../usr/bin/ls`
+  passed, a symlinked parent walked around the protected prefixes, `lib64`
+  was unprotected, and on macOS the protections never matched because the
+  prefixes were lower-case and the compare was not. `..` is refused, paths
+  are resolved and realpath'd through their deepest existing ancestor, the
+  install dir likewise, `restore_file` re-checks the copy is inside the
+  quarantine dir, and darwin compares case-insensitively.
+- **A second `isolate_host` overwrote the snapshot**, so `unisolate_host`
+  restored isolation; the snapshot is the marker now, a repeat keeps it, and
+  unisolate removes it or fails explicitly when there is none. **Linux
+  isolation and `block_ip` were IPv4-only**: an isolated dual-stack host kept
+  full IPv6. Both families are snapshotted, dropped and restored (neighbour
+  discovery and DHCPv6 allowed), IPv4-only with a warning when `ip6tables` is
+  absent, and an IPv6 block without it fails and names the tool.
+  Gates: `agent-actions` (118), `agent-host-actions` (166),
+  `agent-file-actions` (74), `restore-file-contract` (74).
+
+#### The agent's update, egress and identity
+
+- **Rollback of a failed upgrade copied over the running executable**, which
+  Windows refuses — so on the one platform the single-executable path exists
+  for, the rollback failed with `EBUSY`, the marker stayed armed and the
+  broken version kept running. It restores by rename, the way the upgrade
+  installs; a rollback that still cannot restore emits `rollback-failed`.
+  Modelled with an injected filesystem that locks the running file; a real
+  Windows lock was not available.
+- **A proxy that accepted the connection and never answered `CONNECT` hung
+  every request forever** (reproduced with a real listener: no error, no
+  timeout, no exit). The CONNECT phase carries a deadline and a named error
+  the retry sees; the tunnel's TLS connect also stops printing a deprecation
+  warning for an IP-addressed SIEM.
+- **The mTLS identity regenerated itself on a transient read error**, replacing
+  the pair whose fingerprint the server had pinned and locking the agent out
+  of every request, including the enrol call that could re-pin. A pair is
+  generated only when neither file exists; every other failure is logged with
+  its reason and leaves the files untouched. Reproduced with a real EISDIR, an
+  injected EACCES and a malformed certificate.
+  Gates: `agent-selfupdate` (99), `agent-proxy` (33), `agent-mtls` (37).
+
+#### The agent core, watchdog and Windows log reader
+
+- **The watchdog had been dead on every platform.** `execFileSync` was called
+  in the watchdog and the console uninstall but never imported; under strict
+  mode every tick threw and was swallowed into a stats field, so the
+  on-by-default tamper-resistance feature never checked or repaired the
+  service, and a console uninstall left the Windows task and macOS daemon
+  registered. The import is there, and a new gate runs ESLint's `no-undef`
+  over every agent file — which is how the defect was possible: the agent
+  directory is excluded from the repository's lint configuration entirely.
+- **The systemd watchdog could not see a disabled unit.** `systemctl
+  is-enabled` exits non-zero for disabled, masked and missing units, which
+  the probe read as "unknown" and left alone — the exact case its header
+  names. It reads the state from the probe's output now and re-enables a
+  disabled unit.
+- **The Windows Security-log poll died on the first burst.** It ran with the
+  1 MiB default buffer, so a password spray of a few hundred events failed the
+  query, froze the cursor, and re-failed on every poll until a restart threw
+  the burst away. It reads in pages of 500 with a 16 MiB buffer, keeps the
+  complete blocks of a truncated batch and advances through them, and reports
+  a hard failure as an agent-health event with a recovery event after.
+- **A pushed `logSources` that was not a list crash-looped the agent at boot.**
+  Every list-valued setting is coerced at load with a warning.
+- **Pushed configuration regressed on every restart.** The persisted push was
+  applied after the collectors had been built from the operator file, so
+  Windows channels, journald units, credential and miner signatures, the DNS
+  blocklist, prevention mode and the CPU budget silently reverted at each
+  restart while the console showed them applied; the "requires a restart"
+  messages were false. The overlay is applied before any collector is built.
+- **Realtime FIM armed before the baseline was loaded**, so a change during
+  the startup window was judged against an empty baseline and then
+  overwrote the on-disk one. Baseline first, watch second.
+- **The security-control tamper check named four keys that do not exist**, so
+  a pushed disable of rootcheck, persistence, process-exec or the cryptominer
+  monitor raised no tamper event, and the event it did raise carried a source
+  the edge pipeline could drop. The keys are derived from the real
+  configuration, and the event is one the pipeline cannot drop.
+- **Interval settings could become NaN** (a pushed `"300s"`, `null` or `{}`),
+  which drives `setInterval` at 1 ms — a tick storm of blocking `systemctl`
+  calls for the watchdog; and pushes to the watchdog's own keys were never
+  handled. One clamp serves every interval, and the watchdog is re-armed from
+  a push.
+- **Two Windows log specs on one channel shared one cursor**, so the second
+  silently lost events every poll. Cursors are per spec, with a one-time
+  migration from the old file.
+- **The AI-client collector could never be enabled**: its keys were read but
+  never defined. They are defined, pushable and validated in the config
+  schema, and the gate boots the real agent with them.
+  Gates: `agent-no-undef` (3), `agent-review-core-fixes` (86),
+  `agent-tamper-resistance` (44), `agent-winlog-channels` (135),
+  `agent-config-clamps` (60). Windows, systemd and launchd were intercepted
+  at the exec layer, not run.
+- **The isolation snapshot lived under the process working directory**, so a
+  service started from `/` and an operator running the agent from its
+  install directory disagreed about whether the host was isolated. It lives
+  beside the agent.
+
+#### The server's agent contract
+
+- **Replay suppression in the Agent Identity Service keyed on the base64
+  string.** Node's decoder ignores padding, whitespace and stray characters,
+  so one captured signature re-sent four ways verified four times
+  (reproduced). The key is the verified signature's bytes, and a signature
+  must be exactly 64 bytes of canonical base64.
+- **`/attest` was an instance-id oracle**: it echoed `unknown instance`,
+  `revoked` and `does not verify` verbatim to unauthenticated callers, and
+  `/verify` returned the owner's email on pre-authentication denials. Every
+  refusal a caller has not earned by proving key possession is one generic
+  message; the reason is in the audit record, which now also covers the
+  unknown-instance and liveness refusals it was said to.
+- **The params hash was over the server's re-serialisation**, so an honest
+  agent failed whenever JSON round-tripping changed the text. A documented
+  canonical form (keys sorted at every depth, no whitespace, byte-equal to
+  Python's `sort_keys` form) with a transition: the shipped SDK's legacy form
+  is still accepted and marked in the audit. The Ed25519 key pair is derived
+  once; `revokePrincipal` counts in the database.
+- **A rollout failed a member on a database read error** — with the default
+  threshold of one, a hiccup in a canary wave halted the fleet. A failed read
+  now leaves the member untouched for the tick and is counted.
+- **A cluster update treated every manager row as itself**, running the local
+  update once per row and reporting a second manager updated without ever
+  contacting it. Only the registered node is self; other managers are
+  reported as not contacted, never as success; the update runs once.
+- **The mTLS-behind-nginx instruction was wrong**: it forwarded
+  `$ssl_client_fingerprint`, which is SHA-1, against SHA-256 pins, so a
+  deployment configured as documented refused every enrolled agent. nginx has
+  no SHA-256 fingerprint variable (checked against its source); the
+  instruction names what works, and the refusal now says a SHA-1 fingerprint
+  was presented.
+  Gates: `agent-identity` (89), `ais-http-surface` (10, now in CI),
+  `agent-staged-rollout` (80), `cluster-update-self-node` (29),
+  `agent-mtls-api` (70), `agent-health-api` (50).
+
+### Notes
+
+- Third move under the module-size ratchet: a merge brought 71 upstream lines
+  into `server/logParsers.ts` and the ratchet stopped it, so the generic
+  key=value fallback parser is lifted into `server/parsers/kvGenericFallback.ts`
+  (16,474 → 16,364, baseline tightened).
+- Recorded, not fixed: `dispatchWave` still fails a member on a thrown read at
+  dispatch time (leaving it pending would stall the wave; a retry path is
+  needed); the failed image a Windows rollback leaves as
+  `ExSIEMAgent.exe.old-<timestamp>` is not swept; `/verify-peer`'s verifier
+  never proves itself, so a peer's capabilities are disclosed to anyone
+  holding a fresh challenge answer (a design question, not a regression);
+  the persistence enumerator still lists vendor units the agent now refuses
+  to remove, so a server-side filter would be cleaner.
+- Hosts upgraded from an older agent may carry a stale
+  `agent-isolation-snapshot.rules`; delete it once if the host is not
+  isolated (agent/README.md, Active Response).
+
 ## [2.1330.0] - 2026-09-20
 
 ### Fixed — the actor was in the record and nothing read it
