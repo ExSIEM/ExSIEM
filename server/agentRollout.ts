@@ -67,6 +67,10 @@ export interface RolloutTickResult {
   actionsDispatched: number;
   rolloutsCompleted: number;
   rolloutsHalted: number;
+  /** Members whose action/agent row could not be READ this tick (the query
+   *  rejected). They are left exactly as they were — a read error is not a
+   *  verdict on the member, let alone on the build. */
+  memberReadsFailed: number;
 }
 
 const TERMINAL: ReadonlySet<string> = new Set(["healthy", "failed", "unreachable", "skipped"]);
@@ -273,6 +277,7 @@ export async function rolloutTick(opts: RolloutTickOptions): Promise<RolloutTick
   const result: RolloutTickResult = {
     rolloutsSeen: 0, membersSettled: 0, wavesDispatched: 0,
     actionsDispatched: 0, rolloutsCompleted: 0, rolloutsHalted: 0,
+    memberReadsFailed: 0,
   };
 
   const rollouts = await storage.listActiveAgentRollouts();
@@ -284,8 +289,26 @@ export async function rolloutTick(opts: RolloutTickOptions): Promise<RolloutTick
       // ── 1. Settle whatever moved since the last tick ─────────────────────
       for (const m of members) {
         if (isTerminalMemberStatus(m.status)) continue;
-        const action = m.actionId ? await storage.getAgentActionById(m.actionId).catch(() => undefined) : undefined;
-        const agent = m.status === "upgraded" ? await storage.getAgentById(m.agentId).catch(() => undefined) : undefined;
+        // A read that ERRORS is not a row that is GONE. nextMemberState treats
+        // an undefined action row as "deleted out from under us" and fails the
+        // member — right for a row that is genuinely absent, but these reads
+        // used to swallow a rejected query into that same undefined, so one
+        // dropped connection or statement timeout during a canary wave failed
+        // the canary, tripped the default threshold of 1, halted the fleet
+        // rollout and cancelled its in-flight updates, with the build never
+        // implicated. A member whose state could not be read is left exactly
+        // as it is this tick, counted, logged, and read again next tick.
+        let action: any;
+        let agent: any;
+        try {
+          action = m.actionId ? await storage.getAgentActionById(m.actionId) : undefined;
+          agent = m.status === "upgraded" ? await storage.getAgentById(m.agentId) : undefined;
+        } catch (e: any) {
+          result.memberReadsFailed++;
+          log(`rollout ${rollout.id}: could not read member ${m.id} (${m.status}); leaving it as-is this tick: ${e?.message ?? String(e)}`,
+            { rolloutId: rollout.id, memberId: m.id, agentId: m.agentId });
+          continue;
+        }
         const next = nextMemberState(m, action, agent, rollout, now);
         if (!next) continue;
         const patch: Record<string, unknown> = { status: next.status, detail: next.detail ?? null };

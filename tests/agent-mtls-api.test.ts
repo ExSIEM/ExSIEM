@@ -158,6 +158,38 @@ async function main() {
   assert(evaluateAgentCertPin(pinnedNoAuthMethod, "CD".repeat(32)).ok === false,
     "pinned fingerprint + no authMethod field + wrong cert → reject");
 
+  // ── SHA-1 vs SHA-256: the nginx deployment mistake, diagnosed ───────────────
+  section("a 40-hex (SHA-1) fingerprint against a SHA-256 pin is diagnosed, not a bare mismatch");
+  const { describeCertPinVerdict, SHA1_PRESENTED_DETAIL } = await import("../server/agentMtls");
+  // What nginx's $ssl_client_fingerprint emits: SHA-1 — 20 bytes, colon form.
+  const SHA1_COLON = Array.from({ length: 20 }, (_, i) => ((i * 13) % 256).toString(16).padStart(2, "0").toUpperCase()).join(":");
+  const sha1 = evaluateAgentCertPin(mtlsAgent, SHA1_COLON);
+  assert(sha1.ok === false && (sha1 as any).reason === "sha1_presented", "40-hex presented vs 64-hex pin → reason 'sha1_presented' (never ok)");
+  assert(/a SHA-1 fingerprint was presented; pins are SHA-256/.test((sha1 as any).detail ?? ""), "…and the detail says which hash was wrong");
+  assert(!/\$ssl_client_fingerprint_sha256/.test(SHA1_PRESENTED_DETAIL) && /\$ssl_client_fingerprint is SHA-1/.test(SHA1_PRESENTED_DETAIL),
+    "…names nginx's $ssl_client_fingerprint as SHA-1 and does not point at a variable nginx does not have");
+  assert(/a SHA-1 fingerprint was presented/.test(describeCertPinVerdict(sha1)) && /does not match/.test(describeCertPinVerdict(sha1)),
+    "the HTTP message for that verdict carries the diagnosis");
+  assert(describeCertPinVerdict(wrong) === "Client certificate fingerprint does not match the pinned certificate",
+    "a 64-hex wrong fingerprint keeps the plain mismatch message (no false diagnosis)");
+  assert(describeCertPinVerdict(miss) === "Client certificate required for this agent (mTLS enrolled)", "…and 'missing' keeps its wording");
+  const md5ish = evaluateAgentCertPin(mtlsAgent, "AB".repeat(16));
+  assert(md5ish.ok === false && (md5ish as any).reason === "mismatch", "a 32-hex value is just a mismatch — only exactly 40 hex is called SHA-1");
+  // Composed, as the route does it: nginx forwards its SHA-1 in the trusted header.
+  const viaNginx = evaluateAgentCertPin(mtlsAgent, clientCertFingerprint(mockHeaderReq({ "x-ssl-client-fingerprint": SHA1_COLON }), envOn));
+  assert(viaNginx.ok === false && (viaNginx as any).reason === "sha1_presented", "an nginx-forwarded $ssl_client_fingerprint header is refused WITH the diagnosis");
+
+  // The instruction itself: nothing this repo owns may tell an operator to
+  // forward nginx's SHA-1 variable as the pin header — an nginx deployment
+  // configured exactly as documented rejected every mTLS-enrolled agent.
+  const { readFileSync } = await import("fs");
+  const forwardsSha1 = /proxy_set_header\s+X-SSL-Client-Fingerprint\s+\$ssl_client_fingerprint\b(?!_)/;
+  for (const f of ["server/agentMtls.ts", "docs/CONFIGURATION.md", "agent/README.md", ".env.example"]) {
+    const src = readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
+    assert(!forwardsSha1.test(src), `${f}: does not instruct forwarding $ssl_client_fingerprint (SHA-1) as the pin header`);
+    assert(/\$ssl_client_fingerprint\b[^\n]*SHA-1/.test(src), `${f}: says that nginx's $ssl_client_fingerprint is SHA-1`);
+  }
+
   // ── End-to-end composition (what authenticateAgent does) ─────────────────────
   section("Composed: clientCertFingerprint ∘ evaluateAgentCertPin (route helper)");
   const check = (agent: any, req: any, env: NodeJS.ProcessEnv) =>

@@ -365,28 +365,27 @@ export async function sweepAgentHealth(opts: SweepOptions): Promise<SweepResult>
     // (tamper). A stale/silent agent can't execute the command, so we never try.
     if (policy.autoQuarantineOnTamper && desired !== "stale" && desired !== "never_reported") {
       const alreadyQuarantined = (agent?.lastHealth as any)?.quarantineEnqueued === true;
-      if (!alreadyQuarantined) {
-        const tampered = await Promise.resolve(
-          (opts.hasRecentTamper ?? ((a, p, n) => defaultHasRecentTamper(storage, a, p, n)))(agent, policy, now),
-        );
-        if (tampered) {
-          await enqueueIsolate(storage, agent, now, log);
-          result.quarantinesEnqueued++;
-          const base = updates.lastHealth ?? { ...((agent.lastHealth as any) || {}) };
-          base.quarantineEnqueued = true;
-          updates.lastHealth = base;
-        }
-      } else {
+      // ONE detector, resolved ONCE, for both arms. Arming (enqueue + latch) and
+      // re-arming (clear the latch) ask the same question — does this agent
+      // carry a recent tamper signal right now? — and the two arms used to each
+      // resolve their own copy of this closure, which is how they drift: change
+      // the default in one and the latch never clears, or clears on a different
+      // signal than the one that set it.
+      const hasRecentTamper: NonNullable<SweepOptions["hasRecentTamper"]> =
+        opts.hasRecentTamper ?? ((a, p, n) => defaultHasRecentTamper(storage, a, p, n));
+      const tampered = await Promise.resolve(hasRecentTamper(agent, policy, now));
+      if (tampered && !alreadyQuarantined) {
+        await enqueueIsolate(storage, agent, now, log);
+        result.quarantinesEnqueued++;
+        const base = updates.lastHealth ?? { ...((agent.lastHealth as any) || {}) };
+        base.quarantineEnqueued = true;
+        updates.lastHealth = base;
+      } else if (!tampered && alreadyQuarantined) {
         // Clear the latch once the agent is no longer tamper-flagged so a future
         // tamper re-arms auto-quarantine.
-        const stillTampered = await Promise.resolve(
-          (opts.hasRecentTamper ?? ((a, p, n) => defaultHasRecentTamper(storage, a, p, n)))(agent, policy, now),
-        );
-        if (!stillTampered) {
-          const base = updates.lastHealth ?? { ...((agent.lastHealth as any) || {}) };
-          delete base.quarantineEnqueued;
-          updates.lastHealth = base;
-        }
+        const base = updates.lastHealth ?? { ...((agent.lastHealth as any) || {}) };
+        delete base.quarantineEnqueued;
+        updates.lastHealth = base;
       }
     }
 

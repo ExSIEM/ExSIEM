@@ -9882,9 +9882,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // EX-005: filtered-out nodes get an explicit skipped result entry (accounted, not vanished).
   ok(/skipped: true/.test(us) && /targetedIds\.has\(r\.id\)/.test(us),
     "updateService: SSRF/allowlist-filtered nodes are recorded as skipped results, not silently dropped");
-  // EX-005: the no-manager self-update result is captured, not discarded.
-  ok(/nodeName: "manager \(self\)"[\s\S]{0,120}success: selfResult\.success/.test(us),
-    "updateService: the no-manager self-update result is recorded (not discarded)");
+  // EX-005: the self-update result is captured, not discarded — under the row
+  // this process registered when it has one, else as the synthetic "self".
+  ok(/"manager \(self\)",[\s\S]{0,120}success: selfResult\.success,\s*error: selfResult\.error/.test(us),
+    "updateService: the self-update result (success AND error) is recorded (not discarded)");
   // EX-007: IPv6 hosts are bracketed for valid URLs.
   ok(/function hostForUrl\(/.test(us) && /hostForUrl\(node\.ip_address\)/.test(us),
     "updateService: node URLs bracket IPv6 literals via hostForUrl");
@@ -9969,7 +9970,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // Every cluster call site goes through clusterFetch — no bare fetch to a peer.
   for (const [file, marker] of [
     ["server/ingestForwarder.ts", "clusterFetch(`${managerUrl}/api/cluster/logs/forward`"],
-    ["server/updateService.ts", "clusterFetch(\n          `${clusterScheme()}://"],
+    ["server/updateService.ts", "clusterFetch(\n    `${clusterScheme()}://"],
     ["server/fleetRoutes.ts", "return await clusterFetch(url"],
     ["server/fleetMonitor.ts", "return await clusterFetch(url"],
   ] as const) {

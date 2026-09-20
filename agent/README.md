@@ -1431,15 +1431,18 @@ is fully testable and backward compatible. It does **not** itself terminate the
 TLS client-certificate handshake. In a real deployment the handshake is done by
 one of:
 
-- **A reverse proxy** (recommended) — e.g. nginx:
-  ```nginx
-  ssl_verify_client on;                 # or optional_no_ca for self-signed clients
-  ssl_client_certificate /etc/nginx/client-ca.pem;
-  proxy_set_header X-SSL-Client-Fingerprint $ssl_client_fingerprint;
-  ```
-  traefik's `passTLSClientCert` is equivalent. The proxy verifies the client
-  cert during *its* TLS handshake and forwards the verified fingerprint in a
-  header the SIEM reads.
+- **A reverse proxy** (recommended) that verifies the client cert during
+  *its* TLS handshake and forwards a **SHA-256** fingerprint in the header the
+  SIEM reads. Pins are SHA-256. nginx's `$ssl_client_fingerprint` is **SHA-1**
+  and nginx has no SHA-256 fingerprint variable, so forwarding
+  `$ssl_client_fingerprint` as the pin header makes the SIEM refuse every
+  enrolled agent (the refusal now says so). Use one of:
+  Caddy, whose `{http.request.tls.client.fingerprint}` placeholder is SHA-256;
+  nginx with njs (`js_set` a SHA-256 over `$ssl_client_raw_cert`, then
+  `proxy_set_header X-SSL-Client-Fingerprint $that;`); or terminate agent mTLS
+  on the app's own TLS listener (next option). In every case the proxy keeps
+  `ssl_verify_client on` (or `optional_no_ca` for self-signed clients) and
+  strips the header from inbound requests.
 - **A Node HTTPS server** started with `{ requestCert: true }`, where
   `req.socket.getPeerCertificate()` exposes the peer cert once the socket is
   `authorized`. The SIEM reads the fingerprint straight from the TLS layer — no

@@ -5,6 +5,7 @@ import { clusterCidrAllows } from "./lib/ssrfGuard";
 import { clusterFetch, clusterScheme, enforceClusterTransport, enforceClusterTlsOnly, clusterMtlsSatisfied, type ClusterResponse } from "./lib/clusterTls";
 import { timingSafeEqual } from "crypto";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
@@ -318,37 +319,102 @@ export async function triggerSelfUpdate(opts?: {
 
 // ── triggerClusterUpdate ──────────────────────────────────────────────────────
 
-export async function triggerClusterUpdate(opts: {
+/** One cluster_nodes row as the update pass reads it. */
+export interface ClusterNodeRow {
+  id: string;
+  node_name: string;
+  node_type: string;
+  ip_address: string;
+  port: number;
+}
+
+export interface ClusterUpdateOptions {
   onProgress?: (msg: string) => void;
-}): Promise<ClusterUpdateResult> {
+  /**
+   * The cluster_nodes id THIS process registered under, or null when it
+   * registered none. Defaults to registeredClusterNodeId(). Only the row with
+   * this id is "self" (updated locally); every other row is another machine.
+   */
+  selfNodeId?: string | null;
+  /** Seams so the pass can be driven without a database, a network or a spawn. */
+  listNodes?: () => Promise<ClusterNodeRow[]>;
+  pushUpdate?: (node: ClusterNodeRow, signal: AbortSignal) => Promise<ClusterResponse>;
+  selfUpdate?: (opts: { onProgress: (line: string) => void }) => Promise<{ success: boolean; error?: string }>;
+}
+
+/**
+ * The cluster_nodes id this process registered under, if any.
+ *
+ * Only an ingest node registers (ingestForwarder → POST /api/cluster/nodes/
+ * register, node_type "ingest") and it persists the id it was issued in its
+ * node-state file — the same file, by the same name, that ingestForwarder's
+ * nodeStateFile() writes (host key = EXSIEM_NODE_NAME or the hostname, worker
+ * suffix stripped, sanitised). A manager never registers a row for itself: the
+ * fleet views synthesise a "manager" entry (fleetMonitor, fleetRoutes). So on
+ * a manager this is null, and a `manager`-type row in cluster_nodes is by
+ * definition ANOTHER machine.
+ */
+export function registeredClusterNodeId(env: NodeJS.ProcessEnv = process.env): string | null {
+  if ((env.EXSIEM_MODE || "standalone") !== "ingest") return null;
+  const dir = (env.EXSIEM_NODE_STATE_DIR ?? "").trim() || path.join(process.cwd(), ".cluster-node");
+  const hostKey = String(env.EXSIEM_NODE_NAME || os.hostname()).replace(/-w\d+$/, "").replace(/[^A-Za-z0-9._-]/g, "_");
+  try {
+    const st = JSON.parse(fs.readFileSync(path.join(dir, `${hostKey}.json`), "utf8"));
+    return typeof st?.nodeId === "string" && st.nodeId ? st.nodeId : null;
+  } catch {
+    return null; // never registered, or the state file is unreadable
+  }
+}
+
+async function listOnlineClusterNodes(): Promise<ClusterNodeRow[]> {
+  const result = await db.execute(sql`
+    SELECT id, node_name, node_type, ip_address, port
+    FROM cluster_nodes
+    WHERE status = 'online'
+    ORDER BY
+      CASE node_type
+        WHEN 'database' THEN 1
+        WHEN 'ingest'   THEN 2
+        WHEN 'manager'  THEN 3
+        ELSE 4
+      END
+  `);
+  return result.rows as unknown as ClusterNodeRow[];
+}
+
+/** Deliver the update trigger to one remote node over the cluster transport. */
+async function pushUpdateToNode(node: ClusterNodeRow, signal: AbortSignal): Promise<ClusterResponse> {
+  // EX-003: cluster control traffic (the update trigger is effectively remote
+  // code execution) goes over the cluster transport — https + CA pinning +
+  // mTLS when configured, refused if plaintext is disallowed.
+  // The body carries nothing: POST /api/system/update updates the node it runs
+  // on and reads no flag (a `selfOnly` it once sent was accepted and ignored).
+  return clusterFetch(
+    `${clusterScheme()}://${hostForUrl(node.ip_address)}:${node.port}/api/system/update`,
+    {
+      method: "POST",
+      signal,
+      headers: {
+        "x-cluster-key": process.env.CLUSTER_KEY ?? "",
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    },
+  );
+}
+
+export async function triggerClusterUpdate(opts: ClusterUpdateOptions): Promise<ClusterUpdateResult> {
   const onProgress = opts.onProgress ?? (() => {});
+  const selfUpdate = opts.selfUpdate ?? triggerSelfUpdate;
+  const pushUpdate = opts.pushUpdate ?? pushUpdateToNode;
   const results: ClusterUpdateResult["nodes"] = [];
 
   onProgress("Starting cluster update...");
 
   // Fetch all online nodes
-  let rows: Array<{
-    id: string;
-    node_name: string;
-    node_type: string;
-    ip_address: string;
-    port: number;
-  }> = [];
-
+  let rows: ClusterNodeRow[];
   try {
-    const result = await db.execute(sql`
-      SELECT id, node_name, node_type, ip_address, port
-      FROM cluster_nodes
-      WHERE status = 'online'
-      ORDER BY
-        CASE node_type
-          WHEN 'database' THEN 1
-          WHEN 'ingest'   THEN 2
-          WHEN 'manager'  THEN 3
-          ELSE 4
-        END
-    `);
-    rows = result.rows as typeof rows;
+    rows = await (opts.listNodes ?? listOnlineClusterNodes)();
   } catch (err: any) {
     log.error(`Failed to fetch cluster nodes: ${err?.message ?? String(err)}`, { stack: err?.stack });
     onProgress(`ERROR: Failed to fetch cluster nodes: ${err?.message}`);
@@ -407,30 +473,45 @@ export async function triggerClusterUpdate(opts: {
     return allowlist.has(ip.trim().toLowerCase());
   };
 
-  // Separate manager from non-manager nodes
-  const nonManagerNodes = rows.filter((r) => r.node_type !== "manager" && isSafeClusterIp(r.ip_address) && nodeAllowed(r.ip_address));
-  const managerNodes = rows.filter((r) => r.node_type === "manager" && isSafeClusterIp(r.ip_address) && nodeAllowed(r.ip_address));
+  // Which row is THIS machine? Only the one whose id this process registered
+  // under — never "every manager-type row". That is what it used to be, so
+  // with a second manager registered the second was never contacted yet
+  // reported updated, and the local update ran once per row, the second run
+  // starting after the first had already scheduled process.exit.
+  const selfNodeId = opts.selfNodeId === undefined ? registeredClusterNodeId() : opts.selfNodeId;
+  const selfRow = selfNodeId ? rows.find((r) => r.id === selfNodeId) : undefined;
+  const remoteRows = rows.filter((r) => r !== selfRow);
+
+  // A remote node is reachable over the update path only if it will ACCEPT a
+  // cluster-key update, and POST /api/system/update (below) refuses the key on
+  // anything but an ingest node, by design: the shared key is held by every
+  // collector, so it must not be able to restart a manager. There is no remote
+  // path to another manager, so it is recorded as NOT CONTACTED — not
+  // contacted-and-refused, which would also hand that host the key for nothing.
+  const pushable = remoteRows.filter((r) =>
+    r.node_type !== "manager" && isSafeClusterIp(r.ip_address) && nodeAllowed(r.ip_address));
 
   // EX-005: nodes filtered out by the SSRF/allowlist guards were previously
   // dropped from the target set with NO result entry — so `results.every()`
   // over the survivors (or an empty array) could report overall success while
   // those nodes were never updated, leaving a silent mixed-version cluster.
   // Record every intended-but-skipped node as an explicit non-success result so
-  // it is visible in the report AND cannot be counted as a success below.
-  const targetedIds = new Set([...nonManagerNodes, ...managerNodes].map((r) => r.id));
-  for (const r of rows) {
+  // it is visible in the report AND cannot be counted as a success below. A
+  // manager that is not this machine lands here too, for the same reason.
+  const targetedIds = new Set(pushable.map((r) => r.id));
+  for (const r of remoteRows) {
     if (targetedIds.has(r.id)) continue;
-    const reason = !isSafeClusterIp(r.ip_address)
-      ? `skipped: address ${r.ip_address} rejected by SSRF guard`
-      : `skipped: address ${r.ip_address} not in CLUSTER_NODE_ALLOWLIST`;
+    const reason = r.node_type === "manager"
+      ? "skipped: not contacted — a manager accepts an update only from a superadmin session on that node; run it from that manager's Update Center"
+      : !isSafeClusterIp(r.ip_address)
+        ? `skipped: address ${r.ip_address} rejected by SSRF guard`
+        : `skipped: address ${r.ip_address} not in CLUSTER_NODE_ALLOWLIST`;
     onProgress(`  ⚠ Node ${r.node_name} ${reason}`);
     results.push({ nodeId: r.id, nodeName: r.node_name, nodeType: r.node_type, success: false, skipped: true, error: reason });
   }
 
-  const clusterKey = process.env.CLUSTER_KEY ?? "";
-
-  // Update non-manager nodes one at a time
-  for (const node of nonManagerNodes) {
+  // Update the remote nodes one at a time
+  for (const node of pushable) {
     onProgress(`Updating node: ${node.node_name} (${node.node_type}) @ ${node.ip_address}:${node.port}`);
 
     try {
@@ -439,21 +520,7 @@ export async function triggerClusterUpdate(opts: {
 
       let fetchResponse: ClusterResponse;
       try {
-        // EX-003: cluster control traffic (the update trigger is effectively
-        // remote code execution) goes over the cluster transport — https + CA
-        // pinning + mTLS when configured, refused if plaintext is disallowed.
-        fetchResponse = await clusterFetch(
-          `${clusterScheme()}://${hostForUrl(node.ip_address)}:${node.port}/api/system/update`,
-          {
-            method: "POST",
-            signal: controller.signal,
-            headers: {
-              "x-cluster-key": clusterKey,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({ selfOnly: true }),
-          }
-        );
+        fetchResponse = await pushUpdate(node, controller.signal);
       } finally {
         clearTimeout(timer);
       }
@@ -503,34 +570,21 @@ export async function triggerClusterUpdate(opts: {
     }
   }
 
-  // Update manager nodes (self) last
-  for (const node of managerNodes) {
-    onProgress(`Updating manager node (self): ${node.node_name}`);
-    const selfResult = await triggerSelfUpdate({ onProgress });
-    results.push({
-      nodeId: node.id,
-      nodeName: node.node_name,
-      nodeType: node.node_type,
-      success: selfResult.success,
-      error: selfResult.error,
-    });
-  }
-
-  // If no manager node in the list, still update self — but RECORD the result.
-  // EX-005: this previously discarded the self-update's success/error, so a
-  // failed manager self-update produced no failed entry and could be reported as
-  // an overall success.
-  if (managerNodes.length === 0) {
-    onProgress("Updating this manager node (self)...");
-    const selfResult = await triggerSelfUpdate({ onProgress });
-    results.push({
-      nodeId: "self",
-      nodeName: "manager (self)",
-      nodeType: "manager",
-      success: selfResult.success,
-      error: selfResult.error,
-    });
-  }
+  // This node, ONCE, last — it restarts the process. Recorded under the row it
+  // registered when it has one; a manager registered none (see
+  // registeredClusterNodeId), so it is recorded as the synthetic "self".
+  // EX-005: the result is captured either way — this used to discard the
+  // self-update's success/error, so a failed manager self-update produced no
+  // failed entry and could be reported as an overall success.
+  onProgress(selfRow ? `Updating this node (self): ${selfRow.node_name}` : "Updating this manager node (self)...");
+  const selfResult = await selfUpdate({ onProgress });
+  results.push({
+    nodeId: selfRow?.id ?? "self",
+    nodeName: selfRow?.node_name ?? "manager (self)",
+    nodeType: selfRow?.node_type ?? "manager",
+    success: selfResult.success,
+    error: selfResult.error,
+  });
 
   // EX-005: overall success requires a NON-EMPTY intended target set AND success
   // for every target (skipped/failed nodes are non-success). `[].every()` is
@@ -706,8 +760,11 @@ export function registerUpdateRoutes(app: Express): void {
       }
     }
 
-    const { selfOnly } = (req.body ?? {}) as { selfOnly?: boolean };
-
+    // This endpoint updates the node it runs on and nothing else; the fleet
+    // path is POST /api/system/cluster-update, which pushes here node by node.
+    // The body is not read: it used to be destructured for a flag whose two
+    // branches were byte-for-byte identical, so the flag was accepted and
+    // ignored, and the cluster pass no longer sends one.
     res.status(202).json({ started: true });
 
     // Background update
@@ -715,15 +772,9 @@ export function registerUpdateRoutes(app: Express): void {
       updateEmitter.emit("line", line);
     };
 
-    if (selfOnly) {
-      triggerSelfUpdate({ onProgress: broadcastLine })
-        .then((result) => { updateEmitter.emit("done", result); })
-        .catch((err: any) => { updateEmitter.emit("done", { success: false, error: err?.message ?? String(err) }); });
-    } else {
-      triggerSelfUpdate({ onProgress: broadcastLine })
-        .then((result) => { updateEmitter.emit("done", result); })
-        .catch((err: any) => { updateEmitter.emit("done", { success: false, error: err?.message ?? String(err) }); });
-    }
+    triggerSelfUpdate({ onProgress: broadcastLine })
+      .then((result) => { updateEmitter.emit("done", result); })
+      .catch((err: any) => { updateEmitter.emit("done", { success: false, error: err?.message ?? String(err) }); });
   });
 
   // ── GET /api/system/update/stream ─────────────────────────────────────────

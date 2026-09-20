@@ -10,13 +10,20 @@
  *
  * It does NOT terminate the TLS client-certificate handshake itself. In a real
  * deployment the handshake is done by:
- *   (a) a reverse proxy (nginx `ssl_verify_client on;` +
- *       `proxy_set_header X-SSL-Client-Fingerprint $ssl_client_fingerprint;`,
- *       or traefik `passTLSClientCert`), which forwards the verified fingerprint
- *       in a trusted header; OR
- *   (b) a Node HTTPS server started with `{ requestCert: true }`, where
+ *   (a) a Node HTTPS server started with `{ requestCert: true }`, where
  *       `req.socket.getPeerCertificate()` exposes the peer cert once the socket
- *       is `authorized`.
+ *       is `authorized` — always trusted, no proxy header involved; OR
+ *   (b) a reverse proxy that verifies the client cert (`ssl_verify_client on;`
+ *       or equivalent) and forwards its fingerprint in a trusted header. That
+ *       fingerprint MUST be SHA-256 (64 hex): pins are SHA-256. Caddy's
+ *       `{http.request.tls.client.fingerprint}` is SHA-256 of the DER cert and
+ *       works as-is. nginx has NO SHA-256 client-fingerprint variable: its
+ *       `$ssl_client_fingerprint` is SHA-1 (40 hex — X509_digest with
+ *       EVP_sha1 in ngx_event_openssl.c), so forwarding it rejects every
+ *       pinned agent. Behind nginx, compute the SHA-256 with njs (js_set over
+ *       `$ssl_client_raw_cert`) or terminate agent mTLS on Node's own
+ *       listener, path (a), instead. A 40-hex fingerprint is diagnosed as
+ *       such by evaluateAgentCertPin rather than reported as a bare mismatch.
  * Either way, the fingerprint reaches this module, which pins/verifies it.
  *
  * ── TRUST BOUNDARY FOR THE HEADER PATH ────────────────────────────────────────
@@ -92,10 +99,12 @@ export function trustedProxyHeaderEnabled(env: NodeJS.ProcessEnv = process.env):
   return String(env.TRUSTED_PROXY_CERT_HEADER ?? "").toLowerCase() === "true";
 }
 
-// Reverse-proxy headers that (when the env opts in) carry the fingerprint of the
-// client cert the proxy verified during its own TLS handshake. nginx commonly
-// sets X-SSL-Client-Fingerprint ($ssl_client_fingerprint); other stacks use
-// X-Client-Cert-Fingerprint. Both are consulted, first non-empty wins.
+// Reverse-proxy headers that (when the env opts in) carry the SHA-256
+// fingerprint of the client cert the proxy verified during its own TLS
+// handshake. X-SSL-Client-Fingerprint is the conventional nginx name (but see
+// the module header: nginx's own $ssl_client_fingerprint is SHA-1 and cannot
+// be forwarded as-is); other stacks use X-Client-Cert-Fingerprint. Both are
+// consulted, first non-empty wins.
 const PROXY_FINGERPRINT_HEADERS = ["x-ssl-client-fingerprint", "x-client-cert-fingerprint"] as const;
 
 /**
@@ -144,6 +153,22 @@ export function clientCertFingerprint(
   return null;
 }
 
+export type CertPinVerdict =
+  | { ok: true }
+  | { ok: false; reason: "missing" | "mismatch" | "sha1_presented"; detail: string };
+
+/**
+ * The one operator-facing sentence for a 40-hex fingerprint. Exported so the
+ * route and the gate say the same thing, and so it can be found from the log
+ * line it produces: an nginx deployment that forwards `$ssl_client_fingerprint`
+ * rejected every mTLS-enrolled agent with a bare "does not match" and nothing
+ * pointed at the hash algorithm.
+ */
+export const SHA1_PRESENTED_DETAIL =
+  "a SHA-1 fingerprint was presented; pins are SHA-256 — nginx's $ssl_client_fingerprint is SHA-1 "
+  + "and nginx has no SHA-256 variant: forward a SHA-256 fingerprint (Caddy {http.request.tls.client.fingerprint}, "
+  + "njs over $ssl_client_raw_cert) or terminate agent mTLS on the app's own TLS listener";
+
 /**
  * Decide whether an mTLS-pinned agent's request should be accepted, given the
  * fingerprint the connection presented. Pure + side-effect free so it's trivial
@@ -153,12 +178,15 @@ export function clientCertFingerprint(
  *     agents are entirely unaffected (backward compatibility).
  *   - Agent whose authMethod === 'mtls': ok ONLY when a client-cert fingerprint
  *     is present AND matches the pinned one (constant-time). A missing or
- *     mismatched fingerprint is rejected.
+ *     mismatched fingerprint is rejected. A 40-hex (SHA-1) fingerprint against
+ *     a 64-hex (SHA-256) pin can never match and is reported as its own
+ *     reason, with the remedy, because it is a deployment mistake — not a
+ *     wrong certificate.
  */
 export function evaluateAgentCertPin(
   agent: { authMethod?: string | null; certificateFingerprint?: string | null },
   presentedFingerprint: string | null,
-): { ok: true } | { ok: false; reason: "missing" | "mismatch" } {
+): CertPinVerdict {
   const pinned = normalizeFingerprint(agent?.certificateFingerprint);
   // Enforcement is keyed on the PERSISTED pinned fingerprint. The agents table
   // stores certificateFingerprint but has no authMethod column, so pin-presence
@@ -167,7 +195,30 @@ export function evaluateAgentCertPin(
   // client-cert fingerprint. (authMethod is accepted in the type for callers but
   // is not required — a stored pin alone triggers enforcement.)
   if (!pinned) return { ok: true };
-  if (!presentedFingerprint) return { ok: false, reason: "missing" };
-  if (!fingerprintsMatch(presentedFingerprint, pinned)) return { ok: false, reason: "mismatch" };
+  if (!presentedFingerprint) return { ok: false, reason: "missing", detail: "no client-certificate fingerprint was presented" };
+  if (!fingerprintsMatch(presentedFingerprint, pinned)) {
+    const presented = normalizeFingerprint(presentedFingerprint);
+    if (presented.length === 40 && pinned.length === 64) {
+      return { ok: false, reason: "sha1_presented", detail: SHA1_PRESENTED_DETAIL };
+    }
+    return { ok: false, reason: "mismatch", detail: "the presented client-certificate fingerprint does not match the pinned one" };
+  }
   return { ok: true };
+}
+
+/**
+ * The HTTP-response message for a verdict. Kept next to the verdict so the
+ * route cannot collapse a diagnosable reason back into a generic one: the
+ * SHA-1 case carries its remedy, the other two keep their established wording.
+ */
+export function describeCertPinVerdict(verdict: CertPinVerdict): string {
+  if (verdict.ok) return "ok";
+  switch (verdict.reason) {
+    case "missing":
+      return "Client certificate required for this agent (mTLS enrolled)";
+    case "sha1_presented":
+      return `Client certificate fingerprint does not match the pinned certificate: ${verdict.detail}`;
+    default:
+      return "Client certificate fingerprint does not match the pinned certificate";
+  }
 }
