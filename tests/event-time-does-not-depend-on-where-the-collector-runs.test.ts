@@ -276,6 +276,21 @@ for (const [what, line, want] of ZONED) {
   ok(vt("Wed Oct 11 14:32:52.5 2023") === "2023-10-11T14:32:52.500Z",
     `3d: a one-digit fraction is 500ms — ${vt("Wed Oct 11 14:32:52.5 2023")}`);
 
+  // `_matchedTimestampUtc` and `vendorTime` are two doors onto the same
+  // question and must answer it the same way. They drifted the moment vsftpd
+  // arrived: the ctime stamp `Fri Aug 10 14:22:31 2026`, which vsftpd and
+  // OpenVPN both write, was read by one and not the other, and the ceiling
+  // below caught it at 4. Asserted as agreement rather than as two lists.
+  for (const shape of [
+    "Fri Aug 10 14:22:31 2026", "Jun 30 2026 14:30:00", "15 Aug 2026 14:22:31.456",
+    "28-Jul-2023 14:32:11.123", "2023-10-15  3:22:41", "2026/07/02 10:15:42",
+    "2026-08-10T14:22:31", "2026-08-10T14:22:31Z", "2026-08-10T14:22:31+02:00",
+  ]) {
+    ok(iso(_matchedTimestampUtc(shape)) === iso(vendorTime(shape)),
+      `3d: the two timestamp doors agree on ${JSON.stringify(shape)} ` +
+      `(_matchedTimestampUtc ${iso(_matchedTimestampUtc(shape))} vs vendorTime ${iso(vendorTime(shape))})`);
+  }
+
   // And the shape that is still NOT read, on purpose.
   ok(_namedMonthWallClockUtc("08/08/26 14:22:31") === null,
     `3d: Microsoft DHCP's ambiguous two-digit date is declined, not guessed`);

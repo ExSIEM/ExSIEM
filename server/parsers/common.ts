@@ -969,6 +969,13 @@ export function _matchedTimestampUtc(ts: unknown): Date | null {
   // offset is left exactly as the device wrote it.
   const zoneless = _zonelessWallClockUtc(s);
   if (zoneless) return zoneless;
+  // Same rule as `vendorTime`: a wall clock spelling its month with letters is
+  // still a wall clock. Without this a ctime stamp — `Fri Aug 10 14:22:31 2026`,
+  // which vsftpd and OpenVPN both write — fell through to `new Date` and was
+  // read in the collector's zone. Caught by the collector-timezone gate's own
+  // ceiling the moment vsftpd fixtures were added: 1 -> 4.
+  const named = _namedMonthWallClockUtc(s);
+  if (named) return named;
   const d = new Date(s);
   return isNaN(d.getTime()) ? null : d;
 }

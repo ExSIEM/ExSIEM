@@ -3231,6 +3231,13 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "vsftpd, Unbound and chronyd had no parser: real lines reached `raw` or generic syslog. Added with the fields each record is useful for \u2014 vsftpd's `[pid N] [user] FAIL LOGIN: Client \"ip\"` (the line a password spray writes once per attempt), Unbound's query log (who asked for what, with the trailing dot stripped so an indicator joins across sources), and chronyd, where a clock step is reported at warn because every correlation window, certificate check and log ordering depends on the clock. A bare vsftpd `CONNECT` is given NO action: it states that a control channel opened and nothing else, and inventing a verdict there is the class the observer-parsers gate forbids. A TRAP CAUGHT BEFORE SHIPPING: the dispatch prefilter `NG.has(...)` is a NECESSARY condition, so a literal absent from real lines makes the parser unreachable while looking correct \u2014 and vsftpd never writes the word 'vsftpd' in its own log. Keyed on `[pid` instead. The gate's section 5 now checks every prefilter pair in the dispatcher agrees with the literal it claims to stand for; note that section cannot catch this particular trap (a self-consistent hash for an absent literal), which is why the behavioural assertions in section 4 are the ones that do. 3,885 -> 3,888 parser identities, README and the two docs updated in the same commit."
+    },
+    {
+      "id": "two-timestamp-doors-drifted-when-a-new-parser-used-the-older-one",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Caught by a ceiling I had set myself, one release earlier. `_matchedTimestampUtc` and `vendorTime` are two doors onto the same question \u2014 what instant does this stamp mean \u2014 and only `vendorTime` was taught the named-month shapes. The new vsftpd parser used `_matchedTimestampUtc`, so its ctime stamp (`Fri Aug 10 14:22:31 2026`, which vsftpd and OpenVPN both write) fell through to `new Date` and was read in the collector's timezone. The collector-timezone gate's ceiling went 1 -> 4 and failed the run, which is exactly what that ceiling exists for. `_matchedTimestampUtc` now consults the same helper, and the gate asserts AGREEMENT between the two doors across nine shapes rather than maintaining two lists \u2014 shown to fail by removing the branch again (4 failures naming both answers). The gate failed AFTER the parser work was already pushed, so main carried a red gate until this; the run that would have caught it first was still in flight at commit time, and the commit said so rather than claiming it."
     }
   ]
 }
