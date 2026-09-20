@@ -2450,4 +2450,23 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"eventVersion": "1.08", "eventSource": "s3.amazonaws.com", "eventName": "GetObject", "userIdentity": {"type": "AssumedRole", "userName": "svc_app"}, "requestParameters": {"bucketName": "app-config", "key": "config/app-settings.json"}, "sourceIPAddress": "10.0.0.{i}"}` },
   { id: "s3-backup-putobject", bucket: "clean", why: "A nightly backup WRITING to S3. An object being put is not an object being taken, and the prose the rule used to carry could not tell them apart.",
     line: `{"eventVersion": "1.08", "eventSource": "s3.amazonaws.com", "eventName": "PutObject", "userIdentity": {"type": "AssumedRole", "userName": "svc_backup"}, "requestParameters": {"bucketName": "contoso-backups", "key": "nightly/db-{i}.dump"}, "sourceIPAddress": "10.0.0.{i}"}` },
+
+  // Mail doing ordinary mail things. The first two are the false positives the
+  // forwarding rules were shipping: a rule named "to External Domain" and a
+  // CRITICAL named "Business Email Compromise Setup", both firing on an
+  // employee forwarding their own mail to a colleague.
+  { id: "m365-inbox-rule-forward-internal", bucket: "clean", why: "An employee forwarding their mail to their assistant. Two rules fired on this, one of them CRITICAL, because neither tested where the mail was going.",
+    line: `{"CreationTime": "2026-10-02T09:17:00", "Operation": "New-InboxRule", "RecordType": 1, "Workload": "Exchange", "UserId": "jdoe@contoso.com", "ClientIP": "10.0.0.{i}", "Parameters": [{"Name": "Name", "Value": "To my assistant"}, {"Name": "ForwardTo", "Value": "assistant@contoso.com"}]}` },
+  { id: "m365-mailbox-internal-archive-forward", bucket: "clean", why: "An administrator pointing a mailbox at an internal archive address.",
+    line: `{"CreationTime": "2026-10-02T09:17:30", "Operation": "Set-Mailbox", "RecordType": 1, "Workload": "Exchange", "UserId": "admin@contoso.com", "ClientIP": "10.0.0.{i}", "Parameters": [{"Name": "Identity", "Value": "jdoe@contoso.com"}, {"Name": "ForwardingSmtpAddress", "Value": "smtp:jdoe.archive@contoso.com"}]}` },
+  { id: "m365-inbox-rule-file-newsletters", bucket: "clean", why: "An ordinary filing rule, which is what most mailbox rules are.",
+    line: `{"CreationTime": "2026-10-02T09:18:00", "Operation": "New-InboxRule", "RecordType": 1, "Workload": "Exchange", "UserId": "jdoe@contoso.com", "ClientIP": "10.0.0.{i}", "Parameters": [{"Name": "Name", "Value": "Newsletters"}, {"Name": "MoveToFolder", "Value": "Reading"}, {"Name": "SubjectContainsWords", "Value": "newsletter"}]}` },
+  { id: "entra-modern-auth-signin", bucket: "clean", why: "A browser sign-in with multi-factor satisfied — the shape every sign-in now carries a clientApp for, so the legacy-auth rule has to tell them apart.",
+    line: `{"category": "SignInLogs", "operationName": "Sign-in activity", "properties": {"userPrincipalName": "jdoe@contoso.com", "clientAppUsed": "Browser", "resultType": "0", "ipAddress": "10.0.0.{i}", "authenticationRequirement": "multiFactorAuthentication"}}` },
+  { id: "mail-forwarded-spf-fail-dkim-pass", bucket: "clean", why: "FORWARDED mail: the forwarder breaks SPF and the DKIM signature survives, so DMARC still passes. This is why the spoofing rule reads all three results rather than SPF alone.",
+    line: `<22>Oct 02 09:19:00 mx1 postfix/cleanup[220{i}]: 4B2C2: Authentication-Results: mx.contoso.com; spf=fail (sender IP is 198.51.100.4) smtp.mailfrom=alice@oldhost.example; dkim=pass header.d=oldhost.example; dmarc=pass header.from=oldhost.example` },
+  { id: "mail-esp-unaligned-dkim-pass", bucket: "clean", why: "The newsletter tool: it sends from its own envelope and signs with its own domain, so SPF fails, DKIM passes unaligned and DMARC fails. Three of the four facts a spoof has, on completely routine mail.",
+    line: `<22>Oct 02 09:20:00 mx1 postfix/cleanup[222{i}]: 4B2C4: Authentication-Results: mx.contoso.com; spf=fail (sender IP is 198.51.100.77) smtp.mailfrom=bounces@sendgrid.net; dkim=pass header.d=sendgrid.net; dmarc=fail action=none header.from=contoso.com` },
+  { id: "mail-list-dkim-fail-spf-pass", bucket: "clean", why: "A MAILING LIST rewrites the body so DKIM breaks, while its own SPF passes. DMARC can fail here on perfectly ordinary mail.",
+    line: `<22>Oct 02 09:19:30 mx1 postfix/cleanup[221{i}]: 4B2C3: Authentication-Results: mx.contoso.com; spf=pass smtp.mailfrom=bounces@lists.example; dkim=fail header.d=contoso.com; dmarc=fail action=none header.from=contoso.com` },
 ];

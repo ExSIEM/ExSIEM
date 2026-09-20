@@ -136,6 +136,16 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1319.0 ─────────────────────────────────────────────────────────────
+  // "Suspicious Email Forwarding Rule" — WITHDRAWN as the third rule on one
+  // event and the one still carrying `@(?!company)`, a hardcoded guess at the
+  // customer's own domain. It raised CRITICAL on any forward whose destination
+  // domain was not literally "company", which includes forwarding to a
+  // colleague. The one thing it caught that the survivor did not — Google
+  // Workspace's `email_forwarding_out_of_domain` — is folded into
+  // `Email Forwarding Rule Created to External Domain` in the same commit,
+  // which now compares the actor's domain with the destination's.
+  "Suspicious Email Forwarding Rule": null,
   // ── 2.1317.0 ─────────────────────────────────────────────────────────────
   // FOUR RULES FOR ONE EVENT: somebody touched a decoy. They sat in three packs
   // — pack03, pack07 and pack11 — written by different hands, and between them

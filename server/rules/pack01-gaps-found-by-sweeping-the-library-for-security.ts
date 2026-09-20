@@ -1666,21 +1666,18 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
   },
 
   // ── Exfiltration ────────────────────────────────────────────────────────
-  {
-    name: "Suspicious Email Forwarding Rule",
-    description: "Mailbox forwarding rule configured to external domain (BEC indicator)",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(forward.rule|inbox.rule|mail.forwarding|\\bredirectTo|ForwardingSmtpAddress).{0,100}(\\bexternal|@(?!company))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Data Exfiltration",
-    alertTitle: "Suspicious Email Forwarding Rule Created",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1114.003"],
-  },
+  // WITHDRAWN: "Suspicious Email Forwarding Rule" — the third rule firing on one
+  // forwarding event, and the one carrying `@(?!company)`: a hardcoded guess at
+  // the customer's own domain, wrong for every customer not literally called
+  // "company", and the same defect that was removed from `Email Forwarding Rule
+  // Created to External Domain` and then left standing here. It meant CRITICAL
+  // on any forward whose destination domain was not the word "company" — which
+  // is all of them, including forwarding to a colleague.
+  //
+  // It did catch one thing the survivor did not: Google Workspace's
+  // `email_forwarding_out_of_domain`, where Google performs the externality test
+  // itself. That branch is folded into the survivor, which now compares the
+  // actor's domain with the destination's instead of guessing either.
   {
     name: "High-Volume Email Sending",
     description: "Single account sending unusually high volume of emails (spam/exfiltration indicator)",

@@ -656,7 +656,28 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects emails with forged headers failing SPF, DKIM, and DMARC checks, indicating spoofing.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SPF.*fail.*DKIM.*fail.*DMARC.*reject|email.*header.*spoof.*detect|from.*header.*domain.*spoof|DMARC.*reject.*spoof|SPF.*softfail.*DKIM.*fail|email.*spoofing.*SPF.*DKIM.*check)" },
+      // WHAT THIS REPLACED: six prose chains wanting SPF, DKIM and DMARC to
+      // appear in one fixed word order with the conclusion attached —
+      // `email.*header.*spoof.*detect`, `SPF.*fail.*DKIM.*fail.*DMARC.*reject`.
+      // A mail server writes an `Authentication-Results:` header, which states
+      // the three results as fields in whatever order the checker ran them:
+      //
+      //   spf=fail (sender IP is 203.0.113.7) smtp.mailfrom=ceo@contoso.com;
+      //   dkim=none header.d=contoso.com; dmarc=fail action=quarantine
+      //
+      // Measured MISS against the whole library. Three separate conditions
+      // rather than one chain, because they are three independent facts and
+      // the order is the checker's business.
+      //
+      // ALL THREE ARE REQUIRED, and that is the discrimination rather than
+      // caution. A DMARC failure alone is ordinary: FORWARDED mail breaks SPF
+      // while DKIM survives, and a MAILING LIST rewrites the body so DKIM
+      // breaks while its own SPF passes. Both are asserted quiet in the gate.
+      // Mail that fails all three is mail with no authenticated relationship to
+      // the domain it claims — which is what a spoof is.
+      { field: "message", operator: "regex", value: "(?i)\\bdmarc\\s*=\\s*fail\\b" },
+      { field: "message", operator: "regex", value: "(?i)\\bspf\\s*=\\s*(fail|softfail|none)\\b" },
+      { field: "message", operator: "regex", value: "(?i)\\bdkim\\s*=\\s*(fail|none)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

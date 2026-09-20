@@ -212,7 +212,29 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects authentication using legacy protocols (IMAP, SMTP AUTH, POP3, Basic Auth) that bypass MFA requirements.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(legacy.*auth.*success|basic.*auth.*bypass.*mfa|IMAP.*auth.*mfa.*bypass|smtp.*auth.*no.*mfa|POP3.*auth.*success.*no.*mfa|ActiveSync.*basic.*auth)" },
+      // WHAT THIS REPLACED: six prose chains asking an identity provider to
+      // announce its own failure — `IMAP.*auth.*mfa.*bypass`,
+      // `smtp.*auth.*no.*mfa`, `basic.*auth.*bypass.*mfa`. Entra states no such
+      // thing. What it states, on every sign-in, is `clientAppUsed`, and that
+      // one field IS the technique: IMAP4, POP3, SMTP Auth and "Other clients"
+      // are protocols with nowhere to put a second factor, so a password alone
+      // gets in and Conditional Access never runs. For a small business on
+      // Microsoft 365 this is the usual first step of a mailbox takeover.
+      //
+      // The field reached no rule because the parser dropped it — fixed in the
+      // same commit. Measured MISS against the whole library beforehand on a
+      // real IMAP4 and a real SMTP Auth sign-in.
+      //
+      // Exchange ActiveSync and Exchange Web Services are deliberately absent.
+      // Both are legacy, and both are also how an old phone and a backup tool
+      // legitimately connect; the four kept here have no such routine use.
+      { field: "message", operator: "regex", value: "(?i)clientApp(Used)?[\\s\"':=]{1,4}\"?(IMAP4|POP3|SMTP Auth|Authenticated SMTP|Other clients)\\b" },
+      // A legacy sign-in that FAILED bypassed nothing — it is a spray attempt,
+      // which the spray rules own. This negation could not have worked before
+      // this release: through Azure Monitor diagnostic settings every failure
+      // composed as `OK sign-in`, because the parser read `status.errorCode`
+      // and Azure writes `resultType`.
+      { field: "message", operator: "not_regex", value: "(?i)\\bFAILED sign-in\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -23,10 +23,9 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of 2.1317.0. Three left the class: the deception survivor, the
-// DNS canary rule and cloud-storage mass download. Four more prose rules were
-// withdrawn outright, which is why the library total moves too.
-const BASELINE = 342;
+// The count as of 2.1319.0. Two left the class — legacy authentication and
+// email header spoofing — and a third prose rule was withdrawn outright.
+const BASELINE = 340;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

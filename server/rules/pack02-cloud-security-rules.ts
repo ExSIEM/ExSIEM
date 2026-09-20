@@ -522,7 +522,13 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects when an inbox forwarding rule is created that forwards emails to an external, non-corporate email address.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(\\bExchange|\\bOffice365|\\bGmail|\\bO365)" },
+      // `gworkspace-…` was not in this list, so the one Google Workspace event
+      // that states out-of-domain forwarding itself was rejected by the SOURCE
+      // before the message was ever read — measured, after the branch for it had
+      // already been written. A source gate that omits a provider is a rule that
+      // is dark for that provider's customers, and this is the second time in
+      // this repo a `source contains` clause has silently done that.
+      { field: "source", operator: "regex", value: "(?i)(\\bExchange|\\bOffice365|\\bGmail|\\bO365|gworkspace|google[\\s_-]?workspace|\\bgsuite)" },
       // Survivor of FIVE rules on one inbox rule. Two of them were pure analyst
       // vocabulary ("email rule exfil setup", "email data exfil"), and one was a
       // MISLABEL — "Microsoft 365 Mailbox Export Rule Created" fired on a
@@ -533,7 +539,34 @@ export const RULES_PACK02: SeedRule[] = [
       // at the customer's own domain, which is wrong for every customer not called
       // corp or company. Dropped: the forwarding verb plus a consumer mail host is
       // the evidence, and the rule is already scoped to mail sources above.
-      { field: "message", operator: "regex", value: "(?i)((New-InboxRule|Set-InboxRule|\\bcreateRule|New-TransportRule)[^\\n]{0,300}(\\bForwardTo|\\bRedirectTo|ForwardAsAttachmentTo|DeleteMessage|MoveToFolder[^\\n]{0,20}Deleted|MarkAsRead[^\\n]{0,20}DeleteMessage)|Set-Mailbox[^\\n]{0,120}(ForwardingSmtpAddress|ForwardingAddress)|(\\binbox|\\bmail|\\btransport)[^\\n]{0,10}rule[^\\n]{0,30}(\\bforward|\\bredirect)[^\\n]{0,20}external|(\\bgmail|\\byahoo|\\bhotmail|\\boutlook|\\bproton|\\baol)\\.(\\bcom|\\bme)[^\\n]{0,60}(\\bforward|\\bredirect))" },
+      // THE RULE IS NAMED "to External Domain" AND HAD NO TEST FOR EXTERNAL.
+      // Measured: `New-InboxRule by jdoe@contoso.com Name=To my assistant
+      // ForwardTo=assistant@contoso.com` — a forward to a COLLEAGUE — fired
+      // this rule and `Business Email Compromise Setup` at CRITICAL beside it.
+      // The hardcoded `@(?!corp\.|company\.)` had been removed as a guess at
+      // the customer's own domain, correctly, and nothing replaced it.
+      //
+      // What replaces it needs no guess: the record names the actor and the
+      // destination, so the domains can be compared to each other. The
+      // backreference is the whole fix — `by …@(domain)` … `ForwardTo=…@(?!\2)`
+      // — and the capture is pinned with `(?![A-Za-z0-9.-])` at both ends
+      // because a greedy group will otherwise backtrack to `contoso.co`, leave
+      // the `m` to the filler, and match its own domain as foreign. That
+      // version passed every test but the one that mattered.
+      //
+      // Branch 2 is externality by construction: a consumer mail host is not
+      // the company, whether or not the actor's address is in the line.
+      // Branch 3 is Google Workspace stating out-of-domain forwarding itself,
+      // folded in from `Suspicious Email Forwarding Rule`, withdrawn in this
+      // release — that event was the one thing it caught which this rule did not.
+      //
+      // The hiding tricks (DeleteMessage, MarkAsRead, MoveToFolder) have moved
+      // out to `Business Email Compromise Setup`, which is what that rule is
+      // about. One event, one alert, and each rule's name is now its claim.
+      //
+      // Known and accepted: a forward to a SUBDOMAIN of the company reads as
+      // external. A record cannot say which subdomains a tenant owns.
+      { field: "message", operator: "regex", value: "(?i)(by [^\\s@]{1,64}@([A-Za-z0-9.-]{1,60})(?![A-Za-z0-9.-])[^\\n]{0,300}(ForwardTo|RedirectTo|ForwardAsAttachmentTo|ForwardingSmtpAddress|ForwardingAddress)[=:\\s\"']{1,4}(smtp:)?[^\\s@\"']{1,64}@(?!\\2(?![A-Za-z0-9.-]))|(\\bForwardTo|\\bRedirectTo|ForwardingSmtpAddress|\\bforward\\w{0,3}|\\bredirect\\w{0,3})[^\\n]{0,40}@(gmail|yahoo|hotmail|outlook|proton(mail)?|aol|gmx|mail)\\.(com|me|ru)\\b|email_forwarding_out_of_domain)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -3,6 +3,166 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1319.0] - 2026-09-20
+
+### Fixed — every failed Microsoft 365 sign-in read as a success
+
+Entra states the outcome of a sign-in in two places, depending on how the tenant
+ships its logs:
+
+```
+Graph / bare shape       status.errorCode   50126     (a number)
+Azure Monitor envelope   resultType         "50126"   (a string)
+```
+
+The parser read only the first. Diagnostic settings — which is how an M365
+tenant actually exports sign-in logs — produced:
+
+```
+OK sign-in: jdoe@contoso.com via Office 365
+```
+
+for an invalid password. No FAILED, no error code, no reason. Through that route
+every brute force, password spray, lockout and MFA denial was indistinguishable
+from a successful logon on the one field rules read, and the record was filed at
+`info` with `action: sign_in_success`.
+
+This is the Key Vault defect again — the parser tested for `Failed` while Azure
+wrote `Failure` — and it has the same shape and the same cost: not a missing
+record, but evidence pointing the wrong way.
+
+`tests/a-failed-sign-in-must-say-failed.test.ts` drives `parseLogLine` on both
+envelopes, in both directions. The failure mode of a fix like this is a parser
+that now calls everything failed: `resultType: "0"` is the SUCCESSFUL case and
+it is a string, so a truthiness test on it would mark every good sign-in as a
+failure. That case is pinned too, along with a record carrying no outcome field
+at all.
+
+### Fixed — the protocol the client spoke reached no rule
+
+The same parser dropped `clientAppUsed`. Entra records it on every sign-in, and
+for mailbox takeover it is the whole question: IMAP4, POP3, SMTP Auth and "Other
+clients" have nowhere to put a second factor, so a password alone gets in and
+Conditional Access never runs.
+
+`MFA Bypass Using Legacy Authentication Protocol` was waiting for the identity
+provider to announce its own failure — `IMAP.*auth.*mfa.*bypass`,
+`smtp.*auth.*no.*mfa`, `basic.*auth.*bypass.*mfa`. A real IMAP4 sign-in and a
+real SMTP Auth sign-in were measured MISS against the whole library. The rule
+reads the field now.
+
+A legacy sign-in that FAILED is negated — it bypassed nothing, and it is the
+spray rules' business. That check could not have worked before this release:
+through diagnostic settings the failure composed as `OK`.
+
+Exchange ActiveSync and Exchange Web Services are deliberately absent. Both are
+legacy, and both are also how an old phone and a backup tool legitimately
+connect; the four kept here have no such routine use.
+
+### Fixed — a rule named "to External Domain" with no test for external
+
+```
+New-InboxRule by jdoe@contoso.com Name=To my assistant ForwardTo=assistant@contoso.com
+```
+
+An employee forwarding their own mail to their assistant raised `Email
+Forwarding Rule Created to External Domain`, and `Business Email Compromise
+Setup` raised a **CRITICAL** beside it, against a named employee.
+
+The hardcoded `@(?!corp\.|company\.)` had been removed from this rule as a guess
+at the customer's own domain — correctly, since it is wrong for every customer
+not called corp or company — and nothing replaced it.
+
+Nothing needed to. The record names the actor AND the destination, so the two
+domains can be compared to each other:
+
+```
+by …@([A-Za-z0-9.-]{1,60})(?![A-Za-z0-9.-]) … ForwardTo=…@(?!\2(?![A-Za-z0-9.-]))
+```
+
+The pin on the capture is the fix inside the fix: a greedy group backtracks to
+`contoso.co`, leaves the `m` to the filler, and the lookahead then declares the
+company's own domain foreign. That version passed every test but the one that
+mattered, and the mutation which unpins it is in the gate.
+
+Known and accepted: a forward to a SUBDOMAIN reads as external. A record cannot
+say which subdomains a tenant owns.
+
+Two branches complete it — a consumer mail host, which is external by
+construction, and Google Workspace's `email_forwarding_out_of_domain`, where
+Google performs the test itself. The Google branch needed the rule's SOURCE gate
+widened as well: it listed Exchange, Office365, Gmail and O365, and rejected
+`gworkspace-user_accounts` before the message was read. That is the second time
+in this repo a `source contains` clause has silently made a rule dark for one
+provider's customers.
+
+**`Suspicious Email Forwarding Rule` is withdrawn**, declared in
+`RETIRED_RULE_NAMES`. It was the third rule on one event and the one still
+carrying `@(?!company)` — CRITICAL on any forward whose destination domain was
+not literally the word "company".
+
+`Business Email Compromise Setup` keeps the half that is its own and is the
+stronger half: the rule that HIDES ITSELF. A mailbox rule named `.` that deletes
+what it forwards, or files it into RSS Feeds and marks it read; SendAs or
+FullAccess on somebody else's mailbox; and forwarding set with **no copy
+retained**, which is a fact that needs no domain comparison — that last branch
+came back because the efficacy suite went red on a raw Exchange audit line that
+names no actor at all.
+
+Its permission window widened 60 → 120 characters: the composed message is
+`Add-MailboxPermission by attacker@corp Identity=ceo@corp AccessRights=FullAccess`,
+and 60 fell two characters short of the evidence. It had never been exercised on
+a real line.
+
+### Fixed — header spoofing, as a mail server actually records it
+
+Six prose chains wanted SPF, DKIM and DMARC in one fixed word order with the
+conclusion attached. A mail server writes:
+
+```
+spf=fail (sender IP is 203.0.113.7) smtp.mailfrom=ceo@contoso.com;
+dkim=none header.d=contoso.com; dmarc=fail action=quarantine header.from=contoso.com
+```
+
+Three separate conditions, because they are three independent facts and the
+order is the checker's business. **All three are required, and that is the
+discrimination rather than caution:**
+
+- FORWARDED mail breaks SPF while the DKIM signature survives.
+- A MAILING LIST rewrites the body so DKIM breaks while its own SPF passes.
+- A BULK-MAIL PROVIDER fails SPF, passes DKIM on its own domain, and fails
+  DMARC on alignment — three-quarters of the way to a spoof, on the newsletter
+  a small business sends every month.
+
+All three are in the benign corpus. The third was added mid-batch: dropping the
+DKIM condition left the suite green, because every other benign line was already
+rejected by SPF or DMARC alone. It is what makes that condition load-bearing.
+
+### Verified
+
+Probe: both legacy-auth sign-ins, all three forwarding records and the
+three-way authentication failure now fire where they raised nothing; the
+internal forward, the internal archive forward, the filing rule, the browser
+sign-in and the passing mail stay quiet.
+
+Twelve mutations run, all red — two only after a real hole in the gate was
+closed first (the DKIM condition above, and a stale length pin in gate 891 that
+was failing on a fix rather than on a defect).
+
+Efficacy 1350 → **1356/1356**. False positives **0.00%**. Threshold-bench false
+positives **0**. Multiplicity **1.38** with coverage 1224 → **1230**. PROVEN
+742 → **743**, UNTESTED 589 → **587** of 1,333. Prose chains **342 → 340**,
+ratchet lowered in the same commit. Security-regression gate **12,000 passed, 0
+failed**. `rules:verify`, `rules:reachable`, `rules:collide`, `rules:deadbranch`,
+`rules:healthy`, `parsers:claims`, `repo-integrity`, `readme-claims-match-source`,
+`category-fidelity`, `parser-universe`, `log-category-canonical`,
+`a-missing-field-is-absent-not-the-word-undefined`,
+`destructive-gates-run-for-real` all green; tsc clean.
+
+Not exercised here: Docker, a live Microsoft 365 tenant, or a real mail server.
+Every record above is a shape written against published vendor formats and run
+through this repository's own ingest paths.
+
 ## [2.1318.0] - 2026-09-20
 
 ### Fixed

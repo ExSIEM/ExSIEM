@@ -2368,7 +2368,32 @@ export function parseAzureADSignIn(obj: any): NormalizedLog | null {
   // Must have sign-in specific fields
   if (!p.status && !p.conditionalAccessStatus && !p.ipAddress && p.clientAppUsed === undefined) return null;
 
-  const failed = p.status?.errorCode !== 0 && p.status?.errorCode !== undefined;
+  // THE OUTCOME IS STATED TWICE, IN TWO SHAPES, AND ONLY ONE WAS READ. The
+  // Graph shape carries `status.errorCode` (a number). The Azure Monitor
+  // envelope — which is how an M365 tenant actually ships sign-in logs, via
+  // diagnostic settings — carries `resultType` (a STRING: "0" for success, the
+  // Entra error code otherwise) and `resultDescription` for the prose. Reading
+  // only the first meant a real failure came out as:
+  //
+  //   OK sign-in: jdoe@contoso.com via Office 365
+  //
+  // for `resultType: "50126"`, which is an invalid password. Through that route
+  // EVERY failed sign-in read as a success: no FAILED, no errorCode, nothing for
+  // a brute-force, spray or lockout rule to match on. This is the same defect
+  // class as the Key Vault parser testing for `Failed` when Azure writes
+  // `Failure` — a refusal indistinguishable from an allow.
+  const rt = p.resultType === undefined || p.resultType === null ? "" : String(p.resultType).trim();
+  const rtFailed = rt !== "" && rt !== "0" && !/^(none|success)$/i.test(rt);
+  const failed = (p.status?.errorCode !== 0 && p.status?.errorCode !== undefined) || rtFailed;
+  const errCode = p.status?.errorCode ?? (rtFailed ? rt : undefined);
+  const failureReason = p.status?.failureReason || p.resultDescription || "";
+  // The protocol the client spoke. Entra records it on every sign-in and it was
+  // dropped, which left the library unable to see legacy authentication at all:
+  // IMAP4, POP3, SMTP Auth and "Other clients" are the protocols that cannot do
+  // multi-factor and are therefore the way an attacker with a password gets past
+  // it. `MFA Bypass Using Legacy Authentication Protocol` was waiting for a log
+  // to say `imap.*auth.*mfa.*bypass`; this is what the log actually says.
+  const clientApp = String(p.clientAppUsed ?? "").trim();
   const user = p.userPrincipalName || p.signInIdentifier;
 
   // Identity Protection risk fields attached to the sign-in. A SUCCESSFUL
@@ -2408,7 +2433,8 @@ export function parseAzureADSignIn(obj: any): NormalizedLog | null {
     // password-spray victim from a CA-blocked session, and localized tenants
     // send that prose in their own language.
     message: `${failed ? "FAILED" : "OK"} sign-in: ${user || "unknown"} via ${p.appDisplayName || "unknown"}`
-      + (failed ? ` errorCode=${p.status?.errorCode ?? "?"} (${p.status?.failureReason || ""})` : "")
+      + (clientApp ? ` clientApp=${clientApp}` : "")
+      + (failed ? ` errorCode=${errCode ?? "?"}${failureReason ? ` (${failureReason})` : ""}` : "")
       + riskTag,
     sourceIp: safeIp(p.ipAddress), user, hostname: p.deviceDetail?.displayName,
     action: hasHighRisk || hasMedRisk
