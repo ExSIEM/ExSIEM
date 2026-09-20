@@ -1,5 +1,5 @@
 {
-  "total": 3451,
+  "total": 3450,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 419,
     "@typescript-eslint/no-misused-promises": 1954,
@@ -13,7 +13,7 @@
     "no-loss-of-precision": 1,
     "no-sparse-arrays": 3,
     "no-unused-vars": 25,
-    "no-useless-assignment": 86,
+    "no-useless-assignment": 85,
     "no-useless-catch": 2,
     "prefer-const": 64
   },
@@ -362,7 +362,6 @@
     "tests/cluster-rate-limit.test.ts": 1,
     "tests/cluster-resilience.test.ts": 1,
     "tests/correlation-regex-execution-budget.test.ts": 1,
-    "tests/db-gates-fail-closed.test.ts": 1,
     "tests/db-push-drops-no-runtime-column.test.ts": 1,
     "tests/deception-route-cluster-propagation.test.ts": 1,
     "tests/detection-burst-window.test.ts": 1,

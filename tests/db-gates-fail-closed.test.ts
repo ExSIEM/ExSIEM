@@ -150,6 +150,48 @@ function silentlySkips(src: string): boolean {
       if (/\breturn\s*;|process\.exit\(|\bskip\(/.test(blk)) return true;
     }
   }
+  return connectFailureSkips(src);
+}
+
+/**
+ * The second question, which this detector could not see for months.
+ *
+ * The guards above all ask "is DATABASE_URL set". Fourteen gates asked whether
+ * connecting WORKS, and answered a refusal with
+ *
+ *     try { await client.connect(); } catch (e) {
+ *       console.log("⏭  SKIP — no reachable Postgres …"); process.exit(0);
+ *     }
+ *
+ * There is no missing environment variable anywhere in that, so every pattern
+ * above misses it — and the result is the same unearned green. It surfaced
+ * because tests/ticket-two-way-sync.test.ts printed that SKIP on a sandbox
+ * whose Postgres had stopped, while sitting in a CI lane that starts one.
+ *
+ * In a DB-bearing lane a refused connection means the job is broken — Postgres
+ * did not start, the role is wrong, the port is taken — and none of those are a
+ * reason to report that the gate passed. requireLiveDbConnection() is the
+ * fix: non-zero under CI, NOT VERIFIED locally.
+ */
+function connectFailureSkips(src: string): boolean {
+  const lines = src.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (!/process\.exit\(\s*0\s*\)/.test(lines[i])) continue;
+    const back = lines.slice(Math.max(0, i - 10), i).join("\n");
+    const far = lines.slice(Math.max(0, i - 40), i).join("\n");
+    if (!/\bcatch\s*(?:\([^)]*\))?\s*\{/.test(back)) continue;
+    if (!/\.connect\(\)|new pg\.Client|createPool|pool\.connect/.test(far)) continue;
+    // requireLiveDbConnection's own exit(0) is the fail-open half of the helper
+    // and is reached only off CI, so it is not a silent skip.
+    if (/requireLiveDbConnection/.test(back)) continue;
+    return true;
+  }
+  // A catch that merely LOGS a connection failure and lets the run continue is
+  // the same thing without the exit: the live assertions never execute and the
+  // summary reports whatever else passed.
+  for (const m of src.matchAll(/catch\s*(?:\([^)]*\))?\s*\{\s*console\.log\([^\n]*(?:unreachable|no reachable|skipped|SKIP)[^\n]*\);?\s*\}/gi)) {
+    if (!/requireLiveDbConnection/.test(m[0])) return true;
+  }
   return false;
 }
 
@@ -255,7 +297,7 @@ function main() {
 
     const hollow: string[] = [];
     for (const [rel, jobName] of candidates) {
-      let out = "";
+      let out: string;
       try {
         out = execFileSync("npx", ["tsx", join(root, rel)], {
           cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 240_000,

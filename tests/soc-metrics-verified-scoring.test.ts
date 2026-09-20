@@ -50,6 +50,7 @@ import { fileURLToPath } from "url";
 import { readFileSync } from "fs";
 import crypto from "crypto";
 import pg from "pg";
+import { requireLiveDbConnection } from "./_require-live-db";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL || "";
@@ -71,8 +72,7 @@ const client = new pg.Client({ connectionString: DATABASE_URL });
 try {
   await client.connect();
 } catch (e: any) {
-  console.log(`\n⏭  SKIP — no reachable Postgres at DATABASE_URL (${e?.message ?? e}).\n`);
-  process.exit(0);
+  requireLiveDbConnection("soc-metrics-verified-scoring", e);
 }
 
 let child: ChildProcess | null = null;

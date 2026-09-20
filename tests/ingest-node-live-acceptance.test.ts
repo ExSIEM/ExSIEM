@@ -62,6 +62,7 @@ import crypto from "crypto";
 import pg from "pg";
 import { purgeTenant, tenantResidue } from "./_tenant-cleanup";
 import { freePort } from "./_free-port";
+import { requireLiveDbConnection } from "./_require-live-db";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -98,9 +99,9 @@ const client = new pg.Client({ connectionString: DATABASE_URL });
 try {
   await client.connect();
 } catch (e: any) {
-  console.log(`\n⏭  SKIP — no reachable Postgres at DATABASE_URL (${e?.message ?? e}).`);
-  console.log("   This gate needs a live database; the DB-free suites cover the rest.\n");
-  process.exit(0);
+  // Runs in http-integration and multinode-sized, both of which provide a
+  // database — so a refused connection is a broken job, not a lane without one.
+  requireLiveDbConnection("ingest-node-live-acceptance", e);
 }
 
 const stateDir = mkdtempSync(join(tmpdir(), "ex25-state-"));

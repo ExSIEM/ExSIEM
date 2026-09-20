@@ -21,6 +21,7 @@
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { requireLiveDbConnection } from "./_require-live-db";
 
 process.env.NODE_ENV ??= "test";
 const DB_GIVEN = !!process.env.DATABASE_URL;
@@ -95,7 +96,7 @@ async function main() {
       ok(/must not end with escape character/.test(rawErr), `the unescaped term reproduces the PostgreSQL error (${rawErr || "no error?"})`);
       const r = await c.query("select count(*)::int as n from alerts where title ilike $1", ["%" + st.escapeLike("\\") + "%"]);
       ok(Number.isInteger(r.rows[0].n), "…and the escaped term runs (matches only titles containing a literal backslash)");
-    } catch (e: any) { console.log(`  ⏭  database unreachable (${e.message}) — skipped`); }
+    } catch (e: any) { requireLiveDbConnection("the LIKE-escaping live probe", e); }
     finally { await c.end().catch(() => {}); }
   }
 

@@ -41,6 +41,7 @@ import { fileURLToPath } from "url";
 import crypto from "crypto";
 import pg from "pg";
 import { freePort } from "./_free-port";
+import { requireLiveDbConnection } from "./_require-live-db";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@127.0.0.1:5432/exsiem";
@@ -75,8 +76,7 @@ const client = new pg.Client({ connectionString: DATABASE_URL });
 try {
   await client.connect();
 } catch (e: any) {
-  console.log(`\n⏭  SKIP — no reachable Postgres at DATABASE_URL (${e?.message ?? e}).\n`);
-  process.exit(0);
+  requireLiveDbConnection("ticket-two-way-sync", e);
 }
 
 // ── Source pins that need no server ─────────────────────────────────────────
@@ -354,10 +354,21 @@ console.log("\n── 5. Tenant B's link with the same key is untouched by tenan
   ok(cB.status === "open" && linkB.last_status === null, `case B1 is still open and its link never synced (got ${cB.status}/${linkB.last_status})`);
   const actsB = await activities(caseB1);
   ok(!actsB.some((x) => x.activity_type === "status_change"), "case B1 has no status_change row");
+  // Snapshot A's timeline BEFORE B's delivery. The previous form of the
+  // assertion below read `(await activities(caseA1)).length === (await
+  // activities(caseA1)).length` — a value compared to itself, true whatever
+  // happened — and its other half checked that A1 was still "resolved", which
+  // it already was two assertions earlier and which B's own "Done" event maps
+  // to anyway. Neither half could see a cross-tenant leak.
+  const actsABefore = await activities(caseA1);
   // And B's own token moves B's case — the key is resolved inside B.
   const r = await anon(`/api/integrations/tickets/webhook/jira`, { body: jiraEvent(keyA1, "Done", "done", "Bea"), headers: { "x-webhook-token": TOKEN_B } });
   ok(r.status === 202 && (await caseRow(caseB1)).status === "resolved", "tenant B's token resolves the same key to tenant B's case");
-  ok((await caseRow(caseA1)).status === "resolved" && (await activities(caseA1)).length === (await activities(caseA1)).length, "…without touching tenant A");
+  const actsAAfter = await activities(caseA1);
+  ok(actsAAfter.length === actsABefore.length,
+    `…and tenant A's timeline gained nothing from it (${actsABefore.length} → ${actsAAfter.length})`);
+  ok(!actsAAfter.some((x) => /Bea/.test(String(x.content))),
+    "…and no row attributed to tenant B's reporter appears on tenant A's case");
 }
 
 // ── 6. Unknown ticket ───────────────────────────────────────────────────────
@@ -427,7 +438,12 @@ console.log("\n── 8. Resolving the case posts to the ticket ──");
   ok(got && text.includes(`Contained the host ${MARK}`) && text.includes("resolved") && text.includes("Ticket Gate"), `Jira received the resolution as an ADF comment naming the analyst (${JSON.stringify(text).slice(0, 160)})`);
   const link = await until(async () => (await client.query(`SELECT last_sync_source FROM case_ticket_links WHERE case_id = $1`, [caseA2])).rows[0]?.last_sync_source === "outbound");
   ok(link, "the link records the outbound sync");
-  ok((await activities(caseA2)).some((x) => x.content === `Resolution posted to Jira ${keyA2} as a comment`), "…and the timeline records it");
+  // The timeline row and the link's last_sync_source are two separate writes on
+  // the same async outbound path. Both assertions above poll with until(); this
+  // one read once and lost the race on CI run 2964 — 90 passed, 1 failed, with
+  // everything either side of it green.
+  const timed = await until(async () => (await activities(caseA2)).some((x) => x.content === `Resolution posted to Jira ${keyA2} as a comment`));
+  ok(timed, "…and the timeline records it");
 }
 
 // ── 9. ServiceNow: webhook in, PATCH out, echo is a no-op ───────────────────

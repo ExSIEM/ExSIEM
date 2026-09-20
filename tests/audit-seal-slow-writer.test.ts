@@ -44,6 +44,7 @@
  */
 import crypto from "crypto";
 import pg from "pg";
+import { requireLiveDbConnection } from "./_require-live-db";
 
 process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || "0".repeat(64);
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-at-least-32-chars-long";
@@ -68,8 +69,7 @@ const client = new pg.Client({ connectionString: DATABASE_URL });
 try {
   await client.connect();
 } catch (e: any) {
-  console.log(`\n⏭  SKIP — no reachable Postgres at DATABASE_URL (${e?.message ?? e}).\n`);
-  process.exit(0);
+  requireLiveDbConnection("audit-seal-slow-writer", e);
 }
 
 const { sealAuditLog, verifyAuditLog } = await import("../server/auditSeal");

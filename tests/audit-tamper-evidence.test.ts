@@ -25,6 +25,7 @@ import pg from "pg";
 // The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
 // handlers this file pins can move to a split module without warning.
 import { readRouteSource } from "./_route-source";
+import { requireLiveDbConnection } from "./_require-live-db";
 
 process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || "0".repeat(64);
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-at-least-32-chars-long";
@@ -41,9 +42,11 @@ const client = new pg.Client({ connectionString: DATABASE_URL });
 try {
   await client.connect();
 } catch (e: any) {
-  // No database at all — the DB-free CI lane. Skipping is correct here.
-  console.log(`\n⏭  SKIP — no reachable Postgres at DATABASE_URL (${e?.message ?? e}).\n`);
-  process.exit(0);
+  // The comment here used to read "No database at all — the DB-free CI lane.
+  // Skipping is correct here." It is not a DB-free lane: this file runs in
+  // http-integration, which starts Postgres and sets DATABASE_URL. A refused
+  // connection there is a broken job, and exiting 0 reported a pass for it.
+  requireLiveDbConnection("audit-tamper-evidence", e);
 }
 try {
   await client.query("SELECT 1 FROM audit_checkpoints LIMIT 1");
