@@ -743,7 +743,10 @@ moves individually after a failed batch before returning to batch mode.
   drain stats show `correlationOutbox.deadTotal` rising. Retries are
   at-least-once: alert fingerprint dedup absorbs a repeat, but a repeated run
   can still bump `duplicate_count`/`trigger_count` and re-emit the live
-  `RULE_MATCH_IMMEDIATE` broadcast.
+  `RULE_MATCH_IMMEDIATE` broadcast. A moved row is leased to the lane that
+  moved it for two minutes from the insert, so the sweeper only picks up what
+  that lane's own inline attempt did not settle — not rows it is still
+  correlating.
 
 `INGEST_CORRELATION_MAX_ATTEMPTS` (default `10`) is the number of correlation
 attempts (the inline one counts) before a row is parked in

@@ -62,15 +62,15 @@ console.log("\n── 1. The outbox row commits with the log, in the same statem
   const sql = norm(drain.DRAIN_SQL);
   const del = sql.indexOf("DELETE FROM ingest_queue");
   const ins = sql.indexOf("INSERT INTO security_logs");
-  const box = sql.indexOf("INSERT INTO correlation_outbox (log_id, tenant_id)");
+  const box = sql.indexOf("INSERT INTO correlation_outbox (log_id, tenant_id, next_attempt_at)");
   ok(del >= 0 && ins > del && box > ins, "DRAIN_SQL: DELETE ingest_queue → INSERT security_logs → INSERT correlation_outbox, one CTE chain");
-  ok(/ins_outbox AS \( INSERT INTO correlation_outbox \(log_id, tenant_id\) SELECT id, tenant_id FROM claimed ON CONFLICT \(log_id\) DO NOTHING RETURNING 1 \)/.test(sql),
-    "…the outbox insert selects every CLAIMED id (idempotent on log_id, so redelivery cannot double-enqueue)");
+  ok(/ins_outbox AS \( INSERT INTO correlation_outbox \(log_id, tenant_id, next_attempt_at\) SELECT id, tenant_id, now\(\) \+ \(\$2::float8 \* interval '1 millisecond'\) FROM claimed ON CONFLICT \(log_id\) DO NOTHING RETURNING 1 \)/.test(sql),
+    "…the outbox insert selects every CLAIMED id (idempotent on log_id, so redelivery cannot double-enqueue), LEASED to this lane: inserted due immediately, the sweeper claimed rows the lane was still correlating inline");
   ok(/\(SELECT count\(\*\) FROM ins_outbox\)::int AS outbox_count/.test(sql), "…and the statement reports how many were enqueued");
   ok(!/;\s*WITH/.test(sql) && sql.split("WITH claimed").length === 2, "…in ONE statement — not a second query that a crash could skip");
 
   const poison = norm(drain.POISON_MOVE_SQL);
-  ok(/DELETE FROM ingest_queue WHERE ctid = \$1 RETURNING \*/.test(poison) && /INSERT INTO security_logs SELECT \* FROM claimed ON CONFLICT \(id\) DO NOTHING/.test(poison) && /INSERT INTO correlation_outbox \(log_id, tenant_id\) SELECT id, tenant_id FROM claimed ON CONFLICT \(log_id\) DO NOTHING/.test(poison),
+  ok(/DELETE FROM ingest_queue WHERE ctid = \$1 RETURNING \*/.test(poison) && /INSERT INTO security_logs SELECT \* FROM claimed ON CONFLICT \(id\) DO NOTHING/.test(poison) && /INSERT INTO correlation_outbox \(log_id, tenant_id, next_attempt_at\) SELECT id, tenant_id, now\(\) \+ \(\$2::float8 \* interval '1 millisecond'\) FROM claimed ON CONFLICT \(log_id\) DO NOTHING/.test(poison),
     "the poison-row (one-at-a-time) move enqueues the outbox row too — those rows were never correlated at all before");
 
   const ddl = (drain.OUTBOX_DDL as string[]).map(norm).join("\n");
@@ -99,6 +99,8 @@ console.log("\n── 2. Success pays the debt: the moved ids are deleted from t
   ok(!!settle && JSON.stringify(settle.params[0]) === JSON.stringify(["log-a", "log-b", "log-c"]), "…for exactly the ids it moved");
   ok(!c.calls.some((k) => /attempts = attempts \+ 1/.test(k.sql)), "…and records no failure");
   ok(!c.calls.some((k) => k.sql === "BEGIN"), "…and never entered the poison pass (a correlation failure must not look like a bad row)");
+  const drainCall = c.calls.find((k) => k.sql === drain.DRAIN_SQL);
+  ok(drainCall?.params?.[1] === 120_000, `the lane passes the sweep lease (120 s) with the drain, so the rows it is about to correlate are not due for any sweeper (got ${JSON.stringify(drainCall?.params)})`);
 }
 
 console.log("\n── 3. Failure keeps the debt: attempts+1, the error, exponential backoff ──");
@@ -198,6 +200,8 @@ console.log("\n── 5. Wiring: DDL at start, sweeper on a timer and on the idl
   ok(/void sweepCorrelationOutbox\(copyPool, \{ force: true \}\);/.test(code), "…with a forced run at start, so debt left by a crash is picked up at boot");
   ok(/else \{\s*void sweepCorrelationOutbox\(\);\s*_timer = setTimeout\(tick, FLUSH_MS\);/.test(code), "…and from the drain's idle path");
   ok(/if \(_sweepTimer\) \{ clearInterval\(_sweepTimer\); _sweepTimer = null; \}/.test(code), "stopIngestQueueDrain clears it");
+  ok(/client\.query\(POISON_MOVE_SQL, \[ctid, CORRELATION_SWEEP_LEASE_MS\]\)/.test(code) && /client\.query\(DRAIN_SQL, \[BATCH_MAX, CORRELATION_SWEEP_LEASE_MS\]\)/.test(code),
+    "both moves hand the lease to the statement — the poison pass too, whose rows are correlated inline just the same");
   ok(/await correlateMovedRows\(client, laneId, movedRows\);/.test(code) && !/catch \(err: any\) \{ dlog\.error\(`\[IngestQueueDrain\] lane \$\{laneId\} correlation error: /.test(code),
     "the lane's old log-and-forget catch is gone; correlation goes through the settling wrapper");
   const cfg = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "docs", "CONFIGURATION.md"), "utf8");

@@ -106,8 +106,8 @@ export const DRAIN_SQL = `
     ON CONFLICT (id) DO NOTHING
     RETURNING 1
   ), ins_outbox AS (
-    INSERT INTO correlation_outbox (log_id, tenant_id)
-    SELECT id, tenant_id FROM claimed
+    INSERT INTO correlation_outbox (log_id, tenant_id, next_attempt_at)
+    SELECT id, tenant_id, now() + ($2::float8 * interval '1 millisecond') FROM claimed
     ON CONFLICT (log_id) DO NOTHING
     RETURNING 1
   )
@@ -145,8 +145,8 @@ export function getIngestQueueDeadTotal(): number { return _deadTotal; }
 export const POISON_MOVE_SQL = `
   WITH claimed AS (DELETE FROM ingest_queue WHERE ctid = $1 RETURNING *),
        ins AS (INSERT INTO security_logs SELECT * FROM claimed ON CONFLICT (id) DO NOTHING RETURNING 1)
-  INSERT INTO correlation_outbox (log_id, tenant_id)
-  SELECT id, tenant_id FROM claimed
+  INSERT INTO correlation_outbox (log_id, tenant_id, next_attempt_at)
+  SELECT id, tenant_id, now() + ($2::float8 * interval '1 millisecond') FROM claimed
   ON CONFLICT (log_id) DO NOTHING`;
 
 // ── Correlation outbox ───────────────────────────────────────────────────────
@@ -191,7 +191,14 @@ const CORRELATION_SWEEP_MIN_GAP_MS = 5_000;
 const CORRELATION_SWEEP_BATCH   = 500;
 // A claimed row is leased (its next_attempt_at pushed out) so another node's
 // sweeper does not correlate the same rows concurrently; a sweeper that dies
-// mid-batch simply lets the lease lapse and the rows come due again.
+// mid-batch simply lets the lease lapse and the rows come due again. The
+// lane that MOVES a row holds the same lease from the insert: DRAIN_SQL and
+// POISON_MOVE_SQL write next_attempt_at = now() + lease, so the sweeper
+// (this node's 30 s timer, or a sibling's) cannot claim rows the lane is
+// still correlating inline — which it did on every hot cycle when the rows
+// were inserted due immediately: the same batch ran through detection twice,
+// the sweeper counted retries that had never failed, and the lane's settle
+// then deleted rows out from under it.
 const CORRELATION_SWEEP_LEASE_MS = 120_000;
 
 // Success: the debt is paid. Failure: attempts+1, the reason, and a backoff
@@ -422,7 +429,7 @@ async function quarantinePoisonRows(client: PgQueryable, laneId: number): Promis
       if (!ctid) { await client.query("COMMIT"); break; }
       await client.query("SAVEPOINT one");
       try {
-        await client.query(POISON_MOVE_SQL, [ctid]);
+        await client.query(POISON_MOVE_SQL, [ctid, CORRELATION_SWEEP_LEASE_MS]);
         moved++;
       } catch (rowErr: any) {
         await client.query("ROLLBACK TO SAVEPOINT one");
@@ -451,7 +458,7 @@ export async function drainLaneWith(client: PgQueryable, laneId: number, deadlin
   let moved = 0;
   try {
     while (Date.now() < deadline) {
-      const result = await client.query(DRAIN_SQL, [BATCH_MAX]);
+      const result = await client.query(DRAIN_SQL, [BATCH_MAX, CORRELATION_SWEEP_LEASE_MS]);
       const claimed = result.rows[0]?.claimed_count ?? 0;
       if (claimed === 0) break;             // queue is empty
       // The rows are durable in security_logs now — and so is the record that
