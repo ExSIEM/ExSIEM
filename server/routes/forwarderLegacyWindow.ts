@@ -18,7 +18,7 @@ import { tenants as tenantsTable } from "@shared/schema";
 import { isAuthenticated } from "../auth";
 import { CacheService } from "../cacheService";
 import { db } from "../db";
-import { forwarderAuthMode, legacyWindowEndsAt, MAX_LEGACY_WINDOW_DAYS, LEGACY_WINDOW_EXPIRY_NOTICE_DAYS } from "../forwarderAuth";
+import { forwarderAuthMode, forwarderSecretRequired, legacyWindowEndsAt, MAX_LEGACY_WINDOW_DAYS, LEGACY_WINDOW_EXPIRY_NOTICE_DAYS } from "../forwarderAuth";
 import { createChildLogger } from "../logger";
 import { requireAdmin, requireSuperAdmin } from "../rbac";
 import { SecurityEvents, apiLimiter, auditLog, enforceTenantIsolation } from "../security";
@@ -149,7 +149,7 @@ export function registerForwarderLegacyWindowRoutes(app: Express): void {
         else summary.refusing++;
         if (r.expiringSoon) summary.expiringSoon++;
       }
-      res.json({ generatedAt: new Date(now).toISOString(), fleetCutoff: /^(1|true|yes|on)$/i.test(process.env.EXSIEM_REQUIRE_FORWARDER_SECRET ?? ""), summary, tenants: rows });
+      res.json({ generatedAt: new Date(now).toISOString(), fleetCutoff: forwarderSecretRequired(), summary, tenants: rows });
     } catch (error: any) {
       routeLog.error(`GET /api/admin/forwarder-auth-inventory failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to build forwarder auth inventory" });

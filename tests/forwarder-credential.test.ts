@@ -208,6 +208,8 @@ async function main(): Promise<void> {
       "the inventory is platform-wide, so it is superadmin only");
     ok(/forwarderAuthMode\(t, now\)/.test(inv.slice(0, 1200)) && !/forwarderSecretHash/.test(inv),
       "…reports the authenticator's own verdict per tenant, and never touches the hash");
+    ok(/fleetCutoff: forwarderSecretRequired\(\)/.test(inv.slice(0, 1800)) && !/EXSIEM_REQUIRE_FORWARDER_SECRET/.test(inv.slice(0, 1800)),
+      "…and reports the fleet cut-off by asking the authenticator, not through a second copy of its regex that could drift");
   }
 
   console.log("\n=== both ingest routes authenticate, and separately from lookup ===");
