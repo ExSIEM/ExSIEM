@@ -714,6 +714,17 @@ those rules cannot be declared from the workflow file, which is why the job
 names the environment. Nothing can get tagged that didn't pass all CI jobs.
 `tests/release-workflow-provenance.test.ts` holds all of this in place.
 
+`.github/CODEOWNERS` names the repository owner for the release-authority
+files — those workflows, the `main` ruleset under `.github/rulesets/`, the
+Dependabot policy that moves the action pins, the release tooling that writes
+the version surfaces, and CODEOWNERS itself — so GitHub requests that review
+on any pull request touching them; `tests/codeowners-release-authority.test.ts`
+keeps every surface covered. Making the review *required* is a ruleset
+setting (a `pull_request` rule with "require review from Code Owners", under
+**Settings → Rules → main-ci-gate**), and it is left to the owner on purpose:
+it also ends direct pushes to those paths, which is the point, and also a
+change to how `main` is worked on.
+
 Every third-party action the workflows run is pinned to a commit SHA with its
 release in a trailing comment; Dependabot bumps both together, and
 `tests/workflow-actions-sha-pinned.test.ts` refuses a mutable tag.

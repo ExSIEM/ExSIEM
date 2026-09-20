@@ -1,0 +1,24 @@
+# Code owners for the release-authority surfaces.
+#
+# GitHub requests a review from the owner on any pull request that touches a
+# matched path. Whether that review is REQUIRED is a setting on the `main`
+# ruleset ("require review from Code Owners" on a pull-request rule), and it is
+# the repository owner's call: it also ends direct pushes to these paths. See
+# CONTRIBUTING.md, "Release assets and provenance".
+# tests/codeowners-release-authority.test.ts keeps every surface below owned.
+# The last matching line wins.
+
+# The workflows that run CI, cut the tag, sign the MSI and attach the add-ons.
+/.github/workflows/            @Arkus626
+
+# The ruleset that protects main, and the policy that moves the action pins.
+/.github/rulesets/             @Arkus626
+/.github/dependabot.yml        @Arkus626
+
+# Ownership itself is not editable without its owner.
+/.github/CODEOWNERS            @Arkus626
+
+# The tools that write the release surfaces: VERSION, package.json, CHANGELOG,
+# the README banner, the API document versions and the Helm appVersion.
+/tools/release-notes.mjs       @Arkus626
+/tools/stamp-docs-version.mjs  @Arkus626
