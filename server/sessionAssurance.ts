@@ -262,20 +262,34 @@ export async function lookupTenantMfaRequired(tenantId: string | null | undefine
 /**
  * Paths a session that has NOT yet satisfied the policy may still reach:
  * everything needed to satisfy it (mfa-* covers setup, verify and step-up),
- * the way out (logout), the identity read the client boots from, and the
- * policy toggle itself — without that carve-out an admin who flipped
- * org-wide MFA on before configuring their own second factor locked the
- * whole tenant out with no self-service recovery.
+ * the way out (logout), and the identity read the client boots from.
  */
 export const MFA_EXEMPT_PATH_PREFIXES: readonly string[] = [
   "/api/auth/mfa-",
   "/api/auth/logout",
   "/api/auth/user",
+];
+
+/**
+ * Exempt for READS only. The client renders the policy state — and the
+ * "set up your own factor first" guidance — from GET /api/admin/mfa-policy,
+ * so a gated admin must still be able to read it. The POST is a write that
+ * can turn the policy OFF for every user in the tenant; letting a session
+ * that has not satisfied the policy do that would hand a phished password
+ * the one switch the policy exists to put behind a second factor. The
+ * lockout the old whole-path carve-out guarded against (an admin enabling
+ * org-wide MFA before enrolling) is refused by the route itself, and the
+ * exempt mfa-* paths are the self-service way through.
+ */
+export const MFA_EXEMPT_READ_PATH_PREFIXES: readonly string[] = [
   "/api/admin/mfa-policy",
 ];
 
-export function isMfaExemptPath(fullPath: string): boolean {
-  return MFA_EXEMPT_PATH_PREFIXES.some((p) => fullPath.startsWith(p));
+/** `method` defaults to a write: a caller that does not say is not exempted on the read-only list. */
+export function isMfaExemptPath(fullPath: string, method: string = "POST"): boolean {
+  if (MFA_EXEMPT_PATH_PREFIXES.some((p) => fullPath.startsWith(p))) return true;
+  const m = String(method ?? "").toUpperCase();
+  return (m === "GET" || m === "HEAD") && MFA_EXEMPT_READ_PATH_PREFIXES.some((p) => fullPath.startsWith(p));
 }
 
 /** The principal passport serialised into this session, if any. */
@@ -316,7 +330,7 @@ export type MfaGateVerdict =
 export function evaluateMfaGate(req: any, dbUser: any): MfaGateVerdict | null {
   if (!tenantMfaRequiredFor(req)) return null;
   const fullPath = String(req?.baseUrl ?? "") + String(req?.path ?? "");
-  if (isMfaExemptPath(fullPath)) return null;
+  if (isMfaExemptPath(fullPath, req?.method)) return null;
   if (sessionMfaSatisfied(req, dbUser)) return null;
   if (dbUser?.mfaEnabled === true) {
     return {

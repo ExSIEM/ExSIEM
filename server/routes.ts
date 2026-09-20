@@ -15147,10 +15147,10 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       // Lockout prevention: an admin who flips org-wide MFA on before they
       // have their own MFA set up would be unable to make any subsequent
-      // request once tenantMfaRequired is cached into their session. Even
-      // /api/admin/mfa-policy gets the carve-out in the middleware as a
-      // safety net, but defending in depth here too produces a clearer
-      // error than "mfaSetupRequired" with no actionable guidance.
+      // request once tenantMfaRequired is cached into their session. The
+      // middleware exempts only the GET of this path (the client reads the
+      // policy and this guidance from it); this POST is gated like any other
+      // write, so turning the policy OFF needs a session that satisfied it.
       if (mfaRequired === true) {
         const userId = req.user?.claims?.sub || req.user?.id;
         if (userId) {

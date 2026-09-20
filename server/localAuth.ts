@@ -320,6 +320,11 @@ export function setupLocalAuth(app: Express) {
       await new Promise<void>((resolve, reject) =>
         req.session.regenerate((err) => (err ? reject(err) : resolve())));
       (req.session as any).nativeUserId = user.id;
+      // Stamped like every other native mint: the legacy clause in
+      // sessionAssurance.ts treats an UNSTAMPED native session as pre-dating
+      // the stamp and lets an enrolled user through on enrolment alone. A
+      // register session presented a password and nothing else.
+      (req.session as any).loginMethod = "password";
       (req.session as any).loginAt = Date.now();
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
       await recordNativeSession(req, user);

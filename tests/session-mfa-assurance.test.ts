@@ -64,11 +64,12 @@ async function run(opts: {
   path?: string;
   baseUrl?: string;
   principal?: any;      // passport principal (federated session)
+  method?: string;      // GET unless the case is about a write
 }): Promise<Outcome> {
   const out: Outcome = { next: false };
   const session: any = { ...opts.session, destroy: (cb?: any) => cb?.(), save: (cb?: any) => cb?.(), regenerate: (cb?: any) => cb?.() };
   const req: any = {
-    session, path: opts.path ?? "/api/offenses", baseUrl: opts.baseUrl ?? "", method: "GET",
+    session, path: opts.path ?? "/api/offenses", baseUrl: opts.baseUrl ?? "", method: opts.method ?? "GET",
     ip: "127.0.0.1", headers: {}, socket: {}, get: () => undefined, hostname: "localhost",
     isAuthenticated: () => !!opts.principal,
     user: opts.principal,
@@ -153,6 +154,16 @@ console.log("\n=== exempt paths (an unsatisfied session must still reach them) =
   ok(verdict(mounted) === "pass", `exemption reads baseUrl+path, so a sub-mounted router's mount-relative path still matches — got ${verdict(mounted)}`);
   const other = await run({ ...gated, path: "/api/auth/passkeys/list" });
   ok(verdict(other) === "step-up", `a non-exempt /api/auth path is still gated — got ${verdict(other)}`);
+  // The policy toggle is exempt for READS only. A gated admin must be able to
+  // read the policy (the client renders the state and the "set up your own
+  // factor first" guidance from it), and must NOT be able to switch it off:
+  // that write is the one switch the policy exists to put behind a factor.
+  const policyRead = await run({ ...gated, path: "/api/admin/mfa-policy", method: "GET" });
+  ok(verdict(policyRead) === "pass", `GET /api/admin/mfa-policy is reachable while gated — got ${verdict(policyRead)}`);
+  const policyWrite = await run({ ...gated, path: "/api/admin/mfa-policy", method: "POST" });
+  ok(verdict(policyWrite) === "step-up", `POST /api/admin/mfa-policy is NOT: a session that has not satisfied the policy cannot turn it off — got ${verdict(policyWrite)}`);
+  const stepUpPost = await run({ ...gated, path: "/api/auth/mfa-step-up", method: "POST" });
+  ok(verdict(stepUpPost) === "pass", `…while POST /api/auth/mfa-step-up, the way to satisfy it, stays exempt for writes — got ${verdict(stepUpPost)}`);
 }
 
 console.log("\n=== source: one predicate, both branches ===");
@@ -162,6 +173,27 @@ console.log("\n=== source: one predicate, both branches ===");
   ok(calls >= 3, `isAuthenticated calls evaluateMfaGate on the native, valid-token and refresh paths (${calls} calls)`);
   ok(!/tenantMfaRequired && !dbUser\.mfaEnabled/.test(auth), "the old enrolment-only inline check is gone from auth.ts");
   ok(!/mfaSetupRequired: true/.test(auth), "auth.ts no longer builds the MFA verdict itself (sessionAssurance.ts owns the shapes)");
+
+  const sa = readFileSync(join(ROOT, "server/sessionAssurance.ts"), "utf8").replace(/\/\/[^\n]*/g, "");
+  ok(/isMfaExemptPath\(fullPath, req\?\.method\)/.test(sa), "the gate hands the request METHOD to the exemption, so a read-only carve-out cannot cover a write");
+  ok(!/MFA_EXEMPT_PATH_PREFIXES: readonly string\[\] = \[[^\]]*mfa-policy/.test(sa)
+     && /MFA_EXEMPT_READ_PATH_PREFIXES: readonly string\[\] = \[[^\]]*"\/api\/admin\/mfa-policy"/.test(sa),
+    "/api/admin/mfa-policy is on the read-only list, not the unconditional one");
+
+  // Every native mint stamps HOW it authenticated. The legacy clause treats
+  // an unstamped native session as pre-dating the stamp and lets an enrolled
+  // user through on enrolment alone — so a mint that forgets the stamp is a
+  // session that passes the policy without ever presenting a factor once the
+  // user enrols from anywhere. The register path was that mint.
+  for (const f of ["server/localAuth.ts", "server/passkeys.ts"]) {
+    const src = readFileSync(join(ROOT, f), "utf8").replace(/\/\/[^\n]*/g, "");
+    const mints = [...src.matchAll(/nativeUserId = user\.id;/g)];
+    ok(mints.length >= 1, `${f}: ${mints.length} native mint site(s) found`);
+    for (const m of mints) {
+      const line = src.slice(0, m.index!).split("\n").length;
+      ok(/loginMethod = "/.test(src.slice(m.index!, m.index! + 400)), `${f} line ${line}: the mint stamps loginMethod within the same block`);
+    }
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
