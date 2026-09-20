@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _isJsonDoc, _kvq, safeIp, safePort, safeProto, safeUser } from "./common";
+import { NormalizedLog, _isJsonDoc, _kvq, safeIp, safePort, safeProto, safeUser, vendorTime } from "./common";
 
 
 // ── Batch 101 — AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere ───────────────
@@ -660,7 +660,7 @@ export function parseAkamaiEtpJson(obj: any): NormalizedLog | null {
       && !/^akamai(?:[-_ ]etp)?$/i.test(String(obj.vendor ?? obj.source ?? ""))) return null;
   const blocked = /block|deny|drop/i.test(String(obj.action ?? ""));
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "akamai-etp",
     level: blocked ? "warn" : "info",
     category: "dns",

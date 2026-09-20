@@ -1337,12 +1337,48 @@ function _epochToken(line: string, re: RegExp): string | undefined {
  */
 export function _zonelessWallClockUtc(s: unknown): Date | null {
   if (typeof s !== "string") return null;
-  const m = s.trim().match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3})\d*)?$/);
+  // `-` or `/` between the date parts, year first either way. Palo Alto writes
+  // `2026/07/02 10:15:42` on PAN-OS traffic, threat, auth and GlobalProtect
+  // logs and in Panorama's `receive_time`; it is the same zoneless wall clock
+  // as the ISO spelling and was read in the server's zone for the same reason.
+  // Only the year-first form is accepted: `08/08/26` is ambiguous between
+  // MM/DD/YY and DD/MM/YY and guessing it would invent an event time.
+  const m = s.trim().match(/^(\d{4})[-/](\d{2})[-/](\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3})\d*)?$/);
   if (!m) return null;
   const y = +m[1], mo = +m[2], da = +m[3], hh = +m[4], mi = +m[5], ss = +m[6];
   if (mo < 1 || mo > 12 || da < 1 || da > 31 || hh > 23 || mi > 59 || ss > 59) return null;
-  const d = new Date(Date.UTC(y, mo - 1, da, hh, mi, ss, +(m[7] ?? 0)) - _syslogOffsetMin() * 60_000);
+  // A fractional second is a FRACTION, not a millisecond count: `.45` is 450ms,
+  // not 45. Taking the digits verbatim divided a sub-second stamp by ten or a
+  // hundred, and SQL Server writes exactly two (`14:22:31.45`). Caught by blast
+  // radius when this helper was routed through `vendorTime`: two mssql records
+  // moved from .450 to .045, which is this bug and not the timezone work.
+  const ms = m[7] ? Number(m[7].padEnd(3, "0")) : 0;
+  const d = new Date(Date.UTC(y, mo - 1, da, hh, mi, ss, ms) - _syslogOffsetMin() * 60_000);
   return isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * What a parser means by `new Date(vendorField)`.
+ *
+ * `extractTimestamp` was fixed to stop reading a zoneless stamp in the server's
+ * timezone, but it is not the only door: 128 parsers build their own Date from
+ * a vendor field and never reach it. Of the 185 corpus records still moving
+ * with the collector's timezone after that fix, 141 come through here, and the
+ * string is the same shape `_zonelessWallClockUtc` already understands — an ISO
+ * date-time stating no zone. Office 365 `CreationTime`, the Windows/nxlog JSON
+ * `EventTime`, Zscaler `datetime`, Stormshield `time="…"` and a long tail.
+ *
+ * Deliberately a no-op on everything else. A stamp that states `Z` or an
+ * offset, an epoch number, a `Date` already, a vendor format this does not
+ * recognise, or junk that yields Invalid Date all reach `new Date()` exactly as
+ * before — including Invalid Date, which the dispatcher's clamp block salvages
+ * from the raw line. Widening this is a separate decision with separate
+ * evidence; this changes ONLY the case that is unambiguously wrong today.
+ */
+export function vendorTime(v: unknown): Date {
+  const zoneless = _zonelessWallClockUtc(v);
+  if (zoneless) return zoneless;
+  return new Date(v as any);
 }
 
 export function extractTimestamp(line: string): string {

@@ -11,8 +11,9 @@
  * TZ=America/Denver and TZ=Asia/Tokyo and diffing, with the 878 ingest-stamped
  * records excluded by running UTC against itself first:
  *
- *     before   1,440 records moved with the collector's timezone
- *     after      185
+ *     at the start   1,440 records moved with the collector's timezone
+ *     after extractTimestamp was fixed      185
+ *     after 749 parser call sites too        15
  *
  * Every other branch of that same function already went through
  * `_syslogOffsetMin()`. The ISO branch — the most common format there is — was
@@ -26,12 +27,14 @@
  * usual way is 0, and that is the point: this defect is invisible to a UTC CI
  * runner and shows only on a collector that runs anywhere else.
  *
- * THE 185 THAT REMAIN ARE NOT FIXED. They are parsers that call `new Date()`
- * on a vendor-specific zoneless format themselves and never reach this helper:
- * Palo Alto `2026/07/02 10:15:42`, Office 365 `CreationTime`, FortiGate's split
- * `date=`/`time=`, Sysmon's XML SystemTime, CEF/LEEF `devTime`, nginx-error,
- * redis, shibboleth's comma-millis, and the Windows JSON `EventTime` shape.
- * Section 5 pins that number so it can only fall.
+ * THE 15 THAT REMAIN ARE NOT FIXED, and section 5 pins them as a ceiling that
+ * can only fall. Each is a distinct vendor spelling of a wall clock that this
+ * helper does not read: CEF/LEEF `devTime=Jun 30 2026 14:30:00` (6), redis
+ * `15 Aug 2026 14:22:31.456` (3), apache-error `[Wed Oct 11 14:32:52.123456
+ * 2023]` (2), tomcat `28-Jul-2023 14:32:11.123` (2), mysql-error's
+ * double-space single-digit hour (1), and Microsoft DHCP's `08/08/26` (1) —
+ * the last DELIBERATELY, because a two-digit year with an ambiguous day/month
+ * order cannot be read without guessing, and guessing invents an event time.
  *
  * Usage: npx tsx tests/event-time-does-not-depend-on-where-the-collector-runs.test.ts
  */
@@ -93,7 +96,7 @@ import { dirname, join } from "path";
 const __file = fileURLToPath(import.meta.url);
 const ROOT = join(dirname(__file), "..");
 
-const { extractTimestamp, _zonelessWallClockUtc, _matchedTimestampUtc } =
+const { extractTimestamp, _zonelessWallClockUtc, _matchedTimestampUtc, vendorTime } =
   await import("../server/parsers/common");
 const { parseLogLine } = await import("../server/logParsers");
 
@@ -158,6 +161,54 @@ for (const [what, line, want] of ZONED) {
   }
 }
 
+// ── 3b. vendorTime: the other 749 doors, and what it must NOT touch ──────────
+//
+// `extractTimestamp` is not the only way a time is built. 749 call sites across
+// thirteen parser packs construct their own Date from a vendor field, and after
+// the extractor was fixed those still accounted for 170 of the 185 records that
+// moved with the collector. `vendorTime` is deliberately a no-op on everything
+// except the case that is unambiguously wrong, so most of this section asserts
+// what did NOT change.
+{
+  const vt = (v: unknown) => iso(vendorTime(v));
+
+  // Changed: a zoneless wall clock, in either spelling vendors use.
+  ok(vt("2026-06-30T09:00:00") === "2026-06-30T09:00:00.000Z",
+    `3b: Office 365 CreationTime — ${vt("2026-06-30T09:00:00")}`);
+  ok(vt("2026-08-09 14:22:31") === "2026-08-09T14:22:31.000Z",
+    `3b: the Windows/nxlog JSON EventTime shape — ${vt("2026-08-09 14:22:31")}`);
+  ok(vt("2026/07/02 10:15:42") === "2026-07-02T10:15:42.000Z",
+    `3b: PAN-OS writes the date with slashes — ${vt("2026/07/02 10:15:42")}`);
+  ok(vt("2026/08/06 09:33:12") === "2026-08-06T09:33:12.000Z",
+    `3b: …and so does Panorama's receive_time — ${vt("2026/08/06 09:33:12")}`);
+
+  // A fractional second is a FRACTION. Reading the digits verbatim divided a
+  // sub-second stamp by ten or a hundred; SQL Server writes exactly two, and
+  // two mssql records moved from .450 to .045 before this was caught.
+  ok(vt("2023-10-15 14:22:31.45") === "2023-10-15T14:22:31.450Z",
+    `3b: .45 is 450ms, not 45ms — ${vt("2023-10-15 14:22:31.45")}`);
+  ok(vt("2023-10-15 14:22:31.4") === "2023-10-15T14:22:31.400Z",
+    `3b: .4 is 400ms — ${vt("2023-10-15 14:22:31.4")}`);
+  ok(vt("2023-10-15 14:22:31.456") === "2023-10-15T14:22:31.456Z",
+    `3b: .456 is 456ms — ${vt("2023-10-15 14:22:31.456")}`);
+
+  // Unchanged: anything that already says what it means.
+  ok(vt("2026-06-30T09:00:00Z") === "2026-06-30T09:00:00.000Z", `3b: a Z stamp is untouched`);
+  ok(vt("2026-06-30T09:00:00+02:00") === "2026-06-30T07:00:00.000Z", `3b: an offset is honoured`);
+  const epochMs = Date.UTC(2026, 6, 2, 10, 15, 42);   // computed, not a literal I can mistype
+  ok(vt(epochMs) === "2026-07-02T10:15:42.000Z", `3b: an epoch number still works — ${vt(epochMs)}`);
+  const asDate = new Date("2026-07-02T10:15:42Z");
+  ok(vt(asDate) === "2026-07-02T10:15:42.000Z", `3b: a Date passes through`);
+  ok(iso(vendorTime("not a date")) === "Invalid",
+    `3b: junk still yields Invalid Date for the dispatcher to salvage, rather than a guess`);
+
+  // Deliberately NOT read: a two-digit year with an ambiguous day/month order.
+  // Microsoft DHCP writes `08/08/26`. Guessing it would invent an event time,
+  // so it stays in the 15 rather than being "fixed" by picking an order.
+  ok(_zonelessWallClockUtc("08/08/26 14:22:31") === null,
+    `3b: an ambiguous two-digit-year date is declined, not guessed`);
+}
+
 // ── 4. The operator's configured offset reaches ISO stamps too ───────────────
 //
 // SYSLOG_TZ_OFFSET_MINUTES is read once at module load, so this spawns the file
@@ -199,7 +250,7 @@ for (const [what, line, want] of ZONED) {
 // a vendor-specific zoneless format with their own `new Date()`; that number is
 // a ceiling, so fixing any of them keeps this green and regressing raises it.
 {
-  const REMAINING_CEILING = 185;
+  const REMAINING_CEILING = 15;
   const dir = join(ROOT, "tests/fixtures/parser-corpus");
   const lines: string[] = [];
   for (const f of readdirSync(dir).filter((x) => x.endsWith(".json")).sort()) {
@@ -238,7 +289,8 @@ for (const [what, line, want] of ZONED) {
     }
     ok(moved <= REMAINING_CEILING,
       `5: records whose event time moves with the collector's timezone: ${moved} <= ${REMAINING_CEILING} ` +
-      `(it was 1440 before extractTimestamp stopped calling new Date() on a zoneless stamp)`);
+      `(1440 before extractTimestamp stopped calling new Date() on a zoneless stamp, ` +
+      `185 before the 749 parser call sites were routed through vendorTime)`);
     if (moved < REMAINING_CEILING) {
       fails.push(`5: LOWER THE CEILING — only ${moved} records move, ceiling still ${REMAINING_CEILING}`);
       failed++;

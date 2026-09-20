@@ -5,8 +5,7 @@
 import {
   NormalizedLog, _cbProcessFields, _flexibleEventTime, _isJsonDoc, _kvZoneSuffix, _parseRfc3164Utc, _yearlessUtcMs, checkPointSeverityLevel, decodeXmlEntities, extractHashIocs,
   extractIPs, extractTimestamp, normalizeAction, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto,
-  safeUser, worstLevel,
-} from "./common";
+  safeUser, worstLevel, vendorTime } from "./common";
 import { _isMsgtrkRow } from "./pack03-apache-tomcat";
 import { parseSharePointAudit } from "./pack16-batch-33-json-parsers-email-security-pam-ide";
 
@@ -33,7 +32,7 @@ export function parseSonicWall(line: string): NormalizedLog | null {
   const dst = triple(fields.dst);
 
   return {
-    timestamp: fields.time ? new Date(fields.time) : new Date(),
+    timestamp: fields.time ? vendorTime(fields.time) : new Date(),
     // SonicWall pri= is a syslog SEVERITY (0=Emergency … 7=Debug, lower = more severe),
     // NOT the higher-is-worse numeric scale normalizeLevel assumes — feeding pri straight
     // in inverted it (pri=1 Alert → "debug", the default pri=6 Informational → "warn").
@@ -150,7 +149,7 @@ export function parseSophos(line: string): NormalizedLog | null {
     // SFOS parser earlier; this instance sits behind a different dispatch path
     // and no corpus record reached it, so the sweep that found the first one
     // did not see this one.
-    timestamp: fields.date && fields.time ? new Date(`${fields.date} ${fields.time}${_kvZoneSuffix(line)}`) : new Date(),
+    timestamp: fields.date && fields.time ? vendorTime(`${fields.date} ${fields.time}${_kvZoneSuffix(line)}`) : new Date(),
     source: "sophos", level: normalizeLevel(fields.severity || fields.priority || "6"),
     category: fields.log_type || fields.log_subtype || "firewall",
     message: fields.message || fields.reason || line,
@@ -238,7 +237,7 @@ export function parseF5BigIP(line: string): NormalizedLog | null {
     const asmUri = line.match(/\buri="([^"]*)"/i)?.[1] || undefined;
     const asmMethod = line.match(/\bmethod="([^"]*)"/i)?.[1] || undefined;
     return {
-      timestamp: eventTime ? new Date(eventTime.replace(" ", "T") + "Z") : new Date(),
+      timestamp: eventTime ? vendorTime(eventTime.replace(" ", "T") + "Z") : new Date(),
       source: "f5-bigip",
       level: /^(critical|emergency|alert|error)$/i.test(asmSev || "") ? "error"
         : /attack|violation|reject|error/i.test(line) ? "warn" : "info",
@@ -351,7 +350,7 @@ export function parseSnort(line: string): NormalizedLog | null {
     // Snort/Suricata fast-alert carries MM/DD but no year — same yearless
     // inference as RFC-3164, so an alert replayed from a spool after the date
     // has passed is not stamped into the future.
-    const d = new Date(_yearlessUtcMs(Number(mo) - 1, Number(dd), Number(hh), Number(mi), Number(ss), ms, 0));
+    const d = vendorTime(_yearlessUtcMs(Number(mo) - 1, Number(dd), Number(hh), Number(mi), Number(ss), ms, 0));
     timestamp = isNaN(d.getTime()) ? extractTimestamp(line) : d.toISOString();
   } else {
     timestamp = extractTimestamp(line);
@@ -413,7 +412,7 @@ export function parseSentinelOne(obj: any): NormalizedLog | null {
     : conf === "suspicious" ? "warn"
     : "info";
   return {
-    timestamp: obj.agentDetectedAt ? new Date(obj.agentDetectedAt) : new Date(),
+    timestamp: obj.agentDetectedAt ? vendorTime(obj.agentDetectedAt) : new Date(),
     source: "sentinelone",
     level,
     category: "edr",
@@ -516,7 +515,7 @@ export function parseCarbonBlack(obj: any): NormalizedLog | null {
   const wlDoc = Array.isArray(obj.docs) ? obj.docs[0] : null;
   if (wlDoc && wlDoc.process_name && (wlDoc.watchlist_name || obj.watchlist_name || wlDoc.hostname)) {
     return {
-      timestamp: wlDoc.timestamp ? new Date(wlDoc.timestamp) : new Date(),
+      timestamp: wlDoc.timestamp ? vendorTime(wlDoc.timestamp) : new Date(),
       source: "carbonblack", level: "warn",
       category: "edr",
       message: `Watchlist ${wlDoc.watchlist_name || obj.watchlist_name || ""} hit: ${wlDoc.process_name} ${wlDoc.cmdline || ""}`.substring(0, 400),
@@ -545,8 +544,8 @@ export function parseCarbonBlack(obj: any): NormalizedLog | null {
   const hasStrong = obj.cb_version || isCbType || isCbUrl || obj.device_external_ip;
   if (!hasStrong && cbMarkers < 3) return null;
   return {
-    timestamp: obj.create_time ? new Date(obj.create_time)
-             : obj.timestamp ? new Date(typeof obj.timestamp === "number" && obj.timestamp < 1e12 ? obj.timestamp * 1000 : obj.timestamp)
+    timestamp: obj.create_time ? vendorTime(obj.create_time)
+             : obj.timestamp ? vendorTime(typeof obj.timestamp === "number" && obj.timestamp < 1e12 ? obj.timestamp * 1000 : obj.timestamp)
              : new Date(),
     // CB Response grades a watchlist hit with `sensor_criticality`, not
     // `severity`, so a hit on a Credential Theft watchlist — procdump against
@@ -662,7 +661,7 @@ export function parseOkta(obj: any): NormalizedLog | null {
     obj.securityContext?.isProxy === true ? "proxy=true" : "",
   ].filter(Boolean).join(" ");
   return {
-    timestamp: obj.published ? new Date(obj.published) : new Date(),
+    timestamp: obj.published ? vendorTime(obj.published) : new Date(),
     // Okta STATES its own severity (DEBUG | INFO | WARN | ERROR) on every
     // System Log event, and it was ignored entirely: level came from whether
     // the outcome failed. So `user.account.lock` — a lockout after repeated
@@ -731,7 +730,7 @@ export function parseDuo(obj: any): NormalizedLog | null {
   const _duoDesc = duoAdmin && typeof obj.description === "string"
     ? obj.description.slice(0, 120) : "";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp * 1000) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp * 1000) : new Date(),
     source: "duo",
     // An administrator action that weakens authentication — granting bypass,
     // deleting a user's factors, disabling an integration's 2FA — is at least
@@ -780,7 +779,7 @@ export function parseZscaler(obj: any): NormalizedLog | null {
     const reason = String(obj.ConnectionReason ?? "");
     const denied = /denied|deny|blocked|fail/i.test(reason);
     return {
-      timestamp: obj.LogTimestamp ? new Date(obj.LogTimestamp) : new Date(),
+      timestamp: obj.LogTimestamp ? vendorTime(obj.LogTimestamp) : new Date(),
       source: "zscaler-zpa",
       level: denied ? "warn" : "info",
       category: "zero_trust",
@@ -822,7 +821,7 @@ export function parseZscaler(obj: any): NormalizedLog | null {
       return /^(?:none|n\/a|na|unknown|-)$/i.test(s) ? "" : s;
     };
     return {
-      timestamp: e.datetime ? new Date(e.datetime) : new Date(),
+      timestamp: e.datetime ? vendorTime(e.datetime) : new Date(),
       source: "zscaler",
       level: isBlock ? "warn" : "info",
       category: obj.sourcetype.includes("-fw") ? "firewall"
@@ -857,7 +856,7 @@ export function parseZscaler(obj: any): NormalizedLog | null {
   if (!obj.url && !obj.action && !obj.company && !obj.hostname && !obj.threatname &&
       !obj.cloudname && !obj.deviceowner && !obj.login) return null;
   return {
-    timestamp: obj.datetime ? new Date(obj.datetime) : new Date(),
+    timestamp: obj.datetime ? vendorTime(obj.datetime) : new Date(),
     source: "zscaler", level: obj.action === "Blocked" || obj.action === "blocked" ? "warn" : "info",
     category: /web|url|ssl/i.test(obj.event || "") ? "proxy" : "cloud",
     message: `${obj.action || ""} ${obj.url || obj.hostname || ""} ${obj.threatname || ""}`,
@@ -880,7 +879,7 @@ export function parseHAProxy(line: string): NormalizedLog | null {
     const code = Number(status);
     const request = line.match(/"([A-Z]+\s+[^"]+)"/)?.[1];
     return {
-      timestamp: new Date(extractTimestamp(line)),
+      timestamp: vendorTime(extractTimestamp(line)),
       source: "haproxy",
       level: code >= 500 ? "error" : code >= 400 ? "warn" : "info",
       category: "web",
@@ -902,7 +901,7 @@ export function parseHAProxy(line: string): NormalizedLog | null {
   if (m) {
     const [, clientIp, clientPort, , frontend, backendServer] = m;
     return {
-      timestamp: new Date(extractTimestamp(line)),
+      timestamp: vendorTime(extractTimestamp(line)),
       source: "haproxy",
       level: "info",
       category: "network",
@@ -929,7 +928,7 @@ export function parseK8sPodLog(line: string): NormalizedLog | null {
   if (!m) return null;
   const [, ts, stream, , msg] = m;
   return {
-    timestamp: new Date(ts),
+    timestamp: vendorTime(ts),
     source: "k8s-pod",
     level: stream === "stderr" || /error|fail|panic|fatal/i.test(msg) ? "error" : "info",
     category: "container",
@@ -1015,7 +1014,7 @@ export function parseSquidLog(line: string): NormalizedLog | null {
   const hierIp = line.match(/\b(?:HIER_)?[A-Z_]+\/((?:\d{1,3}\.){3}\d{1,3})(?:\s|$)/)?.[1];
   const urlPort = m[7].match(/:(\d{1,5})(?:\/|$)/)?.[1];
   return {
-    timestamp: new Date(parseFloat(m[1]) * 1000), source: "squid",
+    timestamp: vendorTime(parseFloat(m[1]) * 1000), source: "squid",
     level: parseInt(m[4]) >= 400 ? "warn" : "info", category: "proxy",
     message: `${m[6]} ${m[7]} ${m[3]}/${m[4]}`, sourceIp: safeIp(m[2]),
     user: safeUser(m[8]),
@@ -1064,7 +1063,7 @@ export function parseOffice365(obj: any): NormalizedLog | null {
     if (sp) return sp;
   }
   return {
-    timestamp: obj.CreationTime ? new Date(obj.CreationTime) : new Date(),
+    timestamp: obj.CreationTime ? vendorTime(obj.CreationTime) : new Date(),
     source: `o365-${(obj.Workload || "").toLowerCase()}`,
     // Same blind spot in the severity read: only the NESTED shape was inspected,
     // so a flat Purview BlockAccess filed at "info".
@@ -1226,7 +1225,7 @@ export function parseMessageTrace(obj: any): NormalizedLog | null {
   if (fromIp) parts.push(`ip: ${fromIp}`);
 
   return {
-    timestamp: received ? new Date(received) : new Date(),
+    timestamp: received ? vendorTime(received) : new Date(),
     source: "o365-messagetrace",
     level,
     category: isFailed ? "email_threat" : "email",
@@ -1318,7 +1317,7 @@ export function parseMessageTraceCSV(line: string): NormalizedLog | null {
   const isFailed = /fail|quarantine|filter|spam|malware|phish/i.test(status || "");
 
   return {
-    timestamp: received ? new Date(received) : new Date(),
+    timestamp: received ? vendorTime(received) : new Date(),
     source: "o365-messagetrace",
     level: isFailed ? "error" : "info",
     category: isFailed ? "email_threat" : "email",
@@ -1343,7 +1342,7 @@ export function parseProofpoint(obj: any): NormalizedLog | null {
   const ppBlocked = ppMalware > 50 || ppClassifications.some((c: string) => /malware|phish|impostor/i.test(c));
   const isThret = ppBlocked || (obj.spamScore || 0) > 50 || (obj.phishScore || 0) > 50;
   return {
-    timestamp: obj.messageTime ? new Date(obj.messageTime) : new Date(),
+    timestamp: obj.messageTime ? vendorTime(obj.messageTime) : new Date(),
     source: "proofpoint", level: ppBlocked ? "error" : isThret ? "warn" : "info",
     category: "email",
     // recipient is an ARRAY. Surfacing only element 0 hid every other addressee of
@@ -1375,7 +1374,7 @@ export function parseOracleAudit(line: string): NormalizedLog | null {
   if (ora && !/ACTION\s*:\s*\[|SESSIONID/.test(line)) {
     const tsM = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[.\d]*(?:Z|[+-]\d{2}:?\d{2})?)/);
     return {
-      timestamp: tsM ? new Date(tsM[1]) : new Date(),
+      timestamp: tsM ? vendorTime(tsM[1]) : new Date(),
       source: "oracle",
       level: "error",
       category: "database",
@@ -1429,7 +1428,7 @@ export function parseMSSQLAudit(line: string): NormalizedLog | null {
     const body = errlog[3].trim();
     const isFailure = /Login failed|error|denied|fail/i.test(body);
     return {
-      timestamp: new Date(errlog[1]), source: "mssql",
+      timestamp: vendorTime(errlog[1]), source: "mssql",
       level: isFailure ? "warn" : "info",
       category: "database", message: body.substring(0, 400),
       sourceIp: safeIp(extractIPs(body)[0]),
@@ -1495,7 +1494,7 @@ export function parseMongoDB(obj: any): NormalizedLog | null {
           || typeof obj.attr?.error === "string");
     const authOk = obj.c === "ACCESS" && /^Successfully authenticated/i.test(obj.msg);
     return {
-      timestamp: new Date(obj.t.$date),
+      timestamp: vendorTime(obj.t.$date),
       source: "mongodb",
       // Raised above the server's own "I" deliberately, and only for a failed
       // authentication: at info it was indistinguishable from a successful one,
@@ -1520,7 +1519,7 @@ export function parseMongoDB(obj: any): NormalizedLog | null {
     };
   }
   return {
-    timestamp: obj.ts?.$date ? new Date(obj.ts.$date) : new Date(),
+    timestamp: obj.ts?.$date ? vendorTime(obj.ts.$date) : new Date(),
     source: "mongodb", level: obj.result !== 0 ? "warn" : "info",
     category: obj.atype === "authenticate" || obj.atype === "authCheck" ? "authentication" : "database",
     // On a FAILED authenticate, users[] is empty — the login did not succeed, so no
@@ -1554,7 +1553,7 @@ export function parseNetFlow(line: string): NormalizedLog | null {
     const [srcIp] = m[4].split(":");
     const [dstIp, dstPort] = m[5].split(":");
     return {
-      timestamp: new Date(m[1]), source: "netflow",
+      timestamp: vendorTime(m[1]), source: "netflow",
       level: "info", category: "flow",
       message: `${m[3]} ${m[4]} → ${m[5]} ${m[6]} pkts ${m[7]} bytes`,
       sourceIp: safeIp(srcIp), destinationIp: safeIp(dstIp),
@@ -1568,7 +1567,7 @@ export function parseNetFlow(line: string): NormalizedLog | null {
     const [srcIp, srcPort] = m[2].split(":");
     const [dstIp, dstPort] = m[3].split(":");
     return {
-      timestamp: new Date(m[1]), source: "netflow",
+      timestamp: vendorTime(m[1]), source: "netflow",
       level: "info", category: "flow",
       message: `${m[4]} ${m[2]} → ${m[3]}${m[5] ? ` ${m[5]} pkts ${m[6]} bytes` : ""}`,
       sourceIp: safeIp(srcIp), destinationIp: safeIp(dstIp),
@@ -1789,7 +1788,7 @@ export function parseSysmon(line: string): NormalizedLog | null {
   ].filter(Boolean).join(" ");
 
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: time ? vendorTime(time) : new Date(),
     source: "sysmon",
     // The table grades an ImageLoad `info` and a registry value set `info`,
     // which is right for the ordinary case and wrong for the two the record
@@ -2062,7 +2061,7 @@ export function parseLibvirt(line: string): NormalizedLog | null {
   // monitor, direct QEMU args) — a hypervisor-escape / tamper indicator.
   const tainted = /is tainted/i.test(m[4]);
   return {
-    timestamp: new Date(m[1].replace(" ", "T")),
+    timestamp: vendorTime(m[1].replace(" ", "T")),
     source: "libvirt",
     level: m[2] === "error" ? "error" : m[2] === "warning" || tainted ? "warn" : "info",
     category: "hypervisor",
@@ -2118,7 +2117,7 @@ export function parseOvirtEngine(line: string): NormalizedLog | null {
   const tsMs = m ? Date.parse(`${m[1].replace(" ", "T")}.${m[2]}${m[3] ? m[3] + ":00" : "Z"}`) : NaN;
   const destructive = /REMOVE|DELETE|DESTROY|FAILED|LOCKED/i.test(eventId ?? "");
   return {
-    timestamp: isNaN(tsMs) ? new Date() : new Date(tsMs),
+    timestamp: isNaN(tsMs) ? new Date() : vendorTime(tsMs),
     source: "ovirt",
     level: m?.[4] === "ERROR" ? "error" : m?.[4] === "WARN" || destructive ? "warn" : "info",
     category: "virtualization",
@@ -2303,7 +2302,7 @@ export function parseSnareWindows(line: string): NormalizedLog | null {
   const srcIp = body.match(/Source Network Address:\s*([0-9a-fA-F.:]+)/i)?.[1];
   const logonType = body.match(/Logon Type:\s*(\d+)/i)?.[1];
   return {
-    timestamp: isNaN(ctMs) ? new Date() : new Date(ctMs),
+    timestamp: isNaN(ctMs) ? new Date() : vendorTime(ctMs),
     source: "windows",
     level: /^Error/i.test(logType ?? "") ? "error" : isFailure || /^Warning/i.test(logType ?? "") ? "warn" : "info",
     category: /^Security$/i.test(channel ?? "") ? "authentication" : "endpoint",
@@ -2422,7 +2421,7 @@ export function parseAzureADSignIn(obj: any): NormalizedLog | null {
     : "";
 
   return {
-    timestamp: p.createdDateTime ? new Date(p.createdDateTime) : obj.time ? new Date(obj.time) : new Date(),
+    timestamp: p.createdDateTime ? vendorTime(p.createdDateTime) : obj.time ? vendorTime(obj.time) : new Date(),
     source: "azure-ad",
     level,
     category: "authentication",
@@ -2488,7 +2487,7 @@ export function parseGuardDuty(obj: any): NormalizedLog | null {
   const portProbe = obj.service?.action?.portProbeAction?.portProbeDetails?.[0];
   const instanceNets = obj.resource?.instanceDetails?.networkInterfaces;
   return {
-    timestamp: obj.updatedAt || obj.createdAt ? new Date(obj.updatedAt || obj.createdAt) : new Date(),
+    timestamp: obj.updatedAt || obj.createdAt ? vendorTime(obj.updatedAt || obj.createdAt) : new Date(),
     source: "guardduty", level: sev >= 7 ? "error" : sev >= 4 ? "warn" : "info", category: "cloud_threat",
     // `title || type` dropped the finding TYPE whenever a title existed, which
     // is always. The type — `UnauthorizedAccess:EC2/SSHBruteForce` — is
@@ -2573,7 +2572,7 @@ export function parseAWSWAF(obj: any): NormalizedLog | null {
     hr.country ? `country=${String(hr.country).slice(0, 8)}` : "",
   ].filter(Boolean).join(" ");
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "aws-waf", level: obj.action === "BLOCK" ? "warn" : "info", category: "waf",
     message: `${obj.action || ""} ${obj.httpRequest?.httpMethod || ""} ${obj.httpRequest?.uri || ""} from ${obj.httpRequest?.clientIp || ""}${wafBits ? ` ${wafBits}` : ""}`,
     sourceIp: safeIp(obj.httpRequest?.clientIp), action: obj.action,
@@ -2608,7 +2607,7 @@ export function parseS3AccessLog(line: string): NormalizedLog | null {
     // always batch-delivered hours late, so that stamped every event at ingest time,
     // breaking time-series/retention/correlation windows. Normalize like
     // parseWebAccessLog: slashes → spaces and the first colon → space.
-    timestamp: new Date(m[3].replace(/\//g, " ").replace(":", " ")), source: "s3-access",
+    timestamp: vendorTime(m[3].replace(/\//g, " ").replace(":", " ")), source: "s3-access",
     level: parseInt(m[10]) >= 400 ? "warn" : "info", category: "cloud",
     message: `${operation} ${m[8]} on s3://${m[2]} by ${user || "anon"} → HTTP ${m[10]}`,
     sourceIp: safeIp(m[4]), user,
@@ -2686,7 +2685,7 @@ export function parseGoogleWorkspace(obj: any): NormalizedLog | null {
       && !(obj.actor?.email && Array.isArray(obj.events))) return null;
   const event = obj.events?.[0];
   return {
-    timestamp: obj.id?.time ? new Date(obj.id.time) : new Date(),
+    timestamp: obj.id?.time ? vendorTime(obj.id.time) : new Date(),
     source: `gworkspace-${obj.id?.applicationName || "admin"}`,
     level: /login_failure|suspicious|account_disabled|2sv/i.test(event?.name || "") ? "warn" : "info",
     category: /login|sign_in|2sv/i.test(event?.name || "") ? "authentication" : "cloud",
@@ -2800,7 +2799,7 @@ export function parseUniFi(obj: any): NormalizedLog | null {
   const uniDrop = /\b(?:drop|dropped|block|blocked|deny|denied|reject|rejected)\b/i.test(uniVerdict);
   const uniAlert = /\b(?:alert|threat|error)\b/i.test(uniVerdict);
   return {
-    timestamp: obj.datetime || obj.time ? new Date(obj.datetime || obj.time) : new Date(),
+    timestamp: obj.datetime || obj.time ? vendorTime(obj.datetime || obj.time) : new Date(),
     source: "unifi", level: uniDrop || uniAlert ? "warn" : "info",
     category: /IPS|IDS|threat/i.test(obj.subsystem || obj.key || "") ? "ids" : "network",
     message: obj.msg || `${obj.key || ""} ${obj.subsystem || ""}`,
@@ -2904,7 +2903,7 @@ export function parseOpenVPN(line: string): NormalizedLog | null {
   const ct = line.match(/^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\b/);
   const ctMs = ct ? Date.UTC(+ct[6], "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(ct[1]) / 3, +ct[2], +ct[3], +ct[4], +ct[5]) : NaN;
   return {
-    timestamp: isNaN(ctMs) ? new Date() : new Date(ctMs), source: "openvpn",
+    timestamp: isNaN(ctMs) ? new Date() : vendorTime(ctMs), source: "openvpn",
     level: isFailed ? "warn" : "info", category: "vpn",
     message: line, sourceIp: safeIp(extractIPs(line)[0]),
     user: safeUser(line.match(/(?:VERIFY OK|AUTH_FAILED|client-instance).*?CN=([^,\s]+)/)?.[1])
@@ -2974,7 +2973,7 @@ export function parseImperva(obj: any): NormalizedLog | null {
   if (!obj.src && !obj.alert && !obj.act) return null;
   if (!obj.sip && !obj.dip) return null;
   return {
-    timestamp: obj.start ? new Date(parseInt(obj.start)) : new Date(),
+    timestamp: obj.start ? vendorTime(parseInt(obj.start)) : new Date(),
     source: "imperva", level: obj.act === "blocked" || obj.cat === "alert" ? "warn" : "info", category: "waf",
     message: `${obj.act || ""} ${obj.cs9 || obj.fileType || ""} ${obj.alert || ""}`,
     sourceIp: safeIp(obj.sip || obj.src), destinationIp: safeIp(obj.dip), action: obj.act,
@@ -3170,7 +3169,7 @@ export function parseNginxError(line: string): NormalizedLog | null {
   if (!m) return null;
   const clientIp = m[3].match(/client:\s+(\S+)/)?.[1]?.replace(/,$/, "");
   return {
-    timestamp: new Date(m[1].replace(/\//g, "-")), source: "nginx",
+    timestamp: vendorTime(m[1].replace(/\//g, "-")), source: "nginx",
     level: normalizeLevel(m[2]), category: "web",
     message: m[3], sourceIp: safeIp(clientIp),
     rawLine: line, parserUsed: "nginx-error",
@@ -3198,7 +3197,7 @@ export function parseApacheError(line: string): NormalizedLog | null {
   }
   const userM = body.match(/user\s+(\S+?):/i);
   return {
-    timestamp: new Date(ts),
+    timestamp: vendorTime(ts),
     source: "apache",
     level: normalizeLevel(lvl),
     category: "web",
@@ -3233,7 +3232,7 @@ export function parseAwsELBAccess(line: string): NormalizedLog | null {
   const elbCode = parseInt(m[8], 10);
   const target = m[3] === "-" ? undefined : m[3];
   return {
-    timestamp: tsM ? new Date(tsM[1]) : new Date(),
+    timestamp: tsM ? vendorTime(tsM[1]) : new Date(),
     source: "aws-elb",
     level: !Number.isFinite(elbCode) ? "info" : elbCode >= 500 ? "error" : elbCode >= 400 ? "warn" : "info",
     category: "web",
@@ -3277,7 +3276,7 @@ export function parseMacOsUnifiedLog(line: string): NormalizedLog | null {
     const isMalware = /detected malware|XProtect.*malware|MRT.*remediat/i.test(body);
     const quotedUser = body.match(/\buser\s+'([^']+)'/i)?.[1] ?? body.match(/\buser\s+([A-Za-z_][\w.-]*)/i)?.[1];
     return {
-      timestamp: new Date(ls[1].replace(" ", "T")),
+      timestamp: vendorTime(ls[1].replace(" ", "T")),
       source: "macos",
       level: isMalware ? "error" : /^(Error|Fault)$/.test(ls[2]) || /authentication failed|invalid credentials/i.test(body) ? "warn" : "info",
       category: isMalware ? "antivirus" : "endpoint",
@@ -3298,7 +3297,7 @@ export function parseMacOsUnifiedLog(line: string): NormalizedLog | null {
     if (!m2) return null;
     const body2 = m2[3];
     return {
-      timestamp: new Date(m2[1].replace(" ", "T")),
+      timestamp: vendorTime(m2[1].replace(" ", "T")),
       source: "macos",
       level: /^Error\b|\bFailed\b/i.test(body2) ? "warn" : "info",
       category: "endpoint",
@@ -3314,7 +3313,7 @@ export function parseMacOsUnifiedLog(line: string): NormalizedLog | null {
     };
   }
   return {
-    timestamp: new Date(m[1].replace(" ", "T")),
+    timestamp: vendorTime(m[1].replace(" ", "T")),
     source: "macos",
     level: normalizeLevel(m[4]),
     category: "endpoint",
@@ -3345,7 +3344,7 @@ export function parseSanta(line: string): NormalizedLog | null {
   const deny = /^DENY/i.test(kv.decision ?? "");
   const ts = line.match(/^\[(\d{4}-\d{2}-\d{2}T[0-9:.]+Z?)\]/)?.[1];
   return {
-    timestamp: ts ? new Date(ts) : new Date(),
+    timestamp: ts ? vendorTime(ts) : new Date(),
     source: "santa",
     level: deny ? "warn" : "info",
     category: "endpoint",
@@ -3434,7 +3433,7 @@ export function parseElasticsearchAudit(obj: any): NormalizedLog | null {
   const realm = obj["user.realm"] || obj.user?.realm;
   const failed = /authentication_failed|access_denied|tampered|realm_authentication_failed/i.test(String(evtType));
   return {
-    timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    timestamp: obj["@timestamp"] ? vendorTime(obj["@timestamp"]) : new Date(),
     source: "elasticsearch", level: failed ? "warn" : "info",
     category: /authentication/i.test(String(evtType)) ? "authentication" : "database",
     message: [String(evtType),
@@ -3492,7 +3491,7 @@ export function parseTrendMicro(obj: any): NormalizedLog | null {
     : tmSevRaw === "low" || tmSevRaw === "informational" || tmSevRaw === "info" ? "info"
     : normalizeLevel(obj.Severity || obj.RiskLevel || "medium");
   return {
-    timestamp: obj.LogDate || obj.EventTime ? new Date(obj.LogDate || obj.EventTime) : new Date(),
+    timestamp: obj.LogDate || obj.EventTime ? vendorTime(obj.LogDate || obj.EventTime) : new Date(),
     source: "trendmicro", level: trendLevel, category: "edr",
     // The event NAME alone is the same string for every instance of a
     // detection. Apex One puts the evidence in the process, the target it
@@ -3552,7 +3551,7 @@ export function parseESET(obj: any): NormalizedLog | null {
   if (!obj.scanner_id && !obj.eset_version
       && !(obj.threat_name && (obj.ipv4 || obj.occured || obj.source_uuid || obj.threat_handled !== undefined))) return null;
   return {
-    timestamp: obj.occured || obj.firstseen ? new Date(obj.occured || obj.firstseen) : new Date(),
+    timestamp: obj.occured || obj.firstseen ? vendorTime(obj.occured || obj.firstseen) : new Date(),
     source: "eset", level: obj.threat_name ? "warn" : "info", category: "edr",
     message: `${obj.event_type || ""} ${obj.threat_name || ""} on ${obj.hostname || ""}`,
     sourceIp: safeIp(obj.ipv4 || obj.source_address), user: safeUser(obj.username || obj.account),
@@ -3650,7 +3649,7 @@ export function parseSophosCentral(obj: any): NormalizedLog | null {
     : sophosSev === "low" ? "info"
     : normalizeLevel(obj.severity || "medium");
   return {
-    timestamp: obj.when || obj.created_at ? new Date(obj.when || obj.created_at) : new Date(),
+    timestamp: obj.when || obj.created_at ? vendorTime(obj.when || obj.created_at) : new Date(),
     source: "sophos-central", level: sophosLevel, category: "edr",
     // `description` is where Sophos puts what was actually detected and where —
     // "Ransomware detected in C:\\Users\\jrivera\\Documents". Dropping it left
@@ -3763,7 +3762,7 @@ export function parseOneLogin(obj: any): NormalizedLog | null {
     || (obj.event_type_id != null ? `event_${obj.event_type_id}` : undefined);
   const oneLoginUser = obj.actor_user_name || obj.user_name;
   return {
-    timestamp: obj.created_at || obj.event_timestamp ? new Date(obj.created_at || obj.event_timestamp) : new Date(),
+    timestamp: obj.created_at || obj.event_timestamp ? vendorTime(obj.created_at || obj.event_timestamp) : new Date(),
     source: "onelogin",
     // Removing a user's MFA device, deactivating a factor or resetting a
     // password on someone else's account is the step an account takeover takes
@@ -3840,7 +3839,7 @@ export function parseMimecast(obj: any): NormalizedLog | null {
   const _mcSubj = String(obj.subject ?? obj.Subject ?? "");
   const _mcSpamScore = obj.SpamScore ?? obj.spamScore ?? obj.spam_score;
   return {
-    timestamp: obj.datetime || obj.received ? new Date(obj.datetime || obj.received) : new Date(),
+    timestamp: obj.datetime || obj.received ? vendorTime(obj.datetime || obj.received) : new Date(),
     // `route` is inbound/outbound — a DIRECTION, not a verdict — and it was tested
     // FIRST, so `status` was only consulted when route was absent. With route
     // present (always, on real records) a policy-HELD or REJECTED message was
@@ -3968,7 +3967,7 @@ export function parseCheckPoint(line: string): NormalizedLog | null {
   const cpSevLevel = checkPointSeverityLevel(kv.severity ?? kv.loglevel);
   const level = cpSevLevel ? worstLevel(cpSevLevel, denyLevel) : denyLevel;
   return {
-    timestamp: kv.time ? new Date(parseInt(kv.time) * 1000) : new Date(),
+    timestamp: kv.time ? vendorTime(parseInt(kv.time) * 1000) : new Date(),
     source: cpIsFirewallBlade ? "checkpoint" : (cpProduct || kv.orig || "checkpoint"),
     level,
     category: /vpn/i.test(cpProduct) && !cpIsFirewallBlade ? "vpn" : "firewall",
@@ -4020,7 +4019,7 @@ export function parseFail2ban(line: string): NormalizedLog | null {
   // comma millis) — honor it instead of the moment of ingest.
   const ts = line.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})(?:,(\d{3}))?/);
   return {
-    timestamp: ts ? new Date(`${ts[1]}T${ts[2]}${ts[3] ? `.${ts[3]}` : ""}`) : new Date(),
+    timestamp: ts ? vendorTime(`${ts[1]}T${ts[2]}${ts[3] ? `.${ts[3]}` : ""}`) : new Date(),
     source: `fail2ban/${m[1]}`,
     level: /^ban/i.test(m[2]) ? "warn" : "info",
     category: "intrusion_prevention",
@@ -4045,7 +4044,7 @@ export function parsePostfix(line: string): NormalizedLog | null {
   const ips = extractIPs(msg);
   const emailM = msg.match(/[\w.+%-]+@[\w.-]+/);
   return {
-    timestamp: new Date(extractTimestamp(line)),
+    timestamp: vendorTime(extractTimestamp(line)),
     source: `postfix/${daemon}`,
     level: isReject ? "warn" : "info",
     category: "email",
@@ -4073,7 +4072,7 @@ export function parseSendmail(line: string): NormalizedLog | null {
   const isReject = !!rejectM || /\b(?:rejected|Relaying denied|reject)\b/i.test(msg);
   const emailM = msg.match(/\b(?:from|to|arg1)=<([^>]+)>/i);
   return {
-    timestamp: new Date(extractTimestamp(line)),
+    timestamp: vendorTime(extractTimestamp(line)),
     source: "sendmail",
     level: isReject ? "warn" : "info",
     category: "email",
@@ -4244,7 +4243,7 @@ export function parseBarracudaNGFW(line: string): NormalizedLog | null {
   const dstIp = kv.DstIP || kv.dstIP;
   const dstPort = kv.DstPort || kv.dstPort;
   return {
-    timestamp: kv.Date || kv.Time ? new Date(`${kv.Date} ${kv.Time}`) : new Date(),
+    timestamp: kv.Date || kv.Time ? vendorTime(`${kv.Date} ${kv.Time}`) : new Date(),
     source: "barracuda-ngfw",
     level: /block|deny|drop|alert/i.test(action) ? "warn" : "info",
     category: /IPS|intrusion/i.test(kv.Type || "") ? "ids" : "firewall",
@@ -4328,7 +4327,7 @@ export function parseForcepoint(line: string): NormalizedLog | null {
   let m;
   while ((m = re.exec(line)) !== null) kv[m[1]] = m[2] ?? m[3] ?? m[4];
   return {
-    timestamp: kv.date || kv.time ? new Date(`${kv.date} ${kv.time}`) : new Date(),
+    timestamp: kv.date || kv.time ? vendorTime(`${kv.date} ${kv.time}`) : new Date(),
     source: "forcepoint-ngfw",
     level: /DROP|DISCARD|REFUSE/i.test(kv.action || "") ? "warn" : "info",
     category: /ips|intrusion/i.test(kv.type || "") ? "ids" : "firewall",
@@ -4418,7 +4417,7 @@ export function parseArubaClearPass(line: string): NormalizedLog | null {
   }
   const isFailure = /fail|reject|deny|error/i.test(kv.action || line);
   return {
-    timestamp: kv.date && kv.time ? new Date(`${kv.date} ${kv.time}`) : new Date(),
+    timestamp: kv.date && kv.time ? vendorTime(`${kv.date} ${kv.time}`) : new Date(),
     source: "aruba-clearpass",
     level: isFailure ? "warn" : "info",
     category: "authentication",
@@ -4485,7 +4484,7 @@ export function parseIIS(line: string): NormalizedLog | null {
   };
   if (ua) fields.userAgent = ua;
   return {
-    timestamp: new Date(`${parts[0]}T${parts[1]}Z`),
+    timestamp: vendorTime(`${parts[0]}T${parts[1]}Z`),
     source: "iis",
     level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
     category: "webserver",
