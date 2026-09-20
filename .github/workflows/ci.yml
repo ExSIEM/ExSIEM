@@ -121,15 +121,6 @@ jobs:
       # other step names a destructive file bare.
       - name: Destructive gates run for real (a skipped DROP-and-replace test is a green tick over nothing)
         run: npx tsx tests/destructive-gates-run-for-real.test.ts
-      # Third member of the same family. A gate can also verify nothing by
-      # grepping for a sentence that lives only in a COMMENT next to the code:
-      # server/sourceConfigCache.ts's fail-open invariant was pinned that way,
-      # and inverting the behaviour left security-regression at 11933/0. Strips
-      # every comment out of server/, shared/ and client/src and re-runs, so
-      # anything that flips is verifying prose. ~35s, needs no database.
-      - name: Assertions read code, not comments (ratcheted — a gate a comment edit can flip is not pinning behaviour)
-        run: npx tsx tests/comment-only-assertions.test.ts
-        timeout-minutes: 20
       # B54-DOC-005: the published OpenAPI spec and Markdown API reference sat
       # fifty releases behind the running build, so the advertised contract
       # named a version nobody was running. Fails on any drift between VERSION,
@@ -1986,6 +1977,37 @@ jobs:
         run: node tools/run-tests.cjs --unwired --list
       - name: Run every test file no other step names
         run: node tools/run-tests.cjs --unwired
+
+  # Third member of the silent-pass family. A gate can verify nothing by
+  # grepping for a sentence that lives only in a COMMENT beside the code:
+  # server/sourceConfigCache.ts's fail-open invariant was pinned that way, and
+  # inverting the behaviour left security-regression at 11933 passed / 0 failed.
+  #
+  # This strips every comment out of server/, shared/ and client/src and re-runs
+  # each baselined test against both trees, so anything that flips was verifying
+  # prose. Two full runs per file: ~5 min for the seven files baselined today,
+  # and it grows with the baseline.
+  #
+  # ITS OWN JOB, not a step in security-gate. It lived there and the step
+  # carried `timeout-minutes: 20` inside a job capped at 10 — the job budget
+  # wins, so that number was decoration and the lane would have started timing
+  # out the moment the baseline grew past one file.
+  #
+  # No database: the scan supplies the dummy DATABASE_URL its children need
+  # (security-regression imports server/db.ts, which throws unless the variable
+  # is merely SET, and never connects).
+  comment-only-assertions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Assertions read code, not comments (ratcheted — a gate a comment edit can flip is not pinning behaviour)
+        run: npx tsx tests/comment-only-assertions.test.ts
 
   # Tests that DROP core tables (`alerts`, `offenses`, `tenants`, `honeypots`,
   # `threat_intel_feeds`, …) and recreate minimal stubs. They must use the real

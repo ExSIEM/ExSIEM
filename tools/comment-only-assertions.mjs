@@ -186,7 +186,15 @@ for (const f of files) {
     for (const m of doc) console.log(`   · (documentation) ${m}`);
     report.push({ file: f, count: behaviour.length, documentation: doc.length, assertions: behaviour, documentationAssertions: doc });
   } else {
+    // The count line is printed for EVERY measured file, findings or not. It
+    // used to appear only when there was something to report, so a caller
+    // parsing the counts saw nothing for a clean file and could not tell it
+    // apart from a file that never ran — which is the same conflation this
+    // tool exists to stop, and it fired the moment six clean files were
+    // pinned at 0.
+    console.log(`\n${f}: 0 behaviour claim(s) verified by a COMMENT, not by code (+ 0 documentation gate(s), which say so in their own message)`);
     console.log(`OK    ${f} (${base.msgs.size ? `${base.msgs.size} pre-existing failure(s) ignored` : "clean"})`);
+    report.push({ file: f, count: 0, documentation: 0, assertions: [], documentationAssertions: [] });
   }
 }
 const total = report.reduce((n, r) => n + r.count, 0);
