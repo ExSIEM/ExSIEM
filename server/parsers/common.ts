@@ -1420,7 +1420,7 @@ export function _namedMonthWallClockUtc(v: unknown): Date | null {
   if (typeof v !== "string") return null;
   const s = v.trim().replace(/^\[|\]$/g, "");
   if (!s) return null;
-  let mon: number | undefined, day: number, year: number, hh: number, mi: number, ss: number, frac = "";
+  let mon: number | undefined, day: number, year: number, hh: number, mi: number, ss: number, frac: string;
   // `Wed Oct 11 14:32:52.123456 2023` — leading weekday, trailing year.
   let m = s.match(/^[A-Za-z]{3}\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d+))?\s+(\d{4})$/);
   if (m) {
