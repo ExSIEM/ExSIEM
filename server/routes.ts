@@ -2013,11 +2013,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // probe — database latency, replica state, heap, module readiness. Admin-gated
   // because that is precisely why the public body omits them.
   app.get('/api/health/detailed', apiLimiter, isAuthenticated, requireAdmin, detailedHealthCheck);
-  app.get('/health', healthCheck);
+  app.get('/health', (req, res) => { void healthCheck(req, res); });
   app.get('/api/readiness', readinessCheck);
-  app.get('/ready', readinessCheck);
+  app.get('/ready', (req, res) => { void readinessCheck(req, res); });
   app.get('/api/liveness', livenessCheck);
-  app.get('/alive', livenessCheck);
+  app.get('/alive', (req, res) => { void livenessCheck(req, res); });
 
   // Prometheus scrape endpoint — zero-drop SLO (exsiem_ingest_dropped_total) +
   // ingest queue/spool depth, EPS, drain rate, capacity state. Self-guards on
