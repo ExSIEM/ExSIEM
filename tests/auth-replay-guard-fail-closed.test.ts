@@ -98,6 +98,10 @@ console.log("\n=== source: no override, callers unchanged ===");
   const src = readFileSync(join(ROOT, "server/authReplayGuard.ts"), "utf8").replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
   ok(!/process\.env\.[A-Z_]*(REPLAY|FAIL_OPEN)[A-Z_]*/.test(src), "no environment escape hatch reopens the fallback");
   ok(/if \(isVerifiedSingleWorker\(topology\)\) \{[\s\S]*?return localClaim\(key, ttlMs, nowMs\);/.test(src), "localClaim is reachable only behind isVerifiedSingleWorker");
+  ok(/const accepted = rows\.length > 0;\s*if \(accepted\) localRecord\(key, nowMs \+ ttlMs\);\s*return accepted;/.test(src),
+    "a claim the SHARED store accepts is recorded locally too — the fallback map is a superset of what this process accepted, not only what it accepted during the outage (tests/auth-replay-guard-outage-after-success.test.ts proves it live)");
+  ok(/function localRecord\(key: string, expiresMs: number\): void \{[\s\S]*?if \(_local\.size > LOCAL_MAX\)/.test(src),
+    "…under the same bound as localClaim");
   ok(/return false;\s*\}\s*\}/.test(src), "the not-verified path returns false (refuse)");
   ok((src.match(/return localClaim\(/g) ?? []).length === 1, "exactly one fallback site");
   for (const f of ["server/localAuth.ts", "server/samlAuth.ts", "server/ssoLogin.ts"]) {

@@ -56,6 +56,20 @@ function localClaim(key: string, ttlMs: number, nowMs: number): boolean {
   return true;
 }
 
+// Record an artifact the SHARED store accepted, so the local map is a superset
+// of everything this process accepted — not only what it accepted while the
+// store was down. Without this, a code claimed at t0 through Postgres could be
+// replayed at t0+10 s if the store failed in between: the fallback found no
+// entry and answered "first". Same bound as localClaim; decides nothing.
+function localRecord(key: string, expiresMs: number): void {
+  if (_local.size > LOCAL_MAX) {
+    const nowMs = Date.now();
+    for (const [k, exp] of _local) if (exp <= nowMs) _local.delete(k);
+    if (_local.size > LOCAL_MAX) _local.clear();
+  }
+  _local.set(key, expiresMs);
+}
+
 // ── Topology: is this process provably the only one that could accept the artifact? ──
 
 export interface ReplayGuardTopology {
@@ -163,13 +177,15 @@ export async function claimOnce(key: string, ttlMs: number): Promise<boolean> {
       db.execute(sql`DELETE FROM auth_replay_guard WHERE expires_at <= now() - INTERVAL '1 hour'`)
         .catch(() => { /* best-effort */ });
     }
-    return rows.length > 0;
+    const accepted = rows.length > 0;
+    if (accepted) localRecord(key, nowMs + ttlMs);
+    return accepted;
   } catch (e: any) {
     const topology = _topologyOverride ?? currentReplayGuardTopology();
     if (isVerifiedSingleWorker(topology)) {
       log.warn(
         `shared replay store unavailable (${e?.message ?? String(e)}) — single-worker standalone process, ` +
-        `so the per-process guard is the complete record; falling back to it`,
+        `so the per-process guard (which also records every claim the store accepted) is the complete record; falling back to it`,
       );
       reportSharedStoreFailure(key, e, false);
       return localClaim(key, ttlMs, nowMs);

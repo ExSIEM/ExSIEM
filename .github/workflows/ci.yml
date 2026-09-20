@@ -1891,6 +1891,8 @@ jobs:
         run: npx tsx tests/runtime-tables-exist-after-boot.test.ts
       - name: A process that imports db.ts exits on its own once its work is done (every pool allows exit on idle)
         run: npx tsx tests/db-pool-exits-on-idle.test.ts
+      - name: A one-time artifact the shared replay store accepted is still refused after the store fails (L-01 follow-up)
+        run: npx tsx tests/auth-replay-guard-outage-after-success.test.ts
       # Per-tenant SSO: boots the real server against a throwaway IdP (SAML with
       # an openssl-generated certificate, OIDC with a local JWKS issuer) and
       # drives whole logins. The cross-tenant claim is the one that needs a live
