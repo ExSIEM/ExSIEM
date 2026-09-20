@@ -37,13 +37,24 @@ export const tenants = pgTable("tenants", {
   // X-API-Key or `Authorization: Bearer`. Only the hash is stored; the raw value
   // is shown once at generation and never again.
   //
-  // NULL means no secret has been set yet, which is the deprecation window: those
-  // tenants still ingest on the identifier alone (with a warning) so an upgrade
-  // does not silently break every deployed forwarder. Setting a secret makes it
-  // REQUIRED for that tenant from the next request; EXSIEM_REQUIRE_FORWARDER_SECRET=true
-  // closes the window fleet-wide.
+  // NULL means no secret has been set yet. That used to be an open-ended
+  // deprecation window — identifier-only ingest, indefinitely, with a warning —
+  // and the 2.1313.0 audit rated it a release blocker (H-02): a leaked path
+  // identifier was enough to inject events into a tenant. A tenant with no
+  // secret is now REFUSED unless it holds a dated legacy window (below).
+  // Setting a secret makes it required for that tenant from the next request;
+  // EXSIEM_REQUIRE_FORWARDER_SECRET=true refuses every unconfigured tenant at
+  // once, windows included.
   forwarderSecretHash: text("forwarder_secret_hash"),
   forwarderSecretSetAt: timestamp("forwarder_secret_set_at"),
+  // The one sanctioned exception, and it expires: until this instant a tenant
+  // with no secret still ingests on the identifier alone (warned hourly, listed
+  // in the superadmin inventory). Granted for at most 90 days by
+  // POST /api/tenants/:id/forwarder-legacy-window, never extended silently.
+  // migrations/0034 grants 30 days to tenants that already exist at upgrade
+  // time, so the upgrade itself does not stop a deployed collector; a tenant
+  // created afterwards gets none.
+  forwarderLegacyUntil: timestamp("forwarder_legacy_until"),
   contactEmail: text("contact_email").notNull(),
   alertThreshold: text("alert_threshold").notNull().default("high"), // critical, high, medium, low
   emailEnabled: boolean("email_enabled").default(true),

@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1314.0 · 1161 endpoints · generated from the live route table.
+> Version 2.1314.0 · 1164 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -191,6 +191,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `POST` | `/api/admin/audit/seal` | Seal seal |
 | `GET` | `/api/admin/audit/verify` | Get verify verify |
+| `GET` | `/api/admin/forwarder-auth-inventory` | Per-tenant forwarder authentication mode and legacy-window inventory (superadmin) |
 | `GET` | `/api/admin/mfa-policy` | List mfa policys |
 | `POST` | `/api/admin/mfa-policy` | Create mfa policy |
 
@@ -2007,6 +2008,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/tenants/:id` | Get tenant by id |
 | `PATCH` | `/api/tenants/:id` | Update tenant |
 | `POST` | `/api/tenants/:id/forwarder-secret` | Forwarder secret forwarder secret |
+| `POST` | `/api/tenants/:id/forwarder-legacy-window` | Grant a dated legacy window (identifier-only forwarder ingest, max 90 days) |
+| `DELETE` | `/api/tenants/:id/forwarder-legacy-window` | Close a legacy window early |
 | `POST` | `/api/tenants/:id/rotate-agent-id` | Rotate agent id rotate agent id |
 | `GET` | `/api/tenants/current` | List currents |
 | `GET` | `/api/tenants/health` | List healths |

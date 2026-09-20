@@ -20,15 +20,25 @@
  * The fix keeps the agent ID as a non-secret IDENTIFIER and moves the credential
  * into a header, storing only sha256(secret) and comparing in constant time.
  *
- * THE DEPRECATION WINDOW IS THE HARD PART, and this gate pins its exact shape.
+ * THE LEGACY WINDOW IS THE HARD PART, and this gate pins its exact shape.
  * Requiring the header immediately would break every deployed forwarder the
  * moment an operator upgraded — silently, on the one component whose job is to
- * not lose events. So a tenant with NO secret still ingests on the identifier
- * alone and says so in the log; setting a secret makes it mandatory for that
- * tenant from the next request, with no fallback once one exists;
- * EXSIEM_REQUIRE_FORWARDER_SECRET=true closes the window fleet-wide. A window
- * that a caller can re-enter is not a window, so "configured means required" is
- * asserted here directly.
+ * not lose events. The first cut of this fix therefore let a tenant with NO
+ * secret keep ingesting on the identifier alone, indefinitely, until
+ * EXSIEM_REQUIRE_FORWARDER_SECRET=true closed the window fleet-wide. The
+ * 2.1313.0 audit rated that default a release blocker (H-02): by default, a
+ * leaked path identifier was still enough to inject events into a tenant.
+ *
+ * So the default is now to REFUSE, and compatibility is tenant-scoped and
+ * DATED: `tenants.forwarder_legacy_until`. Inside its window a tenant ingests on
+ * the identifier and is warned; outside it, or with no window, it is refused
+ * with the two endpoints that fix it in the message. migrations/0034 grants
+ * thirty days to tenants that exist at upgrade time, so the upgrade itself
+ * stops no collector; an admin can grant at most ninety more, audited and
+ * inventoried; setting a secret ends it for good; the fleet cut-off still
+ * overrides every window. Each of those edges is asserted here directly,
+ * because "configured means required" and "unconfigured means refused unless
+ * dated" are the two properties that make this a window and not a bypass.
  *
  * Verified live against a booted server on PostgreSQL: 401 with no header, 403
  * with a wrong secret, 201 with the correct one, and 201 plus the deprecation
@@ -103,33 +113,101 @@ async function main(): Promise<void> {
     ok(call({ "x-api-key": rawSecret + "x" }).ok === false, "…as is an extended one");
   }
 
-  console.log("\n=== the deprecation window, and its edges ===");
+  console.log("\n=== the default is to refuse an unconfigured tenant ===");
   {
-    const unset = { id: "t2", forwarderSecretHash: null };
-    const call = (headers: any) => fa.authenticateForwarder({ headers } as any, unset, "bindplane");
+    const unset = { id: "t2", forwarderSecretHash: null, forwarderLegacyUntil: null };
+    const call = (headers: any, tenant: any = unset) => fa.authenticateForwarder({ headers } as any, tenant, "bindplane");
     fa._resetForwarderWarnThrottle();
 
-    const legacy = call({});
+    const refused = call({});
+    ok(refused.ok === false && refused.status === 401 && refused.reason === "no_window",
+      `a tenant with no secret and no window is REFUSED — the identifier alone is not a credential  [${refused.status} ${refused.reason}]`);
+    ok(/forwarder-secret/.test(refused.message ?? "") && /forwarder-legacy-window/.test(refused.message ?? ""),
+      "…naming both the endpoint that fixes it and the dated exception");
+    ok(/\b90\b/.test(refused.message ?? "") && fa.MAX_LEGACY_WINDOW_DAYS === 90,
+      "…and the cap on that exception, which is ninety days");
+    ok(call({ "x-api-key": "exsfwd_anything" }).ok === false,
+      "a presented secret changes nothing when the tenant has none to check it against");
+    ok(fa.forwarderAuthMode(unset) === "refusing", "the inventory reports the same verdict: refusing");
+  }
+
+  console.log("\n=== a dated legacy window admits the identifier — until it closes ===");
+  {
+    const inWindow = { id: "t5", forwarderSecretHash: null, forwarderLegacyUntil: new Date(Date.now() + 10 * 86_400_000) };
+    const call = (headers: any, tenant: any) => fa.authenticateForwarder({ headers } as any, tenant, "bindplane");
+    fa._resetForwarderWarnThrottle();
+
+    const legacy = call({}, inWindow);
     ok(legacy.ok === true && legacy.mode === "legacy-identifier-only",
-      "a tenant with no secret still ingests — an upgrade does not silently break deployed forwarders");
+      "inside its window a tenant with no secret still ingests — an upgrade does not silently stop a deployed collector");
     ok(legacy.mode !== "secret",
       "…and the mode says so plainly, rather than reporting an authentication that did not happen");
+    ok(legacy.windowEndsAt instanceof Date && legacy.windowEndsAt.getTime() === inWindow.forwarderLegacyUntil.getTime(),
+      "…and carries the instant it stops being true");
+    ok(fa.forwarderAuthMode(inWindow) === "legacy-window", "the inventory reports it as legacy-window");
+    // The column comes back from Postgres as a Date, but a cached or serialized
+    // row may carry a string; both must mean the same thing.
+    ok(call({}, { ...inWindow, forwarderLegacyUntil: inWindow.forwarderLegacyUntil.toISOString() }).ok === true,
+      "an ISO-string end date is honoured the same as a Date");
+
+    const expired = call({}, { id: "t6", forwarderSecretHash: null, forwarderLegacyUntil: new Date(Date.now() - 1000) });
+    ok(expired.ok === false && expired.status === 401 && expired.reason === "window_expired",
+      `a window in the past refuses, and says it expired  [${expired.status} ${expired.reason}]`);
+    ok(call({}, { id: "t7", forwarderSecretHash: null, forwarderLegacyUntil: "not a date" }).ok === false,
+      "an unparseable end date is no window at all (fail closed)");
 
     process.env.EXSIEM_REQUIRE_FORWARDER_SECRET = "true";
-    const closed = call({});
-    ok(closed.ok === false && closed.status === 401,
-      "…until the operator closes the window fleet-wide, which refuses unconfigured tenants");
+    const closed = call({}, inWindow);
+    ok(closed.ok === false && closed.status === 401 && closed.reason === "fleet_cutoff",
+      "…and the fleet cut-off refuses even a tenant inside its window");
     ok(/forwarder-secret/.test((closed as any).message ?? ""),
       "…naming the endpoint that fixes it");
+    ok(fa.forwarderAuthMode(inWindow) === "refusing", "…which the inventory reflects");
     delete process.env.EXSIEM_REQUIRE_FORWARDER_SECRET;
 
     // The property that makes it a WINDOW and not a permanent bypass.
     const { secretHash } = fa.generateForwarderSecret();
-    const configured = fa.authenticateForwarder({ headers: {} } as any, { id: "t3", forwarderSecretHash: secretHash }, "bindplane");
-    ok(configured.ok === false,
-      "once a secret exists there is NO path back to identifier-only ingest");
-    ok(fa.authenticateForwarder({ headers: {} } as any, { id: "t4", forwarderSecretHash: "" }, "bindplane").ok === true,
+    const configured = call({}, { id: "t3", forwarderSecretHash: secretHash, forwarderLegacyUntil: new Date(Date.now() + 10 * 86_400_000) });
+    ok(configured.ok === false && configured.reason === "secret_missing",
+      "once a secret exists there is NO path back to identifier-only ingest — an open window does not reopen it");
+    ok(call({}, { id: "t4", forwarderSecretHash: "", forwarderLegacyUntil: inWindow.forwarderLegacyUntil }).ok === true,
       "an empty-string hash is treated as unset, not as a secret nothing can match");
+  }
+
+  console.log("\n=== the upgrade grants existing tenants a dated window; new tenants get none ===");
+  {
+    const mig = read("migrations/0034_forwarder_legacy_window.sql");
+    const stmts = mig.split("\n").filter((l) => !/^\s*--/.test(l)).join("\n");
+    ok(/ALTER TABLE tenants ADD COLUMN IF NOT EXISTS forwarder_legacy_until TIMESTAMP/i.test(stmts),
+      "the migration adds the column re-runnably");
+    ok(/UPDATE tenants[\s\S]*SET forwarder_legacy_until = NOW\(\) \+ INTERVAL '30 days'/i.test(stmts),
+      "…and grants thirty days, not an open-ended window");
+    ok(/WHERE forwarder_secret_hash IS NULL/i.test(stmts) && /AND forwarder_legacy_until IS NULL/i.test(stmts),
+      "…only to tenants with no secret and no window yet, so a re-run cannot reopen one that ran out");
+    ok(/forwarderLegacyUntil: timestamp\("forwarder_legacy_until"\)/.test(schema),
+      "the column is mirrored in shared/schema.ts so a fresh push and an upgrade converge");
+  }
+
+  console.log("\n=== the exception is admin-granted, capped, audited, and refused once a secret exists ===");
+  {
+    const grant = routes.slice(routes.indexOf('app.post("/api/tenants/:id/forwarder-legacy-window"'));
+    ok(/isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation/.test(grant.slice(0, 200)),
+      "granting a window requires an authenticated admin inside the tenant boundary");
+    ok(/if \(!isSuper && id !== \(req as any\)\.tenantId\) return res\.status\(403\)/.test(grant.slice(0, 900)),
+      "…and a non-superadmin cannot grant one for another tenant");
+    ok(/forwarderSecretHash\)[\s\S]{0,120}return res\.status\(409\)/.test(grant.slice(0, 1400)),
+      "…and it is refused with 409 once the tenant has a secret (no downgrade path)");
+    ok(/days > MAX_LEGACY_WINDOW_DAYS/.test(grant.slice(0, 1600)),
+      "…and the length is capped by the same constant the authenticator advertises");
+    ok(/auditLog\(SecurityEvents\.CONFIG_CHANGED[\s\S]{0,200}forwarder_legacy_window_granted/.test(grant.slice(0, 2600)),
+      "…and every grant is recorded in the durable audit trail");
+    const close = routes.slice(routes.indexOf('app.delete("/api/tenants/:id/forwarder-legacy-window"'));
+    ok(/forwarder_legacy_window_closed/.test(close.slice(0, 2000)), "closing a window early is audited too");
+    const inv = routes.slice(routes.indexOf('app.get("/api/admin/forwarder-auth-inventory"'));
+    ok(/isAuthenticated, apiLimiter, requireSuperAdmin/.test(inv.slice(0, 200)),
+      "the inventory is platform-wide, so it is superadmin only");
+    ok(/forwarderAuthMode\(t, now\)/.test(inv.slice(0, 1200)) && !/forwarderSecretHash/.test(inv),
+      "…reports the authenticator's own verdict per tenant, and never touches the hash");
   }
 
   console.log("\n=== both ingest routes authenticate, and separately from lookup ===");

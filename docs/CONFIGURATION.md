@@ -922,11 +922,11 @@ the newest message and returns the parsed event as `sample` without storing it.
 
 The BindPlane and Fluent Bit endpoints (`POST /api/bindplane/logs/:agentId`,
 `/api/fluentbit/logs/:agentId`) take a **non-secret identifier** in the path and
-a **secret in a header**.
+a **secret in a header**. **A tenant with no secret is refused by default.**
 
 | Variable | Default | Description |
 |---|---|---|
-| `EXSIEM_REQUIRE_FORWARDER_SECRET` | `false` | Refuse identifier-only ingest for tenants that have not yet been given a forwarder secret. Leave it off during migration; set it once every collector has been updated. |
+| `EXSIEM_REQUIRE_FORWARDER_SECRET` | *(unset)* | Emergency cut-off: `true` refuses identifier-only ingest for every tenant at once, **including tenants inside a legacy window**. There is no "off" side any more — refusing is already the default; the only way identifier-only ingest is admitted is a dated per-tenant window (below). |
 
 **Generate a secret:** `POST /api/tenants/:id/forwarder-secret` (admin). The raw
 value is returned **once** — only its SHA-256 is stored, and no route can hand it
@@ -934,9 +934,26 @@ back. Configure the collector with `X-API-Key: <secret>` (or
 `Authorization: Bearer <secret>`).
 
 Setting a secret makes it **mandatory for that tenant from the next request**,
-and there is no way back to identifier-only ingest once one exists. A tenant with
-no secret keeps ingesting on the identifier alone — so upgrading does not break
-deployed forwarders — and logs a deprecation warning hourly until one is set.
+and there is no way back to identifier-only ingest once one exists — not even an
+open legacy window reopens it.
+
+### The legacy window (migration only)
+
+A collector that exists, is ingesting, and cannot be reconfigured today can be
+given a **dated, tenant-scoped exception** instead of a fleet-wide switch:
+
+| Endpoint | Who | What |
+|---|---|---|
+| `POST /api/tenants/:id/forwarder-legacy-window` `{ "days": n }` | tenant admin / superadmin | Admit identifier-only ingest for this tenant for `n` days (1–90). Replaces any earlier end date rather than adding to it. Refused with `409` once the tenant has a secret. Audited as `forwarder_legacy_window_granted`. |
+| `DELETE /api/tenants/:id/forwarder-legacy-window` | tenant admin / superadmin | Close the window early. Audited. |
+| `GET /api/admin/forwarder-auth-inventory` | superadmin | Every tenant with its mode — `secret`, `legacy-window` (with the end date and days left) or `refusing` — plus a summary and whether the fleet cut-off is set. |
+
+Inside its window a tenant logs a warning hourly per forwarder, escalating to an
+error in the last seven days; after it closes, ingest for that tenant is refused
+with `401` and a message naming both endpoints above. **Upgrading grants thirty
+days automatically** to every tenant that already exists with no secret
+(`migrations/0034`), so the upgrade itself stops no deployed collector; a
+tenant created after the upgrade gets no window.
 
 > Why: the agent ID used to be the entire credential. A value carried in a URL
 > path is recorded by every reverse proxy and load balancer that sees the
