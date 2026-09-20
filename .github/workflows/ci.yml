@@ -27,8 +27,25 @@ permissions:
 #
 # Queueing costs Actions minutes that cancellation was saving. That is the point:
 # a discarded run saved the minutes AND the answer.
+#
+# cancel-in-progress ALONE DID NOT FIX IT, and the config gate said it had. That
+# setting protects a run that is RUNNING. It does nothing for one that is still
+# QUEUED: GitHub cancels a previously *pending* run the moment a newer run joins
+# the same concurrency group, whatever cancel-in-progress says. With several
+# sessions pushing minutes apart, main runs queue behind each other as a matter
+# of course — so 13 of the 30 most recent completed main runs were STILL
+# `cancelled`, three weeks after this was supposedly fixed (2903-2933, all on
+# 2026-09-17). Run 2963 sat pending with zero jobs assigned for fifteen minutes
+# and was cancelled the second the next release push arrived.
+#
+# So main gets a group PER COMMIT. A group of one cannot be queued behind
+# another main run, and cannot be evicted by one; cancel-in-progress is then
+# moot there and is kept only so a hand-edit back to a shared group still fails
+# safe. Every other ref keeps the shared per-ref group and still cancels its
+# superseded runs, which is correct there — that code is not merged and nobody
+# needs its verdict.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'shared' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # server/auth.ts refuses to load without a SESSION_SECRET of ≥16 chars — by

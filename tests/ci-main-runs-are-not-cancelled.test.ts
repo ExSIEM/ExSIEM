@@ -13,8 +13,25 @@
  * The matrix simply stopped answering, and nothing in a red/green dashboard says
  * "you have no signal" as loudly as a failure would.
  *
- * This gate is deliberately about the CONFIG and not about a run: it is the only
- * place the invariant can be checked before the next release proves it again.
+ * AND THE FIRST FIX WAS NOT ENOUGH, WHICH THIS GATE DID NOT NOTICE. It asserted
+ * `cancel-in-progress` excludes main, that passed on every run, and main runs
+ * kept being cancelled: 13 of the 30 most recent completed ones (2903-2933, all
+ * on 2026-09-17), three weeks after the setting landed. Run 2963 sat pending
+ * with zero jobs assigned for fifteen minutes and died the second the next
+ * release push arrived.
+ *
+ * cancel-in-progress protects a run that is RUNNING. GitHub cancels a
+ * previously *pending* run whenever a newer run joins the same concurrency
+ * group, regardless of it. The group was `CI-refs/heads/main` for every commit,
+ * so each queued main run was the "previously pending" one — and this gate
+ * REQUIRED that exact group shape, so it was pinning the cause. Main now gets a
+ * group per commit; a group of one can be neither queued behind another main
+ * run nor evicted by one.
+ *
+ * This gate is about the CONFIG and not about a run, which is precisely why it
+ * missed the second half for three weeks. Config is checkable here and a run is
+ * not, so the assertions below are written to be specific enough that the
+ * configuration they accept is the one that was actually observed to work.
  *
  * Run: npx tsx tests/ci-main-runs-are-not-cancelled.test.ts
  */
@@ -67,12 +84,29 @@ console.log("\n=== main is a push trigger, so the invariant applies to it ===");
     "the concurrency group is per-ref, so queueing on main cannot serialize unrelated branches");
 }
 
+console.log("\n=== …and per COMMIT on main, or a queued run is still evicted ===");
+{
+  // The half this gate missed. cancel-in-progress keeps a RUNNING main job
+  // alive and does nothing for a QUEUED one — GitHub cancels the previously
+  // pending run whenever a newer one joins the group. While the group was
+  // `CI-refs/heads/main` for every commit, that was every queued main run.
+  const groupLine = /group:\s*(.+)$/m.exec(body)?.[1]?.trim() ?? "";
+  ok(/github\.sha/.test(groupLine),
+    `main's concurrency group includes the commit SHA, so it is a group of one (got: ${groupLine})`);
+  ok(/github\.ref\s*==\s*'refs\/heads\/main'|github\.ref\s*==\s*"refs\/heads\/main"/.test(groupLine),
+    "…applied only on main, so other refs keep sharing a group and still coalesce");
+  ok(!/^\$\{\{\s*github\.workflow\s*\}\}-\$\{\{\s*github\.ref\s*\}\}$/.test(groupLine),
+    "…and it is no longer the bare per-ref group that made every queued main run the 'previously pending' one");
+}
+
 console.log("\n=== the reason is recorded where the next person will look ===");
 {
   const before = raw.slice(0, raw.indexOf("concurrency:"));
   const comment = before.slice(-1400);
   ok(/cancelled|cancel/i.test(comment) && /main/.test(comment),
     "a comment above the block explains why main is treated differently");
+  ok(/QUEUED|pending/i.test(comment),
+    "…including that a QUEUED run is evicted regardless of cancel-in-progress, which is the part that took three weeks and 13 lost runs to find");
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
