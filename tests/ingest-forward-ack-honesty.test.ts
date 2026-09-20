@@ -56,8 +56,8 @@ function ok(cond: boolean, msg: string) {
 // throws → catch → buffer), not the not-yet-registered shortcut.
 let forwardCalls = 0;
 const manager = http.createServer((req, res) => {
-  let body = "";
-  req.on("data", (c) => { body += c; });
+  // Drain the request; the fake manager answers by URL and never reads the body.
+  req.resume();
   req.on("end", () => {
     if (req.url === "/api/cluster/nodes/register") {
       res.writeHead(200, { "content-type": "application/json" });

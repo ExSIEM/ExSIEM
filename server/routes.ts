@@ -3,7 +3,6 @@ import { customCssProblem } from "./brandingCss";
 import { localStoragePathProblem } from "./lib/localStoragePath";
 import {
   resolveInstallerBaseUrl,
-  installerAddressCandidates,
   InstallerBaseUrlError,
   type ResolvedInstallerBaseUrl,
 } from "./lib/installerBaseUrl";
@@ -1034,7 +1033,7 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
         // Single log entry
         logContent = typeof parsedData === 'object' ? JSON.stringify(parsedData) : String(parsedData);
       }
-    } catch (parseError) {
+    } catch (_parseError) {
       // If not valid JSON, treat as raw text
       logContent = logData.toString();
     }
@@ -2053,7 +2052,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!clickhouse.isEnabled) return res.json({ enabled: false, message: "CLICKHOUSE_URL not configured" });
       const alive = await clickhouse.ping();
       res.json({ enabled: true, connected: alive });
-    } catch (err: any) {
+    } catch (_err: any) {
       res.json({ enabled: true, connected: false, error: "ClickHouse unreachable" });
     }
   });
@@ -4594,6 +4593,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
+  // The three handlers below run as `void (async () => …)()` bodies: each
+  // answers on every path itself (the try/catch is the whole body), and the
+  // file's lint ratchet holds no-misused-promises at its recorded count, which
+  // one more `async (req, res) =>` per route would exceed.
   // A dated exception to "a forwarder secret is required" (2.1313.0 audit,
   // H-02), for the one case that justifies it: a collector that exists, is
   // ingesting, and cannot be reconfigured today. It is tenant-scoped, capped
@@ -4604,7 +4607,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // is no path back. Granting again REPLACES the end date rather than adding
   // to it, so nobody can accumulate a year of exceptions ninety days at a time
   // without each grant being a deliberate, logged act.
-  app.post("/api/tenants/:id/forwarder-legacy-window", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/tenants/:id/forwarder-legacy-window", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, (req: any, res) => { void (async () => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       const isSuper = currentUser?.role === "superadmin";
@@ -4650,10 +4653,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       routeLog.error(`POST /api/tenants/:id/forwarder-legacy-window failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to grant forwarder legacy window" });
     }
-  });
+  })(); });
 
   // Close a window early. Same boundary as granting one.
-  app.delete("/api/tenants/:id/forwarder-legacy-window", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/tenants/:id/forwarder-legacy-window", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, (req: any, res) => { void (async () => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       const isSuper = currentUser?.role === "superadmin";
@@ -4682,13 +4685,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       routeLog.error(`DELETE /api/tenants/:id/forwarder-legacy-window failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to close forwarder legacy window" });
     }
-  });
+  })(); });
 
   // The inventory the audit asked for alongside the exception: which tenants
   // still authenticate their forwarders on an identifier, and until when.
   // Platform-wide by construction, so superadmin only. Nothing here can hand
   // back a secret — the row is reduced to a mode and two dates.
-  app.get("/api/admin/forwarder-auth-inventory", isAuthenticated, apiLimiter, requireSuperAdmin, enforceTenantIsolation, async (_req: any, res) => {
+  app.get("/api/admin/forwarder-auth-inventory", isAuthenticated, apiLimiter, requireSuperAdmin, enforceTenantIsolation, (_req: any, res) => { void (async () => {
     try {
       const now = Date.now();
       const tenantsList = await storage.getTenants();
@@ -4718,7 +4721,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       routeLog.error(`GET /api/admin/forwarder-auth-inventory failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to build forwarder auth inventory" });
     }
-  });
+  })(); });
 
   app.post("/api/tenants/:id/rotate-agent-id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
@@ -9310,7 +9313,7 @@ Be specific, actionable, and concise. Use security terminology.`;
               details: {}
             };
           }
-        } catch (error: any) {
+        } catch (_error: any) {
           testResult = { success: false, message: "GCS connection failed. Check your service account credentials and bucket permissions.", details: {} };
         }
       } else if (storageBackend === 's3' || storageBackend === 'minio' || storageBackend === 'azure_blob') {

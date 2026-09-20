@@ -135,7 +135,7 @@ try {
     const r = run(`${snippet}; create_env_config; echo "rc=$?"`, extra);
     return { r, env: existsSync(join(dir, ".env")) ? readFileSync(join(dir, ".env"), "utf8") : "" };
   };
-  const line = (env: string, k: string) => (env.match(new RegExp(`^${k}=(.*)$`, "m")) || [, undefined])[1];
+  const line = (env: string, k: string) => (env.match(new RegExp(`^${k}=(.*)$`, "m")) || [undefined, undefined])[1];
   {
     const { r, env } = envOf("DEPLOY_MODE=standalone; TRANSPORT_MODE=plaintext; APP_PORT=5000");
     ok(/rc=0/.test(r.out) && env.length > 0, "standalone (plaintext): .env written");
