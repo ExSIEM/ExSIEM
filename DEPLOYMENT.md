@@ -253,9 +253,17 @@ Scope `maxUses` to the size of the rollout and `expiresInDays` to its duration.
 Both bound what a token is worth if it leaks out of the deployment package, and
 neither can be widened after the fact — mint a new token instead.
 
-The MSI is produced by `.github/workflows/agent-msi.yml` and is **not signed**.
-Authenticode-sign it with your own certificate before deploying, or SmartScreen
-and application allowlisting will block it.
+The MSI is produced by `.github/workflows/agent-msi.yml`. It is Authenticode-signed
+and timestamped there **only when the repository owner configures the
+organisation's certificate** — secrets `MSI_SIGNING_PFX_BASE64` and
+`MSI_SIGNING_PFX_PASSWORD`, repository variable `MSI_SIGNING_SUBJECT` (the
+workflow header explains each). Otherwise it is **unsigned**, the build's job
+summary says so, and you must sign it with your own certificate before deploying
+or SmartScreen and application allowlisting will block it. Either way, set
+`EXSIEM_MSI_EXPECTED_SIGNER=<certificate CN>` on the server so
+`tools/fetch-agent-msi.sh` refuses a package signed by anyone else — the `.sha256`
+sidecar comes from the same release and proves integrity, not origin (see
+docs/CONFIGURATION.md → Windows Agent MSI).
 
 ## Pre-Deployment Checklist
 
@@ -330,7 +338,7 @@ cd exsiem
 npm install
 ```
 
-**Using pnpm instead?** `pnpm install --frozen-lockfile` is supported and needs no manual `pnpm approve-builds` step, on a pnpm satisfying `engines.pnpm` in `package.json` (pnpm enforces it and tells you to upgrade otherwise): the dependency build-script policy (`strictDepBuilds`, `onlyBuiltDependencies`, `ignoredBuiltDependencies`) is committed in `pnpm-workspace.yaml`, which approves `bcrypt`, `bufferutil` and `esbuild` and explicitly refuses `es5-ext` and `puppeteer`. See GETTING_STARTED.md → "Installing with pnpm" for the reasoning behind each entry.
+**Using pnpm instead?** `pnpm install --frozen-lockfile` is supported and needs no manual `pnpm approve-builds` step, on a pnpm satisfying `engines.pnpm` in `package.json` — a bounded range, and CI runs this exact install under every major in it, currently 10 and 11 (pnpm enforces the range and tells you to upgrade otherwise): the dependency build-script policy (`strictDepBuilds` plus an `allowBuilds` map, the one form both majors read) is committed in `pnpm-workspace.yaml`, which approves `bcrypt`, `bufferutil` and `esbuild` and explicitly refuses `es5-ext` and `puppeteer`. See GETTING_STARTED.md → "Installing with pnpm" for the reasoning behind each entry.
 
 ### Configure Environment
 ```bash

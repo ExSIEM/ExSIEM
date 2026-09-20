@@ -1632,6 +1632,7 @@ copy per download by writing the values into the MSI's Property table with
 | `EXSIEM_AGENT_DIST_DIR` | `./agent-dist` | Directory holding `ExSIEMAgent-<agent version>.msi` (+ `.sha256`). Populate it with `bash tools/fetch-agent-msi.sh`, which downloads the package for this checkout's agent version from the GitHub Release and verifies it, or `--from <file>` on an air-gapped host. `install.sh` and `exsiem-update` run the fetch best-effort. |
 | `EXSIEM_RELEASE_TOKEN` | _(unset)_ | GitHub token used by `tools/fetch-agent-msi.sh` to download the release asset. **Required when the repository is PRIVATE**: a private repo's release assets are not served from the public `/releases/download/` URL — GitHub answers 404 for an asset that exists, which is indistinguishable from "no release carries the MSI yet". Falls back to `GITHUB_TOKEN`, then to the git credential this host already clones the repository with, so a working install usually needs nothing set. Passed as an `Authorization` header, never in a URL. |
 | `EXSIEM_RELEASE_REPO` | `Arkus626/ExSIEM-fixed` | `owner/repo` whose GitHub Releases the fetch script downloads from. Set it for a fork or a private mirror. |
+| `EXSIEM_MSI_EXPECTED_SIGNER` | _(unset)_ | The **CN** of the code-signing certificate the MSI must be Authenticode-signed with. The `.sha256` sidecar comes from the same release as the package, so it proves the bytes arrived intact and nothing about who produced them; a signature from your own certificate is a second trust domain that release authority does not hold. Set this when CI signs the package (see below) and `tools/fetch-agent-msi.sh` caches it only if `osslsigncode verify` accepts the signature **and** that CN is the signer — fail-closed once set: a missing `osslsigncode` (`apt install osslsigncode`), an unsigned package or any other signer aborts, and nothing is cached. Unset, the sidecar check alone applies, as before. Applies to `--from` files too. |
 
 Two things can be missing on a server and the Agents page reports which:
 
@@ -1644,9 +1645,20 @@ Two things can be missing on a server and the Agents page reports which:
   predates that — so this should self-heal. If it did not (no network at update
   time, apt held back): `apt install msitools`, restart.
 
-A baked MSI is unsigned by construction: baking modifies the file. Sign the
-**generic** package (`/downloads/agent/ExSIEMAgent.msi`) for fleet rollouts, and
-pass `EXSIEM_URL` / `EXSIEM_ENROLL_TOKEN` on the `msiexec` line.
+**Signing.** The generic package is Authenticode-signed and RFC 3161-timestamped
+in CI **only when the repository owner supplies the organisation's own
+certificate**: the repository secrets `MSI_SIGNING_PFX_BASE64` (the certificate
+and key as a base64-encoded PKCS#12) and `MSI_SIGNING_PFX_PASSWORD`, plus the
+repository variable `MSI_SIGNING_SUBJECT` — the exact signer subject the build
+must find on the result, or it fails (`.github/workflows/agent-msi.yml` explains
+each, and why no throwaway certificate is generated). Without them the build is
+**unsigned** and its job summary says so; sign the generic package yourself
+before a fleet rollout, then set `EXSIEM_MSI_EXPECTED_SIGNER` above so the server
+refuses anything else.
+
+A baked MSI is unsigned by construction either way: baking modifies the file.
+Use the **generic** package (`/downloads/agent/ExSIEMAgent.msi`) for fleet
+rollouts, and pass `EXSIEM_URL` / `EXSIEM_ENROLL_TOKEN` on the `msiexec` line.
 
 ---
 

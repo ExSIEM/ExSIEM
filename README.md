@@ -6600,8 +6600,11 @@ Both are documented with the exact commands in **[docs/CONFIGURATION.md](docs/CO
 
 **Using pnpm?** `pnpm install --frozen-lockfile` is supported and needs no manual
 `pnpm approve-builds` step — the dependency build-script policy is committed in
-`pnpm-workspace.yaml`, and `package.json`'s `engines.pnpm` pins the version that reads
-it (pnpm enforces this and tells you to upgrade rather than failing obscurely). See
+`pnpm-workspace.yaml` as the `allowBuilds` map both pnpm 10 and 11 read, and
+`package.json`'s `engines.pnpm` names exactly the pnpm range CI installs under —
+every major from 10.33.0 up to, not including, 12 — so a version inside it has run
+this install (pnpm enforces the range and tells you to upgrade rather than failing
+obscurely). See
 **[GETTING_STARTED.md → Installing with pnpm](GETTING_STARTED.md#installing-with-pnpm)**.
 
 ---
@@ -7454,10 +7457,17 @@ and the stale row needs pruning — visible and reversible, which an identity
 takeover would not be.
 
 > **The MSI is built in CI, not in this repository** — see
-> `.github/workflows/agent-msi.yml`. It is **not Authenticode-signed**: an
-> unsigned MSI that installs a SYSTEM-level scheduled task will be flagged by
-> SmartScreen and blocked by most application allowlisting, so sign it with your
-> own certificate before a production rollout.
+> `.github/workflows/agent-msi.yml`. It is **Authenticode-signed only if you give
+> CI your own certificate** (`MSI_SIGNING_PFX_BASE64` / `MSI_SIGNING_PFX_PASSWORD`
+> secrets and an `MSI_SIGNING_SUBJECT` variable the build verifies the signer
+> against; the workflow header explains). Otherwise it ships **unsigned**, the
+> build's job summary says so, and an unsigned MSI that installs a SYSTEM-level
+> scheduled task will be flagged by SmartScreen and blocked by most application
+> allowlisting — sign it with your own certificate before a production rollout.
+> On the server, `EXSIEM_MSI_EXPECTED_SIGNER=<certificate CN>` makes
+> `tools/fetch-agent-msi.sh` refuse any package not signed by that CN: the
+> `.sha256` sidecar comes from the same release and proves integrity, not origin.
+> Details: [docs/CONFIGURATION.md → Windows Agent MSI](docs/CONFIGURATION.md#windows-agent-msi).
 
 ---
 

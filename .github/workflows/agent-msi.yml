@@ -11,12 +11,36 @@
 #   msiexec /i ExSIEMAgent.msi /qn \
 #     EXSIEM_URL=https://siem.example.com EXSIEM_ENROLL_TOKEN=exse_...
 #
-# NOT SIGNED here. An unsigned MSI that installs a SYSTEM-level scheduled task
-# will be flagged by SmartScreen and blocked by most application allowlisting, so
-# a production rollout must Authenticode-sign the artifact with the deploying
-# organisation's own certificate. Signing is deliberately left out of CI rather
-# than done with a throwaway certificate, which would look like a solved problem
-# while providing none of the trust.
+# SIGNING. The MSI installs a SYSTEM-level scheduled task, so an unsigned one is
+# flagged by SmartScreen and blocked by most application allowlisting — and a
+# SHA-256 sidecar from the same release proves only that the bytes arrived
+# intact, not who produced them (2.1313.0 audit, M-14). The build therefore
+# Authenticode-signs and RFC 3161-timestamps the MSI, but ONLY with the
+# deploying organisation's own certificate, supplied as:
+#
+#   secrets.MSI_SIGNING_PFX_BASE64    the code-signing certificate and private
+#                                     key as a base64-encoded PKCS#12 (.pfx)
+#   secrets.MSI_SIGNING_PFX_PASSWORD  its password
+#   vars.MSI_SIGNING_SUBJECT          the exact subject the signer certificate
+#                                     must carry, as Windows prints it, e.g.
+#                                     "CN=Example Corp, O=Example Corp, C=US".
+#                                     The build FAILS if whatever signed the
+#                                     file is anything else.
+#   vars.MSI_SIGNING_TIMESTAMP_URL    optional RFC 3161 TSA; DigiCert's default
+#
+# A PFX in secrets rather than a cloud signing service: it needs no provider
+# account, works with any CA the organisation already buys from, and the key
+# exists on the runner only for the duration of the sign step, inside
+# RUNNER_TEMP, and is deleted before the job continues. Azure Trusted Signing
+# or an HSM-backed service is the stronger setup; to adopt one, replace the
+# sign step and keep the verify step — the identity check is what matters.
+#
+# With none of that configured the build is UNSIGNED, says so in the job
+# summary, and a production rollout must sign the artifact itself. CI does
+# deliberately NOT generate a throwaway certificate of its own: that would look
+# like a solved problem while providing none of the trust. On the server side,
+# tools/fetch-agent-msi.sh refuses a package whose signer is not
+# EXSIEM_MSI_EXPECTED_SIGNER when that variable is set.
 name: Agent MSI
 
 on:
@@ -71,9 +95,9 @@ jobs:
       # nothing to attach.
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
 
@@ -167,13 +191,109 @@ jobs:
           # alone is ~30 MB, so anything under 10 MB did not embed the runtime.
           if ($size -lt 10MB) { throw "MSI is only $size bytes — the payload did not embed" }
           Write-Host "Built $msi ($([math]::Round($size/1MB,1)) MB)"
-          # The sidecar the fetch script verifies against. `sha256sum` format
-          # (hash, two spaces, filename) so the same awk reads both.
+
+      # ── Authenticode signing (optional; see the header) ───────────────────
+      # A secret cannot be read in a step-level `if:`, so the decision is made
+      # here and the signing steps key on its output.
+      - name: Decide whether signing material is configured
+        id: signing
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.MSI_SIGNING_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.MSI_SIGNING_PFX_PASSWORD }}
+          EXPECTED_SUBJECT: ${{ vars.MSI_SIGNING_SUBJECT }}
+        run: |
+          if (-not $env:PFX_B64) {
+            "enabled=false" >> $env:GITHUB_OUTPUT
+            Write-Host "No MSI_SIGNING_PFX_BASE64 secret is configured: the MSI will be UNSIGNED"
+            exit 0
+          }
+          # Half-configured is a failure, not an unsigned build: an operator who
+          # set the certificate up expects a signed package, and a silent
+          # fallback would hand them an unsigned one with a green check mark.
+          if (-not $env:PFX_PASSWORD) { throw "MSI_SIGNING_PFX_BASE64 is set but the MSI_SIGNING_PFX_PASSWORD secret is not" }
+          if (-not $env:EXPECTED_SUBJECT) { throw "MSI_SIGNING_PFX_BASE64 is set but the MSI_SIGNING_SUBJECT repository variable is not — without the expected signer identity, verifying the signature proves nothing about who made it" }
+          "enabled=true" >> $env:GITHUB_OUTPUT
+
+      - name: Authenticode-sign and timestamp the MSI
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.MSI_SIGNING_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.MSI_SIGNING_PFX_PASSWORD }}
+          TIMESTAMP_URL: ${{ vars.MSI_SIGNING_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
+        run: |
+          $ver = "${{ steps.manifest.outputs.version }}"
+          $msi = "ExSIEMAgent-$ver.msi"
+          # signtool ships with the Windows SDK on the hosted image; take the
+          # newest SDK's x64 copy rather than assuming a path that moves.
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          if (-not $signtool) { throw "signtool.exe was not found in a Windows SDK on this runner" }
+          $pfx = Join-Path $env:RUNNER_TEMP "msi-signing.pfx"
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_B64))
+            # /fd SHA256: file digest. /tr + /td SHA256: an RFC 3161 timestamp,
+            # so the signature keeps validating after the certificate expires.
+            & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:PFX_PASSWORD /tr $env:TIMESTAMP_URL /td SHA256 $msi
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign failed with exit code $LASTEXITCODE" }
+          } finally {
+            # The private key must not outlive this step, whatever happened in it.
+            if (Test-Path $pfx) { Remove-Item $pfx -Force }
+          }
+
+      - name: Verify the signature, its timestamp, and the signer identity
+        if: steps.signing.outputs.enabled == 'true'
+        id: verify
+        shell: pwsh
+        env:
+          EXPECTED_SUBJECT: ${{ vars.MSI_SIGNING_SUBJECT }}
+        run: |
+          $ver = "${{ steps.manifest.outputs.version }}"
+          $msi = "ExSIEMAgent-$ver.msi"
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          if (-not $signtool) { throw "signtool.exe was not found in a Windows SDK on this runner" }
+          # /pa: the default Authenticode policy, which is what SmartScreen and
+          # msiexec apply on an endpoint. A signature that only passes without
+          # it would be rejected in the field.
+          & $signtool.FullName verify /pa /v $msi
+          if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa failed — the signature does not chain to a trusted root" }
+          $sig = Get-AuthenticodeSignature $msi
+          if ($sig.Status -ne 'Valid') { throw "Authenticode status is '$($sig.Status)', not Valid" }
+          $subject = $sig.SignerCertificate.Subject
+          Write-Host "Signer: $subject"
+          # The identity check is the point of the whole exercise: a valid
+          # signature from the wrong certificate is exactly what a compromised
+          # release path would produce.
+          if ($subject -ne $env:EXPECTED_SUBJECT) { throw "Signer subject '$subject' is not MSI_SIGNING_SUBJECT '$env:EXPECTED_SUBJECT' — the wrong certificate signed this file" }
+          if (-not $sig.TimeStamperCertificate) { throw "The signature carries no timestamp — it would stop validating when the certificate expires" }
+          "subject=$subject" >> $env:GITHUB_OUTPUT
+
+      - name: Write the checksum sidecar and record the signing state
+        shell: pwsh
+        env:
+          SIGNED: ${{ steps.signing.outputs.enabled }}
+          SIGNER: ${{ steps.verify.outputs.subject }}
+        run: |
+          $ver = "${{ steps.manifest.outputs.version }}"
+          $msi = "ExSIEMAgent-$ver.msi"
+          # AFTER signing, never before: a signature changes the bytes, so a
+          # sidecar written first would fail fetch-agent-msi.sh's checksum on
+          # every signed package. `sha256sum` format (hash, two spaces,
+          # filename) so the same awk reads both.
           $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
           "$hash  $msi" | Out-File -Encoding ascii -NoNewline "$msi.sha256"
           Get-Content "$msi.sha256"
+          if ($env:SIGNED -eq 'true') {
+            $state = "**$msi**: Authenticode-SIGNED and timestamped by ``$env:SIGNER`` — sha256 ``$hash``"
+          } else {
+            $state = "**$msi**: **UNSIGNED** — no MSI_SIGNING_PFX_BASE64 secret is configured. SmartScreen and application allowlisting will block it; sign it with the deploying organisation's certificate before a production rollout — sha256 ``$hash``"
+          }
+          $state >> $env:GITHUB_STEP_SUMMARY
+          Write-Host $state
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: exsiem-agent-msi
           path: |

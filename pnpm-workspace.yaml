@@ -59,7 +59,7 @@ minimumReleaseAge: 10080          # minutes (7 days)
 # repo, not in whichever environment happens to install it. Declared here, the
 # install behaves identically for everyone and needs no manual approval step.
 #
-# What each of the five actually does, and why it is on the list it is on:
+# What each of the five actually does, and why it is set the way it is:
 #
 #   bcrypt      — password hashing. Ships prebuilds for darwin/linux/win x64,
 #                 arm64 and linux-arm, so a mainstream host works even unbuilt;
@@ -83,17 +83,28 @@ minimumReleaseAge: 10080          # minutes (7 days)
 # strictDepBuilds makes the repo hold ITSELF to the auditor's standard: a NEW
 # dependency that wants to run a build script fails the install here instead of
 # going unbuilt behind a warning nobody reads. When that happens, decide — add
-# it to one of the two lists with a reason, exactly like the entries above.
-# .github/workflows/ci.yml runs the documented command in a clean workspace so
-# the repo finds that out before an operator does.
+# it to allowBuilds as `true` or `false` with a reason, exactly like the entries
+# above. .github/workflows/ci.yml runs the documented command in a clean
+# workspace, under every pnpm major engines.pnpm admits, so the repo finds that
+# out before an operator does.
+#
+# ONE map, not the two lists. This policy first shipped as
+# `onlyBuiltDependencies` / `ignoredBuiltDependencies`, which pnpm 11 no longer
+# reads at all — it treats both as untyped legacy keys and deletes them the
+# first time `pnpm approve-builds` writes the file. So an operator on pnpm 11,
+# well inside the declared `engines.pnpm`, got the exact failure this section
+# exists to prevent: exit 1, ERR_PNPM_IGNORED_BUILDS naming all five packages,
+# and a pointer at the interactive prompt (2.1313.0 audit, M-13). pnpm 10.33
+# reads `allowBuilds` too and folds it into the same two internal lists, so this
+# form is the only one both majors honour. tests/pnpm-build-script-policy.test.ts
+# refuses the legacy keys for that reason.
 strictDepBuilds: true
-onlyBuiltDependencies:
-  - bcrypt
-  - bufferutil
-  - esbuild
-ignoredBuiltDependencies:
-  - es5-ext
-  - puppeteer
+allowBuilds:
+  bcrypt: true
+  bufferutil: true
+  esbuild: true
+  es5-ext: false
+  puppeteer: false
 
 # These overrides MIRROR the "overrides" block in package.json. npm and pnpm
 # each ignore the other's mechanism, and pnpm >= 10 additionally ignores the
