@@ -1155,15 +1155,39 @@ const _fieldLog = _secLog('field-encryption');
 // un-importable without the key. Instead we fail loudly the first time field
 // encryption is actually used without a configured key — preserving the
 // "never ship a weak default" guarantee at the point it matters.
+let _fallbackKeyWarned = false;
 function getEncryptionKey(): string {
-  const k = process.env.FIELD_ENCRYPTION_KEY || process.env.SESSION_SECRET;
-  if (!k) {
+  const dedicated = process.env.FIELD_ENCRYPTION_KEY;
+  if (dedicated) return dedicated;
+  // No dedicated key. In production this is unreachable in a normal boot —
+  // enforceStartupSecurity refuses to start without FIELD_ENCRYPTION_KEY, and
+  // with one equal to SESSION_SECRET — but a tool or test harness that
+  // imports this module without the boot check must not quietly encrypt with
+  // the cookie-signing secret (audit L-02: one key across two trust domains,
+  // and rotating the session secret silently orphans every ciphertext).
+  // Development keeps the SESSION_SECRET fallback so a laptop `.env` with the
+  // two required values still runs, and says so once.
+  if (process.env.NODE_ENV === "production") {
     throw new Error(
-      "FIELD_ENCRYPTION_KEY (or SESSION_SECRET) env var must be set to use field encryption. " +
+      "FIELD_ENCRYPTION_KEY must be set in production, and must differ from SESSION_SECRET. " +
       "Generate with: openssl rand -base64 32"
     );
   }
-  return k;
+  const fallback = process.env.SESSION_SECRET;
+  if (!fallback) {
+    throw new Error(
+      "FIELD_ENCRYPTION_KEY (or, outside production, SESSION_SECRET) env var must be set to use field encryption. " +
+      "Generate with: openssl rand -base64 32"
+    );
+  }
+  if (!_fallbackKeyWarned) {
+    _fallbackKeyWarned = true;
+    _fieldLog.warn(
+      "FIELD_ENCRYPTION_KEY is not set — field encryption is using SESSION_SECRET (development fallback). " +
+      "Production refuses to boot this way; set a dedicated key: openssl rand -base64 32",
+    );
+  }
+  return fallback;
 }
 
 // scrypt key-derivation cache. scryptSync (N=16384) costs tens of ms of PURE

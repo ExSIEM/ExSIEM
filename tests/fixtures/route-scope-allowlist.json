@@ -612,6 +612,12 @@
     "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
   },
   {
+    "route": "POST /api/auth/mfa-step-up",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
     "route": "POST /api/auth/mfa-enterprise-setup",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",

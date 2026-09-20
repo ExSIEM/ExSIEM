@@ -137,6 +137,42 @@ async function throwIfResNotOk(res: Response) {
   }
 }
 
+// ── Tenant MFA gate ──────────────────────────────────────────────────────────
+// isAuthenticated answers 403 with one of two flags for a session that does
+// not satisfy the tenant's MFA policy: `mfaSetupRequired` (the user has no
+// second factor enrolled — go enrol one) and `mfaStepUpRequired` (the user is
+// enrolled but THIS session has not proven it — a federated login whose IdP
+// asserted a password-only context, typically). The step-up page gets `next`
+// so the user lands back where they were. When the browser is already on the
+// target page the call reports "handled" without navigating: assigning the
+// current URL reloads the document, and the page's own data queries would
+// then reload it again on every 403, forever.
+const MFA_SETUP_PATH = "/mfa-setup";
+const MFA_STEP_UP_PATH = "/mfa-setup/step-up";
+export const MFA_STEP_UP_MESSAGE = "Two-factor verification is required to continue.";
+
+export function mfaGateTarget(body: any, current: { pathname: string; search: string }): string | null {
+  if (body?.mfaStepUpRequired) {
+    const here = `${current.pathname}${current.search}`;
+    const onGatePage = current.pathname === MFA_SETUP_PATH || current.pathname === MFA_STEP_UP_PATH;
+    return onGatePage || here === "/" ? MFA_STEP_UP_PATH : `${MFA_STEP_UP_PATH}?next=${encodeURIComponent(here)}`;
+  }
+  if (body?.mfaSetupRequired) return MFA_SETUP_PATH;
+  return null;
+}
+
+/** True when the response was an MFA gate (and navigation, if any, is under way). */
+async function redirectForMfaGate(res: Response): Promise<boolean> {
+  if (res.status !== 403) return false;
+  let body: any;
+  try { body = await res.clone().json(); } catch { return false; }
+  const target = mfaGateTarget(body, window.location);
+  if (!target) return false;
+  if (window.location.pathname === target.split("?")[0]) return true;
+  window.location.href = target;
+  return true;
+}
+
 // ── Request timeouts (anti-infinite-spinner) ─────────────────────────────────
 // Every fetch below is bounded by an AbortController. Without this, a backend
 // that accepts the connection but never responds — a blocked event loop, a
@@ -203,6 +239,9 @@ export async function apiRequest(
     credentials: "include",
   }, MUTATION_TIMEOUT_MS);
 
+  // A write from a session the MFA gate has closed goes to the same page a
+  // read would; the caller still sees a failure, because the write did not happen.
+  if (await redirectForMfaGate(res)) throw new Error(`403: ${MFA_STEP_UP_MESSAGE}`);
   await throwIfResNotOk(res);
   return res;
 }
@@ -233,6 +272,7 @@ export async function apiJson<T = unknown>(
 
   // Handle non-OK responses with a curated/friendly message (never raw statusText).
   if (!res.ok) {
+    if (await redirectForMfaGate(res)) throw new Error(MFA_STEP_UP_MESSAGE);
     throw new Error(await extractMessage(res));
   }
 
@@ -356,17 +396,9 @@ export const getQueryFn: <T>(options: {
       return null;
     }
 
-    // Handle tenant-enforced MFA requirement — redirect to setup page
-    if (res.status === 403) {
-      try {
-        const cloned = res.clone();
-        const json = await cloned.json();
-        if (json?.mfaSetupRequired) {
-          window.location.href = "/mfa-setup";
-          return null;
-        }
-      } catch { /* not JSON or no mfaSetupRequired field */ }
-    }
+    // Tenant-enforced MFA: enrol (setup) or prove the factor for this session
+    // (step-up). The query answers null while the browser navigates.
+    if (await redirectForMfaGate(res)) return null;
 
     await throwIfResNotOk(res);
     // A 2xx with a non-JSON body on an API GET is a misrouted response — the

@@ -406,6 +406,23 @@ export function enforceStartupSecurity(): void {
     }
   }
 
+  // FIELD_ENCRYPTION_KEY must exist and must be its own key (audit L-02). Every
+  // consumer — the scrypt master for encrypted columns, the audit-seal chain,
+  // forensic-bundle and active-response HMACs — used to fall back to
+  // SESSION_SECRET, so a deployment that never set it ran two trust domains on
+  // one secret: a leaked session-signing key also decrypted every stored
+  // credential, and rotating the cookie secret silently orphaned every
+  // ciphertext and every seal. The install paths all generate a distinct key
+  // (install.sh, quickstart.sh, the Helm chart's required secret); the
+  // from-source .env is where "SESSION_SECRET is enough" could still be true.
+  // Setting the two to the same value is the same defect spelled out by hand.
+  const fieldKey = process.env.FIELD_ENCRYPTION_KEY;
+  if (!fieldKey || !fieldKey.trim()) {
+    issues.push("FIELD_ENCRYPTION_KEY is not set. It must be a dedicated key, distinct from SESSION_SECRET (the SESSION_SECRET fallback is development-only). Generate one: openssl rand -base64 32");
+  } else if (secret && fieldKey.trim() === secret.trim()) {
+    issues.push("FIELD_ENCRYPTION_KEY is identical to SESSION_SECRET. Field encryption and session signing must not share a key — rotating one would silently break the other. Generate a distinct value: openssl rand -base64 32");
+  }
+
   const PLACEHOLDER_CRED = PLACEHOLDER_CREDENTIAL_RE;
   const CRED_VARS = [
     "CLICKHOUSE_PASSWORD", "REDIS_PASSWORD", "POSTGRES_PASSWORD", "PGPASSWORD",

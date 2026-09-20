@@ -436,15 +436,21 @@ export function registerPasskeyRoutes(app: Express, deps: { authLimiter: any }):
       req.session.nativeUserId = user.id;
       req.session.loginAt = Date.now();
       req.session.loginMethod = "passkey";
+      // A user-verified passkey IS multi-factor, and phishing-resistant:
+      // possession of the authenticator plus the PIN or biometric that
+      // unlocked it. Marking the session satisfied is what stops a tenant MFA
+      // policy demanding a WEAKER second factor (a TOTP code, which is
+      // phishable) on top of a stronger first one. It is a property of the
+      // ceremony that just verified, so it is stamped BEFORE the tenant lookup
+      // below: it used to sit inside that try, and a failed policy read left a
+      // fully verified passkey session unmarked (audit M-03 is the other half
+      // of that finding — the gate never read the flag at all; it does now,
+      // through sessionAssurance.ts).
+      req.session.mfaVerified = true;
+      req.session.mfaVerifiedAt = Date.now();
       try {
         const [t] = await db.select({ mfaRequired: tenants.mfaRequired }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-        // A user-verified passkey IS multi-factor, and phishing-resistant:
-        // possession of the authenticator plus the PIN or biometric that
-        // unlocked it. Marking the session satisfied is what stops a tenant MFA
-        // policy demanding a WEAKER second factor (a TOTP code, which is
-        // phishable) on top of a stronger first one.
         req.session.tenantMfaRequired = (t as any)?.mfaRequired || false;
-        req.session.mfaVerified = true;
       } catch (e: any) {
         log.warn(`tenant MFA flag lookup failed: ${e?.message ?? String(e)}`);
       }

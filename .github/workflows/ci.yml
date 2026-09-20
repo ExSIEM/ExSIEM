@@ -39,6 +39,13 @@ concurrency:
 # here signs anything an attacker could replay outside the runner.
 env:
   SESSION_SECRET: ci-only-0123456789abcdef0123456789abcdef
+  # Since the 2.1313.0 audit (L-02) a production boot refuses to start without
+  # a FIELD_ENCRYPTION_KEY of its own, or with one equal to SESSION_SECRET —
+  # and several jobs here boot dist/index.js with NODE_ENV=production inline.
+  # A CI-only value, distinct from the one above; jobs that set their own keep
+  # theirs, and the gates that prove the refusal build their child env
+  # explicitly rather than inheriting this.
+  FIELD_ENCRYPTION_KEY: ci-only-fedcba9876543210fedcba9876543210fedcba9876543210
 
 jobs:
   # ── Security gate: fast static invariant checks + injection/ReDoS suites ────
@@ -121,6 +128,20 @@ jobs:
         run: npx tsx tests/platform-status-superadmin-only.test.ts
       - name: restore_file is signed over what the endpoint can execute, and the endpoint contains it (M-06)
         run: npx tsx tests/restore-file-contract.test.ts
+      # H-01/M-03: one session-assurance predicate for native, passkey, SAML and
+      # OIDC logins — a federated password-only session is stepped up, a
+      # verified passkey is not asked for a weaker factor; L-01: the replay
+      # guard refuses one-time artifacts when the shared store fails unless the
+      # process is provably alone; L-02: production refuses a missing field
+      # key or one equal to the session secret.
+      - name: Every login path answers the tenant MFA policy from what the session proved (H-01, M-03)
+        run: npx tsx tests/session-mfa-assurance.test.ts
+      - name: Upstream IdP MFA is read from signed claims and a password-only context is not enough (H-01)
+        run: npx tsx tests/sso-upstream-mfa-assurance.test.ts
+      - name: The replay guard fails closed when the shared store fails (L-01)
+        run: npx tsx tests/auth-replay-guard-fail-closed.test.ts
+      - name: Production refuses a missing field-encryption key or one equal to the session secret (L-02)
+        run: npx tsx tests/field-key-separation.test.ts
       # The documented first-run command, and the one this job just ran. An
       # override that names a direct dependency without matching its spec makes
       # `npm install` exit EOVERRIDE before installing anything — which shipped,

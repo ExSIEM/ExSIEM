@@ -15468,6 +15468,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         backupCodes: hashedCodes,
       });
 
+      // The code just verified IS a second factor presented in this session:
+      // mark it satisfied so a user who enrolled because the tenant policy
+      // sent them here is not immediately asked to step up with the
+      // authenticator they just proved (sessionAssurance.ts reads this flag).
+      if (req.session) {
+        req.session.mfaVerified = true;
+        req.session.mfaVerifiedAt = Date.now();
+        await new Promise<void>((resolve) => req.session.save(() => resolve()));
+      }
+
       // Audit: MFA state changes are security-relevant — this is a SIEM, so its own
       // correlation must be able to see a factor being enabled/disabled/rebound.
       auditLog(SecurityEvents.MFA_CONFIGURATION, { action: "mfa_enabled", userId, backupCodesIssued: plainCodes.length }, req);
@@ -15541,6 +15551,105 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.status(500).json({ message: "Failed to disable MFA" });
     }
   });
+
+  // In-session STEP-UP: prove the second factor for a session that has not
+  // yet (sessionAssurance.ts answers 403 { mfaStepUpRequired: true } until it
+  // has). The case it exists for is a federated login into an MFA-required
+  // tenant whose IdP asserted a password-only context (audit H-01): the user
+  // is enrolled here, so they present a code from their authenticator — or a
+  // backup code — and the session is marked verified. Same lockout, replay
+  // claim and audit trail as mfa-login-verify, because it is the same act:
+  // a wrong guess here must count against the account exactly as it does at
+  // login, or a hijacked federated session becomes an unthrottled TOTP oracle.
+  // The body is an async function the route calls with `void`: it answers on
+  // every path itself (the try/catch below is the whole body), so nothing is
+  // dropped — and the file's lint ratchet holds no-misused-promises at its
+  // recorded count, which one more `async (req, res) =>` would exceed.
+  const mfaStepUpHandler = async (req: any, res: any): Promise<void> => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        res.status(401).json({ message: "Not authenticated" });
+        return;
+      }
+      const rawCode = req.body?.code;
+      if (typeof rawCode !== "string" || !rawCode.trim()) {
+        res.status(400).json({ message: "Verification code is required" });
+        return;
+      }
+      const cleanCode = rawCode.replace(/\s/g, '');
+
+      const user = await storage.getUser(userId);
+      if (!user) {
+        res.status(404).json({ message: "User not found" });
+        return;
+      }
+      if (!(user as any).mfaEnabled || !user.mfaSecret) {
+        // Nothing to step up with: the client sends this user to enrolment.
+        res.status(400).json({ mfaSetupRequired: true, message: "Two-factor authentication is not set up on this account" });
+        return;
+      }
+      if (user.lockedUntil && new Date() < user.lockedUntil) {
+        const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
+        res.status(429).json({ message: `Account temporarily locked. Try again in ${mins} minute(s).` });
+        return;
+      }
+
+      const ip = req.ip || (req.socket as any)?.remoteAddress || 'unknown';
+      const userAgent = req.get?.('User-Agent') || 'unknown';
+      const stepUpAudit = (outcome: 'success' | 'failure', reason: string, severity: string) => {
+        auditLog(outcome === 'success' ? SecurityEvents.LOGIN_SUCCESS : SecurityEvents.LOGIN_FAILURE,
+          { step: 'mfa_step_up', userId, reason }, req);
+        storage.createSecurityAuditEvent({
+          eventType: outcome === 'success' ? 'login_success' : 'login_failure',
+          severity, source: 'authentication',
+          description: `MFA step-up ${outcome} for ${user.email}: ${reason}`,
+          details: { userId, email: user.email, ip, step: 'mfa_step_up', reason },
+          userId, tenantId: (user as any).tenantId || '', ipAddress: ip, userAgent, outcome,
+        } as any).catch((err: any) => routeLog.error(`Failed to record MFA step-up audit event: ${err?.message ?? String(err)}`));
+      };
+      const fail = async (reason: string, message: string): Promise<void> => {
+        await storage.registerAuthFailure(userId); // atomic increment + conditional lock
+        stepUpAudit('failure', reason, 'high');
+        res.status(401).json({ message });
+      };
+
+      const stepUp = new OTPAuth.TOTP({
+        issuer: "ExSIEM",
+        label: user.email || userId,
+        algorithm: "SHA1",
+        digits: 6,
+        period: 30,
+        secret: OTPAuth.Secret.fromBase32(decryptMfaSecret(user.mfaSecret)),
+      });
+      const delta = stepUp.validate({ token: cleanCode, window: 1 });
+      let backupCodeUsed = false;
+      if (delta !== null) {
+        if (await claimTotpCode(userId, cleanCode)) return fail('totp_replayed', 'TOTP code already used');
+      } else {
+        // Backup code, mirroring mfa-login-verify: the matcher is shared with
+        // it and the claim is the same single atomic UPDATE. Loaded lazily —
+        // localAuth.ts is already resident; this avoids widening the module's
+        // static import surface for one handler.
+        const { findMatchingBackupCode, consumeBackupCode } = await import("./localAuth");
+        const stored = findMatchingBackupCode(user.backupCodes, rawCode);
+        if (!stored) return fail('invalid_code', 'Invalid verification code');
+        if (!(await consumeBackupCode(userId, stored))) return fail('backup_code_replayed', 'Backup code already used');
+        backupCodeUsed = true;
+      }
+
+      req.session.mfaVerified = true;
+      req.session.mfaVerifiedAt = Date.now();
+      await new Promise<void>((resolve) => req.session.save(() => resolve()));
+      await storage.updateUser(userId, { loginAttempts: 0 }).catch(() => { /* counter reset is best-effort */ });
+      stepUpAudit('success', backupCodeUsed ? 'backup_code' : 'totp', 'low');
+      res.json({ success: true, backupCodeUsed });
+    } catch (error: any) {
+      routeLog.error(`Error verifying MFA step-up: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "MFA verification failed" });
+    }
+  };
+  app.post('/api/auth/mfa-step-up', authLimiter, isAuthenticated, requireInteractiveSession, (req: any, res) => { void mfaStepUpHandler(req, res); });
 
   app.post('/api/auth/mfa-backup-codes', authLimiter, isAuthenticated, requireInteractiveSession, async (req: any, res) => {
     try {

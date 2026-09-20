@@ -10,7 +10,7 @@ All configuration is done via environment variables. For Docker, pass them with 
 |---|---|---|
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql://exsiem:password@localhost/exsiem_db` |
 | `SESSION_SECRET` | Random string for session signing (min 32 chars) | `openssl rand -base64 64` |
-| `FIELD_ENCRYPTION_KEY` | Key for stored-credential encryption and tamper-evident signing — see below. **Min 32 characters with at least 8 distinct characters**; production refuses to boot on a weaker value (same rule as `SESSION_SECRET`) | `openssl rand -base64 32` |
+| `FIELD_ENCRYPTION_KEY` | Key for stored-credential encryption and tamper-evident signing — see below. **Min 32 characters with at least 8 distinct characters, and never the same value as `SESSION_SECRET`**; production refuses to boot without it, on a weaker value (same rule as `SESSION_SECRET`), or when the two are equal | `openssl rand -base64 32` |
 
 ### `FIELD_ENCRYPTION_KEY`
 
@@ -20,10 +20,18 @@ It anchors four things: encryption of stored federated-search API keys
 (`server/activeResponse.ts`), and the audit-trail seal chain
 (`server/auditSeal.ts`).
 
-Each of those falls back to `SESSION_SECRET` when it is unset, so the product
-runs without it — but the two then share one key across unrelated trust domains,
-and rotating the session secret silently invalidates every existing forensic
-signature and audit seal. Set it separately.
+**Production requires it, and requires it to be its own key.** Each of those
+consumers used to fall back to `SESSION_SECRET` when it was unset, so the
+product ran without it — but the two then shared one key across unrelated
+trust domains (a leaked cookie-signing secret also decrypted every stored
+credential), and rotating the session secret silently invalidated every
+existing forensic signature, audit seal and encrypted column. So
+`enforceStartupSecurity` now refuses to start in production when
+`FIELD_ENCRYPTION_KEY` is unset **or equal to `SESSION_SECRET`**, naming the
+variable. Outside production the `SESSION_SECRET` fallback still works for a
+laptop `.env`, and field encryption logs one warning when it is in use.
+`install.sh`, `scripts/quickstart.sh` and the Helm chart all generate a distinct
+value; a from-source install sets it by hand.
 
 **Strength is checked at boot.** In production, `FIELD_ENCRYPTION_KEY` — and
 `ORI_ENCRYPTION_KEY`, `LOG_ENCRYPTION_MASTER_KEY`, `AGENT_MANIFEST_SIGNING_KEY`,
@@ -169,6 +177,42 @@ instead, reached at `/api/login` (OIDC) or `/api/auth/saml` (SAML).
 | `SSO_CONFIG_CACHE_TTL_MS` | `30000` | How long a stored configuration is cached per worker before it is re-read. |
 | `EXSIEM_ALLOW_INSECURE_SSO_URLS` | `false` | `true` permits `http://` IdP URLs in a stored configuration — lab only: an AuthnRequest or authorization code over plain HTTP is trivially interceptable. |
 | `EXSIEM_ALLOW_UNSIGNED_SAML_ASSERTIONS` | `false` | `true` permits `wantAssertionsSigned=false` in a stored configuration, which accepts unsigned assertions: anyone who can POST to the ACS URL can log in as anyone. Lab only; the configuration validator warns while it is set. |
+
+**Tenant MFA policy and federated logins** — applies to every SSO provider,
+environment-sourced and stored alike:
+
+A tenant's *Require MFA for all users* policy is enforced on the **session**,
+not on the login method. A SAML or OIDC session in an MFA-required tenant is
+admitted only when it has proven a second factor, one of two ways:
+
+- **Upstream assurance.** The verify reads the identity provider's own
+  statement, taken from the same signed token or assertion the identity came
+  from: an OIDC `amr` naming a non-password method (`mfa`, `mca`, `otp`, `hwk`,
+  `swk`, `sc`, `fido`, `pop`, `face`, `fpt`, `iris`, `retina`, `vbm` — never
+  `pwd` alone, and not `sms`/`tel`/`pin`/`kba`), an OIDC `acr` in the accepted
+  set (PAPE multi-factor, `phr`/`phrh`, `urn:okta:loa:2fa:any`, NIST AAL2/AAL3,
+  the SAML two-factor classes), or a SAML `AuthnContextClassRef` of
+  `TimeSyncToken`, `X509`, `SmartcardPKI`, `Smartcard`,
+  `MobileTwoFactorContract`, `MobileTwoFactorUnregistered` or Microsoft's
+  `http://schemas.microsoft.com/claims/multipleauthn` (also honoured in the
+  ADFS/Entra `authnmethodsreferences` attribute). `PasswordProtectedTransport`,
+  `Password`, `unspecified` and `Kerberos` are a password and count for nothing.
+  The vocabularies live in `server/sessionAssurance.ts`, one comment per entry.
+- **Step-up in ExSIEM.** Otherwise the session's requests answer
+  `403 { mfaStepUpRequired: true }` and the console sends the user to
+  `/mfa-setup/step-up`, where a code from the authenticator they enrolled here
+  (or a backup code) marks the session verified — `POST /api/auth/mfa-step-up`,
+  with the same lockout, replay claim and audit trail as the login-time
+  verification. A user with no authenticator enrolled gets
+  `403 { mfaSetupRequired: true }` and the enrolment page, as before.
+
+A user-verified passkey login satisfies the policy on its own (possession plus
+the PIN or biometric that unlocked it), so a passkey-only user is never asked
+to enrol a weaker TOTP factor on top of it.
+
+| Variable | Default | Description |
+|---|---|---|
+| `SSO_ACCEPT_UPSTREAM_MFA` | `true` | `false` ignores the identity provider's MFA assertion: every federated login into an MFA-required tenant must step up with an ExSIEM authenticator, whatever the IdP claims. Use it when the IdP's second factor is one you do not accept, or when the IdP marks `amr`/`AuthnContext` in a way you have not verified. |
 
 ### Agent certificate pinning (mTLS)
 
@@ -736,9 +780,12 @@ Mode `0700` is not cosmetic. A current (format 4) backup is ciphertext, but its 
 deletion, MFA disable, retention purge, data export. It is sealed periodically
 into signed checkpoints so that database write access alone is not enough to
 rewrite history. Sealing is on whenever a signing key exists; it uses
-`FIELD_ENCRYPTION_KEY`, falling back to `SESSION_SECRET`. With neither set,
-sealing is **disabled rather than unsigned** — an unsigned checkpoint is worse
-than none, because it looks like protection.
+`FIELD_ENCRYPTION_KEY`, which production requires (see
+[`FIELD_ENCRYPTION_KEY`](#field_encryption_key) — the boot check refuses a
+missing key, or one equal to `SESSION_SECRET`). Outside production it falls
+back to `SESSION_SECRET`. With neither set, sealing is **disabled rather than
+unsigned** — an unsigned checkpoint is worse than none, because it looks like
+protection.
 
 | Variable | Default | Purpose |
 |---|---|---|

@@ -23,12 +23,16 @@ let passed = 0, failed = 0;
 const ok = (c: boolean, m: string) => { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; console.log(`  ✗ FAIL: ${m}`); } };
 
 const STRONG = "f3a9c1e7b2d4068a5c7e9f1b3d5a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a";
+// A second strong value: the boot check also refuses FIELD_ENCRYPTION_KEY equal
+// to SESSION_SECRET (tests/field-key-separation.test.ts), so the "strong key
+// boots" control must use two keys, as a real install does.
+const STRONG_FIELD = "0b1d3f5a7c9e2468ace1357bdf02468ace13579bdf0246ace13579bdf02468a";
 const baseEnv = {
   ...process.env,
   NODE_ENV: "production",
   DATABASE_URL: "postgresql://gate:gate@127.0.0.1:1/gate_import_only",
   SESSION_SECRET: STRONG,
-  FIELD_ENCRYPTION_KEY: STRONG,
+  FIELD_ENCRYPTION_KEY: STRONG_FIELD,
 };
 function boot(env: Record<string, string | undefined>): { status: number | null; out: string } {
   const r = spawnSync("npx", ["tsx", "-e", 'import("./server/securityHardening.ts").then(m => { m.enforceStartupSecurity(); console.log("__PASSED__"); })'], {

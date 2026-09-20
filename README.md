@@ -61,7 +61,13 @@ process-wide `SAML_*`/`OIDC_*` env config still works and is unchanged) · **pas
 (WebAuthn)** for console login — passwordless and phishing-resistant, because the browser
 will only sign for this install's real address, so a convincing copy of the login page gets
 nothing (pin `WEBAUTHN_RP_ID` before registering any: a passkey is bound to the address it
-was created for) · SCIM 2.0 user
+was created for) · **a tenant's MFA requirement that federated logins cannot skip** —
+the policy is enforced on the session, so a SAML/OIDC login into an MFA-required tenant
+is admitted only when the IdP's signed assertion says a second factor was used (OIDC
+`amr`/`acr`, SAML `AuthnContextClassRef`); otherwise the user steps up with the
+authenticator they enrolled here, and a user-verified passkey counts on its own
+(`SSO_ACCEPT_UPSTREAM_MFA=false` demands the step-up regardless of what the IdP claims —
+see [docs/CONFIGURATION.md → Single sign-on](docs/CONFIGURATION.md#single-sign-on-from-the-environment)) · SCIM 2.0 user
 provisioning, so Okta or Entra ID can create, update and deactivate accounts under a
 per-tenant role ceiling (`SCIM_ENABLED=true`; see
 [docs/USER_MANAGEMENT_GUIDE.md](docs/USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id)) ·
@@ -6578,7 +6584,10 @@ git clone https://github.com/Arkus626/ExSIEM-fixed.git
 cd ExSIEM-fixed
 cp .env.example .env   # fill in DATABASE_URL (points at the Postgres above) + SESSION_SECRET
 # SESSION_SECRET and FIELD_ENCRYPTION_KEY must each be >= 32 characters with >= 8 distinct
-# characters (openssl rand -base64 48). Production refuses to boot on a weaker value and
+# characters (openssl rand -base64 48), and must be two DIFFERENT values: one signs the
+# session cookie, the other encrypts stored credentials and seals the audit trail, and
+# sharing them means a leaked cookie secret decrypts every stored credential. Production
+# refuses to boot on a weaker value, a missing FIELD_ENCRYPTION_KEY or two equal keys, and
 # names the variable; see docs/CONFIGURATION.md#field_encryption_key.
 npm install
 npm run db:push        # creates required extensions (pg_trgm) + all tables
