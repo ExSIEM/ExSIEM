@@ -103,11 +103,39 @@ async function main(): Promise<void> {
     });
     ok(r.status === 403 && r.json?.ok === false,
       `/attest is reachable with no session and denies an unknown instance (HTTP ${r.status})`);
-    // Every refusal is 403 with the same shape. Distinguishing "unknown" from
+
+    // Every refusal is 403 with the SAME BODY. Distinguishing "unknown" from
     // "revoked" to an unauthenticated caller would turn this into an oracle for
     // enumerating valid instance ids; the AUDIT record carries the real reason.
-    ok(!/revoked|expired/i.test(JSON.stringify(r.json)),
-      "…without disclosing WHICH refusal it was, so instance ids cannot be enumerated");
+    // Compared against a real revoked instance: the earlier form of this
+    // assertion checked an UNKNOWN instance's body for the word "revoked",
+    // which no implementation could fail.
+    const AIS = await import("../server/agentIdentityService");
+    const { db } = await import("../server/db");
+    const { agentIdentities, tenants } = await import("@shared/schema");
+    const { eq } = await import("drizzle-orm");
+    const TENANT = "ais-http-surface-tenant";
+    await db.insert(tenants).values({
+      id: TENANT, name: "AIS HTTP surface test", slug: TENANT, contactEmail: "test@example.com",
+    } as any).onConflictDoNothing();
+    await db.delete(agentIdentities).where(eq(agentIdentities.tenantId, TENANT));
+    const revKeys = sdk.generateIdentityKeys();
+    const reg = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "http-surface-revoked", publicKeyBase64: revKeys.publicKeyBase64,
+      ownerPrincipal: "surface-owner@corp.com", requestedCapabilities: ["read_data"],
+    });
+    await AIS.revokeInstance(TENANT, reg.instanceId!, "revoked for the HTTP surface test");
+    const unknownInTenant = await post("/api/ais/attest", {
+      tenantId: TENANT, instanceId: unknown, ...sdk.signAttestChallenge(keys.privateKey, unknown),
+    });
+    const revoked = await post("/api/ais/attest", {
+      tenantId: TENANT, instanceId: reg.instanceId, ...sdk.signAttestChallenge(revKeys.privateKey, reg.instanceId!),
+    });
+    ok(revoked.status === 403 && JSON.stringify(revoked.json) === JSON.stringify(unknownInTenant.json),
+      "…and a REVOKED instance holding the right key gets the byte-identical body an unknown one does — nothing to enumerate with");
+    ok(!/revoked|expired|unknown|surface-owner/i.test(JSON.stringify(revoked.json)),
+      "…which names neither the state, the reason nor the owner");
+    await db.delete(agentIdentities).where(eq(agentIdentities.tenantId, TENANT));
   }
   {
     const r = await post("/api/ais/verify", {

@@ -67,7 +67,7 @@ Stated here rather than implied:
 - **It does not attest the agent's runtime.** If the agent's host is compromised, the private key can be stolen and the thief signs valid requests. Secure key custody in an untrusted runtime is an open problem this does not solve. What you get instead is containment: every action is attributable to one instance, and one call stops it.
 - **It does not detect a self-modifying agent by its outputs.** Policy-hash drift catches a *mutated grant*. It says nothing about a model that still holds its key and has been steered to misbehave — that is the behavioural detector's job, and behavioural attestation is a signal, not a proof.
 - **It is a centralised AIS.** Cross-organisation identity without a single trusted authority is out of scope.
-- **Replay suppression is per-worker.** ExSIEM runs a cluster; each worker keeps its own spent-signature set, so a replay landing on a different worker than the original is not caught by the cache. What still bounds it: the ±120 s skew window, the 5-minute attestation TTL, and the fact that every verify is audited.
+- **Replay suppression is per-worker.** ExSIEM runs a cluster; each worker keeps its own spent-signature set, so a replay landing on a different worker than the original is not caught by the cache. What still bounds it: the ±120 s skew window, the 5-minute attestation TTL, and the fact that every verify is audited. Within a worker the set is keyed on the decoded signature bytes, so re-encoding a captured signature does not evade it.
 
 ## The verification flow
 
@@ -87,12 +87,68 @@ Outcome is `allow`, `deny` or `escalate`, always with a reason.
 Both sides must produce identical bytes or every signature fails:
 
 ```
-instanceId | action | sha256(JSON.stringify(params)) | timestampMs
+instanceId | action | sha256(canonicalParamsJson) | timestampMs
 ```
 
-Parameters are hashed, not sent. The hash binds the signature to exactly those
-arguments while the arguments themselves stay with the caller; a gateway that
-wants to inspect them still can, because it can recompute the same hash.
+The parameters travel with the `/verify` request and are hashed on **both**
+sides; the signature is over the hash, so it binds the action to exactly those
+arguments, and a gateway can recompute the same hash from what it received.
+
+#### The canonical params JSON
+
+Hashing the server's own re-serialisation of the parsed body — the original
+contract, `sha256(JSON.stringify(params))` in insertion order — failed an honest
+agent whenever a JSON round-trip changed the text: `{"amount":1.0,"note":"A"}`
+arrives, Express parses it, and the server hashes `{"amount":1,"note":"A"}`. A
+library that emits a space after each colon, or orders keys differently, could
+never match at all. The contract is therefore a documented canonical form:
+
+| Rule | Detail |
+| --- | --- |
+| Object keys | sorted at **every** depth, by UTF-16 code unit — plain `.sort()` with no comparator; the same order as Python's `sort_keys=True`, Go's map encoding and RFC 8785 |
+| Whitespace | none |
+| Arrays | in the order given |
+| Strings | JSON escapes for `"`, `\` and control characters; non-ASCII left unescaped |
+| Numbers | ECMAScript `JSON.stringify` form — shortest round-trip, so `1.0` is `1` and `1e21` is `1e+21` |
+| `null`, `true`, `false` | as themselves |
+
+The reference implementation is `canonicalParamsJson()` in
+`server/agentIdentityService.ts`. In Python:
+
+```python
+import hashlib, json
+text = json.dumps(params, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+params_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+```
+
+Numbers are the one variable hashing a parsed value cannot remove: Python
+renders `1.0` as `1.0` where ECMAScript renders `1`. Send integral values as
+integers and the two agree; if a parameter must be a float, avoid integral
+floats or normalise them before hashing.
+
+#### Transition: the legacy form is still accepted
+
+`agent/exsiem-agentid.js` as shipped still signs the legacy form —
+`sha256(JSON.stringify(params))` in insertion order. The server accepts
+**both**: it tries the canonical hash first and the legacy one second. An allow
+that matched the legacy form carries ` [legacy params hash]` in its audit
+reason, which is how an operator finds the agents still on the old contract.
+Once no verify has matched the legacy form for a release cycle, remove
+`legacyParamsHashOf` from the server and the second candidate from
+`verifyRequest`. An agent on any other library should sign the canonical form
+from the start.
+
+#### Signature encoding
+
+`requestSignatureBase64` (and `signatureBase64` on `/attest`,
+`peerSignatureBase64` on `/verify-peer`) is the 64-byte Ed25519 signature in
+standard base64 **with** padding, exactly as `Buffer#toString('base64')` or
+Python's `base64.b64encode` produce it. The server rejects a signature whose
+base64 does not round-trip to the same text, and keys single-use suppression on
+the decoded bytes. Node's decoder ignores padding, whitespace and characters
+outside the alphabet; keyed on the text, a captured signature re-sent with its
+padding stripped or a space inserted decoded to the same bytes, verified, and
+looked new to the cache every time.
 
 ## Capabilities
 
@@ -143,6 +199,9 @@ credentials, which is structural rather than a check that could be forgotten.
 | `POST /api/ais/register` | analyst | Register an instance; owner comes from the session |
 | `POST /api/ais/revoke` | analyst | Revoke one instance |
 | `POST /api/ais/revoke-type` | admin | Revoke every instance of a type at once |
+| `POST /api/ais/revoke-principal` | admin | Revoke every agent a principal owns — a standing record that also covers agents registered later |
+| `POST /api/ais/restore-principal` | admin | Lift a principal revocation (audited) |
+| `GET /api/ais/principal-revocations` | any | Principals currently under revocation |
 | `POST /api/ais/override` | analyst | Record an attributed, justified human decision |
 | `GET /api/ais/status/:instanceId` | any | Current state, including *why* it is not live |
 | `GET /api/ais/identities` | any | Registered instances for the tenant |
@@ -166,10 +225,22 @@ successful check that returned "no"; collapsing it into an HTTP error would lose
 the distinction between *denied* and *the check itself broke* — exactly the
 distinction a fail-closed gateway needs.
 
-`/attest` returns 403 for every refusal without distinguishing unknown from
-revoked. The audit record carries the real reason; the wire response does not,
-because an unauthenticated caller must not be able to enumerate valid instance
-ids.
+**One wire message for every refusal before the caller has proved its key.**
+`/attest` returns 403, and `/verify` and `/verify-peer` return their refusal,
+with the same fixed text — `refused: the instance, its attestation or its
+signature did not verify (the reason is in the ExSIEM audit record)` — whether
+the instance is unknown, revoked or expired, its token bad, or its signature
+wrong. The routes used to echo the service's precise reason, so a caller could
+tell "unknown instance" from "instance revoked: …" and enumerate which ids were
+registered and live; `/verify` also returned the agent type and owner on those
+denials. The precise reason now lives only in the audit record — every refusal
+is emitted, including a revoked agent's attempt to re-attest, which fires the
+*Revoked AI Agent Continued to Act* rule — and in the server log. Once a caller
+has proved key possession, `/verify` reports its verdict in full: an agent that
+lacks a capability is told which one.
+
+An honest agent that is refused should stop and ask its operator, who has
+`GET /api/ais/status/:instanceId` and the audit trail.
 
 ## Spawn-time hook (agent side)
 
@@ -255,8 +326,10 @@ The AIS signs attestations with its own Ed25519 key **derived** from
 `SESSION_SECRET` (or `FIELD_ENCRYPTION_KEY`) rather than stored. There is no
 additional secret to manage, the AIS key rotates when the server secret rotates,
 and any external verifier can fetch the public key from `/api/ais/pubkey` and
-check an ExSIEM-issued token offline. Signing fails loudly if no secret is set —
-an attacker who can predict the signing seed can mint attestations.
+check an ExSIEM-issued token offline. The key pair is derived once per process,
+on first use, and reused for every token issued and verified; rotating the
+secret takes effect on restart. Signing fails loudly if no secret is set — an
+attacker who can predict the signing seed can mint attestations.
 
 | Parameter | Default | Rationale |
 | --- | --- | --- |
@@ -265,14 +338,20 @@ an attacker who can predict the signing seed can mint attestations.
 | Request skew | ±120 s | A signed timestamp that is never checked is decoration |
 
 Tables: `agent_identities`, `agent_type_revocations`
-(`migrations/0016_agent_identity_service.sql`).
+(`migrations/0016_agent_identity_service.sql`) and `agent_principal_revocations`
+(`migrations/0017_agent_principal_revocations.sql`).
 
 ## Tests
 
-`tests/agent-identity.test.ts` — 49 assertions. The happy path is one case; the
-rest is everything that must *not* work, each asserted with its **reason**,
-because a service that denies everything for the wrong reason passes a boolean
-check and is useless in an investigation.
+`tests/agent-identity.test.ts` — 89 assertions, live against PostgreSQL. The
+happy path is one case; the rest is everything that must *not* work, each
+asserted with its **reason**, because a service that denies everything for the
+wrong reason passes a boolean check and is useless in an investigation. It also
+mounts the real router to assert that unknown, live and revoked instances get
+byte-identical refusals on the wire, that a re-spelled signature is still a
+replay, that both params-hash forms verify end to end, and that the AIS key pair
+is derived once. `tests/ais-http-surface.test.ts` covers the authentication
+split between the two halves of the API.
 
 Its last section is the one that matters most over time: it takes the messages
 the service **actually emits** and runs the shipped rule regexes against them.

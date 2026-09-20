@@ -107,10 +107,11 @@ import {
   sign as edSign,
   verify as edVerify,
   randomUUID,
+  type KeyObject,
 } from "crypto";
 import { db } from "./db";
 import { agentIdentities, agentTypeRevocations, agentPrincipalRevocations } from "@shared/schema";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { batchLogWriter } from "./batchLogWriter";
 import { createChildLogger } from "./logger";
 import { LOG_CATEGORY } from "@shared/logCategory";
@@ -172,13 +173,31 @@ function serverSecret(): string {
   }
   return s;
 }
-function aisPrivateKey() {
+//
+// Derived ONCE, lazily, and reused. Deriving on every call meant a SHA-256, a
+// PKCS8 DER parse and (for verification) an SPKI derivation per attestation
+// issued AND per token verified — on the per-action hot path — for a key that
+// cannot change while the process is alive, because the secret it derives from
+// is read from the environment. Lazy rather than at module load so that the
+// "SESSION_SECRET unset" failure still surfaces on first use, where /pubkey
+// turns it into a clear 503 rather than a crash at import time.
+interface AisKeyPair { privateKey: KeyObject; publicKey: KeyObject }
+let aisKeyPairCache: AisKeyPair | null = null;
+let aisKeyDerivations = 0;
+function aisKeyPair(): AisKeyPair {
+  if (aisKeyPairCache) return aisKeyPairCache;
   const seed = createHash("sha256").update(`${serverSecret()}::exsiem-ais-signing-v1`).digest();
-  return createPrivateKey({ key: Buffer.concat([AIS_KEY_HEADER, seed]), format: "der", type: "pkcs8" });
+  const privateKey = createPrivateKey({ key: Buffer.concat([AIS_KEY_HEADER, seed]), format: "der", type: "pkcs8" });
+  aisKeyPairCache = { privateKey, publicKey: createPublicKey(privateKey) };
+  aisKeyDerivations++;
+  return aisKeyPairCache;
 }
+/** Test seam: how many times the AIS key pair has been derived in this process.
+ *  The gate asserts it stays at 1 across many issues and verifies. */
+export function _aisKeyDerivations(): number { return aisKeyDerivations; }
 /** SPKI base64 of the AIS public key — published so external verifiers can check tokens. */
 export function aisPublicKeyBase64(): string {
-  return createPublicKey(aisPrivateKey()).export({ type: "spki", format: "der" }).toString("base64");
+  return aisKeyPair().publicKey.export({ type: "spki", format: "der" }).toString("base64");
 }
 
 // ── Layered identity ──────────────────────────────────────────────────────────
@@ -311,21 +330,34 @@ export async function issueAttestation(
   tenantId: string, instanceId: string, now: Date = new Date(), proof?: AttestProof,
 ): Promise<AttestResult> {
   const identity = await loadIdentity(tenantId, instanceId);
-  if (!identity) return { ok: false, error: "unknown instance" };
+  // EVERY refusal is audited, not only the signature failure. The HTTP route
+  // returns one generic message for all of them, so this record is the only
+  // place the real reason survives — and a revoked agent trying to re-attest is
+  // precisely the event the "revoked agent continued to act" rule exists to see.
+  if (!identity) {
+    emitDecision({ tenantId, decision: "deny", instanceId, action: "attest", reason: "unknown instance", level: "warn" });
+    return { ok: false, error: "unknown instance" };
+  }
   const live = await livenessDenial(identity, now);
-  if (live) return { ok: false, error: live };
+  if (live) {
+    emitDecision({
+      tenantId, decision: "deny", instanceId, agentType: identity.agentType,
+      principal: identity.ownerPrincipal, action: "attest", reason: live, level: "warn",
+    });
+    return { ok: false, error: live };
+  }
 
   if (proof) {
-    const denial = verifyAgentSignature(
-      identity.publicKey, instanceId, "attest", paramsHashOf({}),
+    const check = verifyAgentSignature(
+      identity.publicKey, instanceId, "attest", [paramsHashOf({})],
       proof.timestamp, proof.signatureBase64, now.getTime(),
     );
-    if (denial) {
+    if (!check.ok) {
       emitDecision({
         tenantId, decision: "deny", instanceId, agentType: identity.agentType,
-        principal: identity.ownerPrincipal, action: "attest", reason: denial, level: "warn",
+        principal: identity.ownerPrincipal, action: "attest", reason: check.reason, level: "warn",
       });
-      return { ok: false, error: denial };
+      return { ok: false, error: check.reason };
     }
   }
 
@@ -336,7 +368,7 @@ export async function issueAttestation(
     iat, exp: iat + ATTESTATION_TTL_SECS,
   };
   const body = b64url(Buffer.from(JSON.stringify(payload), "utf8"));
-  const sig = b64url(edSign(null, Buffer.from(body, "utf8"), aisPrivateKey()));
+  const sig = b64url(edSign(null, Buffer.from(body, "utf8"), aisKeyPair().privateKey));
   const token = `${body}.${sig}`;
 
   await db.update(agentIdentities).set({ lastAttestedAt: now })
@@ -351,8 +383,8 @@ export function verifyAttestationToken(token: string, now: Date = new Date()): {
   if (dot <= 0) return { valid: false, reason: "malformed token" };
   const body = token.slice(0, dot);
   const sig = token.slice(dot + 1);
-  let okSig = false;
-  try { okSig = edVerify(null, Buffer.from(body, "utf8"), createPublicKey(aisPrivateKey()), b64urlDecode(sig)); }
+  let okSig: boolean;
+  try { okSig = edVerify(null, Buffer.from(body, "utf8"), aisKeyPair().publicKey, b64urlDecode(sig)); }
   catch { return { valid: false, reason: "signature check errored" }; }
   if (!okSig) return { valid: false, reason: "attestation signature invalid" };
   let payload: AttestationPayload;
@@ -380,6 +412,14 @@ export interface VerifyRequest {
 export interface VerifyResult {
   outcome: VerifyOutcome;
   reason: string;
+  /** True once the caller has proved possession of the registered private key
+   *  (the request signature verified and was not a replay). Every denial before
+   *  that point — unknown instance, revoked, expired, bad or mismatched token,
+   *  bad or replayed signature — was reached by a caller who has proved
+   *  nothing, and `reason` for those must not cross an unauthenticated wire:
+   *  the HTTP route collapses them to one generic message and only the audit
+   *  record keeps the real one. */
+  authenticated: boolean;
   /** Present on allow/escalate: the identity that was verified. */
   agentType?: string;
   principal?: string | null;
@@ -391,8 +431,65 @@ export interface VerifyResult {
 export function canonicalRequest(instanceId: string, action: string, paramsHash: string, timestamp: number): string {
   return `${instanceId}|${action}|${paramsHash}|${timestamp}`;
 }
+
+/**
+ * The canonical JSON the params hash is taken over. This is the CONTRACT an
+ * agent on any JSON library has to reproduce, so it is spelled out:
+ *
+ *   · object keys sorted at EVERY depth, by UTF-16 code unit — what `.sort()`
+ *     with no comparator does, and what Python's `sort_keys=True`, Go's map
+ *     encoding and RFC 8785 do;
+ *   · no whitespace anywhere;
+ *   · arrays in the order given;
+ *   · scalars exactly as ECMAScript JSON.stringify renders them: strings with
+ *     JSON escapes and non-ASCII characters unescaped, numbers in shortest
+ *     round-trip form (so 1.0 is `1` and 1e21 is `1e+21`), null/true/false.
+ *
+ * WHY NOT "THE BYTES THE AGENT SENT". The params arrive inside a JSON body that
+ * Express has already parsed, so the server only ever sees the VALUE. Hashing
+ * its own re-serialisation of that value in insertion order — the previous
+ * contract — meant an honest agent failed verification whenever a JSON
+ * round-trip changed the text: `{"amount":1.0}` became `{"amount":1}`, a
+ * library that emits a space after each colon could never match, and
+ * integer-like keys were reordered by ECMAScript property order. Sorted and
+ * whitespace-free removes the ordering and layout variables. The number
+ * formatting variable is inherent in hashing a parsed value and is documented
+ * rather than hidden: integers are safe; an integral float must be sent as an
+ * integer.
+ */
+export function canonicalParamsJson(value: unknown): string {
+  if (value !== null && typeof value === "object" && typeof (value as any).toJSON === "function") {
+    return canonicalParamsJson((value as any).toJSON());
+  }
+  if (value === null || typeof value !== "object") {
+    const scalar = JSON.stringify(value);
+    return scalar === undefined ? "null" : scalar;
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalParamsJson).join(",")}]`;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).filter((k) => obj[k] !== undefined).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalParamsJson(obj[k])}`).join(",")}}`;
+}
+
+/** sha256 (hex) of the canonical params JSON — the hash the agent signs over. */
 export function paramsHashOf(params: Record<string, any> | undefined): string {
-  return createHash("sha256").update(JSON.stringify(params ?? {}), "utf8").digest("hex");
+  return sha256Hex(canonicalParamsJson(params ?? {}));
+}
+
+/**
+ * TRANSITION. The hash the shipped SDK (agent/exsiem-agentid.js) signs today:
+ * sha256 of JSON.stringify(params) in insertion order. Accepted alongside the
+ * canonical hash so that upgrading the server does not strand every agent
+ * built against the older contract. An allow that matched this form says so in
+ * its audit reason — that is how an operator finds the agents still to
+ * migrate, and knows when this can be retired.
+ */
+export function legacyParamsHashOf(params: Record<string, any> | undefined): string {
+  return sha256Hex(JSON.stringify(params ?? {}));
+}
+
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
 // ── Replay suppression ────────────────────────────────────────────────────────
@@ -444,27 +541,53 @@ function skewDenial(timestamp: number, nowMs: number): string | null {
   return null;
 }
 
+/** An Ed25519 signature is exactly this many bytes. */
+const ED25519_SIGNATURE_BYTES = 64;
+
+type SignatureCheck = { ok: true; hashIndex: number } | { ok: false; reason: string };
+
+function edVerifySafe(message: Buffer, publicKey: KeyObject, signature: Buffer): boolean {
+  try { return edVerify(null, message, publicKey, signature); } catch { return false; }
+}
+
 /**
  * Verify an agent's own signature over a canonical request. Shared by the action
  * path and the attestation path so an agent has exactly ONE thing to sign, and
  * the action name provides domain separation between them: an `attest` signature
  * cannot be spent as a `delete_data` signature because the action is inside the
  * signed bytes.
+ *
+ * `paramsHashes` are the candidate hashes, tried in order; the index of the one
+ * that verified comes back so the caller can record which form the agent
+ * signed. There is more than one only during the legacy-hash transition.
  */
 function verifyAgentSignature(
   publicKeyBase64: string, instanceId: string, action: string,
-  paramsHash: string, timestamp: number, signatureBase64: string, nowMs: number,
-): string | null {
+  paramsHashes: readonly string[], timestamp: number, signatureBase64: string, nowMs: number,
+): SignatureCheck {
   const skew = skewDenial(timestamp, nowMs);
-  if (skew) return skew;
-  const canonical = canonicalRequest(instanceId, action, paramsHash, timestamp);
-  let sigOk = false;
-  try {
-    sigOk = edVerify(null, Buffer.from(canonical, "utf8"), parsePublicKey(publicKeyBase64), Buffer.from(signatureBase64 ?? "", "base64"));
-  } catch { sigOk = false; }
-  if (!sigOk) return "request signature does not verify against the registered key (impersonation or key mismatch)";
-  if (replayed(`${instanceId}:${signatureBase64}`, nowMs)) return "request signature has already been used (replay)";
-  return null;
+  if (skew) return { ok: false, reason: skew };
+  // Decode ONCE, strictly. Node's base64 decoder ignores padding, whitespace
+  // and characters outside the alphabet, so without this check one signature
+  // has unboundedly many spellings that all decode to the same 64 bytes.
+  const sigText = String(signatureBase64 ?? "");
+  const sig = Buffer.from(sigText, "base64");
+  if (sig.length !== ED25519_SIGNATURE_BYTES || sig.toString("base64") !== sigText) {
+    return { ok: false, reason: "request signature does not verify against the registered key (not a canonically base64-encoded Ed25519 signature)" };
+  }
+  let publicKey: KeyObject;
+  try { publicKey = parsePublicKey(publicKeyBase64); }
+  catch { return { ok: false, reason: "request signature does not verify against the registered key (registered key is unparseable)" }; }
+  const hashIndex = paramsHashes.findIndex((h) =>
+    edVerifySafe(Buffer.from(canonicalRequest(instanceId, action, h, timestamp), "utf8"), publicKey, sig));
+  if (hashIndex < 0) return { ok: false, reason: "request signature does not verify against the registered key (impersonation or key mismatch)" };
+  // Single-use is keyed on the VERIFIED BYTES, not on the caller's spelling of
+  // them. Keyed on the base64 text, a captured signature re-sent with its
+  // padding stripped, a space inserted or junk appended decoded to the same
+  // bytes, passed verification, and looked new to the cache every time — the
+  // single-use guarantee held only against a replayer who did not know that.
+  if (replayed(`${instanceId}:${sig.toString("hex")}`, nowMs)) return { ok: false, reason: "request signature has already been used (replay)" };
+  return { ok: true, hashIndex };
 }
 
 /**
@@ -474,13 +597,15 @@ function verifyAgentSignature(
  */
 export async function verifyRequest(req: VerifyRequest): Promise<VerifyResult> {
   const now = req.now ?? new Date();
+  // Flipped exactly once, after step 5: see VerifyResult.authenticated.
+  let authenticated = false;
   const emit = (outcome: VerifyOutcome, reason: string, agentType?: string, principal?: string | null) => {
     emitDecision({
       tenantId: req.tenantId, decision: outcome, instanceId: req.instanceId,
       agentType, principal, action: req.action, reason,
       level: outcome === "deny" ? "warn" : outcome === "escalate" ? "warn" : "info",
     });
-    return { outcome, reason, agentType, principal } as VerifyResult;
+    return { outcome, reason, authenticated, agentType, principal } as VerifyResult;
   };
 
   // 1. Identity must exist.
@@ -506,11 +631,19 @@ export async function verifyRequest(req: VerifyRequest): Promise<VerifyResult> {
   //    canonical request means the holder of the registered key made it. The
   //    same step enforces clock skew and single-use, so a captured signature is
   //    not spendable twice.
-  const sigDenial = verifyAgentSignature(
-    identity.publicKey, req.instanceId, req.action, paramsHashOf(req.params),
+  const canonicalHash = paramsHashOf(req.params);
+  const legacyHash = legacyParamsHashOf(req.params);
+  const check = verifyAgentSignature(
+    identity.publicKey, req.instanceId, req.action,
+    legacyHash === canonicalHash ? [canonicalHash] : [canonicalHash, legacyHash],
     req.timestamp, req.requestSignatureBase64, now.getTime(),
   );
-  if (sigDenial) return emit("deny", sigDenial, identity.agentType, identity.ownerPrincipal);
+  if (!check.ok) return emit("deny", check.reason, identity.agentType, identity.ownerPrincipal);
+  authenticated = true;
+  // Which form the agent signed is audit-visible, because that is how an
+  // operator finds the agents still on the pre-canonical contract and knows
+  // when the legacy acceptance can be retired.
+  const form = check.hashIndex === 1 ? " [legacy params hash]" : "";
 
   // 6. Policy: is this capability granted? An action maps to a capability; an
   //    ungranted one denies, a granted consequential one escalates.
@@ -520,9 +653,9 @@ export async function verifyRequest(req: VerifyRequest): Promise<VerifyResult> {
     return emit("deny", `capability "${capability}" (for action "${req.action}") was not granted to this instance`, identity.agentType, identity.ownerPrincipal);
   }
   if (KNOWN_CAPABILITIES[capability] === "escalate") {
-    return emit("escalate", `"${capability}" is granted but consequential — requires step-up`, identity.agentType, identity.ownerPrincipal);
+    return emit("escalate", `"${capability}" is granted but consequential — requires step-up${form}`, identity.agentType, identity.ownerPrincipal);
   }
-  return emit("allow", "verified: signature, attestation and policy all pass", identity.agentType, identity.ownerPrincipal);
+  return emit("allow", `verified: signature, attestation and policy all pass${form}`, identity.agentType, identity.ownerPrincipal);
 }
 
 /**
@@ -596,12 +729,12 @@ export async function verifyPeer(req: PeerVerifyRequest): Promise<PeerVerifyResu
   if (tok.payload.instanceId !== req.peerInstanceId) return fail("peer attestation is for a different instance", peer.agentType);
   if (tok.payload.policyHash !== peer.policyHash) return fail("peer attestation policy hash does not match its current grant", peer.agentType);
 
-  const denial = verifyAgentSignature(
+  const check = verifyAgentSignature(
     peer.publicKey, req.peerInstanceId, "peer_attest",
-    createHash("sha256").update(String(req.nonce), "utf8").digest("hex"),
+    [sha256Hex(String(req.nonce))],
     req.timestamp, req.peerSignatureBase64, now.getTime(),
   );
-  if (denial) return fail(denial, peer.agentType);
+  if (!check.ok) return fail(check.reason, peer.agentType);
 
   emitDecision({
     tenantId: req.tenantId, decision: "allow", instanceId: req.peerInstanceId,
@@ -768,13 +901,18 @@ export async function revokePrincipal(
   // this count tells a responder how many live agents they just stopped, which
   // is the first thing they will want to know. It is a snapshot and says nothing
   // about instances registered later — which the revocation still covers.
+  //
+  // The database does the case-fold, as livenessDenial's lookup does. This used
+  // to load every active identity row for the tenant and filter in JS.
   let affectedActive = 0;
   try {
-    const rows = await db.select().from(agentIdentities)
-      .where(and(eq(agentIdentities.tenantId, tenantId), eq(agentIdentities.status, "active")));
-    affectedActive = rows.filter(
-      (r: any) => String(r.ownerPrincipal ?? "").trim().toLowerCase() === norm,
-    ).length;
+    const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(agentIdentities)
+      .where(and(
+        eq(agentIdentities.tenantId, tenantId),
+        eq(agentIdentities.status, "active"),
+        sql`lower(trim(${agentIdentities.ownerPrincipal})) = ${norm}`,
+      ));
+    affectedActive = Number(row?.n ?? 0);
   } catch { /* the count is a courtesy; never let it fail the containment action */ }
 
   emitDecision({

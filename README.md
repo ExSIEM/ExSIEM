@@ -7563,6 +7563,16 @@ or an entire agent type with effect on the very next request. Agents verify each
 other with a challenge before accepting instructions, because agent-to-agent
 messaging is the channel a compromised agent uses to reach its peers.
 
+Agents sign every request over `instanceId|action|sha256(canonical params
+JSON)|timestampMs`, where the params JSON has its keys sorted at every depth
+and no whitespace — the exact recipe, including one for Python, is in
+[docs/AGENT_IDENTITY_SERVICE.md](docs/AGENT_IDENTITY_SERVICE.md); the older
+`sha256(JSON.stringify(params))` form the shipped SDK uses is still accepted
+during the transition and marked as such in the audit record. The
+signature-authenticated routes (`/api/ais/attest`, `/verify`, `/verify-peer`)
+return one generic refusal to any caller that has not proved key possession;
+the precise reason is in the audit record and `GET /api/ais/status/:instanceId`.
+
 Every identity decision is a log event, so the identity layer is itself a
 detection surface: a revoked agent that keeps trying, a signature that does not
 verify, a replayed request, an attestation that no longer matches its grant.

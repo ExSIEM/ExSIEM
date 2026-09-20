@@ -1724,6 +1724,8 @@ jobs:
         run: npx tsx tests/agent-baseline.test.ts
       - name: Agent Identity Service (signature forgery, replay, clock skew, attestation mismatch, revocation — and every denial covered by a rule that fires)
         run: npx tsx tests/agent-identity.test.ts
+      - name: The AIS wire surface returns one generic refusal to an unproven caller (no instance-id oracle)
+        run: npx tsx tests/ais-http-surface.test.ts
       # Four wholly-live suites that were never in CI: a placeholder URL only
       # turned "no database" into ECONNREFUSED. They use requireLiveDb now.
       - name: AI cache budget isolation (live)
