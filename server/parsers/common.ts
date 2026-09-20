@@ -1397,8 +1397,16 @@ export function extractTimestamp(line: string): string {
 // rather than `\w+`, so the tag-only protection survives: in `Aug  8 14:22:31
 // dhcpd DHCPACK on 10.0.0.5` the word after the candidate is not a severity, and
 // nothing that follows ends in `tag:`, so `dhcpd` is still refused.
+// The year is optional and may sit on either side of the day. RFC 3164 has no
+// year at all, but a device told to stamp one puts it where its vendor chose:
+// Cisco NX-OS writes `2026 Aug 23 10:21:00`, Cisco IOS and ESET write
+// `Aug 23 2026 10:21:00`. Neither matched the bare `Mon DD HH:MM:SS` shape, so
+// on those lines the host slot was not recognised as a host slot and the asset
+// column was left empty on records whose header names the device outright —
+// Nexus switches, Firepower FMC, Proofpoint TAP, CyberArk and Guardium in the
+// corpus alone.
 export const _SYSLOG_HOST_BSD =
-  /^(?:<\d{1,3}>)?\s*\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+(?:(?:emerg|alert|crit|critical|err|error|warning|warn|notice|info|debug)\s+)?\S+?(?:\[\d+\])?:\s/i;
+  /^(?:<\d{1,3}>)?\s*(?:\d{4}\s+)?\w{3}\s+\d{1,2}\s+(?:\d{4}\s+)?\d{2}:\d{2}:\d{2}\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+(?:(?:emerg|alert|crit|critical|err|error|warning|warn|notice|info|debug)\s+)?\S+?(?:\[\d+\])?:\s/i;
 export const _SYSLOG_HOST_5424 =
   /^<\d{1,3}>1\s+\S+\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+\s+\S+\s+\S+/;
 export const _SYSLOG_HOST_ISO =
