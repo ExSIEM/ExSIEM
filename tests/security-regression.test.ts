@@ -5518,9 +5518,9 @@ function goCaseWords(src: string, probe: string): string[] {
   // clamps to ingest time. S3 access + nginx-ingress (batch-delivered late) stamped
   // every event at ingest time, breaking time-series/retention/correlation. Both must
   // apply the parseWebAccessLog transform (slashes → spaces, first colon → space).
-  ok(/timestamp: new Date\(m\[3\]\.replace\(\/\\\/\/g, " "\)\.replace\(":", " "\)\), source: "s3-access"/.test(lp),
+  ok(/timestamp: (?:new Date|vendorTime)\(m\[3\]\.replace\(\/\\\/\/g, " "\)\.replace\(":", " "\)\), source: "s3-access"/.test(lp),
     "logParsers parseS3AccessLog: must normalize the CLF bracket date before new Date");
-  ok(/timestamp: new Date\(m\[3\]\.replace\(\/\\\/\/g, " "\)\.replace\(":", " "\)\),\s*\n\s*source: "nginx-ingress"/.test(lp),
+  ok(/timestamp: (?:new Date|vendorTime)\(m\[3\]\.replace\(\/\\\/\/g, " "\)\.replace\(":", " "\)\),\s*\n\s*source: "nginx-ingress"/.test(lp),
     "logParsers parseNginxIngress: must normalize the CLF bracket date before new Date");
 }
 
@@ -15312,7 +15312,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // different correlation window, a different threshold bucket and a different
   // retention age, and nothing reports that it happened.
   ok(/comes in TWO formats depending on how Logpush is/.test(raw)
-     && /typeof e === "string"/.test(lp) && /new Date\(Number\(e\) \/ 1000000\)/.test(lp),
+     && /typeof e === "string"/.test(lp) && /(?:new Date|vendorTime)\(Number\(e\) \/ 1000000\)/.test(lp),
     "cloudflare: an RFC3339 EdgeStartTimestamp is read, not divided into NaN");
   ok(/throwing the date away/.test(raw)
      && /const tsFull = line\.match/.test(lp),
@@ -15378,7 +15378,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // `"2026-03-15T12:34:56Z" * 1000` is NaN, so the ISO-configured deployment
   // produced an Invalid Date and was stamped with INGEST time.
   ok(/`time` arrives in more than one shape depending on the export/.test(raw)
-     && /new Date\(n > 1e11 \? n : n \* 1000\)/.test(lp),
+     && /(?:new Date|vendorTime)\(n > 1e11 \? n : n \* 1000\)/.test(lp),
     "checkpoint-infinity: an ISO `time` is read, and a 13-digit value is milliseconds not seconds");
 
   // NOTE ON WHAT PROVES WHAT. The post-parse clamp now salvages a timestamp from

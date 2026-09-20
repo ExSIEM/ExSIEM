@@ -209,6 +209,48 @@ for (const [what, line, want] of ZONED) {
     `3b: an ambiguous two-digit-year date is declined, not guessed`);
 }
 
+// ── 3c. The four invariants that a rename was able to break ──────────────────
+//
+// Routing 749 call sites through `vendorTime` turned four security-regression
+// invariants red. Not one of them was a behaviour change: all four assert the
+// SOURCE TEXT `new Date(…)`, and the renamed constructor no longer matched
+// while the logic inside the call — the CLF-bracket normalisation, the
+// nanosecond divide, the seconds-vs-milliseconds branch — was untouched.
+// Verified against a control worktree before the invariants were adjusted: the
+// five records below parse to byte-identical instants before and after.
+//
+// Those invariants now accept either constructor, which leaves them exactly as
+// strong as they were and no stronger. These assertions are the behavioural
+// half, and they are what a future rename cannot quietly satisfy: an S3 CLF
+// bracket date that is not normalised, a Cloudflare nanosecond field divided
+// into NaN, or a Check Point `time` multiplied when it was already
+// milliseconds, all land on ingest time — which is `Date.now()`, and therefore
+// nowhere near these stated instants.
+{
+  const CASES: Array<[string, string, string]> = [
+    ["an S3 access log's CLF bracket date is normalised, not left Invalid",
+     `79a59df9 mybucket [06/Feb/2019:00:00:38 +0000] 192.0.2.3 arn:aws:iam::123:user/x 3E57427F33A59F07 REST.PUT.OBJECT file.txt "PUT /file.txt HTTP/1.1" 200 - 310 310 3 2 "-" "S3Console" -`,
+     "2019-02-06T00:00:38.000Z"],
+    ["Cloudflare's RFC3339 EdgeStartTimestamp is read as a date",
+     `{"EdgeStartTimestamp":"2026-03-15T12:34:56Z","ClientIP":"203.0.113.9","EdgeResponseStatus":200,"ClientRequestHost":"a.example"}`,
+     "2026-03-15T12:34:56.000Z"],
+    ["…and its nanosecond form divides to the same instant",
+     `{"EdgeStartTimestamp":1773578096000000000,"ClientIP":"203.0.113.9","EdgeResponseStatus":200,"ClientRequestHost":"a.example"}`,
+     "2026-03-15T12:34:56.000Z"],
+    ["Check Point Infinity's ISO `time` is read, not multiplied",
+     `{"time":"2026-03-15T12:34:56Z","product":"Check Point Infinity","action":"Block","src":"10.0.0.1"}`,
+     "2026-03-15T12:34:56.000Z"],
+    ["…and a 13-digit `time` is milliseconds, not seconds",
+     `{"time":1773578096000,"product":"Check Point Infinity","action":"Block","src":"10.0.0.1"}`,
+     "2026-03-15T12:34:56.000Z"],
+  ];
+  for (const [what, line, want] of CASES) {
+    const rec: any = parseLogLine(line);
+    ok(iso(rec?.timestamp) === want,
+      `3c: ${what} — got ${iso(rec?.timestamp)}, want ${want} (parser ${JSON.stringify(rec?.parserUsed)})`);
+  }
+}
+
 // ── 4. The operator's configured offset reaches ISO stamps too ───────────────
 //
 // SYSLOG_TZ_OFFSET_MINUTES is read once at module load, so this spawns the file
