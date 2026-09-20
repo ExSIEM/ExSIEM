@@ -28,6 +28,7 @@
  * supplies req.isAuthenticated) — stubbing that would mean testing the stub.
  */
 
+import { requireLiveDb } from "./_require-live-db";
 import express from "express";
 import { createRequire } from "module";
 
@@ -46,10 +47,10 @@ async function main(): Promise<void> {
   console.log("  Agent Identity Service — HTTP surface");
   console.log("═══════════════════════════════════════════════════════════");
 
-  if (!process.env.DATABASE_URL) {
-    console.log("⚠️  DATABASE_URL not set — skipping AIS HTTP surface test.");
-    return;
-  }
+  // A DB-backed gate must not report a pass for a run it never performed:
+  // CI provides a database, so a missing one there is a broken job (see
+  // tests/_require-live-db.ts); locally it prints NOT VERIFIED.
+  if (!requireLiveDb("the AIS HTTP surface")) return;
   if (!process.env.SESSION_SECRET) {
     process.env.SESSION_SECRET = require_("crypto").randomBytes(48).toString("hex");
   }
