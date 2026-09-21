@@ -355,7 +355,7 @@ async function probeConnectivity(managerUrl) {
   const out = { configured: Boolean(managerUrl), target: safeUrl(managerUrl || "") };
   if (!managerUrl) { out.note = "no manager URL configured"; return out; }
   let u;
-  try { u = new URL(managerUrl); } catch (e) { out.error = "unparseable URL"; return out; }
+  try { u = new URL(managerUrl); } catch { out.error = "unparseable URL"; return out; }
   const port = Number(u.port) || (u.protocol === "https:" ? 443 : 80);
   out.host = u.hostname;
   out.port = port;

@@ -54,7 +54,7 @@ function createSpool(options = {}) {
   function scan() {
     segments = [];
     sizes.clear();
-    let names = [];
+    let names;
     try {
       names = fs.readdirSync(dir);
     } catch {

@@ -345,7 +345,7 @@ function createLiveQuery(options = {}) {
         // check could not interrupt that inner loop.
         if (now() - started >= budgetMs) { hitBudget = true; break; }
         const full = path.join(p, ent.name);
-        let isDir = false, isFile = false;
+        let isDir, isFile;
         try {
           if (typeof ent.isDirectory === "function") { isDir = ent.isDirectory(); isFile = ent.isFile(); }
           else { const s = fs.statSync(full); isDir = s.isDirectory(); isFile = s.isFile(); }

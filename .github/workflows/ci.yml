@@ -817,7 +817,7 @@ jobs:
         run: npx tsx tests/agent-shutdown-inflight.test.ts
       - name: Agent config clamps (pushed/persisted values can't storm the scheduler, brick startup, mis-bind syslog, or uncap the OTLP body; tailer UTF-8-safe across reads)
         run: npx tsx tests/agent-config-clamps.test.ts
-      - name: Agent no-undef (the watchdog and the console uninstall called execFileSync without importing it; eslint.config.js ignores agent/, so no-undef never ran on it)
+      - name: Agent no-undef (the watchdog and the console uninstall called execFileSync without importing it while eslint.config.js ignored agent/; agent/ is ratcheted now, this is the fast one-rule check)
         run: npx tsx tests/agent-no-undef.test.ts
       - name: Agent core review fixes (execFileSync import, Security-log poll paging and failure report, list-key coercion, overlay before collectors, FIM baseline before watch, validated security-control keys, one interval clamp, AI-client collector enable-able)
         run: npx tsx tests/agent-review-core-fixes.test.ts

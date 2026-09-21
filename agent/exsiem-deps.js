@@ -214,7 +214,7 @@ function parseGoMod(text) {
   };
   let inBlock = false;
   for (const raw of text.split(/\r?\n/)) {
-    let line = raw.replace(/\/\/.*$/, "").trim();
+    const line = raw.replace(/\/\/.*$/, "").trim();
     if (!line) continue;
     if (line.startsWith("require (")) { inBlock = true; const rest = line.slice(9).trim(); if (rest) add(rest); continue; }
     if (inBlock) { if (line === ")") { inBlock = false; continue; } add(line); continue; }

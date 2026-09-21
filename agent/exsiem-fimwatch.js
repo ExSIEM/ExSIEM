@@ -48,7 +48,7 @@ const SKIP_DIRS = new Set([".git", "node_modules", "__pycache__", ".cache", "pro
 
 /**
  * @param {{
- *   platform?: string, paths?: string[], debounceMs?: number, maxDirs?: number,
+ *   paths?: string[], debounceMs?: number, maxDirs?: number,
  *   maxPending?: number, onChange?: (path: string) => void, log?: (m: string) => void,
  *   fs?: any, path?: any, now?: () => number,
  *   setTimeout?: Function, clearTimeout?: Function,
@@ -57,7 +57,6 @@ const SKIP_DIRS = new Set([".git", "node_modules", "__pycache__", ".cache", "pro
 function createFimWatch(options = {}) {
   const fs = options.fs || fsDefault;
   const path = options.path || pathDefault;
-  const platform = options.platform || process.platform;
   const debounceMs = Math.max(50, Math.min(60_000, parseInt(options.debounceMs, 10) || DEFAULT_DEBOUNCE_MS));
   const maxDirs = Math.max(1, Math.min(100_000, parseInt(options.maxDirs, 10) || DEFAULT_MAX_DIRS));
   const maxPending = Math.max(1, Math.min(1_000_000, parseInt(options.maxPending, 10) || DEFAULT_MAX_PENDING));
@@ -148,7 +147,7 @@ function createFimWatch(options = {}) {
   function watchTreeIndividually(root, depth = 0) {
     if (depth > 24) return;
     if (!watchDir(root, false)) return;
-    let entries = [];
+    let entries;
     try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return; }
     for (const ent of entries) {
       if (!ent.isDirectory || !ent.isDirectory()) continue;
@@ -164,7 +163,7 @@ function createFimWatch(options = {}) {
     if (roots.length === 0) return false;
     for (const raw of roots) {
       const target = path.isAbsolute(raw) ? raw : path.join(process.cwd(), raw);
-      let stat = null;
+      let stat;
       try { stat = fs.statSync(target); } catch { log(`not watching ${target}: it does not exist yet — the periodic walk picks it up when it appears`); continue; }
       if (stat.isFile && stat.isFile()) {
         // A watched FILE is watched through its directory: editors replace files

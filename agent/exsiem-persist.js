@@ -189,9 +189,9 @@ function parseCrontab(text, opts = {}) {
     if (!line || line.startsWith("#")) continue;
     // Environment assignment (NAME=value, no whitespace before '=') — not a job.
     if (/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(line)) continue;
-    let schedule = null;
+    let schedule;
     let user = null;
-    let command = null;
+    let command;
     const parts = line.split(/\s+/);
     if (line.charAt(0) === "@") {
       schedule = parts[0];
@@ -799,7 +799,7 @@ function createPersist(options = {}) {
     // Feed the offending autorun through pre-detection (added/changed only — a
     // removed entry has no live command to rule-match). Same as credguard.
     if (changeType === "removed") return;
-    let detections = [];
+    let detections;
     try {
       detections = evalProcess({
         pid: null,

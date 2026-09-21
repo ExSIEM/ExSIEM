@@ -299,7 +299,7 @@ function validatePipelineRule(rule) {
 // Assumes validatePipelineRule already passed. Compiles regexes ONCE. Match
 // regexes are non-global (used with .test); redaction regexes are global (used
 // with String.replace, whose lastIndex resets each call, so reuse is safe).
-function compileRedactionPattern(name, replacement, keyedReplacement) {
+function compileRedactionPattern(name, replacement) {
   const builtin = BUILTIN_REDACTIONS[name];
   if (builtin) {
     const re = new RegExp(builtin.src, builtin.flags);
