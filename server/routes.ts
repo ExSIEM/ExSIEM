@@ -237,7 +237,9 @@ import { registerScheduledReportRoutes } from './routes/scheduledReports';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
-import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken, quarantineRecordFromResult, canonicalRestoreParams } from './activeResponse';
+import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken, quarantineRecordFromResult, canonicalRestoreParams, computeActionSigEd25519 } from './activeResponse';
+import { agentSigningKeyDescriptor } from './agentSigning';
+import { registerAgentSigningRoutes } from './routes/agentSigning';
 import { rolloutTick, haltRollout } from './agentRollout';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
@@ -5070,8 +5072,14 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // master key itself is never returned.
   app.get("/api/agents/manifest-key", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { action: "agent_manifest_key_read" }, req);
-    res.json({ dedicated: Boolean((process.env.AGENT_MANIFEST_SIGNING_KEY ?? "").trim()), updateVerifyToken: effectiveManifestVerifyToken() });
+    // signingKey is the PUBLIC half of the Ed25519 key that signs manifests
+    // and actions, so a superadmin can bake it into a golden image and skip
+    // trust-on-first-use (server/routes/agentSigning.ts).
+    res.json({ dedicated: Boolean((process.env.AGENT_MANIFEST_SIGNING_KEY ?? "").trim()), updateVerifyToken: effectiveManifestVerifyToken(), signingKey: agentSigningKeyDescriptor() });
   });
+  // GET /api/agents/signing-key — agent-authenticated; registered before
+  // GET /api/agents/:id like /version so the literal path is never an :id.
+  registerAgentSigningRoutes(app, authenticateAgent, agentLimiter);
   app.get("/api/agents/version", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
@@ -5243,6 +5251,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         ttlSecs: action.ttlSecs,
         createdAt: action.createdAt,
         signature: action.signature,
+        // The Ed25519 signature the agent verifies LOCALLY against its pinned
+        // server key — deterministic over the stored row, so it is computed
+        // at delivery and a redelivery carries the same value.
+        sigEd25519: computeActionSigEd25519({ agentId: action.agentId, actionType: action.actionType, params: action.params ?? {}, createdAt: action.createdAt, ttlSecs: action.ttlSecs }),
       }));
 
       await storage.updateAgentLastSeen(agent.id, req.ip);
@@ -7176,7 +7188,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         status: "success",
       });
 
-      res.json({ message: "Registered", agentId: agent.id });
+      // signingKey: the server's Ed25519 public key. An agent installed without
+      // one baked in pins it here (trust-on-first-use) and refuses any other
+      // key from then on — see agent/README.md → Signed self-upgrade.
+      res.json({ message: "Registered", agentId: agent.id, signingKey: agentSigningKeyDescriptor() });
     } catch (error: any) {
       routeLog.error(`POST /api/agents/register failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Registration failed" });
@@ -7237,7 +7252,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         },
       });
 
-      res.json({ message: "ok" });
+      // agentId too, so a boot whose register call failed still learns its id
+      // on the first heartbeat; signingKey as on register.
+      res.json({ message: "ok", agentId: agent.id, signingKey: agentSigningKeyDescriptor() });
     } catch (error: any) {
       routeLog.error(`POST /api/agents/heartbeat failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Heartbeat failed" });

@@ -20,12 +20,17 @@ import { createHash } from "crypto";
 import { mkdtempSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { createRequire } from "module";
 import {
   buildAgentAddonsManifest,
   canonicalAddonsManifest,
   ADDON_DOWNLOADABLES,
   KNOWN_ADDONS,
 } from "../server/agentAddons";
+import { agentSigningPublicKeyBase64, agentSigningKeyId } from "../server/agentSigning";
+
+const requireCjs = createRequire(import.meta.url);
+const { verifyAddonsManifestEd25519 } = requireCjs("../agent/exsiem-ktelfetch.js");
 
 let passed = 0;
 let failed = 0;
@@ -88,6 +93,15 @@ section("buildAgentAddonsManifest — hashes present sidecars, signs");
     // dir yields the identical signature (deterministic).
     const m2 = buildAgentAddonsManifest(dir);
     assertEq(m2.signature, m.signature, "build: signature deterministic across rebuilds");
+
+    // The Ed25519 signature beside it: over the same canonical string, under
+    // the server's agent signing key, verifiable by the AGENT with the public
+    // key alone (tests/agent-signing-ed25519.test.ts has the full gate).
+    assert(typeof m.signatureEd25519 === "string" && Buffer.from(m.signatureEd25519, "base64").length === 64, "build: manifest carries a 64-byte Ed25519 signature");
+    assertEq(m.signingKeyId, agentSigningKeyId(), "build: signingKeyId names the server's agent signing key");
+    assertEq(m2.signatureEd25519, m.signatureEd25519, "build: Ed25519 signature deterministic across rebuilds");
+    assert(verifyAddonsManifestEd25519(m, agentSigningPublicKeyBase64()).ok === true, "build: the agent's provisioner verifies it with the public key");
+    assert(!verifyAddonsManifestEd25519({ ...m, version: "0.0.1" }, agentSigningPublicKeyBase64()).ok, "build: …and refuses it once the version is altered");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

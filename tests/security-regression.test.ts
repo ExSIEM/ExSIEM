@@ -23395,6 +23395,39 @@ function goCaseWords(src: string, probe: string): string[] {
     "907: a report that overflows the cap is recorded as truncated, with the count it had");
 }
 
+// ── 908. What the server tells an agent to do is signed with a key the agent can check ─
+// Manifests and actions carried only an HMAC whose key the agent does not hold
+// (it can be verified by the server alone) or a pre-shared token that sat on
+// every endpoint (anyone holding it could sign for the fleet). The Ed25519 key
+// is derived from the master secret under its own label, only its public half
+// leaves the server, and the agent pins it locally and refuses to change it
+// from any remote source.
+{
+  // Comments in the module SAY why the manifest token is not the seed; the pin
+  // reads the code alone, so the statement cannot satisfy it.
+  const signing = read("server/agentSigning.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  ok(!/effectiveManifestVerifyToken|AGENT_MANIFEST_SIGNING_KEY|from "\.\/activeResponse"/.test(signing),
+    "908: the Ed25519 seed is not derived from the manifest token that endpoints hold");
+  ok(/hkdfSync\("sha256", secret, "", AGENT_SIGNING_KEY_INFO, 32\)/.test(signing),
+    "908: the seed is HKDF over the master secret under the agent-signing label");
+  const core = read("agent/exsiem-agent.js");
+  const remoteKeys = core.slice(core.indexOf("const REMOTE_CONFIG_KEYS"), core.indexOf("];", core.indexOf("const REMOTE_CONFIG_KEYS")))
+    .replace(/\/\/[^\n]*/g, "");
+  ok(remoteKeys.length > 0 && /"enableAutoUpgrade"/.test(remoteKeys) && !/serverSigningKey/.test(remoteKeys),
+    "908: serverSigningKey is not a remote-pushable config key");
+  ok(/remote\.serverSigningKey !== undefined/.test(core) && /event: "remote-signing-key"/.test(core),
+    "908: a config push that carries serverSigningKey is reported as tamper, not applied");
+  const tick = core.indexOf("const sigVerdict = checkActionSignature(action);");
+  ok(tick > 0 && tick < core.indexOf("} else if (!permitted) {", tick),
+    "908: the action signature is checked before the permission check");
+  const selfupdate = read("agent/exsiem-selfupdate.js");
+  ok(/verifyManifestEd25519\(manifest, pinned\)/.test(selfupdate) && /reason: "bad-signature"/.test(selfupdate),
+    "908: with a key pinned, a manifest that does not verify under it is refused as bad-signature");
+  const routes = readRouteSource();
+  ok(/sigEd25519: computeActionSigEd25519\(/.test(routes) && /registerAgentSigningRoutes\(app, authenticateAgent, agentLimiter\)/.test(routes),
+    "908: pending actions carry the Ed25519 signature and the public key route is registered");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

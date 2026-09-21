@@ -37,7 +37,7 @@ import { createHash } from "crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, copyFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
-import { NODE_DIST_VERSION, AGENT_VERSION, RUNTIME_JS } from "./agentInstaller";
+import { NODE_DIST_VERSION, AGENT_VERSION, RUNTIME_JS, installerSigningKey } from "./agentInstaller";
 
 // The server bundle is ESM, so `require.resolve` is not in scope. This resolves
 // against THIS file, which is what makes the lookup find the ExSIEM install's
@@ -236,6 +236,11 @@ export function bakedConfigFor(opts: ExeBuildOpts): Record<string, string> {
     ...(opts.enrollToken ? { enrollToken: opts.enrollToken } : {}),
     ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
     agentVersion: AGENT_VERSION,
+    // The server's Ed25519 signing public key, so an executable install pins it
+    // from the file rather than trusting the server's first answer. Absent only
+    // when the server has no master secret, in which case the agent pins on
+    // first contact as the scripts' fallback documents.
+    ...((): Record<string, string> => { const k = installerSigningKey(); return k ? { serverSigningKey: k } : {}; })(),
   };
 }
 

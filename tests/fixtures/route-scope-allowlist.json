@@ -276,6 +276,12 @@
     "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
   },
   {
+    "route": "GET /api/agents/signing-key",
+    "file": "server/routes/agentSigning.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
     "route": "GET /api/ai-analyst/actions",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",

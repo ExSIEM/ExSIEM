@@ -1001,6 +1001,8 @@ jobs:
         run: npx tsx tests/agent-config-resolve.test.ts
       - name: Agent signed self-upgrade (semver, sha256/signature verify, stage→swap→rollback, all-or-nothing)
         run: npx tsx tests/agent-selfupdate.test.ts
+      - name: Agent Ed25519 signing (server key derivation, manifests/add-ons/actions verified on the agent, TOFU pin, pinned key not remotely replaceable, installer bakes the key, stale-image sweep, signing-key route)
+        run: npx tsx tests/agent-signing-ed25519.test.ts
       - name: Agent self-protection / anti-tamper (runtime+config integrity baseline, upgrade handshake, stop/unclean-shutdown recording)
         run: npx tsx tests/agent-selfprotect.test.ts
       - name: Agent groups + version manifest server (CRUD, assign, resolved config-pull, RBAC, signature roundtrip)

@@ -1841,6 +1841,22 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/agents/signing-key:
+    get:
+      tags:
+        - agents
+      summary: Get the server's agent signing public key
+      operationId: get_api_agents_signing_key
+      responses:
+        200:
+          description: '{ publicKey (base64 SPKI Ed25519), keyId (first 8 hex of sha256 over the DER), algorithm: "ed25519" }'
+        401:
+          description: Authentication required (agent Bearer key)
+        503:
+          description: No signing key (server has no master secret)
+      security:
+        -
+          apiKeyAuth: []
   /api/agents/queries/{queryId}/result:
     post:
       tags:

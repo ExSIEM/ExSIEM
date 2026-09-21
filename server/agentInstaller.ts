@@ -18,6 +18,7 @@
 
 import { gzipSync } from "zlib";
 import { bakeMsiProperties, windowsMsiCapability, MSI_CONTENT_TYPE } from "./agentMsi";
+import { agentSigningPublicKeyBase64, isEd25519PublicKeyBase64 } from "./agentSigning";
 
 // The canonical agent runtime version. MUST match AGENT_VERSION in
 // agent/exsiem-agent.js — the signed self-upgrade version endpoint
@@ -81,6 +82,31 @@ export const RUNTIME_POLICIES = [RUNTIME_POLICY, RUNTIME_POLICY_WINDOWS];
  */
 export function runtimePolicyFor(os: InstallerOs): string {
   return os === "windows" || os === "windows-ps1" || os === "windows-exe" ? RUNTIME_POLICY_WINDOWS : RUNTIME_POLICY;
+}
+
+/**
+ * The server's agent signing PUBLIC key (server/agentSigning.ts), baked into
+ * every generated agent-config.json as `serverSigningKey` so a fresh install
+ * verifies upgrade manifests, add-on manifests and actions from its first poll
+ * without trusting the first contact. Null — with one warning — only when this
+ * server cannot derive a key (no master secret), in which case the agent pins
+ * the key the server offers on first contact instead. Never throws: a missing
+ * key must not stop an installer from being generated. The value is validated
+ * as a canonical Ed25519 SPKI base64 string before it goes near a heredoc, a
+ * PowerShell string or a YAML scalar.
+ */
+let _installerSigningKeyWarned = false;
+export function installerSigningKey(): string | null {
+  try {
+    const key = agentSigningPublicKeyBase64();
+    return isEd25519PublicKeyBase64(key) ? key : null;
+  } catch (e: any) {
+    if (!_installerSigningKeyWarned) {
+      _installerSigningKeyWarned = true;
+      console.warn(`[installer] generated agent-config.json will not carry serverSigningKey: ${e?.message ?? String(e)}`);
+    }
+    return null;
+  }
 }
 
 // Node.js runtime the script installers auto-download when the host has no
@@ -218,6 +244,24 @@ function shDq(v: string): string {
 // Escape for embedding inside a double-quoted PowerShell string.
 function psDq(v: string): string {
   return safeText(v).replace(/(["`$])/g, "`$1");
+}
+
+// The three shapes the baked signing key takes. Each is empty when there is no
+// key, so the generated file is byte-for-byte what it was before this setting
+// existed. The key is a validated canonical base64 string (A-Z a-z 0-9 + / =):
+// nothing in it expands in an unquoted heredoc, a PowerShell double-quoted
+// string or a YAML double-quoted scalar.
+function signingKeyJsonLine(): string {
+  const key = installerSigningKey();
+  return key ? `,\n  "serverSigningKey": "${key}"` : "";
+}
+function signingKeyPsEntry(): string {
+  const key = installerSigningKey();
+  return key ? `; serverSigningKey = "${key}"` : "";
+}
+function signingKeyComposeLine(): string {
+  const key = installerSigningKey();
+  return key ? `\n      EXSIEM_SERVER_SIGNING_KEY: "${key}"` : "";
 }
 
 /**
@@ -463,7 +507,7 @@ cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
   "${opts.bootstrap ? "$CRED_KIND" : cred.kind}": "$EXSIEM_CREDENTIAL",
-  "tlsVerify": $TLS_VERIFY
+  "tlsVerify": $TLS_VERIFY${signingKeyJsonLine()}
 }
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
@@ -594,7 +638,7 @@ cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
   "${cred.kind}": "$EXSIEM_CREDENTIAL",
-  "tlsVerify": $TLS_VERIFY
+  "tlsVerify": $TLS_VERIFY${signingKeyJsonLine()}
 }
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
@@ -803,7 +847,7 @@ foreach ($f in @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})) {
 }
 try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY_WINDOWS}" -OutFile "$InstallDir\\${RUNTIME_POLICY_WINDOWS.replace("/", "\\")}" } catch {}
 
-$config = @{ url = $ExsiemUrl; ${cred.kind} = $ExsiemCredential; tlsVerify = $ExsiemTlsVerify } | ConvertTo-Json
+$config = @{ url = $ExsiemUrl; ${cred.kind} = $ExsiemCredential; tlsVerify = $ExsiemTlsVerify${signingKeyPsEntry()} } | ConvertTo-Json
 # Inherits the SYSTEM+Administrators-only DACL applied by
 # Initialize-SecureInstallDir above -- the Windows equivalent of the chmod 600
 # the Linux/macOS/.deb paths apply to this same file. It holds the apiKey.
@@ -859,7 +903,7 @@ services:
     environment:
       EXSIEM_URL: "${url}"
       ${cred.kind === "apiKey" ? "EXSIEM_API_KEY" : "EXSIEM_ENROLL_TOKEN"}: "${cred.value}"
-      TLS_VERIFY: "${url.startsWith("https://") ? "true" : "false"}"
+      TLS_VERIFY: "${url.startsWith("https://") ? "true" : "false"}"${signingKeyComposeLine()}
     volumes:
       - /var/log:/var/log:ro
     working_dir: /app
@@ -949,10 +993,12 @@ function buildDeb(opts: InstallerOpts, runtimeFiles: RuntimeFile[]): GeneratedIn
   // user (forge this host's logs/heartbeats, read pushed rules, acknowledge
   // pending containment actions). Listing it in `conffiles` makes dpkg
   // preserve an operator-edited copy on upgrade instead of overwriting it.
+  const signingKey = installerSigningKey();
   const configJson = JSON.stringify({
     url,
     [cred.kind]: cred.value,
     tlsVerify: url.startsWith("https://"),
+    ...(signingKey ? { serverSigningKey: signingKey } : {}),
   }, null, 2) + "\n";
   const conffiles = "/opt/exsiem-agent/agent-config.json\n";
 

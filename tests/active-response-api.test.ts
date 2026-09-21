@@ -28,7 +28,10 @@ async function main() {
     verifyActionSignature,
     validateAction,
     canonicalizeParams,
+    canonicalActionPayload,
+    computeActionSigEd25519,
   } = await import("../server/activeResponse");
+  const { verifyAgentPayload, agentSigningPublicKeyBase64 } = await import("../server/agentSigning");
   const { requireAdmin } = await import("../server/rbac");
   const { MemStorage } = await import("../server/storage");
 
@@ -47,6 +50,13 @@ async function main() {
     canonicalizeParams({ b: 2, a: 1 }) === canonicalizeParams({ a: 1, b: 2 }),
     "params canonicalization is order-independent",
   );
+  // The Ed25519 signature the AGENT verifies locally — over the exact string
+  // the HMAC covers (tests/agent-signing-ed25519.test.ts proves the agent side).
+  const sigEd = computeActionSigEd25519(base);
+  assert(Buffer.from(sigEd, "base64").length === 64, "sigEd25519 is a 64-byte Ed25519 signature");
+  assert(verifyAgentPayload(canonicalActionPayload(base), sigEd, agentSigningPublicKeyBase64()), "sigEd25519 verifies under the public key over the canonical action payload");
+  assert(!verifyAgentPayload(canonicalActionPayload({ ...base, params: { ip: "203.0.113.99" } }), sigEd, agentSigningPublicKeyBase64()), "…and not over tampered params");
+  assert(computeActionSigEd25519(base) === sigEd, "…and is deterministic, so a redelivered action carries the same value");
 
   // ── Parameter validation ─────────────────────────────────────────────────
   section("Parameter validation");

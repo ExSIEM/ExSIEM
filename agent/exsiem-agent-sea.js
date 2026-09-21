@@ -367,6 +367,10 @@ function buildAgentConfig(baked, env, override) {
     ...(String(e.EXSIEM_UNINSTALL_TOKEN || "").trim()
       ? { uninstallToken: String(e.EXSIEM_UNINSTALL_TOKEN).trim() } : {}),
     ...(noProxy ? { noProxy } : {}),
+    // The server's signing public key baked at build time (server/agentExe.ts);
+    // without it the agent pins the key the server offers on first contact.
+    ...(baked && typeof baked.serverSigningKey === "string" && baked.serverSigningKey
+      ? { serverSigningKey: baked.serverSigningKey } : {}),
   };
 }
 

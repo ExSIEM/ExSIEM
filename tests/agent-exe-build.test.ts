@@ -41,6 +41,7 @@ import {
   buildSeaExecutable, ensureWindowsNodeBase, exeCacheDir, exeToolingAvailable, genericExeFilename,
   stripAuthenticode,
 } from "../server/agentExe";
+import { agentSigningPublicKeyBase64 } from "../server/agentSigning";
 import { AGENT_VERSION, NODE_DIST_VERSION, installerFilename } from "../server/agentInstaller";
 import { AGENT_INSTALLER_OPTIONS, WINDOWS_INSTALLER_VARIANTS, capabilityOsFor } from "../shared/agentInstallers";
 import { capabilitiesForOs } from "../shared/agentCapabilities";
@@ -172,17 +173,23 @@ console.log("\n1d. a PowerShell install left where this one does not look is FOU
 // ───────────────────────── 2. what gets baked in
 console.log("\n2. the credential baked into the executable");
 {
+  const sea = req(join(agentSourceDir()!, "exsiem-agent-sea.js"));
   const key = bakedConfigFor({ baseUrl: "https://siem.test/", apiKey: "exs_probe_notasecret" });
   ok(key.url === "https://siem.test", "a trailing slash is stripped from the server URL");
   ok(key.apiKey === "exs_probe_notasecret" && !("enrollToken" in key), "an agent key is baked alone");
   ok(key.agentVersion === AGENT_VERSION, "the agent version travels with it");
+  ok(key.serverSigningKey === agentSigningPublicKeyBase64(),
+    "the server's Ed25519 signing public key is baked in, so an exe install pins it from the file, not from the server's first answer");
+  ok(sea.buildAgentConfig({ url: "https://x", apiKey: "k", serverSigningKey: key.serverSigningKey }).serverSigningKey === key.serverSigningKey,
+    "the executable writes the baked signing key into agent-config.json");
+  ok(!("serverSigningKey" in sea.buildAgentConfig({ url: "https://x", apiKey: "k" })),
+    "an executable built without a key writes none — the agent then pins on first contact");
 
   const fleet = bakedConfigFor({ baseUrl: "https://siem.test", enrollToken: "exse_probe_notasecret" });
   ok(fleet.enrollToken === "exse_probe_notasecret" && !("apiKey" in fleet),
     "a fleet token is baked alone — one file for every machine, each enrolls its own key");
 
   // The rules the executable itself enforces at install time.
-  const sea = req(join(agentSourceDir()!, "exsiem-agent-sea.js"));
   throws(() => sea.buildAgentConfig({ apiKey: "k" }), /no server URL/, "no URL is refused");
   throws(() => sea.buildAgentConfig({ url: "ftp://x", apiKey: "k" }), /must be http/, "a non-http URL is refused");
   throws(() => sea.buildAgentConfig({ url: "https://x" }), /no credential/, "no credential is refused");

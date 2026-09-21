@@ -126,7 +126,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_REMOTE_UPGRADE` | No | `true` | Whether an admin can press **Update agent** in the console and have this agent upgrade itself. Same signed manifest, sha256 and rollback as the timer below — it only skips `enableAutoUpgrade`. Set `false` for a host whose software must change only through your own change process. |
 | `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
 | `UPGRADE_CHECK_SECS` | No | `3600` | Seconds between signed-version checks (minimum 300) |
-| `UPDATE_VERIFY_TOKEN` | No | — | Pre-shared secret (== the server's `AGENT_MANIFEST_SIGNING_KEY`, or the derived key from `GET /api/agents/manifest-key`) enabling end-to-end manifest **signature** verification; without it upgrades are refused unless `allowUnsignedUpgrade` is set locally |
+| `UPDATE_VERIFY_TOKEN` | No | — | Pre-shared secret (== the server's `AGENT_MANIFEST_SIGNING_KEY`, or the derived key from `GET /api/agents/manifest-key`) — an optional **additional** HMAC check on the upgrade manifest beside the Ed25519 signature; with no `serverSigningKey` pinned yet it is what stands between the agent and an unsigned upgrade (else `allowUnsignedUpgrade` locally) |
+| `EXSIEM_SERVER_SIGNING_KEY` | No | _(pinned on first contact)_ | The server's Ed25519 agent-signing public key (base64; `serverSigningKey` in agent-config.json). Installers bake it in; otherwise the agent pins what the server offers on first contact (trust-on-first-use) and never changes it from a remote source. Rotation = edit the file or reinstall. |
 | `ENABLE_SELF_PROTECTION` | No | `false` | Set `true` to detect + report tampering with the agent's own runtime files / config and record deliberate or unclean (kill -9) stops. **Recommended on** behind a protected systemd service |
 | `SELF_PROTECTION_INTERVAL_SECS` | No | `120` | Seconds between self-protection integrity checks (minimum 30) |
 | `ENABLE_MTLS` | No | `false` | Set `true` to present a client certificate and pin its fingerprint with the SIEM (mTLS-style defense-in-depth). See **Certificate pinning / mTLS** below. **Opt-in.** |
@@ -401,9 +402,12 @@ The agent is managed from the SIEM, not just by hand-editing
 `enableLogPipeline`, `logPipelineRules`,
 `enableNetworkMonitor`, `netMonitorIntervalSecs`, `netMonitorIncludeInternal`,
 `enableContainerMonitor`, `containerMonitorIntervalSecs`,
-`enableAutoUpgrade`, `enableRemoteUpgrade`, `upgradeCheckSecs`, `updateVerifyToken`,
+`enableAutoUpgrade`, `enableRemoteUpgrade`, `upgradeCheckSecs`,
 `enableSelfProtection`, `selfProtectionIntervalSecs`, plus the
-SCA/inventory/rootcheck toggles described below. Enabling/disabling active
+SCA/inventory/rootcheck toggles described below. `serverSigningKey`,
+`updateVerifyToken` and `allowUnsignedUpgrade` are never pushable: a push
+carrying `serverSigningKey` is recorded as an `agent-tamper` event, and the
+other two are simply ignored (see *Signed self-upgrade*). Enabling/disabling active
 response and changing its poll interval take effect live (the poll loop is
 (dis)armed on the next heartbeat). Toggling threat scanning or changing its
 rule set recompiles the engine and re-pulls the tenant's server-managed rules
@@ -681,34 +685,46 @@ min 300s) the agent:
 
 **Trust model.** The per-file **sha256** gives integrity against a corrupted or
 truncated download — but it comes from the same server that serves the files,
-so it cannot prove *who* published the manifest. The files it names replace this
-agent's own runtime and run as root, and `enableAutoUpgrade` can be switched on
-from the server (fleet-wide via a group template). So the agent **fails closed**:
-it will not install an upgrade unless it can verify the manifest **HMAC
-signature** with a locally-held token.
+so it proves nothing about *who* published the manifest. Authenticity comes
+from the manifest's **Ed25519 signature** (`signatureEd25519`, plus
+`signingKeyId` naming the key), which the agent verifies **locally** against
+the server's public key it holds as `serverSigningKey` in `agent-config.json`.
+**No server secret is on the endpoint**: the private key never leaves the
+server, so a compromised endpoint cannot sign an upgrade for the fleet, and a
+manager cluster derives one key from the secret it already shares — nothing to
+configure.
 
-Set `updateVerifyToken` (env `UPDATE_VERIFY_TOKEN`) on the agent to the value of
-the server's **`AGENT_MANIFEST_SIGNING_KEY`** — a key dedicated to signing
-upgrade and add-on manifests, so the only server secret that ever leaves the
-server is one that unlocks nothing else. (Do **not** copy `FIELD_ENCRYPTION_KEY`
-or `SESSION_SECRET` onto endpoints: those are the at-rest encryption master key
-and the cookie-signing key. Older docs said to. A server without
-`AGENT_MANIFEST_SIGNING_KEY` now signs with a key **derived** from
-`FIELD_ENCRYPTION_KEY` — never the master itself — and logs a warning; a
-superadmin reads the value agents need from `GET /api/agents/manifest-key`.
-If your agents were given `FIELD_ENCRYPTION_KEY` under the old fallback, set
-`AGENT_MANIFEST_SIGNING_KEY` to a fresh key and re-issue the token.) The token
-is **never** remote-pushable — accepting it over the channel it distrusts would
-defeat it. `ENABLE_SELF_PROTECTION` is local-only for the same reason: a
-remote config push cannot switch the anti-tamper loop off, and a push that
-turns any other security control off (FIM, local detection, threat scan, …)
-is itself recorded as an `agent-tamper` event.
+**How the key gets onto the agent.** Every installer the SIEM generates (Linux,
+macOS, Windows script and `.exe`, `.deb`, Docker — as
+`EXSIEM_SERVER_SIGNING_KEY`) bakes the key in. An agent installed without one
+(MSI, a hand-written config) **pins the key the server offers in its first
+register/heartbeat answer** over TLS with the agent's API key and logs it once.
+That is trust-on-first-use — the same tradeoff as mTLS self-enroll below: an
+attacker who could answer that first request already held the key, so it is no
+worse than before, and every manifest and action after it is verified. To avoid
+TOFU, read the key from `GET /api/agents/signing-key` (or the register response,
+or `GET /api/agents/manifest-key` as a superadmin) and put it in
+`agent-config.json` before first start. **A pinned key never changes from a
+remote source**: a server offering a different key is refused and recorded as
+an `agent-tamper` event (`signing-key-mismatch`), and a config push carrying
+`serverSigningKey` is recorded as tamper. Rotation = edit `serverSigningKey` in
+`agent-config.json` or reinstall.
 
-Without a token, an upgrade check reports `verify-failed / no-verify-token`
-and names the setting. An operator who knowingly accepts unsigned delivery can
-say so with `allowUnsignedUpgrade=true` (env `ALLOW_UNSIGNED_UPGRADE`), which is
-local-only and logged as a warning on every upgrade it admits. This mirrors the
-kernel-telemetry sidecar's `kernelTelemetryAllowUnsignedManifest`.
+With a key pinned, a manifest whose Ed25519 signature is missing, from another
+key, or invalid is refused (`verify-failed / bad-signature`, an error-level
+`agent-upgrade` event naming the key ids) and nothing is swapped.
+`updateVerifyToken` (env `UPDATE_VERIFY_TOKEN`, the server's
+`AGENT_MANIFEST_SIGNING_KEY`) is now an **additional** HMAC check when set —
+never required and never a substitute. With **no** key pinned yet the agent
+says so once and the previous rule stands: it refuses an unsigned manifest
+unless `updateVerifyToken` verifies it or `allowUnsignedUpgrade=true` (env
+`ALLOW_UNSIGNED_UPGRADE`) is set locally, which is logged as a warning on every
+upgrade it admits. The token, `allowUnsignedUpgrade`, `serverSigningKey` and
+`ENABLE_SELF_PROTECTION` are never remote-pushable — accepting them over the
+channel they distrust would defeat them — and a push that turns any other
+security control off (FIM, local detection, threat scan, …) is itself recorded
+as an `agent-tamper` event. This mirrors the kernel-telemetry sidecar's
+`kernelTelemetryAllowUnsignedManifest`.
 
 **Rollback.** The in-progress marker is written *before* the swap. At startup the
 new process calls a startup hook that counts the boot attempt; once it's healthy
@@ -1677,16 +1693,23 @@ expires the account (re-enable with `usermod -U` / `net user … /active:yes`);
 isolation restores the exact ruleset snapshotted at isolate time. Actions are
 **not** auto-reverted on agent shutdown — they are deliberate containment.
 
-**Trust model (stated honestly).** The agent authenticates every request to the
-SIEM with its Bearer API key over TLS — **that authenticated channel is the real
-trust boundary** for "is this command really from my SIEM". Each action also
-carries an HMAC-SHA256 `signature` the server computed with a secret the agent
-does **not** hold, so **the agent cannot itself verify the HMAC**. The signature
-is defence-in-depth that the *server* re-verifies when the agent reports the
-result (detecting tampering/replay of the action row between enqueue and
-completion). What the agent validates locally is the action **structure** — an
-allowlisted `actionType`, well-formed params, and that the action has not
-expired by its TTL — plus a hard set of **guardrails**:
+**Trust model.** The agent authenticates every request with its Bearer API key
+over TLS. Each action also carries **two signatures over one canonical string**
+(`agentId | actionType | params with sorted keys | createdAt | ttlSecs`):
+`sigEd25519`, an Ed25519 signature under the server's agent signing key that
+**the agent verifies locally** against the `serverSigningKey` it pins (see
+*Signed self-upgrade* for how the key arrives and why it never changes
+remotely), bound to the agent's **own** id so an action signed for another
+endpoint cannot be replayed here; and `signature`, an HMAC the agent does not
+hold the key for, which the *server* re-verifies when the result is reported
+(tamper/replay of the row between enqueue and completion). With a key pinned,
+an action without a valid Ed25519 signature — unsigned, tampered, signed by
+another key, or for another agent — is refused **before** the permission check
+and reported as a failed result (`refused: …`) that the server records. With no
+key pinned yet the agent says so once and accepts actions on the authenticated
+channel alone, as before. In every case it validates the action **structure** —
+an allowlisted `actionType`, well-formed params, not past its TTL — plus a hard
+set of **guardrails**:
 
 - **kill_process** — never PID 0/1, never a kernel thread, never the agent's own
   PID, never the agent's own process by name.
