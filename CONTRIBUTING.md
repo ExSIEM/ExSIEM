@@ -172,9 +172,15 @@ is not in the baseline has a baseline of zero. So:
   leave it at 13, and CI says so.
 - When you fix findings, run `npm run lint:baseline` and commit the result so
   they stay fixed. The ratchet prints a reminder whenever the tree is cleaner
-  than the baseline records. The count may only go down: `--write` refuses a
-  higher total (adding a rule or a directory to scope is the exception, and
-  needs `--allow-increase` and a commit message that says why).
+  than the baseline records. Counts may only go down, and `--write` checks that
+  the same three ways the gate does: it refuses a higher total, a higher count
+  for any **rule**, and a higher count for any **file**. A total that fell does
+  not buy one file a higher cap — a change that adds findings to one file and
+  fixes more elsewhere is red in CI, and writing the baseline is not how it
+  goes green. The exceptions are a new rule, a new directory brought into
+  scope, or findings that *moved* to a file that had none because code was
+  split out of another; each needs `--allow-increase` and a commit message
+  saying which it is.
 - A promise you *mean* to drop is `void promise; // why` — the operator is the
   comment's proof that someone decided. `.catch(() => {})` is not the same
   thing; it swallows.

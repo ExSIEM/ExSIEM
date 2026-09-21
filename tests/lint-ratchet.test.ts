@@ -178,6 +178,24 @@ console.log("\n=== 3. red-proof: the rule is live and the ratchet goes red on on
     const wr = run([RATCHET, "--from-json", worse, "--write"]);
     ok(wr.status === 1, `--write refuses a higher total (exit ${wr.status})`);
     ok(readFileSync(BASELINE, "utf8") === baselineBefore, "…and the committed baseline is byte-identical afterwards");
+
+    // …and must refuse what the CHECK refuses. That guard used to read the
+    // TOTAL alone, so a run that added findings to one file and fixed more
+    // elsewhere wrote the higher cap for that file without a word: 2009b3a8
+    // recorded first-time caps of 3, 5 and 1 for three new route modules
+    // while the total fell 1430 → 1412, and f9ff57c6 raised prefer-const
+    // 64 → 65 with the total down 4. `red` is exactly that shape — one
+    // finding in a file and a rule both baselined at zero, for a total of 1
+    // against a committed total in the thousands. The check exits 1 on it
+    // (asserted above). So must --write, or the strict half of the contract
+    // is writable away.
+    const wf = run([RATCHET, "--from-json", red, "--write"]);
+    const wfOut = wf.stdout + wf.stderr;
+    ok(wf.status === 1, `--write refuses a raised FILE or RULE even when the total falls (exit ${wf.status})`);
+    ok(/server\/gateStatsRegistry\.ts: 1 > 0/.test(wfOut), "…naming the file whose cap would have risen");
+    ok(/no-debugger: 1 > 0/.test(wfOut), "…naming the rule whose cap would have risen");
+    ok(/--allow-increase/.test(wfOut), "…and pointing at the escape hatch it did not take");
+    ok(readFileSync(BASELINE, "utf8") === baselineBefore, "…leaving the committed baseline byte-identical");
     rmSync(dir, { recursive: true, force: true });
   } finally {
     cleanup();
