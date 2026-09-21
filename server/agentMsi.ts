@@ -13,11 +13,18 @@
  *
  * HOW A PROPERTY GETS BAKED
  * =========================
- * An MSI is a relational database. The .wxs declares EXSIEM_URL, EXSIEM_API_KEY
- * and EXSIEM_ENROLL_TOKEN with no value, so they appear only in
- * SecureCustomProperties and the launch conditions demand them at install time.
- * A row in the Property table is a DEFAULT for a property, overridable on the
- * msiexec command line — exactly the semantics a per-agent download wants.
+ * An MSI is a relational database. The .wxs declares EXSIEM_URL, EXSIEM_API_KEY,
+ * EXSIEM_ENROLL_TOKEN and EXSIEM_SERVER_SIGNING_KEY with no value, so they
+ * appear only in SecureCustomProperties and the launch conditions demand the
+ * URL and a credential at install time. A row in the Property table is a
+ * DEFAULT for a property, overridable on the msiexec command line — exactly
+ * the semantics a per-agent download wants.
+ *
+ * EXSIEM_SERVER_SIGNING_KEY is the server's Ed25519 agent-signing PUBLIC key
+ * (server/agentInstaller.ts installerSigningKey). Every other installer bakes
+ * it into agent-config.json as `serverSigningKey`; the MSI was the one that did
+ * not, so an MSI-installed agent pinned whatever key answered its first
+ * request. packaging/msi/msi-configure.js maps the property to that field.
  *
  * msitools (an apt/apk package, `msibuild` + `msiinfo`) edits that table from
  * Linux. Measured on a fixture rather than assumed:
@@ -49,8 +56,10 @@ import { dirname as pathDirname, join as pathJoin, resolve as pathResolve } from
 import { fileURLToPath } from "url";
 import { AGENT_VERSION } from "./agentInstaller";
 
-/** Properties the server is permitted to bake. Anything else is refused. */
-export const BAKEABLE_MSI_PROPERTIES = ["EXSIEM_URL", "EXSIEM_API_KEY", "EXSIEM_ENROLL_TOKEN"] as const;
+/** Properties the server is permitted to bake. Anything else is refused. Must
+ *  equal the EXSIEM_* properties packaging/msi/ExSIEMAgent.wxs declares —
+ *  tests/agent-msi-bake.test.ts reads the .wxs and holds the two together. */
+export const BAKEABLE_MSI_PROPERTIES = ["EXSIEM_URL", "EXSIEM_API_KEY", "EXSIEM_ENROLL_TOKEN", "EXSIEM_SERVER_SIGNING_KEY"] as const;
 export type BakeableMsiProperty = (typeof BAKEABLE_MSI_PROPERTIES)[number];
 
 /** The filename the generic package is cached under, keyed by agent version. */

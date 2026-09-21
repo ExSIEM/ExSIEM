@@ -42,7 +42,7 @@ export const AGENT_VERSION = "1.29.7";
 // tests/agent-runtime-closure.test.ts now parses the real require()/import()
 // graph from agent/exsiem-agent.js and fails if it is not exactly this set, so
 // adding a collector without shipping it can no longer reach a release.
-export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-winlog.js", "exsiem-oslog.js", "exsiem-budget.js", "exsiem-fimwatch.js", "exsiem-usbmon.js", "exsiem-decoy.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js", "exsiem-proxy.js", "exsiem-watchdog.js", "exsiem-files.js", "exsiem-persist-remove.js", "exsiem-agent-collect.js"];
+export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-winlog.js", "exsiem-oslog.js", "exsiem-budget.js", "exsiem-fimwatch.js", "exsiem-usbmon.js", "exsiem-decoy.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js", "exsiem-proxy.js", "exsiem-watchdog.js", "exsiem-files.js", "exsiem-persist-remove.js", "exsiem-agent-collect.js", "exsiem-keypin.js"];
 // Three Windows variants, in the order the Agents page offers them:
 //
 //   "windows-exe"  ExSIEMAgent.exe — the default. One self-contained file this
@@ -1111,9 +1111,16 @@ function buildWindowsMsi(opts: InstallerOpts): GeneratedInstaller {
   }
   const cap = windowsMsiCapability();
   if (!cap.bakeable) throw new MsiUnavailableError(cap.reason ?? "The Windows MSI cannot be customised on this server");
+  // The signing key rides along like every other installer's serverSigningKey:
+  // packaging/msi/msi-configure.js writes it into agent-config.json, so an
+  // MSI-installed agent verifies from its first poll instead of pinning
+  // whatever key answers its first request. Absent (no master secret) the
+  // property is simply not baked and the agent falls back to first-contact.
+  const signingKey = installerSigningKey();
   const body = bakeMsiProperties(opts.msiSourcePath, {
     EXSIEM_URL: url,
     ...(cred.kind === "apiKey" ? { EXSIEM_API_KEY: cred.value } : { EXSIEM_ENROLL_TOKEN: cred.value }),
+    ...(signingKey ? { EXSIEM_SERVER_SIGNING_KEY: signingKey } : {}),
   });
   return { filename: installerFilename("windows"), contentType: MSI_CONTENT_TYPE, body };
 }

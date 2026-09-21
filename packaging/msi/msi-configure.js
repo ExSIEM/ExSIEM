@@ -3,7 +3,7 @@
  * MSI custom-action helper for the ExSIEM Windows agent.
  *
  * Invoked twice by ExSIEMAgent.wxs during a deferred, elevated install:
- *   node msi-configure.js --install-dir <dir> --url <url> --enroll-token <tok>
+ *   node msi-configure.js --install-dir <dir> --url <url> --enroll-token <tok> [--server-signing-key <base64>]
  *   node msi-configure.js --install-dir <dir> --register-task
  *
  * It exists as a Node script rather than inline PowerShell in the MSI because
@@ -40,6 +40,20 @@ function parseArgs(argv) {
   return out;
 }
 
+// The shape check the agent (exsiem-selfupdate.js isEd25519PublicKey) and the
+// server (agentSigning.ts isEd25519PublicKeyBase64) both apply: canonical
+// base64 of a 44-byte SPKI DER with the Ed25519 OID. Restated here because
+// this script runs inside the installer, before and without the agent's
+// modules being loadable from a known path, and stays dependency-free.
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+function isEd25519PublicKeyBase64(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9+/]+=*$/.test(value)) return false;
+  const der = Buffer.from(value, "base64");
+  return der.length === 44
+    && der.subarray(0, ED25519_SPKI_PREFIX.length).equals(ED25519_SPKI_PREFIX)
+    && der.toString("base64") === value;
+}
+
 /**
  * Build the agent-config.json contents.
  *
@@ -49,15 +63,23 @@ function parseArgs(argv) {
  * how an agent ends up installed with a credential of "" and fails on first
  * boot with a message about a missing key that IS technically present.
  */
-function buildAgentConfig({ url, enrollToken, apiKey }) {
+function buildAgentConfig({ url, enrollToken, apiKey, serverSigningKey }) {
   const u = String(url ?? "").trim().replace(/\/+$/, "");
   const tok = String(enrollToken ?? "").trim();
   const key = String(apiKey ?? "").trim();
+  const signingKey = String(serverSigningKey ?? "").trim();
 
   if (!u) throw new Error("EXSIEM_URL is required");
   if (!/^https?:\/\//i.test(u)) throw new Error(`EXSIEM_URL must be http(s): got ${JSON.stringify(u)}`);
   if (tok && key) throw new Error("Supply EXSIEM_ENROLL_TOKEN or EXSIEM_API_KEY, not both");
   if (!tok && !key) throw new Error("EXSIEM_ENROLL_TOKEN or EXSIEM_API_KEY is required");
+  // Unset arrives as "" (see above) and means "pin on first contact", as
+  // before. A value that is set but not an Ed25519 key fails the install:
+  // the agent would start, refuse every manifest and action under a key it
+  // cannot use, and say so only in its own log on each endpoint.
+  if (signingKey && !isEd25519PublicKeyBase64(signingKey)) {
+    throw new Error("EXSIEM_SERVER_SIGNING_KEY is not a base64 Ed25519 public key (expected the server's serverSigningKey from GET /api/agents/signing-key)");
+  }
 
   return {
     url: u,
@@ -65,6 +87,7 @@ function buildAgentConfig({ url, enrollToken, apiKey }) {
     // Plain http is only ever a lab choice; do not silently downgrade
     // verification for an https deployment.
     tlsVerify: u.toLowerCase().startsWith("https://"),
+    ...(signingKey ? { serverSigningKey: signingKey } : {}),
   };
 }
 
@@ -139,6 +162,7 @@ function main() {
         url: args["url"],
         enrollToken: args["enroll-token"],
         apiKey: args["api-key"],
+        serverSigningKey: args["server-signing-key"],
       }));
     }
   } catch (e) {
@@ -152,4 +176,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { parseArgs, buildAgentConfig, writeConfig, registerTask };
+module.exports = { parseArgs, buildAgentConfig, writeConfig, registerTask, isEd25519PublicKeyBase64 };

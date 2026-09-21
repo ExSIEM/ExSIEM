@@ -1008,6 +1008,12 @@ jobs:
         run: npx tsx tests/agent-selfupdate.test.ts
       - name: Agent Ed25519 signing (server key derivation, manifests/add-ons/actions verified on the agent, TOFU pin, pinned key not remotely replaceable, installer bakes the key, stale-image sweep, signing-key route)
         run: npx tsx tests/agent-signing-ed25519.test.ts
+      - name: Agent signed live queries + config document (server/agent canonical bytes agree, refusal matrices, a real agent refuses unsigned/foreign/other-agent/tampered queries before execution, applies a signed config, refuses an unsigned one once per document across heartbeats, legacy behaviour with no pin; ~4 min)
+        run: npx tsx tests/agent-signed-queries-config.test.ts
+      - name: Agent signing key continuity (AGENT_SIGNING_SEED decouples the key from the master secret; rotation-window descriptor; continuity verifies under the previous key only; evaluateOfferedKey pin/keep/rotate/refuse matrix; a real agent pins A, rotates to B on continuity, refuses C without it)
+        run: npx tsx tests/agent-signing-key-continuity.test.ts
+      - name: Rollout member detail reaches the Agents page (detail route fetched for the shown rollout; member.detail rendered in the status card)
+        run: npx tsx tests/rollout-member-detail-rendered.test.ts
       - name: Agent self-protection / anti-tamper (runtime+config integrity baseline, upgrade handshake, stop/unclean-shutdown recording)
         run: npx tsx tests/agent-selfprotect.test.ts
       - name: Agent groups + version manifest server (CRUD, assign, resolved config-pull, RBAC, signature roundtrip)

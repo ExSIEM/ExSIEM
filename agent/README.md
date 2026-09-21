@@ -127,7 +127,7 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
 | `UPGRADE_CHECK_SECS` | No | `3600` | Seconds between signed-version checks (minimum 300) |
 | `UPDATE_VERIFY_TOKEN` | No | — | Pre-shared secret (== the server's `AGENT_MANIFEST_SIGNING_KEY`, or the derived key from `GET /api/agents/manifest-key`) — an optional **additional** HMAC check on the upgrade manifest beside the Ed25519 signature; with no `serverSigningKey` pinned yet it is what stands between the agent and an unsigned upgrade (else `allowUnsignedUpgrade` locally) |
-| `EXSIEM_SERVER_SIGNING_KEY` | No | _(pinned on first contact)_ | The server's Ed25519 agent-signing public key (base64; `serverSigningKey` in agent-config.json). Installers bake it in; otherwise the agent pins what the server offers on first contact (trust-on-first-use) and never changes it from a remote source. Rotation = edit the file or reinstall. |
+| `EXSIEM_SERVER_SIGNING_KEY` | No | _(pinned on first contact)_ | The server's Ed25519 agent-signing public key (base64; `serverSigningKey` in agent-config.json). Installers bake it in; otherwise the agent pins what the server offers on first contact (trust-on-first-use) and never changes it from a remote source. Rotates on its own when the server is in a rotation window (`AGENT_SIGNING_PREVIOUS_SEED`) and the key already pinned vouches for the new one (event `signing-key-rotated`); otherwise edit the file or reinstall. |
 | `ENABLE_SELF_PROTECTION` | No | `false` | Set `true` to detect + report tampering with the agent's own runtime files / config and record deliberate or unclean (kill -9) stops. **Recommended on** behind a protected systemd service |
 | `SELF_PROTECTION_INTERVAL_SECS` | No | `120` | Seconds between self-protection integrity checks (minimum 30) |
 | `ENABLE_MTLS` | No | `false` | Set `true` to present a client certificate and pin its fingerprint with the SIEM (mTLS-style defense-in-depth). See **Certificate pinning / mTLS** below. **Opt-in.** |
@@ -695,9 +695,11 @@ manager cluster derives one key from the secret it already shares — nothing to
 configure.
 
 **How the key gets onto the agent.** Every installer the SIEM generates (Linux,
-macOS, Windows script and `.exe`, `.deb`, Docker — as
-`EXSIEM_SERVER_SIGNING_KEY`) bakes the key in. An agent installed without one
-(MSI, a hand-written config) **pins the key the server offers in its first
+macOS, Windows script, `.exe` and MSI — the MSI as the `EXSIEM_SERVER_SIGNING_KEY`
+property — `.deb`, Docker — as `EXSIEM_SERVER_SIGNING_KEY`) bakes the key in. An
+agent installed without one (a hand-written config, or the generic MSI run
+without `EXSIEM_SERVER_SIGNING_KEY` on the `msiexec` line) **pins the key the
+server offers in its first
 register/heartbeat answer** over TLS with the agent's API key and logs it once.
 That is trust-on-first-use — the same tradeoff as mTLS self-enroll below: an
 attacker who could answer that first request already held the key, so it is no
@@ -707,8 +709,24 @@ or `GET /api/agents/manifest-key` as a superadmin) and put it in
 `agent-config.json` before first start. **A pinned key never changes from a
 remote source**: a server offering a different key is refused and recorded as
 an `agent-tamper` event (`signing-key-mismatch`), and a config push carrying
-`serverSigningKey` is recorded as tamper. Rotation = edit `serverSigningKey` in
-`agent-config.json` or reinstall.
+`serverSigningKey` is recorded as tamper.
+
+**Rotation without a reinstall.** A server in a rotation window
+(`AGENT_SIGNING_SEED` set to the new seed, `AGENT_SIGNING_PREVIOUS_SEED` to the
+value the old key was derived from) offers its new key with a `continuity`
+block: the old key's id and a signature the **old** private key made over
+`exsiem-agent-signing-continuity-v1|<newKeyId>|<newPublicKey>`. The agent
+(`exsiem-keypin.js`, `evaluateOfferedKey`) verifies that signature with the key
+it already pins — the only party that can vouch for a rotation is the key being
+retired — and only then replaces `serverSigningKey` in `agent-config.json`,
+re-baselines self-protection and reports an `agent-health` event
+`signing-key-rotated` with `previousKeyId` and `keyId`. Everything else is
+still refused as `signing-key-mismatch` (the event now carries a `reason`): a
+new key with no continuity, continuity naming some other key (an agent that
+slept through a whole window), or a signature that does not verify under the
+pinned key. No continuity signature, no rotation — and never from a config
+push. An agent that missed the window is rotated by hand: edit
+`serverSigningKey` or reinstall.
 
 With a key pinned, a manifest whose Ed25519 signature is missing, from another
 key, or invalid is refused (`verify-failed / bad-signature`, an error-level

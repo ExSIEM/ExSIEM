@@ -44,6 +44,29 @@ interface AgentRollout {
 }
 
 /**
+ * One agent in a rollout, as GET /api/agents/rollouts/:id returns it: the
+ * member row plus `agentName` resolved server-side. `detail` is where the
+ * rollout engine (server/agentRollout.ts) says why a member is where it is —
+ * the dispatch retry line ("could not enqueue the update (attempt 2 of 3,
+ * retrying next tick): …") and the failure or unreachable reason. Without it
+ * on the page a failed or stuck member was a number in the counts with no
+ * explanation anywhere an operator could see.
+ */
+interface AgentRolloutMember {
+  id: string;
+  agentId: string;
+  agentName: string;
+  wave: number;
+  status: string;
+  detail: string | null;
+  fromVersion: string | null;
+  dispatchedAt: string | null;
+  upgradedAt: string | null;
+  settledAt: string | null;
+}
+type AgentRolloutDetail = AgentRollout & { members: AgentRolloutMember[] };
+
+/**
  * The address the server will bake into an installer, as it reports it.
  *
  * This is shown BEFORE the download rather than discovered from a failed
@@ -502,6 +525,17 @@ export default function AgentsPage() {
     retry: false,
   });
   const activeRollout = rollouts.find((r) => r.status === "in_progress") ?? null;
+  // The rollout the status card shows: the running one, else the last halted
+  // one. Its members come from the detail route — the only place a member's
+  // `detail` (the retry line, the failure reason) is returned — and are
+  // re-polled on the same cadence while the rollout is running.
+  const shownRollout = activeRollout ?? rollouts.find((r) => r.status === "halted") ?? null;
+  const { data: shownRolloutDetail } = useQuery<AgentRolloutDetail>({
+    queryKey: ["/api/agents/rollouts", shownRollout?.id ?? ""],
+    enabled: !!shownRollout,
+    refetchInterval: activeRollout ? 15_000 : false,
+    retry: false,
+  });
 
   /**
    * Every agent-derived query, not just the list.
@@ -2428,6 +2462,45 @@ export default function AgentsPage() {
                 <p className="text-xs text-red-600 dark:text-red-400" data-testid="text-rollout-halt-reason">
                   {rollouts.find((r) => r.status === "halted")!.haltReason}
                 </p>
+              )}
+              {/* Per-member state, with the engine's own words for each one. The
+                  counts above say HOW MANY failed; this says WHICH and WHY — the
+                  dispatch retry line while an enqueue keeps failing, the failure
+                  reason once it has. */}
+              {shownRolloutDetail?.members && shownRolloutDetail.members.length > 0 && (
+                <div className="overflow-x-auto max-h-72 overflow-y-auto" data-testid="table-rollout-members">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr>
+                        <th className="text-left font-medium text-muted-foreground border-b px-2 py-1 whitespace-nowrap">Agent</th>
+                        <th className="text-left font-medium text-muted-foreground border-b px-2 py-1 whitespace-nowrap">Wave</th>
+                        <th className="text-left font-medium text-muted-foreground border-b px-2 py-1 whitespace-nowrap">Status</th>
+                        <th className="text-left font-medium text-muted-foreground border-b px-2 py-1">Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...shownRolloutDetail.members]
+                        .sort((a, b) => a.wave - b.wave || a.agentName.localeCompare(b.agentName))
+                        .map((member) => (
+                          <tr key={member.id} className="border-b border-muted" data-testid={`row-rollout-member-${member.id}`}>
+                            <td className="px-2 py-1 align-top whitespace-nowrap">{member.agentName}</td>
+                            <td className="px-2 py-1 align-top whitespace-nowrap">{member.wave === 0 ? "1 (canary)" : member.wave + 1}</td>
+                            <td className="px-2 py-1 align-top whitespace-nowrap">
+                              <Badge variant={member.status === "failed" ? "destructive" : member.status === "healthy" ? "default" : "outline"}>
+                                {member.status}
+                              </Badge>
+                            </td>
+                            <td
+                              className={`px-2 py-1 align-top break-words ${member.status === "failed" ? "text-red-600 dark:text-red-400" : "text-muted-foreground"}`}
+                              data-testid={`text-rollout-member-detail-${member.id}`}
+                            >
+                              {member.detail ?? ""}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
               {activeRollout && (
                 <Button

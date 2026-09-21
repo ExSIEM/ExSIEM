@@ -84,6 +84,16 @@
     <!-- Optional: a per-agent key instead of a fleet token, for the rare
          single-machine MSI install. Exactly one of the two must be supplied. -->
     <Property Id="EXSIEM_API_KEY" Secure="yes" />
+    <!-- Optional: the server's Ed25519 agent-signing PUBLIC key (base64 SPKI),
+         written to agent-config.json as serverSigningKey. The Agents page bakes
+         it into every copy it hands out (server/agentInstaller.ts
+         installerSigningKey), and a GPO/Intune command line can pass it, so
+         the agent verifies manifests and actions from its first poll instead
+         of pinning whatever key answers its first request. Left unset, the
+         agent pins on first contact as before. Not a secret; msi-configure.js
+         refuses a value that is not a valid Ed25519 key rather than installing
+         an agent that will refuse everything. -->
+    <Property Id="EXSIEM_SERVER_SIGNING_KEY" Secure="yes" />
 
     <Launch Condition="EXSIEM_URL"
             Message="EXSIEM_URL is required, e.g. msiexec /i ExSIEMAgent.msi /qn EXSIEM_URL=https://siem.example.com EXSIEM_ENROLL_TOKEN=exse_..." />
@@ -172,7 +182,7 @@
          install sequence. The properties are handed over through CustomActionData
          because a deferred action cannot read the property table directly. -->
     <SetProperty Id="WriteAgentConfig"
-                 Value="&quot;[INSTALLFOLDER]node\node.exe&quot; &quot;[INSTALLFOLDER]msi-configure.js&quot; --install-dir &quot;[INSTALLFOLDER]&quot; --url &quot;[EXSIEM_URL]&quot; --enroll-token &quot;[EXSIEM_ENROLL_TOKEN]&quot; --api-key &quot;[EXSIEM_API_KEY]&quot;"
+                 Value="&quot;[INSTALLFOLDER]node\node.exe&quot; &quot;[INSTALLFOLDER]msi-configure.js&quot; --install-dir &quot;[INSTALLFOLDER]&quot; --url &quot;[EXSIEM_URL]&quot; --enroll-token &quot;[EXSIEM_ENROLL_TOKEN]&quot; --api-key &quot;[EXSIEM_API_KEY]&quot; --server-signing-key &quot;[EXSIEM_SERVER_SIGNING_KEY]&quot;"
                  Before="WriteAgentConfig"
                  Sequence="execute" />
     <CustomAction Id="WriteAgentConfig" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"

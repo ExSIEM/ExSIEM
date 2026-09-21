@@ -33,13 +33,14 @@ const { createSpool } = require("./exsiem-spool");
 const { createRootcheck } = require("./exsiem-rootcheck");
 const { createWhodata } = require("./exsiem-whodata");
 const { createRegistryFim, DEFAULT_REGISTRY_PATHS } = require("./exsiem-regfim");
-const { createActions, verifyActionEd25519 } = require("./exsiem-actions");
+const { createActions, verifyActionEd25519, verifyConfigEd25519 } = require("./exsiem-actions");
 const { createThreatScan } = require("./exsiem-threatscan");
 const { createPreDetect } = require("./exsiem-predetect");
 const { createNetMon } = require("./exsiem-netmon");
 const { createContainerMonitor } = require("./exsiem-container");
-const { createLiveQuery } = require("./exsiem-livequery");
-const { createSelfUpdate, isSupervised, isEd25519PublicKey, signingKeyIdOf } = require("./exsiem-selfupdate");
+const { createLiveQuery, verifyQueryEd25519 } = require("./exsiem-livequery");
+const { createSelfUpdate, isSupervised, isEd25519PublicKey, signingKeyIdOf, describeEd25519Failure } = require("./exsiem-selfupdate");
+const { evaluateOfferedKey } = require("./exsiem-keypin");
 const { applyProxy, describeProxy } = require("./exsiem-proxy");
 const { watchdogTick } = require("./exsiem-watchdog");
 const { collectFile, quarantineFile, restoreFile, quarantineDir } = require("./exsiem-files");
@@ -853,13 +854,24 @@ function persistRuntimeConfig(configUpdatedAt) {
 // the mTLS self-enroll documents: an attacker who could answer that first
 // request already held the key, so it is no worse than the status quo, and
 // every instruction after it is verified. Once pinned, the key changes only
-// by editing agent-config.json or reinstalling: an offer of a DIFFERENT key
-// is refused and reported as tamper, because a rotated server and an
-// impersonator look identical from here and only the operator can tell them
-// apart. A remote config push carrying the key is tamper too.
+// when the pinned key itself vouches for a new one (a `continuity` block
+// signed by the previous key — see exsiem-keypin.js), by editing
+// agent-config.json, or by reinstalling: a bare offer of a DIFFERENT key is
+// refused and reported as tamper, because a rotated server and an
+// impersonator look identical from here and only the operator, or the
+// retiring key, can tell them apart. A remote config push carrying the key
+// is tamper too.
 let serverAgentId = config.agentId;
 const signingKeyMismatchReported = new Set();
 let actionsNoPinLogged = false;
+let queriesNoPinLogged = false;
+let configNoPinLogged = false;
+// configUpdatedAt values whose document was refused (signature), so the refusal
+// is logged and reported ONCE per document, not on every 60 s heartbeat that
+// re-serves it. Bounded: an admin re-stamps a document by editing it, not by
+// the thousand, and the oldest entry is the least likely to be served again.
+const configSignatureRefused = new Set();
+const CONFIG_SIGNATURE_REFUSED_MAX = 64;
 
 function pinnedSigningKeyId() {
   return config.serverSigningKey ? signingKeyIdOf(config.serverSigningKey) : null;
@@ -890,20 +902,45 @@ function adoptServerIdentity(parsed) {
     const offered = parsed.signingKey;
     if (!offered || typeof offered !== "object" || typeof offered.publicKey !== "string" || !offered.publicKey) return;
     const offeredId = signingKeyIdOf(offered.publicKey);
-    if (config.serverSigningKey) {
-      if (offered.publicKey === config.serverSigningKey || signingKeyMismatchReported.has(offeredId)) return;
-      signingKeyMismatchReported.add(offeredId);
-      const msg = `The server offers signing key ${offeredId}, but this agent pins ${pinnedSigningKeyId()}. Keeping the pin: ` +
-        "manifests and actions signed by the offered key will be refused. If the server's key was legitimately rotated, " +
-        "update serverSigningKey in agent-config.json or reinstall; if it was not, this is an impersonation attempt.";
-      console.warn(`[signing] ${msg}`);
+    // pin / keep / rotate / refuse — decided by exsiem-keypin.js, which rotates
+    // a pin only when the key already pinned vouches for the offered one.
+    const verdict = evaluateOfferedKey({ pinned: config.serverSigningKey, offered });
+    if (verdict.action === "keep") return;
+    if (verdict.action === "rotate") {
+      const previousId = verdict.pinnedKeyId;
+      config.serverSigningKey = offered.publicKey;
+      try {
+        persistLocalConfigValue("serverSigningKey", offered.publicKey);
+      } catch (e) {
+        console.error(`[signing] Rotated the pinned server signing key from ${previousId} to ${offeredId} for this run but could not persist it to agent-config.json (${e.message}); it will rotate again on the next start.`);
+      }
+      // A verified rotation is a legitimate change to the file self-protection watches.
+      try { if (config.enableSelfProtection) selfProtect.rebaseline("signing-key-rotated"); } catch { /* best-effort */ }
+      const msg = `Rotated the pinned server signing key from ${previousId} to ${offeredId}: the server's previous key vouched for the new one (continuity signature verified under the pinned key). ` +
+        "Upgrade manifests, add-on manifests, actions, live queries and the config document must now carry a signature that verifies under the new key.";
+      console.log(`[signing] ${msg}`);
       enqueue({
-        message: msg, source: "agent-tamper", level: "warning", category: "agent-tamper",
-        metadata: { event: "signing-key-mismatch", offeredKeyId: offeredId, pinnedKeyId: pinnedSigningKeyId() },
+        message: msg, source: "agent-health", level: "info", category: "agent-health",
+        metadata: { event: "signing-key-rotated", previousKeyId: previousId, keyId: offeredId, reason: verdict.reason },
       });
       return;
     }
-    if (!isEd25519PublicKey(offered.publicKey)) {
+    if (config.serverSigningKey) {
+      // "refuse" with a key pinned: today's mismatch handling, once per offered key.
+      if (signingKeyMismatchReported.has(offeredId)) return;
+      signingKeyMismatchReported.add(offeredId);
+      const msg = `The server offers signing key ${offeredId}, but this agent pins ${pinnedSigningKeyId()} (${verdict.reason}). Keeping the pin: ` +
+        "manifests, actions, live queries and the config document signed by the offered key will be refused. If the server's key was legitimately rotated, " +
+        "set AGENT_SIGNING_PREVIOUS_SEED on the server so the previous key vouches for the new one, or update serverSigningKey in agent-config.json or reinstall; " +
+        "if it was not, this is an impersonation attempt.";
+      console.warn(`[signing] ${msg}`);
+      enqueue({
+        message: msg, source: "agent-tamper", level: "warning", category: "agent-tamper",
+        metadata: { event: "signing-key-mismatch", offeredKeyId: offeredId, pinnedKeyId: pinnedSigningKeyId(), reason: verdict.reason },
+      });
+      return;
+    }
+    if (verdict.action !== "pin") {
       console.warn("[signing] The server offered a signing key that is not a valid Ed25519 public key; not pinning it.");
       return;
     }
@@ -916,8 +953,8 @@ function adoptServerIdentity(parsed) {
     // The pin is a legitimate change to the file self-protection watches.
     try { if (config.enableSelfProtection) selfProtect.rebaseline("signing-key-pinned"); } catch { /* best-effort */ }
     const msg = `Pinned the server's Ed25519 signing key ${offeredId} on first contact (trust-on-first-use over TLS with this agent's API key). ` +
-      "Upgrade manifests, add-on manifests and actions must now carry a signature that verifies under it; " +
-      "to rotate, edit serverSigningKey in agent-config.json or reinstall.";
+      "Upgrade manifests, add-on manifests, actions, live queries and the config document must now carry a signature that verifies under it; " +
+      "the pin rotates only when this key vouches for a new one (AGENT_SIGNING_PREVIOUS_SEED on the server), else edit serverSigningKey in agent-config.json or reinstall.";
     console.log(`[signing] ${msg}`);
     enqueue({
       message: msg, source: "agent-health", level: "info", category: "agent-health",
@@ -3733,6 +3770,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js",
   "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js",
   "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
+  "exsiem-keypin.js",
   "exsiem-livequery.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js",
   "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js",
   "exsiem-identity.js",

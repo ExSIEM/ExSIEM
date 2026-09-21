@@ -23526,6 +23526,61 @@ function goCaseWords(src: string, probe: string): string[] {
     "909: pending actions carry the Ed25519 signature and the public key route is registered");
 }
 
+// ── 910. The last two unsigned instruction channels — live queries and the config document — are signed and verified on the agent ─
+{
+  const core = read("agent/exsiem-agent.js");
+  const qtick = core.indexOf("const sigVerdict = checkQuerySignature(query);");
+  ok(qtick > 0 && qtick < core.indexOf("outcome = liveQuery.execute(query);", qtick),
+    "910: a live query's Ed25519 signature is checked before any collector runs");
+  ok(/return verifyQueryEd25519\(query, serverAgentId, config\.serverSigningKey\);/.test(core),
+    "910: …bound to this agent's own id under the pinned key");
+  const cfg = core.indexOf("if (!checkConfigSignature(parsed).ok) return true;");
+  ok(cfg > 0 && cfg < core.indexOf("const remote = parsed.config || {};", cfg),
+    "910: the config document's signature is checked before any key of it is applied");
+  ok(/const verdict = verifyConfigEd25519\(parsed, serverAgentId, config\.serverSigningKey\);/.test(core) && /event: "config-signature"/.test(core) && /configSignatureRefused\.has\(stamp\)/.test(core),
+    "910: a refused document is reported as agent-tamper config-signature, once per configUpdatedAt");
+  ok(/verifyEd25519Signature\(canonicalQueryPayload\(query, agentId\), query\.sigEd25519, publicKeyBase64\)/.test(read("agent/exsiem-livequery.js")),
+    "910: exsiem-livequery.js verifies sigEd25519 over the canonical query payload with the shared Ed25519 helper");
+  const act = read("agent/exsiem-actions.js");
+  ok(/verifyEd25519Signature\(canonicalConfigPayload\(doc, agentId\), doc\.sigEd25519, publicKeyBase64\)/.test(act) && /function canonicalConfigJson\(/.test(act),
+    "910: exsiem-actions.js verifies the config document over agentId|config|sha256(canonical JSON)|configUpdatedAtMs");
+  ok(/return signAgentPayload\(canonicalQueryPayload\(input\)\);/.test(read("server/liveQuery.ts")),
+    "910: computeQuerySigEd25519 signs the SAME canonical string the HMAC covers");
+  ok(/sigEd25519: signAgentPayload\(canonicalAgentConfigPayload\(input\)\)/.test(read("server/agentConfig.ts")),
+    "910: signAgentConfig signs the canonical config payload with the agent signing key");
+  const routes = readRouteSource();
+  ok(/sigEd25519: computeQuerySigEd25519\(/.test(routes), "910: pending live queries carry sigEd25519");
+  ok(/\.\.\.signAgentConfig\(\{ agentId: agent\.id, config: resolved, configUpdatedAt \}\)/.test(routes), "910: GET /api/agents/config carries sigEd25519 + signingKeyId");
+}
+
+// ── 911. A pinned signing key rotates only when the retiring key vouches for the new one ─
+// Rotation used to mean a reinstall. Now a server in a rotation window offers a
+// continuity signature the previous key made over the new key; the agent
+// verifies it with the key it already pins and only then re-pins. Nothing
+// else — no continuity, continuity for another key, a third key's signature,
+// a config push — may move the pin.
+{
+  const signing = read("server/agentSigning.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  ok(/process\.env\.AGENT_SIGNING_SEED/.test(signing) && /process\.env\.AGENT_SIGNING_PREVIOUS_SEED/.test(signing),
+    "911: the signing key can be seeded on its own and a previous seed opens a rotation window");
+  ok(/continuity/.test(signing) && !/export .*privateKey/.test(signing),
+    "911: the descriptor carries continuity during a window and no private key ever leaves the module");
+  const keypin = read("agent/exsiem-keypin.js");
+  ok(/exsiem-agent-signing-continuity-v1/.test(keypin) && /require\("\.\/exsiem-selfupdate"\)/.test(keypin),
+    "911: the continuity string is spelled once, in the agent module the server requires, over the shared Ed25519 helper");
+  ok(/continuity\.previousKeyId !== pinnedKeyId/.test(keypin) && /verifyEd25519Signature\(continuityCanonical\(offeredKeyId, offeredKey\), continuity\.signature, pinnedKey\)/.test(keypin),
+    "911: a rotation needs the continuity to name the pinned key AND to verify under it");
+  const core = read("agent/exsiem-agent.js");
+  ok(/const verdict = evaluateOfferedKey\(\{ pinned: config\.serverSigningKey, offered \}\);/.test(core),
+    "911: adoptServerIdentity decides pin/keep/rotate/refuse through exsiem-keypin.js");
+  const rotate = core.indexOf('if (verdict.action === "rotate") {');
+  ok(rotate > 0 && core.indexOf('persistLocalConfigValue("serverSigningKey", offered.publicKey);', rotate) > rotate
+    && core.indexOf('event: "signing-key-rotated"', rotate) > rotate,
+    "911: a verified rotation persists the new key and reports signing-key-rotated");
+  const remoteKeys = core.slice(core.indexOf("const REMOTE_CONFIG_KEYS"), core.indexOf("];", core.indexOf("const REMOTE_CONFIG_KEYS"))).replace(/\/\/[^\n]*/g, "");
+  ok(!/serverSigningKey/.test(remoteKeys), "911: a config push still cannot carry the key");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
