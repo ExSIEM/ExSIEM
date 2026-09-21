@@ -11,7 +11,10 @@
 import { EventEmitter } from "events";
 import type { Response } from "express";
 import { createChildLogger } from "./logger";
-import { roleAtLeast, type Role } from "./rbac";
+// ./lib/roleRank, NOT ./rbac: rbac imports ./db, module imports hoist, and this
+// module is on the ingest hot path. Importing the ladder from rbac made two
+// DB-free gates throw "DATABASE_URL must be set" on CI.
+import { roleAtLeast, type Role } from "./lib/roleRank";
 
 const busLog = createChildLogger("live-log-bus");
 

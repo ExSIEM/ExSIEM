@@ -737,6 +737,13 @@ jobs:
         run: npx tsx tests/syslog-multiline-redos.test.ts
       - name: SSE session revalidation (live streams drop on session revocation, like the WS path)
         run: npx tsx tests/sse-session-revalidation.test.ts
+      # The SSE role-loss check imported the role ladder from server/rbac.ts,
+      # which imports ./db at the top of the file — and module imports hoist, so
+      # two DB-free steps in this job died with "DATABASE_URL must be set"
+      # instead of an assertion. This asks Node, not a regex: it imports each
+      # module that must stay off the storage layer with the variable unset.
+      - name: The modules that must not pull the storage layer in, do not
+        run: npx tsx tests/db-free-ci-steps-stay-db-free.test.ts
       - name: EDR extraConfig encryption parity (every masked secret key is encrypted at rest)
         run: npx tsx tests/edr-extraconfig-encryption.test.ts
       - name: Case-delete audit accountability (durable CASE_DELETED event records destroyed evidence)

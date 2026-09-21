@@ -17,18 +17,13 @@
 
 import type { Request, Response, NextFunction } from "express";
 
-export type Role = "viewer" | "analyst" | "content_developer" | "admin" | "superadmin";
-
-/** Ordered privilege levels — higher index = more privilege */
-const ROLE_ORDER: Role[] = ["viewer", "analyst", "content_developer", "admin", "superadmin"];
-
-/** Returns true if `userRole` meets or exceeds `minimumRole` */
-export function roleAtLeast(userRole: string | null | undefined, minimumRole: Role): boolean {
-  // Default unknown/undefined roles to viewer (fail-safe: minimal privilege)
-  const userIdx = ROLE_ORDER.indexOf((userRole ?? "viewer") as Role);
-  const minIdx = ROLE_ORDER.indexOf(minimumRole);
-  return userIdx >= 0 && minIdx >= 0 && userIdx >= minIdx;
-}
+// The ladder itself lives in ./lib/roleRank, which imports nothing. This file
+// imports ./db further down, and module imports hoist — so a caller that wanted
+// only the comparison used to get a database connection with it, and threw on a
+// host with no DATABASE_URL. Re-exported here so every existing caller is
+// unchanged. See the header of ./lib/roleRank.ts.
+export { type Role, ROLE_ORDER, roleAtLeast } from "./lib/roleRank";
+import { roleAtLeast, ROLE_ORDER, type Role } from "./lib/roleRank";
 
 /**
  * The role an API key authenticates with: the LOWER of its owner's current role
