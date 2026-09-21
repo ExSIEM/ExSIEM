@@ -10066,7 +10066,8 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       return undefined;
     };
     if (!result.user) {
-      const u = safeUser(kv(["user", "username", "user_name", "usr", "suser", "account", "accountname", "principal", "upn"]));
+      const u = safeUser(kv(["user", "username", "user_name", "usr", "suser", "account", "accountname", "principal", "upn",
+        "user_principal_name", "account_name"]));
       if (u) result.user = u;
     }
     // Space-separated principal, e.g. CUPS' `Sent 3 pages … for user alice`.
@@ -10089,7 +10090,10 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       }
     }
     if (!result.sourceIp) {
-      const ip = safeIp(kv(["src_ip", "srcip", "src", "source_ip", "sourceip", "client_ip", "clientip", "remote_addr", "remoteip"]));
+      const ip = safeIp(kv(["src_ip", "srcip", "src", "source_ip", "sourceip", "client_ip", "clientip", "remote_addr", "remoteip",
+        // Read by the JSON lane and not here, so the same logical key
+        // survived one encoding and not the other.
+        "remote_ip", "caller_ip", "callerip", "ip_address", "ipaddress"]));
       if (ip) result.sourceIp = ip;
     }
     if (!result.destinationIp) {
@@ -10097,11 +10101,13 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       if (ip) result.destinationIp = ip;
     }
     if (result.port == null) {
-      const pt = safePort(kv(["dst_port", "dstport", "dport", "dpt", "destination_port", "destport", "server_port"]));
+      const pt = safePort(kv(["dst_port", "dstport", "dport", "dpt", "destination_port", "destport", "server_port",
+        // `destport` and `dst_port` were read and `dest_port` was not.
+        "dest_port", "destinationport"]));
       if (pt != null) result.port = pt;
     }
     if (!result.protocol) {
-      const pr = safeProto(kv(["proto", "protocol", "ip_proto", "transport"]));
+      const pr = safeProto(kv(["proto", "protocol", "ip_proto", "ipproto", "transport"]));
       if (pr) result.protocol = pr;
     }
     if (!result.hostname) {
