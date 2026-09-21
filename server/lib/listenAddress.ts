@@ -53,10 +53,27 @@ export function resolveListenHost(raw: string | undefined = process.env.HOST): L
   return { host: value, source: "env" };
 }
 
+/**
+ * Is this bind address reachable ONLY from this machine?
+ *
+ * Exported because the boot banner has to ask the same question the boot line
+ * answers. It printed "Reachable from other machines at: http://<LAN>:<PORT>"
+ * beside "bound to 127.0.0.1 (loopback only)" — an address no Node listener
+ * was on (audit L-04). One predicate, so the two lines cannot disagree.
+ */
+export function isLoopbackHost(host: string): boolean {
+  return isIP(host) !== 0 && /^(127\.|::1$|0:0:0:0:0:0:0:1$)/.test(host);
+}
+
+/** Is this bind address every interface (the default), rather than one? */
+export function isWildcardHost(host: string): boolean {
+  return host === "0.0.0.0" || host === "::";
+}
+
 /** For the boot line: which socket, and whether an operator chose it. */
 export function describeListenHost(h: ListenHost): string {
-  const scope = h.host === "0.0.0.0" || h.host === "::"
+  const scope = isWildcardHost(h.host)
     ? "every interface"
-    : isIP(h.host) && /^(127\.|::1$)/.test(h.host) ? "loopback only" : "one interface";
+    : isLoopbackHost(h.host) ? "loopback only" : "one interface";
   return `${h.host} (${scope}${h.source === "env" ? ", from HOST" : ""})`;
 }

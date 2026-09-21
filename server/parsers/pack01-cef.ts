@@ -14,6 +14,7 @@ import { parseAzureFirewallJson, parseGoogleCloudIDSJson } from "./pack14-more-e
 import { parseAzureAKSAuditJson, parseGCPArtifactRegistryJson, parseGCPBeyondCorpJson } from "./pack15-batch-46-json-parsers-google-workspace-audit";
 import { parseCrowdStrikeFalconJson } from "./pack16-batch-33-json-parsers-email-security-pam-ide";
 import { _houseCategory } from "./pack18-pingone";
+import { canonicalObjectIdentity } from "../lib/objectIdentity";
 
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -3942,7 +3943,11 @@ export function cloudTrailTargetMarkers(obj: any): string {
   // could scope to a sensitive bucket, no per-bucket threshold was possible, and
   // "AWS S3 Bucket Made Public" fired without naming the bucket it had exposed.
   if (typeof rp.bucketName === "string" && rp.bucketName) bits.push(`bucket=${rp.bucketName}`);
-  if (typeof rp.key === "string" && rp.key) bits.push(`objectKey=${rp.key.slice(0, 200)}`);
+  // canonicalObjectIdentity, not slice(0, 200): the clipped text was ALSO the
+  // detection identity, so distinct objects under a long shared prefix counted
+  // as one (audit M-05). The message keeps the same readable head and agrees
+  // with fields.objectKey below.
+  if (typeof rp.key === "string" && rp.key) bits.push(`objectKey=${canonicalObjectIdentity(rp.key)}`);
   // PutBucketAcl / PutBucketPolicy carry the grant that makes a bucket public.
   if (typeof rp["x-amz-acl"] === "string" && rp["x-amz-acl"]) bits.push(`acl=${rp["x-amz-acl"]}`);
   return bits.length ? " " + bits.join(" ") : "";
@@ -4087,8 +4092,14 @@ export function parseCloudTrail(obj: any): NormalizedLog | null {
       outcome: obj.errorCode ? "failure" : "success",
       ...(typeof obj.requestParameters?.bucketName === "string" && obj.requestParameters.bucketName
         ? { bucket: obj.requestParameters.bucketName } : {}),
+      // The DETECTION identity of the object. It used to be the first 200
+      // characters, which is a display bound: two 215-character keys sharing a
+      // 200-character prefix became the same value, so a rule counting DISTINCT
+      // objects downloaded counted them as one and mass exfiltration under a
+      // long prefix could not reach its threshold (audit M-05). The readable
+      // head is kept; a digest of the WHOLE key is appended when it is clipped.
       ...(typeof obj.requestParameters?.key === "string" && obj.requestParameters.key
-        ? { objectKey: obj.requestParameters.key.slice(0, 200) } : {}),
+        ? { objectKey: canonicalObjectIdentity(obj.requestParameters.key) } : {}),
     },
     // CloudTrail's recipientAccountId is the target AWS account; promote it
     // to hostname so cross-account abuse is visible in the standard field.
@@ -5145,7 +5156,7 @@ export function parseDatabaseLog(line: string): NormalizedLog | null {
       if (cls) f.auditClass = cls.slice(0, 32);
       if (cmd) f.command = cmd.slice(0, 64);
       if (objType) f.objectType = objType.slice(0, 32);
-      if (objName) f.objectName = objName.slice(0, 200);
+      if (objName) f.objectName = canonicalObjectIdentity(objName); // identity, not display — see M-05
       if (statement) f.statement = statement.slice(0, 500);
       if (stmtId && /^\d{1,10}$/.test(stmtId)) f.statementId = Number(stmtId);
       return Object.keys(f).length ? f : undefined;

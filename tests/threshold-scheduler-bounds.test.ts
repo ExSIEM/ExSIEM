@@ -33,6 +33,13 @@ process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || "0".repea
 process.env.THRESHOLD_WAITERS_MAX = "6";
 process.env.THRESHOLD_WAITERS_PER_TENANT_MAX = "4";
 process.env.THRESHOLD_WAITER_MAX_AGE_MS = "60000";
+// The dirty-recount queue OFF, on purpose. Overload policy now defers a refused
+// key and redrives it until it is evaluated (M-04, tests/threshold-recount-
+// obligation.test.ts) — and with the obligation queue disabled it degrades to
+// exactly the reject-new policy this file was written to pin. Keeping the
+// degraded path covered here keeps the two contracts independent: the BOUNDS
+// below hold whether or not anything catches what they refuse.
+process.env.THRESHOLD_DEFERRED_MAX = "0";
 
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
@@ -104,6 +111,8 @@ ok(typeof stats().oldestWaitMs === "number" && stats().oldestWaitMs >= 0 && stat
   const p = pipe.getPipelineStats();
   ok(p.thresholdChecksActive === 12 && p.thresholdChecksWaiting === 6 && p.thresholdWaitersDropped === 3 && typeof p.thresholdOldestWaitMs === "number",
     "getPipelineStats() carries the flat gauges (thresholdChecksActive/Waiting, thresholdWaitersDropped, thresholdOldestWaitMs) for /api/system-status");
+  ok(stats().deferredPending === 0 && stats().deferredTotal === 0,
+    "…and with THRESHOLD_DEFERRED_MAX=0 nothing is deferred, so every refusal is a counted loss — the policy this file pins");
 }
 
 console.log("\n── 2. Freed slots rotate across tenants: A, B, A, B, A, A ──");
@@ -114,7 +123,7 @@ ok(JSON.stringify(handed) === JSON.stringify([aWait[0], bWait[0], aWait[1], bWai
   `hand-out order is round-robin across tenants, FIFO within one: ${handed.map((k) => k.split("|")[1]).join(", ")}`);
 ok(stats().waiting === 0 && stats().active === 12, "all six waiters are now running; nothing is left waiting");
 
-console.log("\n── 3. A refused key is not remembered ──");
+console.log("\n── 3. A refused key is not remembered (with the obligation queue off) ──");
 const cKey = schedule("tenant-C", "rule-2", "C-w0");
 await tick();
 ok(stats().waiting === 1 && stats().waitingByTenant["tenant-C"] === 1, "the key refused in step 1 is admitted when it arrives again with room in the queue");

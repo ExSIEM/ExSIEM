@@ -1042,23 +1042,20 @@ async function startServer(): Promise<void> {
     if (wid <= 1 && _role !== "ingest") {
       void (async () => {
         try {
-          const { installerAddressCandidates, refreshBestKnownPublicOrigin } = await import("./lib/installerBaseUrl");
-          // Warm the resolver's memory even when PUBLIC_BASE_URL is set, so a
-          // caller with no request in hand (the report schedulers, via
-          // publicUrlFor) always has an address to build a link from.
-          await refreshBestKnownPublicOrigin("http", String(port));
-          const configured = (process.env.PUBLIC_BASE_URL || "").trim();
-          if (configured) {
-            log(`Endpoints and phones should reach this instance at ${configured} (PUBLIC_BASE_URL)`);
-            return;
-          }
-          const found = await installerAddressCandidates("http", String(port));
-          if (found.length === 0) {
-            log("No routable network address found on this host — agents installed from here will have nothing to dial. Set PUBLIC_BASE_URL once this host has a network address.");
-            return;
-          }
-          log(`Reachable from other machines at: ${found.slice(0, 4).map((c) => c.url).join(", ")}`);
-          log("PUBLIC_BASE_URL is not set — set it to the address endpoints should use, so installers and mobile links stop depending on how you happen to be browsing.");
+          const { resolveBootReachability } = await import("./lib/bootReachability");
+          // What this banner may call reachable is decided from the address the
+          // listener is actually BOUND to. It used to paste this host's LAN
+          // address onto the Node port unconditionally, so a loopback-bound
+          // install advertised an endpoint nothing could dial — and memoized
+          // the same dead origin for e-mailed links (audit L-04). The whole
+          // decision, address resolution included, lives in one module so the
+          // regression can exercise exactly this path.
+          const decision = await resolveBootReachability({
+            bindHost: _apiHost.host,
+            port: String(port),
+            publicBaseUrl: process.env.PUBLIC_BASE_URL,
+          });
+          for (const line of decision.lines) log(line);
         } catch { /* a boot banner must never take the server down */ }
       })();
     }

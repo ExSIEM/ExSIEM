@@ -322,6 +322,18 @@ export function startCluster(startServer: () => Promise<void>): void {
       workerSlots.set(w.id, slot);
       workerSpawnedAt.set(w.id, Date.now());
     };
+    // Declared HERE, above the cold-start stagger, because the stagger's release
+    // triggers read it. `shutdownPrimary` (below) is the only writer; the value
+    // has to exist before any closure that can run inside a signal handler, and
+    // every path that forks — cold start, crash supervision, delayed respawn —
+    // has to consult the same flag. A worker forked after the primary began
+    // shutting down never receives the signal (shutdownPrimary forwards it to
+    // the workers alive at that instant), so it skips the flush/spill path and
+    // keeps the primary at its deadline while an orchestrator's grace period
+    // runs out (audit M-09, reproduced at runtime twice).
+    let primaryShuttingDown = false;
+    /** Release triggers the cold start armed; shutdownPrimary disarms them. */
+    const coldStartDisarm: Array<() => void> = [];
     // Cold-start stagger (B34 P2): fork slot 1 ALONE and hold the rest until it
     // is listening. A worker only listens after its awaited startup-DDL block
     // (index.ts) has completed, so on a PRISTINE database slot 1 creates every
@@ -338,6 +350,15 @@ export function startCluster(startServer: () => Promise<void>): void {
       let remainingForked = false;
       const forkRemaining = (why: string) => {
         if (remainingForked) return;
+        // SIGTERM during the stagger signals slot 1; slot 1 then exits; its exit
+        // is one of the three release triggers below. Without this check that
+        // exit forked the rest of the fleet AFTER shutdown began — unsignalled
+        // workers that outlive the primary's own deadline. The listeners are
+        // also removed in shutdownPrimary, so this is the second of two locks.
+        if (primaryShuttingDown) {
+          clusterLog.info(`[Cluster] ${why} — NOT forking slots 2..${WORKER_COUNT}: the primary is shutting down`);
+          return;
+        }
         remainingForked = true;
         clearTimeout(staggerFallback);
         clusterLog.info(`[Cluster] ${why} — forking slots 2..${WORKER_COUNT}`);
@@ -352,9 +373,16 @@ export function startCluster(startServer: () => Promise<void>): void {
         60_000,
       );
       staggerFallback.unref?.();
-      cluster.once("listening", () => forkRemaining("Slot 1 listening"));
+      const onColdStartListening = () => forkRemaining("Slot 1 listening");
       // The crash-loop guard below respawns slot 1; the fleet must not wait on it.
-      cluster.once("exit", () => forkRemaining("Slot 1 exited before listening"));
+      const onColdStartExit = () => forkRemaining("Slot 1 exited before listening");
+      cluster.once("listening", onColdStartListening);
+      cluster.once("exit", onColdStartExit);
+      coldStartDisarm.push(() => {
+        clearTimeout(staggerFallback);
+        cluster.removeListener("listening", onColdStartListening);
+        cluster.removeListener("exit", onColdStartExit);
+      });
     }
 
     // Track restart attempts per SLOT for exponential back-off. Keying by slot
@@ -383,10 +411,15 @@ export function startCluster(startServer: () => Promise<void>): void {
     // process-group signal (systemd, dumb-init). Forward the signal, stop
     // respawning, wait for the workers (bounded above their own 30 s hard
     // exit), then leave.
-    let primaryShuttingDown = false;
     const shutdownPrimary = (sig: NodeJS.Signals) => {
       if (primaryShuttingDown) return;
       primaryShuttingDown = true;
+      // Disarm the cold-start release triggers BEFORE a signal reaches any
+      // worker. Forwarding the signal kills slot 1, and slot 1's exit is itself
+      // a release trigger — so the listeners come off first, and only then do
+      // the workers get signalled. (forkRemaining checks the flag as well; a
+      // trigger that has already fired and is queued still finds it set.)
+      for (const disarm of coldStartDisarm) { try { disarm(); } catch { /* never block shutdown */ } }
       const workers = Object.values(cluster.workers ?? {}).filter(Boolean) as NonNullable<typeof cluster.workers>[string][];
       clusterLog.info(`[Cluster] Primary received ${sig} — forwarding to ${workers.length} worker(s) and waiting for them to drain`);
       for (const w of workers) { try { w!.process.kill(sig); } catch { /* already gone */ } }

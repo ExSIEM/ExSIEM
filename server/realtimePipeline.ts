@@ -3099,8 +3099,14 @@ export function getPipelineStats() {
     ...pipelineStats,
     thresholdChecksActive: sched.active,
     thresholdChecksWaiting: sched.waiting,
+    // Renamed in meaning, not in name: this now counts only evaluations that
+    // will NEVER run — the detection-completeness SLO breach — because a check
+    // refused at a cap becomes a dirty recount rather than a discard (M-04).
     thresholdWaitersDropped: sched.droppedTotal,
     thresholdOldestWaitMs: sched.oldestWaitMs,
+    thresholdRecountsPending: sched.deferredPending,
+    thresholdRecountsRedriven: sched.redrivenTotal,
+    thresholdOldestRecountMs: sched.oldestDeferredMs,
   };
 }
 
@@ -3149,19 +3155,64 @@ export function getPipelineStats() {
 //                                     across tenants, so a flooding tenant gets
 //                                     1/N of the slots, not all of them
 //
-// Overload policy is REJECT-NEW, counted and logged: when a cap is hit the
-// arriving key is not admitted (it is not left in _inFlightChecks either, so
-// the next matching event re-attempts once there is room), the drop is counted
-// globally and per tenant, and a throttled warning names the tenant and rule.
-// For a multi-event rule a dropped check is late rather than lost — the next
-// matching event's window recount still sees the earlier rows. Threshold-1
-// rules on this path are also evaluated by the streaming matcher, which has its
-// own bounded queue. The counters are exported (getThresholdSchedulerStats) so
-// sustained drops are an alert, not a silence.
+// ── Overload policy: DEFER, never discard ───────────────────────────────────
+// The policy used to be REJECT-NEW. At a cap the arriving key was simply not
+// admitted, on the reasoning that "the next matching event re-attempts once
+// there is room". That reasoning holds for a rule that keeps matching and fails
+// for the one case detection cannot afford to lose: an event that is the LAST
+// of its window. A final burst, an end-of-window straggler, a rule that has
+// matched for the last time — there is no next event, so the recount that
+// would have crossed the threshold never ran, and the only evidence was a
+// counter going up. Overload protection was paid for in detection completeness
+// (audit M-04).
+//
+// The bound stays — it is what stopped the unbounded growth this scheduler was
+// built to fix — and a DURABLE OBLIGATION is added behind it. A key that cannot
+// be admitted is not forgotten; it is recorded as a dirty recount:
+//
+//   • DEDUPLICATED BY KEY. One obligation per (rule|group), holding the LATEST
+//     event as the window anchor. A thousand further events for the same key
+//     add no memory — the failure mode the waiter array had.
+//   • BOUNDED, GLOBALLY AND PER TENANT, exactly like the waiter queue, so a
+//     flooding tenant cannot buy itself unlimited retained work.
+//   • TENANT-FAIR ON REDRIVE. The redrive rotates across tenants from its own
+//     cursor, so obligations drain in the same round-robin the slots do.
+//   • REDRIVEN UNTIL EVALUATED. A timer re-offers obligations to the scheduler
+//     every 250 ms whether or not more traffic arrives — which is the whole
+//     point: the one-off event has no successor to ride in on. An obligation
+//     refused again stays dirty and is offered again.
+//
+// A recount is not stale the way a WAITER is. A waiter holds a slot a live
+// check needs, so past THRESHOLD_WAITER_MAX_AGE_MS it is taken out of the
+// queue — but the detection it stood for is now a dirty key, not a discard.
+// The obligation itself is only abandoned past THRESHOLD_DEFERRED_MAX_AGE_MS
+// (15 minutes by default, well beyond the typical window), and that abandonment
+// — with a full deferred queue — is the ONLY remaining way this scheduler loses
+// a threshold evaluation.
+//
+// `droppedTotal` in getThresholdSchedulerStats counts exactly those, and
+// nothing else: it is a DETECTION-COMPLETENESS SLO counter, and any movement in
+// it is a breach to alert on. Deferrals are counted separately (`deferredTotal`
+// / `deferredPending`) because they are latency, not loss.
 const THRESHOLD_GLOBAL_CONCURRENCY = 12;
 const THRESHOLD_WAITERS_MAX = Math.max(0, parseInt(process.env.THRESHOLD_WAITERS_MAX ?? "5000", 10) || 5000);
 const THRESHOLD_WAITERS_PER_TENANT_MAX = Math.max(0, parseInt(process.env.THRESHOLD_WAITERS_PER_TENANT_MAX ?? "1000", 10) || 1000);
 const THRESHOLD_WAITER_MAX_AGE_MS = Math.max(1, parseInt(process.env.THRESHOLD_WAITER_MAX_AGE_MS ?? "60000", 10) || 60000);
+// Dirty recount obligations: deduplicated by key, so these are DISTINCT group
+// keys awaiting a recount, not events.
+/** `parseInt(x) || dflt` swallows a deliberate 0, and 0 DISABLES these queues. */
+function _deferredEnvInt(name: string, dflt: number, min: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return dflt;
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) ? Math.max(min, n) : dflt;
+}
+const THRESHOLD_DEFERRED_MAX = _deferredEnvInt("THRESHOLD_DEFERRED_MAX", 10000, 0);
+const THRESHOLD_DEFERRED_PER_TENANT_MAX = _deferredEnvInt("THRESHOLD_DEFERRED_PER_TENANT_MAX", 2000, 0);
+const THRESHOLD_DEFERRED_MAX_AGE_MS = _deferredEnvInt("THRESHOLD_DEFERRED_MAX_AGE_MS", 900000, 1);
+/** How often dirty keys are re-offered to the scheduler. Not tunable: it is far
+ *  below every threshold window, and a slower redrive only adds latency. */
+const THRESHOLD_REDRIVE_MS = 250;
 const _inFlightChecks = new Map<string, { rule: CompiledRule; log: BatchLogEntry } | null>();
 let _activeChecks = 0;
 
@@ -3178,17 +3229,157 @@ let _lastWaiterDropWarnAt = 0;
 // what the scheduler does with the overflow; production never changes it.
 let _thresholdRunner: (rule: CompiledRule, log: BatchLogEntry) => Promise<void> = fireIfThresholdMet;
 
+/**
+ * A threshold evaluation that will NOT happen — the only remaining loss path,
+ * and the detection-completeness SLO breach. Reached when a key cannot be
+ * admitted AND cannot be recorded as a dirty recount either (both queues full),
+ * or when an obligation aged past THRESHOLD_DEFERRED_MAX_AGE_MS without ever
+ * getting a slot.
+ */
 function _noteWaiterDrop(tenantId: string, ruleId: string | number, why: string): void {
   _waiterDroppedTotal++;
   _waiterDroppedByTenant.set(tenantId, (_waiterDroppedByTenant.get(tenantId) ?? 0) + 1);
   const now = Date.now();
   if (now - _lastWaiterDropWarnAt < 30_000) return;
   _lastWaiterDropWarnAt = now;
-  plog.warn(
-    `Threshold scheduler overloaded: ${why} — check for rule ${ruleId} (tenant ${tenantId || "<none>"}) not run; ` +
-    `${_waiterDroppedTotal} dropped so far (${_waitingTotal} waiting, ${_activeChecks} active). ` +
-    `Raise THRESHOLD_WAITERS_MAX / THRESHOLD_WAITERS_PER_TENANT_MAX or reduce group cardinality.`,
+  plog.error(
+    `DETECTION LOST — threshold check for rule ${ruleId} (tenant ${tenantId || "<none>"}) will never run: ${why}. ` +
+    `${_waiterDroppedTotal} lost so far (${_waitingTotal} waiting, ${_deferredKeysTotal} dirty recounts pending, ` +
+    `${_activeChecks} active). This counter is a detection-completeness SLO breach: raise ` +
+    `THRESHOLD_DEFERRED_MAX / THRESHOLD_DEFERRED_PER_TENANT_MAX (and THRESHOLD_WAITERS_MAX), or reduce group cardinality.`,
   );
+}
+
+// ── Dirty recount obligations ───────────────────────────────────────────────
+type DeferredCheck = {
+  key: string;
+  tenantId: string;
+  rule: CompiledRule;
+  /** The window anchor: the LATEST event seen for this key while deferred. */
+  log: BatchLogEntry;
+  /** When this key FIRST became dirty — a redrive does not refresh it. */
+  deferredAt: number;
+  attempts: number;
+};
+const _deferredByTenant = new Map<string, Map<string, DeferredCheck>>(); // tenant → key → obligation
+const _deferredTenants: string[] = [];  // tenants with a non-empty map, in rotation order
+let _deferredCursor = 0;
+let _deferredKeysTotal = 0;
+let _deferredTotal = 0;     // obligations recorded (a re-defer of a live key counts)
+let _redrivenTotal = 0;     // obligations handed back to the scheduler
+let _expiredTotal = 0;      // obligations abandoned past the age bound — counted as loss
+let _redriveTimer: NodeJS.Timeout | null = null;
+/** Bumped by the test reset so orphaned admissions cannot repopulate the queue. */
+let _schedulerEpoch = 0;
+
+function _ensureRedriveTimer(): void {
+  if (_redriveTimer) return;
+  _redriveTimer = setInterval(() => { try { _redriveDeferredChecks(); } catch { /* never take the pipeline down */ } }, THRESHOLD_REDRIVE_MS);
+  // The redrive must not hold the process open: a one-shot importer or a test
+  // that leaves an obligation behind still exits.
+  _redriveTimer.unref?.();
+}
+function _stopRedriveTimerIfIdle(): void {
+  if (_redriveTimer && _deferredKeysTotal === 0) { clearInterval(_redriveTimer); _redriveTimer = null; }
+}
+
+/**
+ * Record — or refresh — the dirty recount for a key the scheduler could not
+ * take. Returns false only when the obligation queue itself is at a cap, which
+ * is the point where work is genuinely lost.
+ */
+function _deferCheck(key: string, tenantId: string, rule: CompiledRule, log: BatchLogEntry): boolean {
+  let q = _deferredByTenant.get(tenantId);
+  const existing = q?.get(key);
+  if (existing) {
+    // Same obligation, later anchor. `deferredAt` is NOT refreshed: the age
+    // bound measures how long this detection has gone unevaluated, and letting
+    // new events reset it would make a busy key immortal.
+    const tsOf = (l: BatchLogEntry) => new Date((l as any).timestamp ?? 0).getTime() || 0;
+    if (tsOf(log) > tsOf(existing.log)) { existing.log = log; existing.rule = rule; }
+    existing.attempts++;
+    _deferredTotal++;
+    return true;
+  }
+  if (_deferredKeysTotal >= THRESHOLD_DEFERRED_MAX) return false;
+  if (q && q.size >= THRESHOLD_DEFERRED_PER_TENANT_MAX) return false;
+  if (!q) {
+    if (THRESHOLD_DEFERRED_PER_TENANT_MAX === 0) return false;
+    q = new Map();
+    _deferredByTenant.set(tenantId, q);
+    _deferredTenants.push(tenantId);
+  }
+  q.set(key, { key, tenantId, rule, log, deferredAt: Date.now(), attempts: 1 });
+  _deferredKeysTotal++;
+  _deferredTotal++;
+  _ensureRedriveTimer();
+  return true;
+}
+
+/** Defer if we can, and only call it lost when we cannot. */
+function _deferOrLose(key: string, tenantId: string, rule: CompiledRule, log: BatchLogEntry, why: string): void {
+  if (_deferCheck(key, tenantId, rule, log)) return;
+  _noteWaiterDrop(tenantId, rule.id, `${why}, and the dirty-recount queue is full too ` +
+    `(THRESHOLD_DEFERRED_MAX ${THRESHOLD_DEFERRED_MAX} / THRESHOLD_DEFERRED_PER_TENANT_MAX ${THRESHOLD_DEFERRED_PER_TENANT_MAX})`);
+}
+
+/** The key is going to be evaluated after all — drop any obligation for it. */
+function _forgetDeferred(tenantId: string, key: string): void {
+  const q = _deferredByTenant.get(tenantId);
+  if (!q || !q.delete(key)) return;
+  _deferredKeysTotal--;
+  if (q.size === 0) {
+    _deferredByTenant.delete(tenantId);
+    const i = _deferredTenants.indexOf(tenantId);
+    if (i >= 0) {
+      _deferredTenants.splice(i, 1);
+      if (_deferredCursor > i) _deferredCursor--;
+    }
+  }
+  _stopRedriveTimerIfIdle();
+}
+
+/** Pop the next dirty key, rotating across tenants — the same fairness as slots. */
+function _nextDeferred(): DeferredCheck | null {
+  if (_deferredTenants.length === 0) return null;
+  if (_deferredCursor >= _deferredTenants.length) _deferredCursor = 0;
+  const tenant = _deferredTenants[_deferredCursor];
+  const q = _deferredByTenant.get(tenant)!;
+  const first = q.keys().next();
+  if (first.done) { _deferredByTenant.delete(tenant); _deferredTenants.splice(_deferredCursor, 1); return _nextDeferred(); }
+  const obligation = q.get(first.value)!;
+  q.delete(first.value);
+  _deferredKeysTotal--;
+  if (q.size === 0) {
+    _deferredByTenant.delete(tenant);
+    _deferredTenants.splice(_deferredCursor, 1); // the cursor now points at the next tenant
+  } else {
+    _deferredCursor++;
+  }
+  return obligation;
+}
+
+/**
+ * Re-offer dirty keys to the scheduler while there is room. Bounded per pass:
+ * an obligation the scheduler refuses again is re-deferred by the same path
+ * that deferred it, so an unbounded loop here would spin.
+ */
+function _redriveDeferredChecks(): void {
+  const now = Date.now();
+  let budget = THRESHOLD_GLOBAL_CONCURRENCY * 2;
+  while (budget-- > 0 && _activeChecks < THRESHOLD_GLOBAL_CONCURRENCY) {
+    const next = _nextDeferred();
+    if (!next) break;
+    if (now - next.deferredAt > THRESHOLD_DEFERRED_MAX_AGE_MS) {
+      _expiredTotal++;
+      _noteWaiterDrop(next.tenantId, next.rule.id,
+        `a dirty recount went unevaluated for longer than THRESHOLD_DEFERRED_MAX_AGE_MS (${THRESHOLD_DEFERRED_MAX_AGE_MS} ms) across ${next.attempts} attempt(s)`);
+      continue;
+    }
+    _redrivenTotal++;
+    scheduleThresholdCheck(next.key, next.rule, next.log);
+  }
+  _stopRedriveTimerIfIdle();
 }
 
 /** Admit a waiter to its tenant's FIFO, or refuse it when a cap is hit. */
@@ -3233,8 +3424,11 @@ function _releaseCheckSlot(): void {
     const next = _nextWaiter();
     if (!next) { _activeChecks--; return; }
     if (now - next.enqueuedAt > THRESHOLD_WAITER_MAX_AGE_MS) {
+      // Out of the QUEUE, not out of the system: a waiter this old is holding a
+      // slot a live check needs, but the detection it stood for is still owed.
+      // The awaiting body turns it into a dirty recount (it has the rule and
+      // the log in scope; the waiter record does not).
       _inFlightChecks.delete(next.key);
-      _noteWaiterDrop(next.tenantId, next.key.split("|")[0], `waiter exceeded THRESHOLD_WAITER_MAX_AGE_MS (${THRESHOLD_WAITER_MAX_AGE_MS} ms)`);
       next.resolve(false);
       continue;
     }
@@ -3253,6 +3447,9 @@ function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEn
     return;
   }
   const tenantId = log.tenantId || "";
+  // A reset (tests only) invalidates every in-flight admission, so a waiter
+  // resolved by the reset does not re-enter the obligation queue it just cleared.
+  const epoch = _schedulerEpoch;
   let admission: Promise<boolean>;
   if (_activeChecks < THRESHOLD_GLOBAL_CONCURRENCY) {
     _activeChecks++;
@@ -3261,18 +3458,29 @@ function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEn
     let resolve!: (granted: boolean) => void;
     admission = new Promise<boolean>((r) => { resolve = r; });
     if (!_enqueueWaiter({ key, tenantId, enqueuedAt: Date.now(), resolve })) {
-      // Refused: not admitted, not remembered. The next matching event for this
-      // key schedules afresh, and gets in once the backlog has drained.
-      _noteWaiterDrop(tenantId, rule.id, _waitingTotal >= THRESHOLD_WAITERS_MAX
+      // Refused a SLOT — but not forgotten. The key becomes a dirty recount and
+      // the redrive keeps offering it until it is evaluated. Waiting for "the
+      // next matching event" is what lost one-off and end-of-window detections.
+      _deferOrLose(key, tenantId, rule, log, _waitingTotal >= THRESHOLD_WAITERS_MAX
         ? `THRESHOLD_WAITERS_MAX (${THRESHOLD_WAITERS_MAX}) waiting keys reached`
         : `THRESHOLD_WAITERS_PER_TENANT_MAX (${THRESHOLD_WAITERS_PER_TENANT_MAX}) waiting keys reached for this tenant`);
       return;
     }
   }
   _inFlightChecks.set(key, null); // in flight (or waiting), nothing pending
+  // Admitted, so any obligation standing for this key is about to be discharged.
+  _forgetDeferred(tenantId, key);
   void (async () => {
     const granted = await admission;
-    if (!granted) return; // aged out at the front; the releaser already forgot the key
+    if (!granted) {
+      if (epoch !== _schedulerEpoch) return; // the scheduler was reset under us
+      // Aged out at the front of the queue. The releaser already forgot the key
+      // and returned the slot; the OBLIGATION is recorded here, where the rule
+      // and the anchoring log are still in scope.
+      _deferOrLose(key, tenantId, rule, log,
+        `the waiter for this key exceeded THRESHOLD_WAITER_MAX_AGE_MS (${THRESHOLD_WAITER_MAX_AGE_MS} ms)`);
+      return;
+    }
     try {
       let current: { rule: CompiledRule; log: BatchLogEntry } | null = { rule, log };
       while (current) {
@@ -3299,6 +3507,7 @@ export function getThresholdSchedulerStats(): {
   active: number;
   waiting: number;
   waitingByTenant: Record<string, number>;
+  /** DETECTION-COMPLETENESS SLO: threshold evaluations that will never run. */
   droppedTotal: number;
   droppedByTenant: Record<string, number>;
   oldestWaitMs: number;
@@ -3306,6 +3515,21 @@ export function getThresholdSchedulerStats(): {
   waitersMax: number;
   waitersPerTenantMax: number;
   waiterMaxAgeMs: number;
+  /** Distinct (rule|group) keys owed a recount right now. Latency, not loss. */
+  deferredPending: number;
+  deferredPendingByTenant: Record<string, number>;
+  /** Times an obligation was recorded (a refresh of a live key counts). */
+  deferredTotal: number;
+  /** Obligations handed back to the scheduler by the redrive. */
+  redrivenTotal: number;
+  /** Obligations abandoned past the age bound — included in droppedTotal. */
+  expiredTotal: number;
+  /** How long the oldest outstanding obligation has been owed. */
+  oldestDeferredMs: number;
+  deferredMax: number;
+  deferredPerTenantMax: number;
+  deferredMaxAgeMs: number;
+  redriveMs: number;
 } {
   const now = Date.now();
   let oldestWaitMs = 0;
@@ -3314,6 +3538,12 @@ export function getThresholdSchedulerStats(): {
     waitingByTenant[tenant] = q.length;
     // Each queue is FIFO, so its head is its oldest.
     if (q.length > 0) oldestWaitMs = Math.max(oldestWaitMs, now - q[0].enqueuedAt);
+  }
+  let oldestDeferredMs = 0;
+  const deferredPendingByTenant: Record<string, number> = {};
+  for (const [tenant, q] of _deferredByTenant) {
+    deferredPendingByTenant[tenant] = q.size;
+    for (const o of q.values()) oldestDeferredMs = Math.max(oldestDeferredMs, now - o.deferredAt);
   }
   return {
     active: _activeChecks,
@@ -3326,6 +3556,16 @@ export function getThresholdSchedulerStats(): {
     waitersMax: THRESHOLD_WAITERS_MAX,
     waitersPerTenantMax: THRESHOLD_WAITERS_PER_TENANT_MAX,
     waiterMaxAgeMs: THRESHOLD_WAITER_MAX_AGE_MS,
+    deferredPending: _deferredKeysTotal,
+    deferredPendingByTenant,
+    deferredTotal: _deferredTotal,
+    redrivenTotal: _redrivenTotal,
+    expiredTotal: _expiredTotal,
+    oldestDeferredMs,
+    deferredMax: THRESHOLD_DEFERRED_MAX,
+    deferredPerTenantMax: THRESHOLD_DEFERRED_PER_TENANT_MAX,
+    deferredMaxAgeMs: THRESHOLD_DEFERRED_MAX_AGE_MS,
+    redriveMs: THRESHOLD_REDRIVE_MS,
   };
 }
 
@@ -3340,7 +3580,16 @@ export function _setThresholdRunnerForTests(fn: ((rule: CompiledRule, log: Batch
 export function _ageThresholdWaitersForTests(byMs: number): void {
   for (const q of _waitQueues.values()) for (const w of q) w.enqueuedAt -= byMs;
 }
+/** Age dirty recounts so the abandon-at-the-age-bound path can be exercised. */
+export function _ageDeferredThresholdsForTests(byMs: number): void {
+  for (const q of _deferredByTenant.values()) for (const o of q.values()) o.deferredAt -= byMs;
+}
+/** Run one redrive pass now, instead of waiting for the 250 ms timer. */
+export function _redriveDeferredThresholdsForTests(): void {
+  _redriveDeferredChecks();
+}
 export function _resetThresholdSchedulerForTests(): void {
+  _schedulerEpoch++;
   for (const q of _waitQueues.values()) for (const w of q) w.resolve(false);
   _waitQueues.clear();
   _waitTenants.length = 0;
@@ -3351,6 +3600,14 @@ export function _resetThresholdSchedulerForTests(): void {
   _waiterDroppedTotal = 0;
   _waiterDroppedByTenant.clear();
   _lastWaiterDropWarnAt = 0;
+  _deferredByTenant.clear();
+  _deferredTenants.length = 0;
+  _deferredCursor = 0;
+  _deferredKeysTotal = 0;
+  _deferredTotal = 0;
+  _redrivenTotal = 0;
+  _expiredTotal = 0;
+  if (_redriveTimer) { clearInterval(_redriveTimer); _redriveTimer = null; }
 }
 
 // ── Event-loop cooperation ───────────────────────────────────────────────────

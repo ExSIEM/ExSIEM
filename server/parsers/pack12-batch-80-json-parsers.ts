@@ -2,6 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
+import { canonicalObjectIdentity } from "../lib/objectIdentity";
 import { _kvq, azureText, NormalizedLog, _aquaFields, _hashIocs, _isJsonDoc, extractTimestamp, normalizeAction, safeIp, safePort, safeProto, safeUser, mapSeverity, worstLevel, _flexibleEventTime, vendorTime } from "./common";
 
 
@@ -2682,7 +2683,7 @@ export function parseAzureBlobJson(obj: any): NormalizedLog | null {
     // identity to count. Without it every Azure Blob candidate resolved to "".
     fields: {
       ...(container ? { container } : {}),
-      ...(blobPath ? { blobName: blobPath.slice(0, 200) } : {}),
+      ...(blobPath ? { blobName: canonicalObjectIdentity(blobPath) } : {}), // identity, not display — see M-05
     },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAzureBlobJson",

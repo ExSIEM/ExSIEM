@@ -407,8 +407,16 @@ console.log("\n=== a link with no browser behind it is still absolute ===");
   ok(pub.includes("bestKnownPublicOrigin"),
     "publicUrlFor reads the resolver's answer rather than PUBLIC_BASE_URL alone");
   const boot = readFileSync(join(ROOT, "server", "index.ts"), "utf8");
-  ok(boot.includes("refreshBestKnownPublicOrigin"),
-    "…and boot warms it, since a scheduler cannot await a resolution mid-e-mail");
+  const bootReach = readFileSync(join(ROOT, "server", "lib", "bootReachability.ts"), "utf8");
+  // The warm moved INTO the boot-banner decision (audit L-04): a loopback-bound
+  // listener must memoize no origin at all, because the address it would
+  // remember is as dead in an e-mail as it was on the banner. Boot still warms
+  // it for every other bind shape — a scheduler cannot await a resolution
+  // mid-e-mail — it just no longer does so unconditionally.
+  ok(boot.includes("resolveBootReachability") && bootReach.includes("refreshBestKnownPublicOrigin"),
+    "…and boot warms it (through the boot-reachability decision), since a scheduler cannot await a resolution mid-e-mail");
+  ok(/isLoopbackHost\(opts\.bindHost\)[\s\S]{0,200}refreshBestKnownPublicOrigin/.test(bootReach),
+    "…but not for a loopback bind, whose direct origin would be unreachable from anywhere an e-mail is read");
 }
 
 console.log("\n=== a config pasted into a collector is a URL, not a path ===");
