@@ -404,12 +404,25 @@ function writeConfig(dir, config) {
     // …and the installing account's own, materialised-at-creation ACE, which
     // /inheritance:r does not touch (see creatorSidToStrip).
     let mine = null;
+    let who = "";
     try {
-      mine = creatorSidToStrip(execFileSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" }));
+      who = execFileSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" });
+      mine = creatorSidToStrip(who);
     } catch (e) {
-      console.error(`warning: could not read this account's SID (${e.message}); agent-config.json may still carry an ACE for it`);
+      warn(`  config     could not read this account's SID (${e.message}); agent-config.json may still carry an ACE for it`);
     }
     if (mine) execFileSync("icacls.exe", [target, "/remove:g", `*${mine}`], { stdio: "ignore" });
+    else if (who) say(`  config     installer runs as ${who.trim().split(",")[0]} — no installer ACE to strip`);
+    // Read the DACL back and print it: what protects the credential is these
+    // lines, and an operator should not need icacls to see them.
+    try {
+      const listed = execFileSync("icacls.exe", [target], { encoding: "utf8" }).split(/\r?\n/)
+        .map((l) => l.trim()).filter((l) => l.includes(":("))
+        .map((l) => (l.toLowerCase().startsWith(target.toLowerCase()) ? l.slice(target.length).trim() : l));
+      say(`  config     DACL ${listed.join(" | ") || "(unreadable)"}${mine ? ` — removed *${mine}` : ""}`);
+    } catch (e) {
+      warn(`  config     could not read the DACL back (${e.message})`);
+    }
   } else {
     fs.chmodSync(target, 0o600);
   }

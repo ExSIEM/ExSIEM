@@ -499,7 +499,7 @@ console.log("\n5. the executable this server builds actually runs, installs, and
       // only. Mode bits mean nothing on Windows; the DACL is the protection.
       const aces = existsSync(cfgPath) ? icaclsEntries(cfgPath) : [];
       ok(onlySystemAndAdministrators(aces) && !aces.some((a) => /\(I\)/.test(a)),
-        `the file holding a live credential is readable by SYSTEM and Administrators only, inheritance broken (icacls: ${aces.join(" | ") || "nothing"})`);
+        `the file holding a live credential is readable by SYSTEM and Administrators only, inheritance broken (icacls: ${aces.join(" | ") || "nothing"}; installer said: ${out.split("\n").filter((l) => /config\s/.test(l)).map((l) => l.trim()).join(" || ") || "<no config lines>"})`);
     } else {
       ok(existsSync(cfgPath) && (statSync(cfgPath).mode & 0o777) === 0o600,
         "the file holding a live credential is not world-readable");
