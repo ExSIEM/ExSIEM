@@ -154,8 +154,23 @@ jobs:
         run: npx tsx tests/workflow-actions-sha-pinned.test.ts
       - name: The manual release path proves provenance (H-04)
         run: npx tsx tests/release-workflow-provenance.test.ts
-      - name: The release-authority files have a named code owner (H-04 follow-up)
+      - name: The release-authority files have a named code owner, and the ruleset requires that owner's review (H-04 follow-up; 2.1339.0 M-10)
         run: npx tsx tests/codeowners-release-authority.test.ts
+      # ── 2.1339.0 audit: the release-authority cluster ──────────────────────
+      # H-01: EVERY release write path in .github/workflows — discovered, not
+      # listed — carries release.yml's provenance rule. M-06: the declared
+      # dependency-age policy is actually run by CI and by the release. M-07: a
+      # release refuses to publish an unsigned privileged MSI, and the fetch
+      # side refuses an unverified local package. M-11: the Windows/macOS lanes
+      # are release prerequisites, not diagnostics.
+      - name: Every release-asset write path proves release.yml's provenance (H-01)
+        run: npx tsx tests/release-upload-authority.test.ts
+      - name: The dependency release-age policy is enforced by CI and by the release, and fails closed (M-06)
+        run: npx tsx tests/supply-chain-age-enforced.test.ts
+      - name: A release refuses to publish an unsigned privileged MSI, and a local package without checksum and signer (M-07)
+        run: npx tsx tests/release-msi-signing-required.test.ts
+      - name: The Windows and macOS platform gates are release prerequisites (M-11)
+        run: npx tsx tests/release-gates-are-prerequisites.test.ts
       - name: Every environment variable the server reads has a reference entry, or is on the shrinking baseline of ones that do not
         run: npx tsx tests/env-reference-ratchet.test.ts
       - name: The MSI fetch refuses an unexpected signer once one is expected (M-14)
@@ -2943,6 +2958,41 @@ jobs:
           pnpm build
       - name: The documented command must not rewrite the committed lockfile
         run: git diff --exit-code -- pnpm-lock.yaml
+
+  # ── Dependency release-age policy (2.1339.0 audit, M-06) ───────────────────
+  # pnpm-workspace.yaml has declared a seven-day `minimumReleaseAge` for months
+  # and tools/supply-chain-age-audit.mjs has checked both lockfiles against it
+  # for two — and no workflow ever ran the tool. The policy existed; the
+  # enforcement did not, which is the whole of M-06. A lockfile edited by hand,
+  # regenerated with npm (which has no such setting at all), or carried in from
+  # a machine where the guard was overridden reached a green release without the
+  # window ever being consulted. Build 54 shipped 34 versions younger than it.
+  #
+  # ITS OWN JOB, not a step inside another: this is a REQUIRED status check on
+  # main (.github/rulesets/main-ci-gate.json, context `supply-chain-age`), and a
+  # check folded into a job that does six other things cannot be required
+  # without requiring those too.
+  #
+  # NEEDS THE NETWORK, and says so when it does not have it. Every answer comes
+  # from the npm registry; the tool now FAILS on any package it could not
+  # resolve rather than printing it and exiting 0, so an offline or
+  # registry-blocked runner turns this job red with "every one of the N
+  # package(s) failed the same way" instead of reporting a clean supply chain it
+  # never inspected. No --changed (it grades its own subset) and no
+  # --allow-unresolved (that is the manual escape hatch for a private registry,
+  # not a CI setting).
+  supply-chain-age:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # No npm ci: the auditor is plain Node with no dependencies, and installing
+      # the tree would be the slowest part of a job that only reads two lockfiles.
+      - name: Every version in BOTH lockfiles predates the declared release-age window
+        run: node tools/supply-chain-age-audit.mjs
 
   # ── Go ingest processor ─────────────────────────────────────────────────────
   go-processor:

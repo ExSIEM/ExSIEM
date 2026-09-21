@@ -12,6 +12,17 @@
     { "type": "deletion" },
     { "type": "non_fast_forward" },
     {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 1,
+        "require_code_owner_review": true,
+        "dismiss_stale_reviews_on_push": true,
+        "require_last_push_approval": true,
+        "required_review_thread_resolution": false,
+        "allowed_merge_methods": ["merge", "squash", "rebase"]
+      }
+    },
+    {
       "type": "required_status_checks",
       "parameters": {
         "strict_required_status_checks_policy": true,
@@ -24,7 +35,10 @@
           { "context": "backup-restore" },
           { "context": "go-processor" },
           { "context": "shell-scripts" },
-          { "context": "clickhouse-schema" }
+          { "context": "clickhouse-schema" },
+          { "context": "supply-chain-age" },
+          { "context": "platform-windows" },
+          { "context": "platform-macos" }
         ]
       }
     }

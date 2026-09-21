@@ -47,6 +47,23 @@
  * GitHub release by tools/fetch-agent-msi.sh) and msitools. windowsMsiCapability
  * reports which, with the exact remedy, and the Agents page shows it instead of
  * silently handing out a PowerShell script under an MSI label.
+ *
+ * A THIRD THING CAN BE MISSING, and it used to go unsaid: anything that
+ * authenticated the PUBLISHER of the cached package (2.1339.0 audit, M-07).
+ * tools/fetch-agent-msi.sh verifies an Authenticode signer only when
+ * EXSIEM_MSI_EXPECTED_SIGNER names one, so on a default configuration the file
+ * this server hands Windows administrators — which installs a SYSTEM-level
+ * scheduled task — arrived with a SHA-256 sidecar from the same release as the
+ * package and nothing else. A hash that travels with the bytes proves the bytes
+ * are intact, not who made them: whoever can replace one can replace both.
+ *
+ * The server cannot verify Authenticode itself (that is osslsigncode's job, at
+ * fetch time, on the bytes), so it does the next honest thing and SAYS SO.
+ * windowsMsiCapability carries `publisherVerified` and, when it is false, a
+ * `publisherWarning` naming the setting that fixes it. It is a warning, not a
+ * refusal: refusing here would take the MSI away from every existing
+ * installation at upgrade time, and the place to fail closed is the fetch, which
+ * now does.
  */
 
 import { execFileSync } from "child_process";
@@ -125,23 +142,56 @@ export interface WindowsMsiCapability {
   filename: string;
   /** Present when something is missing; names the remedy. */
   reason?: string;
+  /**
+   * Whether the cached package's PUBLISHER was authenticated when it was
+   * fetched — i.e. whether EXSIEM_MSI_EXPECTED_SIGNER named a signer for
+   * tools/fetch-agent-msi.sh to verify with osslsigncode. False means the
+   * package is intact but unattributed; see `publisherWarning`.
+   */
+  publisherVerified: boolean;
+  /** Set when publisherVerified is false; names the setting that fixes it. */
+  publisherWarning?: string;
+}
+
+/** The expected signer this server was configured with, trimmed, or undefined. */
+export function expectedMsiSigner(): string | undefined {
+  const cn = (process.env.EXSIEM_MSI_EXPECTED_SIGNER ?? "").trim();
+  return cn.length > 0 ? cn : undefined;
+}
+
+/**
+ * Publisher authentication is a FETCH-TIME property of the cached bytes, and
+ * this reports the configuration that decides it. It is deliberately not a
+ * re-verification: the server has no osslsigncode dependency, and a second
+ * opinion computed here would be a different claim from the one that actually
+ * gated the download.
+ */
+function publisherState(): { publisherVerified: boolean; publisherWarning?: string } {
+  const signer = expectedMsiSigner();
+  if (signer) return { publisherVerified: true };
+  return {
+    publisherVerified: false,
+    publisherWarning:
+      "This MSI's publisher was never authenticated: EXSIEM_MSI_EXPECTED_SIGNER is not set, so tools/fetch-agent-msi.sh cached it on a SHA-256 sidecar alone — and that sidecar comes from the same release as the package, so it proves the bytes are intact, not who produced them. The package installs a SYSTEM-level scheduled task. Set EXSIEM_MSI_EXPECTED_SIGNER to the CN of your code-signing certificate and re-run the fetch.",
+  };
 }
 
 export function windowsMsiCapability(): WindowsMsiCapability {
   const version = AGENT_VERSION;
   const filename = genericMsiFilename(version);
+  const publisher = publisherState();
   const msi = findGenericMsi();
   if (!msi) {
     return {
-      available: false, bakeable: false, version, filename,
+      available: false, bakeable: false, version, filename, ...publisher,
       reason: `${filename} is not cached on this server. Run \`bash tools/fetch-agent-msi.sh\` (or \`sudo exsiem-update\`) on the server, or set EXSIEM_AGENT_DIST_DIR.`,
     };
   }
   const tools = msitoolsAvailable();
   if (!tools.ok) {
-    return { available: true, bakeable: false, version, filename, reason: tools.reason };
+    return { available: true, bakeable: false, version, filename, ...publisher, reason: tools.reason };
   }
-  return { available: true, bakeable: true, version, filename };
+  return { available: true, bakeable: true, version, filename, ...publisher };
 }
 
 /** IDT is tab/CRLF-delimited; a value carrying either would corrupt the table

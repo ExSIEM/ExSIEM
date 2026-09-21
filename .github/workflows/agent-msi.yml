@@ -35,12 +35,40 @@
 # or an HSM-backed service is the stronger setup; to adopt one, replace the
 # sign step and keep the verify step — the identity check is what matters.
 #
-# With none of that configured the build is UNSIGNED, says so in the job
-# summary, and a production rollout must sign the artifact itself. CI does
-# deliberately NOT generate a throwaway certificate of its own: that would look
-# like a solved problem while providing none of the trust. On the server side,
-# tools/fetch-agent-msi.sh refuses a package whose signer is not
-# EXSIEM_MSI_EXPECTED_SIGNER when that variable is set.
+# CI still does deliberately NOT generate a throwaway certificate of its own:
+# that would look like a solved problem while providing none of the trust. What
+# changed in 2.1339.0 (audit M-07) is WHERE an unsigned build is tolerated. A
+# push or pull-request build has nothing to attach and nobody installs it, so it
+# stays unsigned and green and says so in the job summary. A build that ATTACHES
+# TO A RELEASE is the package a fleet installs as SYSTEM, so it REFUSES to
+# proceed without signing material and an expected signer identity. The failure
+# mode is a release with no MSI asset — never a release carrying an unauthenticated
+# privileged installer. On the server side, tools/fetch-agent-msi.sh refuses a
+# package whose signer is not EXSIEM_MSI_EXPECTED_SIGNER.
+#
+# RELEASE PROVENANCE (audit H-01). Attaching an asset to an existing release is
+# release authority: `--clobber` REPLACES the package, its checksum sidecar, and
+# anything else of the same name on a release users already trust. Until
+# 2.1339.0 that authority was reachable from `workflow_dispatch` with a
+# caller-supplied `release_tag`, on whatever revision the dispatcher selected,
+# with none of release.yml's checks. Two changes close it:
+#
+#   * `workflow_dispatch` is BUILD-ONLY. It has no release_tag input, so a
+#     dispatched run can produce and verify an MSI and cannot write one to a
+#     release. release.yml calls this workflow (workflow_call) with the tag it
+#     just cut; a release published by a human or a PAT fires the `release:`
+#     trigger below.
+#   * The write-capable work is a SEPARATE job. The Windows build runs with
+#     `contents: read`; only `attach-to-release` takes `contents: write`, and it
+#     re-proves the whole of release.yml's provenance from the API — before any
+#     upload — against the tag it was handed: the tag resolves to a commit, that
+#     commit is on the default branch, that exact commit has successful
+#     push-triggered CI and Platform gates runs, the tag equals v<version> read
+#     from THAT commit's package.json and VERSION, and the release carries notes.
+#     It also names the `release` deployment environment, so the owner's
+#     required reviewers and main-only deployment-branch rule stand in front of
+#     the write. tests/release-upload-authority.test.ts enumerates every release
+#     write path in .github/workflows and holds each one to this rule.
 name: Agent MSI
 
 on:
@@ -68,7 +96,8 @@ on:
   # zero workflow runs with event=release across 2,000+ runs, and v2.1238.0
   # (author github-actions[bot]) carries an empty asset list. The trigger is
   # kept for a release published by a human or a PAT; release.yml CALLS this
-  # workflow for the ones it cuts itself.
+  # workflow for the ones it cuts itself. Either way the attach job below
+  # re-proves provenance, so the trigger is not a second authority.
   release:
     types: [published]
   workflow_call:
@@ -77,12 +106,11 @@ on:
         description: "Release tag to attach the built MSI to"
         required: true
         type: string
+  # BUILD ONLY — deliberately no release_tag input (audit H-01). A dispatched
+  # run builds, signs and verifies the MSI and uploads it as a workflow
+  # artifact; it has no tag to attach to and therefore never reaches the
+  # write-capable job below.
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "Attach the built MSI to this existing release tag (e.g. v2.1238.0). Leave empty to build only."
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -90,10 +118,17 @@ permissions:
 jobs:
   build-msi:
     runs-on: windows-latest
+    timeout-minutes: 45
+    # READ ONLY. The build is the same on a pull request as it is for a release,
+    # and nothing it does needs write access; the release write lives in
+    # attach-to-release below, behind the provenance proof and the `release`
+    # environment (audit H-01).
     permissions:
-      # Only a run that has a release to attach to uploads; a push/PR run has
-      # nothing to attach.
-      contents: write
+      contents: read
+    outputs:
+      version: ${{ steps.manifest.outputs.version }}
+      signed: ${{ steps.signing.outputs.enabled }}
+      signer: ${{ steps.verify.outputs.subject }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -192,20 +227,33 @@ jobs:
           if ($size -lt 10MB) { throw "MSI is only $size bytes — the payload did not embed" }
           Write-Host "Built $msi ($([math]::Round($size/1MB,1)) MB)"
 
-      # ── Authenticode signing (optional; see the header) ───────────────────
+      # ── Authenticode signing (see the header) ─────────────────────────────
       # A secret cannot be read in a step-level `if:`, so the decision is made
       # here and the signing steps key on its output.
-      - name: Decide whether signing material is configured
+      #
+      # OPTIONAL FOR A BUILD, MANDATORY FOR A RELEASE (audit M-07). A push or
+      # pull-request run has nothing to attach and nobody installs its output,
+      # so it may be unsigned. A run that will attach to a release is producing
+      # the package a fleet installs as SYSTEM: without a certificate and an
+      # expected signer identity there is nothing to authenticate the publisher,
+      # and a SHA-256 sidecar cannot supply it — whoever can replace the package
+      # on the release can replace the sidecar in the same breath. So that run
+      # fails HERE, before the build has anything to upload.
+      - name: Decide whether signing material is configured (a release requires it)
         id: signing
         shell: pwsh
         env:
           PFX_B64: ${{ secrets.MSI_SIGNING_PFX_BASE64 }}
           PFX_PASSWORD: ${{ secrets.MSI_SIGNING_PFX_PASSWORD }}
           EXPECTED_SUBJECT: ${{ vars.MSI_SIGNING_SUBJECT }}
+          FOR_RELEASE: ${{ (inputs.release_tag != '' || github.event_name == 'release') && 'true' || 'false' }}
         run: |
           if (-not $env:PFX_B64) {
+            if ($env:FOR_RELEASE -eq 'true') {
+              throw "This run would attach the MSI to a release, and no MSI_SIGNING_PFX_BASE64 secret is configured. The MSI installs a SYSTEM-level scheduled task on every endpoint it reaches, so a released package must be Authenticode-signed by the deploying organisation's own certificate: a SHA-256 sidecar from the same release authenticates nobody. Configure the MSI_SIGNING_PFX_BASE64 and MSI_SIGNING_PFX_PASSWORD secrets and the MSI_SIGNING_SUBJECT variable (see the header of this file), or accept a release with no MSI asset. Refusing to publish an unsigned privileged installer."
+            }
             "enabled=false" >> $env:GITHUB_OUTPUT
-            Write-Host "No MSI_SIGNING_PFX_BASE64 secret is configured: the MSI will be UNSIGNED"
+            Write-Host "No MSI_SIGNING_PFX_BASE64 secret is configured: this build will be UNSIGNED (it attaches to no release)"
             exit 0
           }
           # Half-configured is a failure, not an unsigned build: an operator who
@@ -288,7 +336,7 @@ jobs:
           if ($env:SIGNED -eq 'true') {
             $state = "**$msi**: Authenticode-SIGNED and timestamped by ``$env:SIGNER`` — sha256 ``$hash``"
           } else {
-            $state = "**$msi**: **UNSIGNED** — no MSI_SIGNING_PFX_BASE64 secret is configured. SmartScreen and application allowlisting will block it; sign it with the deploying organisation's certificate before a production rollout — sha256 ``$hash``"
+            $state = "**$msi**: **UNSIGNED** — no MSI_SIGNING_PFX_BASE64 secret is configured. This build attaches to no release (a release run refuses to build unsigned). SmartScreen and application allowlisting will block it; sign it with the deploying organisation's certificate before any rollout — sha256 ``$hash``"
           }
           $state >> $env:GITHUB_STEP_SUMMARY
           Write-Host $state
@@ -301,37 +349,166 @@ jobs:
             ExSIEMAgent-*.msi.sha256
           if-no-files-found: error
 
-      # The tag comes from whichever path reached here: the release event, or
-      # the `release_tag` input when release.yml calls this workflow (or a human
-      # dispatches it against an existing tag). `inputs` is null for push/PR, so
-      # the expression is empty there and the step does not run.
-      - name: Attach to the GitHub Release
-        if: github.event_name == 'release' || inputs.release_tag != ''
-        shell: pwsh
+  # ── The only job with release authority ────────────────────────────────────
+  # Separated from the build for one reason: `contents: write` here means "may
+  # REPLACE ExSIEMAgent-<ver>.msi and its checksum sidecar on a release the
+  # fleet installs from". Before 2.1339.0 that permission sat on the Windows
+  # build job, reachable from `workflow_dispatch` with any `release_tag` the
+  # dispatcher typed, on any revision they selected (audit H-01). Now the build
+  # is read-only, dispatch has no tag input at all, and this job:
+  #
+  #   * enters the `release` deployment environment, so the owner's required
+  #     reviewers and main-only deployment-branch rule stand in front of it —
+  #     the same protection release.yml's own job names;
+  #   * refuses an unsigned package outright (audit M-07);
+  #   * re-proves release.yml's whole provenance rule from the API, against the
+  #     tag it was handed, before the first byte is uploaded.
+  attach-to-release:
+    needs: build-msi
+    # Only a run that has a release to attach to. `inputs` is null on push, PR
+    # and dispatch, so the expression is empty there and this job never starts.
+    if: inputs.release_tag != '' || github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write # replace the MSI + sidecar on the release
+      actions: read   # list CI / Platform gates runs for the tagged commit
+    steps:
+      - name: Download the MSI this run built
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: exsiem-agent-msi
+          path: dist
+
+      # Audit M-07. The package installs a SYSTEM-level scheduled task; the
+      # build refuses to produce an unsigned one for a release, and this is the
+      # second half of that rule — stated at the write boundary, where a future
+      # edit to the build job cannot quietly reopen it.
+      - name: Refuse to publish an unauthenticated privileged package
+        env:
+          SIGNED: ${{ needs.build-msi.outputs.signed }}
+          SIGNER: ${{ needs.build-msi.outputs.signer }}
+        run: |
+          set -euo pipefail
+          if [ "${SIGNED:-}" != "true" ]; then
+            echo "::error::the MSI this run built is not Authenticode-signed — refusing to attach an unauthenticated SYSTEM-level installer to a release. Configure MSI_SIGNING_PFX_BASE64 / MSI_SIGNING_PFX_PASSWORD and MSI_SIGNING_SUBJECT (see the header of this file)."
+            exit 1
+          fi
+          echo "MSI is Authenticode-signed by ${SIGNER:-<unrecorded>}"
+
+      - name: Prove the target release carries release.yml's provenance
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
         run: |
-          $ver = "${{ steps.manifest.outputs.version }}"
-          if (-not $env:RELEASE_TAG) { throw "No release tag to attach to" }
-          # --clobber: a re-run of the release job must replace, not fail on,
-          # an asset it already uploaded.
-          gh release upload "$env:RELEASE_TAG" `
-            "ExSIEMAgent-$ver.msi" "ExSIEMAgent-$ver.msi.sha256" --clobber
-          Write-Host "Attached ExSIEMAgent-$ver.msi to $env:RELEASE_TAG"
+          set -euo pipefail
+          # ── The release.yml provenance rule, re-proved at the write boundary ──
+          # Everything release.yml establishes before it cuts a tag is established
+          # again here, from the API, before this job's `contents: write` is used
+          # to REPLACE an asset on a release people already trust. The caller
+          # supplies one thing — the tag — and not one fact below is taken from it.
+          [ -n "${RELEASE_TAG:-}" ] || { echo "::error::No release tag to attach to"; exit 1; }
+
+          # (0) The tag names a version. A free-form string is not a release tag.
+          case "$RELEASE_TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::release tag '$RELEASE_TAG' is not v<X.Y.Z> — refusing to write release assets"; exit 1 ;;
+          esac
+
+          # (1) The tag exists and resolves to a commit. An annotated tag points at
+          #     a tag object, so dereference one more hop.
+          ref_json="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG")" || {
+            echo "::error::tag $RELEASE_TAG does not exist in $GITHUB_REPOSITORY"; exit 1; }
+          obj_type="$(printf '%s' "$ref_json" | jq -r '.object.type')"
+          TAG_SHA="$(printf '%s' "$ref_json" | jq -r '.object.sha')"
+          if [ "$obj_type" = "tag" ]; then
+            TAG_SHA="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$TAG_SHA" --jq '.object.sha')"
+          fi
+          [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "null" ] || { echo "::error::could not resolve $RELEASE_TAG to a commit"; exit 1; }
+          echo "$RELEASE_TAG → $TAG_SHA"
+
+          # (2) That commit is on the DEFAULT BRANCH. `compare` answers `identical`
+          #     or `behind` for an ancestor of the branch head, and `ahead`/
+          #     `diverged` for a commit that lives only on some other ref — which
+          #     is the exact shape of the bypass this check refuses.
+          DEFAULT_BRANCH="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.default_branch')"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$TAG_SHA" --jq '.status')"
+          case "$status" in
+            identical|behind) echo "$TAG_SHA is on $DEFAULT_BRANCH ($status)" ;;
+            *) echo "::error::$TAG_SHA is not on $DEFAULT_BRANCH (compare status '$status') — a release asset may only be built from the default branch"; exit 1 ;;
+          esac
+
+          # (3) That EXACT commit has a successful push-triggered run of every
+          #     workflow a release is gated on. head_sha is an exact match, not a
+          #     branch, so the run must be for this commit; event=push excludes a
+          #     pull_request run over the same tree, which executes with a fork's
+          #     permissions and is not the gate the default branch is held to.
+          #     platform-gates.yml is in this list because the Windows agent and
+          #     installer behaviour it proves cannot be established on Linux
+          #     (audit M-11) — and this job is publishing exactly that package.
+          for wf in ci.yml platform-gates.yml; do
+            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$TAG_SHA&status=success&event=push&per_page=1" --jq '.total_count')"
+            echo "Successful push-triggered $wf runs for $TAG_SHA: ${count:-0}"
+            if [ "${count:-0}" -lt 1 ]; then
+              echo "::error::no successful push-triggered $wf run exists for $TAG_SHA — a release asset must come from a commit that passed every release gate"
+              exit 1
+            fi
+          done
+
+          # (4) The tag is SOURCE-DERIVED rather than a caller's choice: it must
+          #     equal v<version> as package.json and VERSION spell it AT THAT
+          #     COMMIT. tools/release-notes.mjs writes both in one pass, so the
+          #     two disagreeing means a hand-cut version — which has broken main
+          #     three times already.
+          pkg_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$TAG_SHA" -H "Accept: application/vnd.github.raw" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')"
+          file_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/VERSION?ref=$TAG_SHA" -H "Accept: application/vnd.github.raw" | tr -d '[:space:]')"
+          if [ "$pkg_version" != "$file_version" ]; then
+            echo "::error::at $TAG_SHA package.json says $pkg_version but VERSION says $file_version — the release surfaces disagree"
+            exit 1
+          fi
+          if [ "v$pkg_version" != "$RELEASE_TAG" ]; then
+            echo "::error::tag $RELEASE_TAG is not v$pkg_version, the version committed at $TAG_SHA — the tag is not a free choice"
+            exit 1
+          fi
+
+          # (5) The release exists, is published, and carries notes — release.yml's
+          #     own rule that a release nobody can read back is not a release.
+          rel_json="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,body)" || {
+            echo "::error::no release exists for $RELEASE_TAG"; exit 1; }
+          [ "$(printf '%s' "$rel_json" | jq -r '.isDraft')" = "false" ] || { echo "::error::$RELEASE_TAG is a draft release"; exit 1; }
+          [ -n "$(printf '%s' "$rel_json" | jq -r '.body' | tr -d '[:space:]')" ] || {
+            echo "::error::$RELEASE_TAG carries no release notes — cut the version with tools/release-notes.mjs, which writes the CHANGELOG section"; exit 1; }
+
+          echo "$RELEASE_TAG is a published release at $TAG_SHA, on $DEFAULT_BRANCH, with green release gates and notes — the asset write may proceed"
+
+      - name: Attach to the GitHub Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+          VER: ${{ needs.build-msi.outputs.version }}
+        run: |
+          set -euo pipefail
+          # --clobber: a re-run of the release job must replace, not fail on, an
+          # asset it already uploaded. It is also why the step above exists —
+          # --clobber is the whole of the H-01 impact.
+          gh release upload "$RELEASE_TAG" \
+            "ExSIEMAgent-$VER.msi" "ExSIEMAgent-$VER.msi.sha256" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          echo "Attached ExSIEMAgent-$VER.msi to $RELEASE_TAG"
 
       # Prove the asset is actually on the release rather than trusting the
       # upload's exit code. A release whose assets are empty is exactly the
       # failure this workflow existed to prevent and did not.
       - name: Verify the asset is on the release
-        if: github.event_name == 'release' || inputs.release_tag != ''
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+          VER: ${{ needs.build-msi.outputs.version }}
         run: |
-          $ver = "${{ steps.manifest.outputs.version }}"
-          $names = gh release view "$env:RELEASE_TAG" --json assets --jq '.assets[].name'
-          Write-Host "Assets on $($env:RELEASE_TAG): $names"
-          if ($names -notcontains "ExSIEMAgent-$ver.msi") { throw "ExSIEMAgent-$ver.msi is NOT on $env:RELEASE_TAG after upload" }
-          if ($names -notcontains "ExSIEMAgent-$ver.msi.sha256") { throw "the .sha256 sidecar is NOT on $env:RELEASE_TAG — fetch-agent-msi.sh verifies fail-closed and would refuse the package" }
+          set -euo pipefail
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > assets.txt
+          echo "Assets on $RELEASE_TAG:"; cat assets.txt
+          grep -qxF "ExSIEMAgent-$VER.msi" assets.txt || { echo "::error::ExSIEMAgent-$VER.msi is NOT on $RELEASE_TAG after upload"; exit 1; }
+          grep -qxF "ExSIEMAgent-$VER.msi.sha256" assets.txt || { echo "::error::the .sha256 sidecar is NOT on $RELEASE_TAG — fetch-agent-msi.sh verifies fail-closed and would refuse the package"; exit 1; }

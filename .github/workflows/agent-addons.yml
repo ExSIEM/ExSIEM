@@ -6,10 +6,31 @@ name: Agent Add-ons (kernel-telemetry sidecars)
 #   * agent-addons/etw-windows — Go ETW consumer (cross-compiled from Linux)
 #
 # On push/PR that touches the add-ons (or this workflow) it builds + unit-tests
-# both across CPU arch. On a published GitHub Release (or manual dispatch) it
-# additionally produces per-os/arch release binaries, a SHA256SUMS file, a signed
-# addons manifest, and a keyless cosign signature — then uploads them to the
-# release for the server-side signed-distribution path to serve.
+# both across CPU arch. On a published GitHub Release (or when release.yml calls
+# this workflow) it additionally produces per-os/arch release binaries, a
+# SHA256SUMS file, a signed addons manifest, and a keyless cosign signature —
+# then uploads them to the release for the server-side signed-distribution path
+# to serve.
+#
+# RELEASE PROVENANCE (audit H-01). Uploading here replaces exsiem-ktel-*,
+# SHA256SUMS, the add-on manifest AND both keyless signature sidecars on an
+# existing release, with `--clobber`. Sidecar hashes close nothing on their own:
+# the run that replaces the package replaces the hash and re-signs the manifest
+# in the same breath — this job holds an OIDC token, so it can mint genuine
+# Fulcio signatures over whatever it just built. Until 2.1339.0 that authority
+# was reachable from `workflow_dispatch` with any `release_tag` the dispatcher
+# typed, on any revision they selected, with none of release.yml's checks. Two
+# changes close it:
+#
+#   * `workflow_dispatch` is BUILD-ONLY — no release_tag input. A dispatched run
+#     produces the signed bundle as a workflow artifact and cannot write it to a
+#     release.
+#   * The write is a SEPARATE job. `package-and-sign` runs with `contents: read`
+#     (it still needs `id-token: write` to sign); only `attach-to-release` takes
+#     `contents: write`, it enters the `release` deployment environment, and it
+#     re-proves release.yml's whole provenance rule from the API before the
+#     first byte is uploaded. tests/release-upload-authority.test.ts enumerates
+#     every release write path in .github/workflows and holds each to that rule.
 
 on:
   push:
@@ -26,7 +47,8 @@ on:
   # release.yml cuts releases with `gh release create` under that token — so
   # `release: published` never fired for a single one. Measured: zero runs with
   # event=release across 2,000+ workflow runs, and v2.1238.0 carries no assets.
-  # The trigger stays for a release published by a human or a PAT.
+  # The trigger stays for a release published by a human or a PAT; either way
+  # the attach job re-proves provenance, so it is not a second authority.
   release:
     types: [published]
   workflow_call:
@@ -35,12 +57,8 @@ on:
         description: "Release tag to attach the signed add-on bundle to"
         required: true
         type: string
+  # BUILD ONLY — deliberately no release_tag input (audit H-01).
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "Attach the signed bundle to this existing release tag (e.g. v2.1238.0). Leave empty to build only."
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -143,14 +161,27 @@ jobs:
           path: agent-addons/etw-windows/exsiem-ktel-etw-windows-${{ matrix.goarch }}.exe
           if-no-files-found: error
 
-  # ── Package + checksum + keyless-sign, then attach to the release ───────────
+  # ── Package + checksum + keyless-sign ──────────────────────────────────────
+  # NO RELEASE AUTHORITY: `contents: read`. Keyless signing still needs an OIDC
+  # token, which is a capability to SIGN, not a capability to write to a release
+  # — the two used to sit in the same job, which is what made a dispatched run
+  # able to mint genuine Fulcio signatures over its own replacement bundle and
+  # push them over the real one (audit H-01).
+  #
+  # The `if:` also used to read `github.event_name == 'workflow_call'`, which is
+  # never true: inside a reusable workflow the github context belongs to the
+  # CALLER, so a run called from release.yml's automatic (workflow_run) path
+  # reports event_name `workflow_run` and this job was SKIPPED outright — every
+  # automatically cut release therefore carried no add-ons at all, which is the
+  # same class of silence release-assets-reach-the-release.test.ts exists for.
+  # It now keys on the input that actually distinguishes a call.
   package-and-sign:
     needs: [ebpf-linux, etw-windows]
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || inputs.release_tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write # upload release assets
+      contents: read  # the release write lives in attach-to-release below
       id-token: write # cosign keyless (OIDC) signing
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -204,29 +235,141 @@ jobs:
           cosign sign-blob --yes addons-manifest.json \
             --output-signature addons-manifest.json.sig --output-certificate addons-manifest.json.pem
           echo "signed:"; ls -la *.sig *.pem
-      # The tag comes from whichever path reached here: the release event, or
-      # the `release_tag` input when release.yml calls this workflow (or a human
-      # dispatches it against an existing tag).
-      - name: Attach assets to the release
-        if: github.event_name == 'release' || inputs.release_tag != ''
+      # The bundle leaves this job as an artifact, never as a release write.
+      # attach-to-release downloads it after proving the tag's provenance.
+      - name: Upload the signed bundle as a workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: agent-addons-signed-bundle
+          path: dist/
+          if-no-files-found: error
+
+  # ── The only job with release authority ────────────────────────────────────
+  # `contents: write` here means "may REPLACE the kernel-telemetry sidecars,
+  # their checksums, the add-on manifest and both cosign signatures on a release
+  # the fleet already trusts". It is separated from the build, gated on the
+  # `release` deployment environment, and re-proves release.yml's provenance
+  # rule from the API before the first byte is uploaded (audit H-01).
+  attach-to-release:
+    needs: package-and-sign
+    # Only a run that has a release to attach to. `inputs` is null on push, PR
+    # and dispatch, so the expression is empty there and this job never starts.
+    if: inputs.release_tag != '' || github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write # replace the add-on assets on the release
+      actions: read   # list CI / Platform gates runs for the tagged commit
+    steps:
+      - name: Download the signed bundle this run built
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: agent-addons-signed-bundle
+          path: dist
+
+      - name: Prove the target release carries release.yml's provenance
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
         run: |
-          test -n "$RELEASE_TAG" || { echo "::error::No release tag to attach to"; exit 1; }
-          cd dist
+          set -euo pipefail
+          # ── The release.yml provenance rule, re-proved at the write boundary ──
+          # Everything release.yml establishes before it cuts a tag is established
+          # again here, from the API, before this job's `contents: write` is used
+          # to REPLACE an asset on a release people already trust. The caller
+          # supplies one thing — the tag — and not one fact below is taken from it.
+          [ -n "${RELEASE_TAG:-}" ] || { echo "::error::No release tag to attach to"; exit 1; }
+
+          # (0) The tag names a version. A free-form string is not a release tag.
+          case "$RELEASE_TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::release tag '$RELEASE_TAG' is not v<X.Y.Z> — refusing to write release assets"; exit 1 ;;
+          esac
+
+          # (1) The tag exists and resolves to a commit. An annotated tag points at
+          #     a tag object, so dereference one more hop.
+          ref_json="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG")" || {
+            echo "::error::tag $RELEASE_TAG does not exist in $GITHUB_REPOSITORY"; exit 1; }
+          obj_type="$(printf '%s' "$ref_json" | jq -r '.object.type')"
+          TAG_SHA="$(printf '%s' "$ref_json" | jq -r '.object.sha')"
+          if [ "$obj_type" = "tag" ]; then
+            TAG_SHA="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$TAG_SHA" --jq '.object.sha')"
+          fi
+          [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "null" ] || { echo "::error::could not resolve $RELEASE_TAG to a commit"; exit 1; }
+          echo "$RELEASE_TAG → $TAG_SHA"
+
+          # (2) That commit is on the DEFAULT BRANCH. `compare` answers `identical`
+          #     or `behind` for an ancestor of the branch head, and `ahead`/
+          #     `diverged` for a commit that lives only on some other ref — which
+          #     is the exact shape of the bypass this check refuses.
+          DEFAULT_BRANCH="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.default_branch')"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$TAG_SHA" --jq '.status')"
+          case "$status" in
+            identical|behind) echo "$TAG_SHA is on $DEFAULT_BRANCH ($status)" ;;
+            *) echo "::error::$TAG_SHA is not on $DEFAULT_BRANCH (compare status '$status') — a release asset may only be built from the default branch"; exit 1 ;;
+          esac
+
+          # (3) That EXACT commit has a successful push-triggered run of every
+          #     workflow a release is gated on. head_sha is an exact match, not a
+          #     branch, so the run must be for this commit; event=push excludes a
+          #     pull_request run over the same tree, which executes with a fork's
+          #     permissions and is not the gate the default branch is held to.
+          #     platform-gates.yml is in this list because the Windows agent and
+          #     installer behaviour it proves cannot be established on Linux
+          #     (audit M-11) — and this job is publishing exactly that package.
+          for wf in ci.yml platform-gates.yml; do
+            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$TAG_SHA&status=success&event=push&per_page=1" --jq '.total_count')"
+            echo "Successful push-triggered $wf runs for $TAG_SHA: ${count:-0}"
+            if [ "${count:-0}" -lt 1 ]; then
+              echo "::error::no successful push-triggered $wf run exists for $TAG_SHA — a release asset must come from a commit that passed every release gate"
+              exit 1
+            fi
+          done
+
+          # (4) The tag is SOURCE-DERIVED rather than a caller's choice: it must
+          #     equal v<version> as package.json and VERSION spell it AT THAT
+          #     COMMIT. tools/release-notes.mjs writes both in one pass, so the
+          #     two disagreeing means a hand-cut version — which has broken main
+          #     three times already.
+          pkg_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$TAG_SHA" -H "Accept: application/vnd.github.raw" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')"
+          file_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/VERSION?ref=$TAG_SHA" -H "Accept: application/vnd.github.raw" | tr -d '[:space:]')"
+          if [ "$pkg_version" != "$file_version" ]; then
+            echo "::error::at $TAG_SHA package.json says $pkg_version but VERSION says $file_version — the release surfaces disagree"
+            exit 1
+          fi
+          if [ "v$pkg_version" != "$RELEASE_TAG" ]; then
+            echo "::error::tag $RELEASE_TAG is not v$pkg_version, the version committed at $TAG_SHA — the tag is not a free choice"
+            exit 1
+          fi
+
+          # (5) The release exists, is published, and carries notes — release.yml's
+          #     own rule that a release nobody can read back is not a release.
+          rel_json="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,body)" || {
+            echo "::error::no release exists for $RELEASE_TAG"; exit 1; }
+          [ "$(printf '%s' "$rel_json" | jq -r '.isDraft')" = "false" ] || { echo "::error::$RELEASE_TAG is a draft release"; exit 1; }
+          [ -n "$(printf '%s' "$rel_json" | jq -r '.body' | tr -d '[:space:]')" ] || {
+            echo "::error::$RELEASE_TAG carries no release notes — cut the version with tools/release-notes.mjs, which writes the CHANGELOG section"; exit 1; }
+
+          echo "$RELEASE_TAG is a published release at $TAG_SHA, on $DEFAULT_BRANCH, with green release gates and notes — the asset write may proceed"
+
+      - name: Attach assets to the release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          # --clobber: a re-run of the release job must replace, not fail on,
+          # assets it already uploaded. It is also the whole of the H-01 impact,
+          # which is why the proof above runs first.
           gh release upload "$RELEASE_TAG" \
             exsiem-ktel-* SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem \
             addons-manifest.json addons-manifest.json.sig addons-manifest.json.pem \
             --repo "$GITHUB_REPOSITORY" --clobber
           # Prove they are on the release rather than trusting the exit code —
           # an empty asset list is the failure this workflow existed to prevent.
-          gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > /tmp/assets.txt
-          echo "Assets on $RELEASE_TAG:"; cat /tmp/assets.txt
-          grep -qx "SHA256SUMS" /tmp/assets.txt || { echo "::error::SHA256SUMS is not on $RELEASE_TAG after upload"; exit 1; }
-      - name: Upload bundle as workflow artifact (dispatch / audit)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: agent-addons-signed-bundle
-          path: dist/
-          if-no-files-found: error
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > assets.txt
+          echo "Assets on $RELEASE_TAG:"; cat assets.txt
+          grep -qxF "SHA256SUMS" assets.txt || { echo "::error::SHA256SUMS is not on $RELEASE_TAG after upload"; exit 1; }
+          grep -qxF "addons-manifest.json" assets.txt || { echo "::error::addons-manifest.json is not on $RELEASE_TAG after upload — the signed-distribution path serves it"; exit 1; }

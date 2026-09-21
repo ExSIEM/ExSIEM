@@ -16,6 +16,23 @@ name: Release
 # Net effect: "update CHANGELOG.md + bump package.json version + push to main"
 # IS the release process; nothing can get tagged that didn't pass all CI.
 #
+# "ALL CI" NOW MEANS BOTH LANES (2.1339.0 audit, M-11). ci.yml runs on
+# ubuntu-latest only; the Windows agent, its SYSTEM scheduled task, the install
+# directory's DACL and the macOS installers are proved by platform-gates.yml, a
+# separate workflow this file did not ask about at all — so a release could
+# publish while the privileged Windows gates were still running, or red. Both
+# workflows are now in the trigger list, so whichever finishes last starts a
+# release run, and the job below proves a successful push-triggered run of EACH
+# for the exact candidate commit, waiting for the slower lane rather than
+# failing on the race.
+#
+# AND THE DEPENDENCY AGE POLICY (M-06). pnpm-workspace.yaml declares a seven-day
+# minimumReleaseAge and tools/supply-chain-age-audit.mjs checks both lockfiles
+# against it, but no workflow ran it — a policy nothing enforces. It is now a
+# required CI job AND a step here, on the checked-out release commit, because
+# "CI was green for this SHA" and "this SHA is what is being tagged right now"
+# are different claims and the second is the one a release makes.
+#
 # Why the manual path is this strict (2.1313.0 audit, H-04). It used to be
 # admitted unconditionally: any ref the dispatcher picked, whatever github.sha
 # that resolved to, any tag matching v[0-9]*, and a missing CHANGELOG section
@@ -27,7 +44,10 @@ name: Release
 # it applies, and tests/release-workflow-provenance.test.ts keeps them so.
 on:
   workflow_run:
-    workflows: [CI]
+    # BOTH release-gating workflows. Either completing on main offers a
+    # candidate commit; the job proves both passed for it, so whichever lane
+    # finishes second is the one whose run actually cuts the release.
+    workflows: [CI, Platform gates]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -82,7 +102,9 @@ jobs:
     # there is something to attach them to. A required reviewer applies to the
     # automatic path as well; that is the point, not a side effect.
     environment: release
-    timeout-minutes: 10
+    # Long enough to WAIT for the slower platform lane (see the proof step
+    # below), not just to publish.
+    timeout-minutes: 45
     outputs:
       # Consumed by the asset jobs below, which must attach to the tag this job
       # actually created rather than re-deriving it.
@@ -120,6 +142,51 @@ jobs:
             echo "::error::no successful push-triggered CI run exists for $SHA — a release must come from a commit that passed CI on main"
             exit 1
           fi
+
+      - name: Prove the platform gates passed for that exact commit (waiting for the slower lane)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -eu
+          # 2.1339.0 audit, M-11. ci.yml runs on ubuntu-latest. The Windows
+          # single-executable agent, the SYSTEM scheduled task it registers, the
+          # install directory's DACL read back with icacls, and the macOS
+          # installers are proved by platform-gates.yml — a SEPARATE workflow
+          # this job used to say nothing about. A release could therefore ship
+          # the Windows agent MSI while the only lane that exercises Windows was
+          # still running, or red.
+          #
+          # WAITING, not a bare check. A release run starts the moment one lane
+          # completes, and the platform lanes are the slow ones (npm ci on the
+          # Windows image is minutes by itself). A bare check would fail nearly
+          # every automatic release on that race, and a gate that fails for a
+          # reason of its own is one people learn to dispatch past. `Platform
+          # gates` is also in this workflow's workflow_run trigger list, so the
+          # second lane to finish starts a run of its own; this loop is what
+          # lets the FIRST one succeed instead of queueing behind it.
+          deadline=$(( $(date +%s) + 30 * 60 ))
+          while :; do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-gates.yml/runs?head_sha=$SHA&event=push&per_page=20" --jq '[.workflow_runs[] | {status: .status, conclusion: .conclusion}]')"
+            total="$(printf '%s' "$runs" | jq 'length')"
+            good="$(printf '%s' "$runs" | jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length')"
+            bad="$(printf '%s' "$runs" | jq '[.[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "cancelled")] | length')"
+            inflight="$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')"
+            echo "Platform gates for $SHA: ${total} run(s) — ${good} successful, ${bad} failed, ${inflight} in flight"
+            if [ "$good" -ge 1 ]; then
+              echo "A push-triggered Platform gates run succeeded for $SHA"
+              break
+            fi
+            if [ "$bad" -ge 1 ]; then
+              echo "::error::a push-triggered Platform gates run for $SHA concluded unsuccessfully — the Windows and macOS agent/installer gates are part of the release decision, not a diagnostic"
+              exit 1
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::no successful push-triggered Platform gates run for $SHA after 30 minutes (${total} run(s) seen, ${inflight} still in flight). Re-dispatch Release once the Windows/macOS lanes are green."
+              exit 1
+            fi
+            sleep 30
+          done
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -190,6 +257,24 @@ jobs:
           fi
           echo "--- notes preview ---"; head -20 RELEASE_NOTES.md
 
+      - name: Every locked dependency predates the declared release-age window
+        if: steps.gate.outputs.skip == 'false'
+        run: |
+          set -eu
+          # 2.1339.0 audit, M-06. pnpm-workspace.yaml declares a seven-day
+          # minimumReleaseAge; tools/supply-chain-age-audit.mjs is the only thing
+          # that can hold package-lock.json to it (npm has no such setting), and
+          # until now no workflow ran it at all.
+          #
+          # Run HERE as well as in CI, on the tree that was just checked out at
+          # the commit being tagged. "CI was green for this SHA" is a claim about
+          # a run that happened; this is a claim about the artifact being
+          # published now, and a lockfile entry crosses the window by the clock,
+          # not by an edit. No --changed: the flag grades its own subset, which
+          # is how Build 54 shipped 34 versions younger than the window with a
+          # green gate. Fails closed if the registry cannot be reached.
+          node tools/supply-chain-age-audit.mjs
+
       - name: Create tag + GitHub Release
         if: steps.gate.outputs.skip == 'false'
         env:
@@ -223,6 +308,12 @@ jobs:
     if: needs.release.outputs.skip == 'false'
     permissions:
       contents: write
+      # The called workflow's attach job re-proves this release's provenance
+      # from the Actions API before it writes (audit H-01). A reusable workflow
+      # cannot exceed its caller's permissions, so the caller has to grant the
+      # read the proof needs — a job-level block sets every scope it omits to
+      # none, including the `actions: read` this file declares at workflow level.
+      actions: read
     uses: ./.github/workflows/agent-msi.yml
     with:
       release_tag: ${{ needs.release.outputs.tag }}
@@ -233,6 +324,7 @@ jobs:
     permissions:
       contents: write
       id-token: write   # keyless signing, as the add-on job already declares
+      actions: read     # the attach job's provenance proof, as above
     uses: ./.github/workflows/agent-addons.yml
     with:
       release_tag: ${{ needs.release.outputs.tag }}

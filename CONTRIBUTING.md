@@ -757,11 +757,13 @@ files — those workflows, the `main` ruleset under `.github/rulesets/`, the
 Dependabot policy that moves the action pins, the release tooling that writes
 the version surfaces, and CODEOWNERS itself — so GitHub requests that review
 on any pull request touching them; `tests/codeowners-release-authority.test.ts`
-keeps every surface covered. Making the review *required* is a ruleset
-setting (a `pull_request` rule with "require review from Code Owners", under
-**Settings → Rules → main-ci-gate**), and it is left to the owner on purpose:
-it also ends direct pushes to those paths, which is the point, and also a
-change to how `main` is worked on.
+keeps every surface covered and now also parses the ruleset.
+
+`.github/rulesets/main-ci-gate.json` carries the second half as of 2.1339.0: a
+`pull_request` rule with `require_code_owner_review: true` and one required
+approval, which also ends direct pushes to `main`. **A JSON file in this
+repository cannot apply itself** — see *Owner-side settings* below, and apply
+it, because until then the ownership declaration only *requests* a review.
 
 Every third-party action the workflows run is pinned to a commit SHA with its
 release in a trailing comment; Dependabot bumps both together, and
@@ -780,15 +782,101 @@ empty asset list while both workflows sat idle, and the only symptom was a
 server reporting that no release carried the MSI.
 `tests/release-assets-reach-the-release.test.ts` holds the call in place.
 
-To attach assets to a release that predates this — or to re-attach after a
-failed run — dispatch the workflow directly: **Actions → Agent MSI → Run
-workflow**, with `release_tag` set to the tag (for example `v2.1238.0`). The
-same input exists on **Agent add-ons**. The build runs and uploads with
-`--clobber`, then reads the release back to prove the asset is there.
+#### Dispatching those workflows is build-only (2.1339.0 audit, H-01)
+
+Both asset workflows used to take a `release_tag` on **Run workflow**, and
+uploaded with `--clobber` against whatever tag was typed, from whatever
+revision was selected, with none of the Release job's checks. That is release
+authority without provenance: anyone who could dispatch a workflow could
+replace the privileged Windows MSI, the kernel-telemetry sidecars, their
+checksums, the add-on manifest and both cosign signatures on an established
+release — and because the add-on job holds an OIDC token, the replacement
+signatures would be genuine. Sidecar hashes close nothing when one run writes
+the package and the hash.
+
+So **Run workflow** no longer offers a tag. A dispatched run builds, signs and
+verifies, and leaves the result as a workflow artifact. The upload lives in a
+separate `attach-to-release` job that runs in the `release` environment and
+re-proves, from the Actions API, everything the Release job proves: the tag
+resolves to a commit, that commit is on the default branch, that exact commit
+has successful push-triggered `CI` **and** `Platform gates` runs, the tag
+equals `v<version>` read from *that commit's* `package.json` and `VERSION`, and
+the release carries notes.
+
+**To attach assets to a release that predates this, or to re-attach after a
+failed run:** re-run the Release workflow (**Actions → Release → Run
+workflow**, from `main`). It no-ops if the release already exists — so for a
+re-attach, re-run the failed asset job from the original Release run's page
+instead ("Re-run failed jobs"), which keeps the proven tag and commit.
+`tests/release-upload-authority.test.ts` enumerates every release write path in
+`.github/workflows` and holds each one to this rule, so a third uploader added
+later is covered without anyone remembering to add it to a list.
 
 ## Branch protection
 
-`.github/rulesets/main-ci-gate.json` is an importable ruleset requiring all
-seven CI jobs to pass (and the branch to be up to date) before changes land on
-the default branch, with no PR requirement. A repo admin applies it once via
-**Settings → Rules → Rulesets → Import a ruleset** and selecting that file.
+`.github/rulesets/main-ci-gate.json` is an importable ruleset. It requires
+every CI job listed in it to pass and the branch to be up to date before
+changes land on the default branch, refuses deletion and non-fast-forward
+pushes, and — since 2.1339.0 — requires a pull request with one approval and a
+review from the Code Owner. A repo admin applies it once via **Settings → Rules
+→ Rulesets → Import a ruleset** and selecting that file.
+
+## Owner-side settings this repository cannot apply for itself
+
+Three of the controls the audits asked for live in GitHub's settings, not in
+any file here. The files below **declare** them and the gates hold the
+declarations honest; none of that makes the live setting true. Until an owner
+applies each one, treat it as not in force.
+
+**1. Apply the `main` ruleset, including the pull-request rule.**
+
+```
+gh api --method POST /repos/Arkus626/ExSIEM-fixed/rulesets \
+  --input .github/rulesets/main-ci-gate.json
+# already imported once? update it in place instead:
+#   gh api /repos/Arkus626/ExSIEM-fixed/rulesets --jq '.[] | "\(.id) \(.name)"'
+#   gh api --method PUT /repos/Arkus626/ExSIEM-fixed/rulesets/<id> \
+#     --input .github/rulesets/main-ci-gate.json
+```
+
+Verify what is actually live, which is the only thing that counts:
+
+```
+gh api /repos/Arkus626/ExSIEM-fixed/rulesets/<id> \
+  --jq '{enforcement, rules: [.rules[].type], bypass: [.bypass_actors[]?]}'
+```
+
+Expect `enforcement: "active"`, a `pull_request` rule among the types, and an
+empty bypass list. **Break-glass**, when a direct push to `main` is genuinely
+unavoidable: add yourself to `bypass_actors` with
+`"bypass_mode": "pull_request"` for the change, and remove it in the same
+sitting — `bypass_actors: []` is what the committed file declares and what the
+regression expects to read back.
+
+**2. Protect the `release` deployment environment.**
+
+`release.yml`'s job, and both asset workflows' `attach-to-release` jobs, name
+`environment: release`. GitHub creates that environment on first use **with no
+protection rules at all**, and the rules cannot be declared from a workflow
+file — naming it is only how there comes to be something to attach them to.
+Under **Settings → Environments → release**:
+
+- add **required reviewers** (this applies to the automatic release path too —
+  that is the point, not a side effect);
+- set **Deployment branches and tags** to *Selected branches* → `main`.
+
+The deployment-branch rule is what stops the last H-01 path that a file cannot
+close: a principal who can push a branch can still edit a workflow on it and
+dispatch that revision, but a job naming a protected environment will not start
+from a ref the rule excludes.
+
+**3. Configure MSI signing, or accept releases with no MSI.**
+
+`.github/workflows/agent-msi.yml` refuses to attach an unsigned package to a
+release (audit M-07). Set the repository secrets `MSI_SIGNING_PFX_BASE64` and
+`MSI_SIGNING_PFX_PASSWORD` and the repository variable `MSI_SIGNING_SUBJECT`
+(the exact signer subject, as Windows prints it). Until then, releases publish
+**with no MSI asset** — which is the intended failure, not a regression: the
+package installs a SYSTEM-level scheduled task, and a checksum from the same
+release authenticates nobody. Then set `EXSIEM_MSI_EXPECTED_SIGNER` on each
+server so the fetch refuses anything else (`docs/CONFIGURATION.md`).

@@ -40,12 +40,30 @@
 # and the package is cached only if `osslsigncode verify` accepts its signature
 # and that CN is the signer — a second trust domain, independent of release
 # authority. Fail-closed once set: a missing osslsigncode, an unsigned package
-# or a different signer all abort. Unset, behaviour is unchanged.
+# or a different signer all abort.
+#
+# --from IS THE WEAKEST PATH, AND NO LONGER THE LOOSEST (2.1339.0 audit, M-07).
+# A file handed to this script directly has no release behind it at all. Until
+# now a --from package with no sidecar printed one WARNING line and was cached
+# as UNVERIFIED anyway, and the signer check stayed optional there too — so the
+# documented air-gap procedure installed a SYSTEM-level package on the strength
+# of a filename. --from now requires BOTH: a .sha256 beside the file, and
+# EXSIEM_MSI_EXPECTED_SIGNER naming the publisher it must have come from.
+#
+# There is exactly one way past that, for developing ExSIEM itself:
+#   EXSIEM_MSI_ALLOW_UNVERIFIED=yes-i-am-developing-exsiem
+# Disabled by default, spelled so nobody sets it by accident, and every run it
+# permits says UNVERIFIED in the output. It is not a deployment setting.
 
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${EXSIEM_AGENT_DIST_DIR:-$here/agent-dist}"
+# The development-only override (see the header). Compared against the whole
+# token, so a truthy "1" or "true" does nothing.
+DEV_OVERRIDE_TOKEN="yes-i-am-developing-exsiem"
+DEV_UNVERIFIED=0
+if [ "${EXSIEM_MSI_ALLOW_UNVERIFIED:-}" = "$DEV_OVERRIDE_TOKEN" ]; then DEV_UNVERIFIED=1; fi
 # owner/repo the releases live under. Override for a fork or a private mirror.
 RELEASE_REPO="${EXSIEM_RELEASE_REPO:-Arkus626/ExSIEM-fixed}"
 
@@ -61,7 +79,7 @@ FROM=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) [ $# -ge 2 ] || { echo "--from requires a path or URL" >&2; exit 1; }; FROM="$2"; shift 2 ;;
-    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -118,8 +136,10 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
 if [ -n "$FROM" ]; then
   # A file the operator already has (downloaded from the Actions artifact, or
-  # carried onto an air-gapped host). Verified against a sidecar .sha256 when
-  # one is beside it; otherwise recorded as unverified, loudly.
+  # carried onto an air-gapped host). The sidecar is picked up here if it is
+  # beside the file; the verification block below REQUIRES it, and requires
+  # EXSIEM_MSI_EXPECTED_SIGNER as well, unless the development-only override is
+  # set (audit M-07 — this path used to warn and cache anyway).
   case "$FROM" in
     http://*|https://*) echo "  -> $FROM"; DL "$FROM" "$tmp/$ASSET" || { echo "Download failed" >&2; exit 1; }
                         DL "$FROM.sha256" "$tmp/$ASSET.sha256" || true ;;
@@ -187,8 +207,36 @@ if [ -f "$tmp/$ASSET.sha256" ]; then
   [ -n "$want" ] || { echo "$ASSET.sha256 carries no hash — refusing to cache an unverified package." >&2; exit 1; }
   [ "$want" = "$got" ] || { echo "Checksum mismatch for $ASSET (want $want, got $got) — aborting." >&2; exit 1; }
   echo "  verified sha256 $got"
+elif [ "$DEV_UNVERIFIED" = 1 ]; then
+  echo "  WARNING: no .sha256 beside the supplied file, and EXSIEM_MSI_ALLOW_UNVERIFIED is set" >&2
+  echo "           — caching this package UNVERIFIED. Never do this on a server." >&2
 else
-  echo "  WARNING: no .sha256 beside the supplied file — cached UNVERIFIED (from --from)." >&2
+  # Audit M-07. This used to be a warning. The package installs a SYSTEM-level
+  # scheduled task on every Windows endpoint it reaches, and without the sidecar
+  # nothing at all has been checked about the bytes — not their integrity, not
+  # their origin.
+  echo "No $ASSET.sha256 beside the supplied file — refusing to cache an unverified package." >&2
+  echo "Copy the .sha256 sidecar from the release (or the 'Agent MSI' workflow artifact, which" >&2
+  echo "carries both) next to the file and re-run. For local ExSIEM development only:" >&2
+  echo "  EXSIEM_MSI_ALLOW_UNVERIFIED=$DEV_OVERRIDE_TOKEN bash tools/fetch-agent-msi.sh --from ..." >&2
+  exit 1
+fi
+
+# Audit M-07, the other half. A checksum authenticates nobody: the sidecar
+# travels with the package, so on the --from path — where there is no release
+# authority behind either — the operator must also say whose signature the file
+# is supposed to carry. The release path already fails closed on a missing
+# sidecar; this makes the locally supplied path prove publisher as well as
+# integrity.
+if [ -n "$FROM" ] && [ -z "${EXSIEM_MSI_EXPECTED_SIGNER:-}" ] && [ "$DEV_UNVERIFIED" != 1 ]; then
+  echo "EXSIEM_MSI_EXPECTED_SIGNER is not set, and --from supplies a package with no release behind it." >&2
+  echo "A SHA-256 sidecar proves the bytes are intact, not who produced them — and this package" >&2
+  echo "installs a SYSTEM-level scheduled task. Name the publisher it must carry:" >&2
+  echo "  EXSIEM_MSI_EXPECTED_SIGNER='Example Corp' bash tools/fetch-agent-msi.sh --from $FROM" >&2
+  echo "(the CN of the code-signing certificate .github/workflows/agent-msi.yml signed it with;" >&2
+  echo " osslsigncode must be installed). For local ExSIEM development only:" >&2
+  echo "  EXSIEM_MSI_ALLOW_UNVERIFIED=$DEV_OVERRIDE_TOKEN ..." >&2
+  exit 1
 fi
 
 # Sanity: an MSI is an OLE compound document and starts with D0 CF 11 E0.

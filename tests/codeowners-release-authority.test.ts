@@ -9,17 +9,33 @@
  * remediation could not make from code. Half of it can: the file itself.
  *
  * With it present, GitHub requests the owner's review on any pull request that
- * touches a matched path, and the `main` ruleset can make that review required
- * ("require review from Code Owners" on a pull-request rule). That second half
- * stays a repository setting — it also ends direct pushes to those paths, which
- * is the owner's call, and CONTRIBUTING.md says so.
+ * touches a matched path. Requesting is not requiring: that is a rule on the
+ * `main` ruleset, and the 2.1339.0 audit found the shipped ruleset carried
+ * `deletion`, `non_fast_forward` and `required_status_checks` and nothing else
+ * — no pull-request rule, no Code Owner review (M-10). So a contributor who
+ * could update `main` could rewrite the release workflows, move an action pin,
+ * edit the ruleset, or delete the ownership itself with no owner review at all,
+ * and the regression that existed verified the declaration rather than the
+ * enforcement. Required status checks do not close that: they execute the
+ * proposed revision, so a workflow change can alter the very control being
+ * evaluated.
  *
- * This gate keeps the file present and covering every release-authority
- * surface: the workflows that tag, sign and attach; the ruleset that protects
- * main; the Dependabot policy that moves the pins; the release tooling that
- * writes the version surfaces; and CODEOWNERS itself, so the ownership cannot
- * be edited away without its owner. It also refuses a pattern that matches
+ * This gate now reads BOTH halves. It keeps the file present and covering every
+ * release-authority surface — the workflows that tag, sign and attach; the
+ * ruleset that protects main; the Dependabot policy that moves the pins; the
+ * release tooling that writes the version surfaces; and CODEOWNERS itself, so
+ * ownership cannot be edited away without its owner — and it parses
+ * `.github/rulesets/main-ci-gate.json` and requires the pull-request rule that
+ * turns "requested" into "required". It also refuses a pattern that matches
  * nothing in the tree, because a dead pattern reads as coverage and is not.
+ *
+ * WHAT IT CANNOT PROVE, said plainly rather than implied by a green tick: the
+ * ruleset JSON in this repository is a DECLARATION. GitHub's live branch and
+ * ruleset settings are not readable from a checkout, and nothing here applies
+ * them. An owner has to import the file and confirm it — CONTRIBUTING.md,
+ * "Owner-side settings this repository cannot apply for itself", gives the
+ * exact `gh api` calls, and this gate checks that instruction exists, which is
+ * the most a file in the tree can honestly do.
  *
  * Matching follows GitHub's CODEOWNERS rules for the shapes used here: a
  * leading `/` anchors to the repository root, a trailing `/` matches the
@@ -136,6 +152,62 @@ console.log("\n=== every release-authority surface is owned ===");
 for (const path of MUST_BE_OWNED) {
   const { rule, owners } = ownersOf(rules, path);
   ok(owners.length > 0, `${path} → ${owners.join(" ") || "NO OWNER"}${rule ? `  (line ${rule.line}: ${rule.pattern})` : ""}`);
+}
+
+console.log("\n=== the ruleset REQUIRES that owner's review, not merely requests it ===");
+{
+  const RULESET = ".github/rulesets/main-ci-gate.json";
+  const rsPath = join(ROOT, RULESET);
+  const rsPresent = existsSync(rsPath);
+  ok(rsPresent, `${RULESET} exists`);
+  if (rsPresent) {
+    const rs = JSON.parse(readFileSync(rsPath, "utf8"));
+    ok(rs.enforcement === "active", `enforcement is "active" — got ${JSON.stringify(rs.enforcement)}`);
+    ok(Array.isArray(rs.conditions?.ref_name?.include) && rs.conditions.ref_name.include.includes("~DEFAULT_BRANCH"),
+      "it targets the default branch");
+
+    const types: string[] = (rs.rules ?? []).map((r: any) => r.type);
+    for (const t of ["deletion", "non_fast_forward", "required_status_checks", "pull_request"]) {
+      ok(types.includes(t), `the ruleset carries a \`${t}\` rule (types: ${types.join(", ")})`);
+    }
+
+    const pr = (rs.rules ?? []).find((r: any) => r.type === "pull_request");
+    const params = pr?.parameters ?? {};
+    ok(params.require_code_owner_review === true,
+      `the pull-request rule requires Code Owner review — got ${JSON.stringify(params.require_code_owner_review)}. Without it, CODEOWNERS only REQUESTS a review and the release authority can be rewritten without one.`);
+    ok(Number(params.required_approving_review_count ?? 0) >= 1,
+      `…and at least one approval — got ${JSON.stringify(params.required_approving_review_count)}`);
+    ok(params.require_last_push_approval === true,
+      "…and re-approval after the last push, so approval cannot be collected and then the diff changed");
+    ok(params.dismiss_stale_reviews_on_push === true,
+      "…and stale reviews are dismissed on a push");
+
+    // A pull-request rule with a standing bypass is a pull-request rule for
+    // everyone except the person most able to change release authority.
+    ok(Array.isArray(rs.bypass_actors) && rs.bypass_actors.length === 0,
+      `no standing bypass actors — got ${JSON.stringify(rs.bypass_actors)}. Break-glass is a temporary entry removed in the same sitting; CONTRIBUTING.md says so.`);
+
+    // Every path CODEOWNERS claims is only protected if the RULE applies to the
+    // branch those paths live on. The ruleset targets the default branch and
+    // excludes nothing — an exclusion would be a hole shaped like a path.
+    ok(Array.isArray(rs.conditions?.ref_name?.exclude) && rs.conditions.ref_name.exclude.length === 0,
+      `…and excludes no ref from the default-branch condition — got ${JSON.stringify(rs.conditions?.ref_name?.exclude)}`);
+  }
+}
+
+console.log("\n=== …and the half a file cannot enforce is written where an owner will find it ===");
+{
+  const contributing = readFileSync(join(ROOT, "CONTRIBUTING.md"), "utf8");
+  const section = contributing.slice(contributing.indexOf("## Owner-side settings"));
+  ok(section.length > 0, "CONTRIBUTING.md has an \"Owner-side settings\" section");
+  ok(/main-ci-gate\.json/.test(section), "…which names the ruleset file to apply");
+  ok(/gh api/.test(section), "…with the command that applies it");
+  ok(/bypass_actors/.test(section) && /break-glass|Break-glass/i.test(section),
+    "…and says what break-glass looks like and that it is removed again");
+  ok(/Settings → Environments → release/.test(section) && /Deployment branches/.test(section),
+    "…and the `release` environment's required reviewers and main-only deployment-branch rule");
+  ok(/cannot apply|does not prove|cannot apply itself/i.test(contributing),
+    "…and states that a file in this repository cannot apply any of it");
 }
 
 console.log(`\n${failed === 0 ? "✅" : "❌"} codeowners-release-authority: ${passed} passed, ${failed} failed`);

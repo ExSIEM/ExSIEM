@@ -151,13 +151,37 @@ console.log("\n── the server refuses a package the expected signer did not s
       return { r, cached, label };
     };
 
-    // 1. Unset: today's behaviour, byte for byte — sidecar verified, cached,
-    //    no signature check attempted.
+    // 1. Unset, on the --from path: REFUSED (2.1339.0 audit, M-07). This case
+    //    used to assert the opposite — "verified against its sidecar and cached
+    //    as before" — and that assertion is the finding, written down. A file
+    //    handed to this script has no release behind it, and a sidecar that
+    //    travels with the bytes authenticates nobody, so the locally supplied
+    //    path now has to name the publisher it claims to come from.
     {
       const { r, cached } = attempt("unset", { EXSIEM_MSI_EXPECTED_SIGNER: undefined }, false);
-      ok(r.status === 0 && cached, `EXSIEM_MSI_EXPECTED_SIGNER unset: the package is verified against its sidecar and cached as before  [exit ${r.status}]`);
+      ok(r.status === 1 && !cached, `EXSIEM_MSI_EXPECTED_SIGNER unset on the --from path: refused, nothing cached  [exit ${r.status}]`);
+      ok(/EXSIEM_MSI_EXPECTED_SIGNER is not set/.test(r.stderr) && /SYSTEM-level scheduled task/.test(r.stderr),
+        "…and the message names the setting and why a SYSTEM-level package needs it");
+    }
+    // 1b. …unless the development-only override is spelled out in full. It is
+    //     the ONE way past, it is not a truthy flag, and it announces itself.
+    {
+      const { r, cached } = attempt("dev override", {
+        EXSIEM_MSI_EXPECTED_SIGNER: undefined,
+        EXSIEM_MSI_ALLOW_UNVERIFIED: "yes-i-am-developing-exsiem",
+      }, false);
+      ok(r.status === 0 && cached, `EXSIEM_MSI_ALLOW_UNVERIFIED=yes-i-am-developing-exsiem: cached for local development  [exit ${r.status}]`);
       ok(/verified sha256/.test(r.stdout) && !/Authenticode/.test(r.stdout + r.stderr),
-        "…and no signature check is attempted");
+        "…the sidecar is still checked, and no signature check is attempted");
+    }
+    // 1c. A truthy value is not the token. "1" and "true" are what someone
+    //     reaches for when a script refuses them, and neither may work.
+    for (const bogus of ["1", "true", "yes"]) {
+      const { r, cached } = attempt(`bogus ${bogus}`, {
+        EXSIEM_MSI_EXPECTED_SIGNER: undefined,
+        EXSIEM_MSI_ALLOW_UNVERIFIED: bogus,
+      }, false);
+      ok(r.status === 1 && !cached, `EXSIEM_MSI_ALLOW_UNVERIFIED=${bogus} is not the override token — still refused  [exit ${r.status}]`);
     }
     // 2. Set, but no osslsigncode on PATH: fail closed.
     if (hostHasOsslsigncode) {

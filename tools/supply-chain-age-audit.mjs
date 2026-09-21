@@ -40,7 +40,21 @@
  * measures is exposure: how long the ecosystem has had to notice a bad release
  * before it reaches this build. That is the whole claim.
  *
- *   node tools/supply-chain-age-audit.mjs [--changed] [--json]
+ * IT FAILS CLOSED, AND THAT IS WHY IT NEEDS THE NETWORK. Every answer here
+ * comes from the registry, so a package whose publish time cannot be read has
+ * not been checked — and for two years the tool PRINTED those under "could not
+ * be checked" and then exited 0 anyway. Run with no network, that is 1,415
+ * unchecked packages and a green tick: precisely the shape of gate the 2.1339.0
+ * audit (M-06) asked to see wired into CI, which would have made an offline
+ * runner look like a clean supply chain. An unresolved package is now a
+ * FAILURE. When every package is unresolved the message says so plainly —
+ * that is what "offline" looks like from in here, and it is not a pass.
+ *
+ * `--allow-unresolved` downgrades that to a warning, for the one legitimate
+ * case: a dependency on a private or internal registry this host cannot reach.
+ * It is opt-in, it is printed loudly, and no workflow passes it.
+ *
+ *   node tools/supply-chain-age-audit.mjs [--changed] [--json] [--allow-unresolved]
  *
  * #StumpIndustriesLLC;)
  */
@@ -54,6 +68,9 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const checkChangedOnly = process.argv.includes("--changed");
 const checkAll = !checkChangedOnly;
 const asJson = process.argv.includes("--json");
+// A package the registry would not answer for is a package this audit did not
+// check. Failing on it is the default; see the header for the one exception.
+const allowUnresolved = process.argv.includes("--allow-unresolved");
 const REGISTRY = (process.env.NPM_CONFIG_REGISTRY ?? "https://registry.npmjs.org").replace(/\/$/, "");
 
 // ── The policy the repo declares ─────────────────────────────────────────────
@@ -256,7 +273,7 @@ await Promise.all(Array.from({ length: Math.min(CONCURRENCY, subjects.length) },
 findings.sort((a, b) => a.ageHours - b.ageHours);
 
 if (asJson) {
-  console.log(JSON.stringify({ minAgeMinutes, checked: subjects.length, findings, unknown }, null, 2));
+  console.log(JSON.stringify({ minAgeMinutes, checked: subjects.length, findings, unknown, allowUnresolved }, null, 2));
 }
 
 // A package excluded from the policy must be pinned exactly, or nothing decides
@@ -268,9 +285,20 @@ const unpinnedExclusions = [...excluded].filter(
 
 if (!asJson) {
   if (unknown.length) {
-    console.log(`  ℹ ${unknown.length} package(s) could not be checked (private registry, unpublished, network):`);
+    const verb = allowUnresolved ? "⚠ WARNING (--allow-unresolved)" : "❌";
+    console.log(`  ${verb} ${unknown.length} package(s) could not be checked against the registry:`);
     for (const u of unknown.slice(0, 10)) console.log(`      ${u.name}@${u.version} — ${u.why}`);
     if (unknown.length > 10) console.log(`      … and ${unknown.length - 10} more`);
+    // Every subject unresolved is not "some packages are odd", it is "this host
+    // has no registry". Saying which one it is saves the next reader the
+    // fifteen minutes it cost the first.
+    if (unknown.length === subjects.length) {
+      console.log("");
+      console.log(`      Every one of the ${subjects.length} package(s) failed the same way, which is what`);
+      console.log("      no network access to the registry looks like from in here. This audit");
+      console.log("      cannot pass offline: an unchecked package is not an aged package.");
+      console.log(`      Registry: ${REGISTRY}`);
+    }
     console.log("");
   }
 
@@ -293,6 +321,15 @@ if (!asJson) {
 }
 
 const blocking = findings.filter((f) => !f.excluded);
+// Unresolved == unchecked. See the header: printing these and exiting 0 is how
+// an offline runner reported a clean supply chain.
+const unresolvedBlocks = allowUnresolved ? 0 : unknown.length;
+if (unresolvedBlocks) {
+  console.log(`❌ ${unknown.length} package version(s) could not be checked, so they were not checked.`);
+  console.log("   Restore registry access and re-run, or — only for a genuinely unreachable");
+  console.log("   private registry — re-run with --allow-unresolved, which says in the log that");
+  console.log("   these packages went unaudited.\n");
+}
 if (unpinnedExclusions.length) {
   console.log(`❌ ${unpinnedExclusions.length} package(s) are excluded from the age policy but carry no exact pin:`);
   for (const n of unpinnedExclusions) console.log(`   ${n}`);
@@ -310,4 +347,4 @@ if (blocking.length) {
   }
   console.log("");
 }
-process.exit(blocking.length || unpinnedExclusions.length ? 1 : 0);
+process.exit(blocking.length || unpinnedExclusions.length || unresolvedBlocks ? 1 : 0);

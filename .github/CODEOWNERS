@@ -1,12 +1,17 @@
 # Code owners for the release-authority surfaces.
 #
 # GitHub requests a review from the owner on any pull request that touches a
-# matched path. Whether that review is REQUIRED is a setting on the `main`
-# ruleset ("require review from Code Owners" on a pull-request rule), and it is
-# the repository owner's call: it also ends direct pushes to these paths. See
-# CONTRIBUTING.md, "Release assets and provenance".
-# tests/codeowners-release-authority.test.ts keeps every surface below owned.
-# The last matching line wins.
+# matched path. Whether that review is REQUIRED is a rule on the `main` ruleset
+# ("require review from Code Owners" on a pull-request rule).
+#
+# As of 2.1339.0 (audit M-10) `.github/rulesets/main-ci-gate.json` declares that
+# rule — one approval, Code Owner review, stale reviews dismissed on a push, no
+# bypass actors — and requiring a pull request also ends direct pushes to main.
+# A JSON file in this repository cannot apply itself: an owner imports it, and
+# CONTRIBUTING.md, "Owner-side settings this repository cannot apply for
+# itself", has the exact `gh api` calls and the break-glass procedure.
+# tests/codeowners-release-authority.test.ts keeps every surface below owned AND
+# parses that ruleset. The last matching line wins.
 
 # The workflows that run CI, cut the tag, sign the MSI and attach the add-ons.
 /.github/workflows/            @Arkus626
@@ -22,3 +27,9 @@
 # the README banner, the API document versions and the Helm appVersion.
 /tools/release-notes.mjs       @Arkus626
 /tools/stamp-docs-version.mjs  @Arkus626
+
+# The tools a release now DEPENDS on to pass: the dependency-age audit that
+# gates CI and the release (M-06), and the fetch that decides whether a
+# privileged package reaches a server at all (M-07).
+/tools/supply-chain-age-audit.mjs  @Arkus626
+/tools/fetch-agent-msi.sh          @Arkus626
