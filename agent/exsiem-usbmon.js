@@ -280,7 +280,6 @@ function diffDevices(prev, curr) {
  *   exec?: (cmd: string, timeoutMs: number) => string,
  *   readFileSync?: (p: string) => string,
  *   readdirSync?: (p: string) => string[],
- *   existsSync?: (p: string) => boolean,
  * }} options
  */
 function createUsbMon(options = {}) {
@@ -310,7 +309,6 @@ function createUsbMon(options = {}) {
     }),
     readFileSync: options.readFileSync || ((p) => fs.readFileSync(p, "utf8")),
     readdirSync: options.readdirSync || ((p) => fs.readdirSync(p)),
-    existsSync: options.existsSync || ((p) => fs.existsSync(p)),
   };
 
   // ── State ──
@@ -337,9 +335,6 @@ function createUsbMon(options = {}) {
   }
   function listDir(p) {
     try { const l = deps.readdirSync(p); return Array.isArray(l) ? l : []; } catch { return []; }
-  }
-  function exists(p) {
-    try { return !!deps.existsSync(p); } catch { return false; }
   }
   function joinPath(dir, name) {
     const sep = platform === "win32" ? "\\" : "/";

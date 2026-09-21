@@ -1,0 +1,60 @@
+/**
+ * GET /api/agents/installer-capabilities — what this server can build for the
+ * Agents page, and the address it would bake in.
+ *
+ * The address is resolved exactly as the download routes resolve it, so the
+ * dialog can SHOW it before anyone runs the file on an endpoint. Silence here
+ * is what let http://127.0.0.1:5000 reach a fleet: the operator had no way to
+ * see the value until an agent failed. windowsExe is the one the page leads
+ * with, so it is reported first: it needs only what ships with ExSIEM plus the
+ * official node.exe (public, checksum-verified, cached after the first build)
+ * — no release asset, no msitools, no Windows machine.
+ *
+ * Moved out of server/routes.ts unchanged (module-size ratchet); registered
+ * from registerRoutes at the same position, before GET /api/agents/:id.
+ *
+ * #StumpIndustriesLLC;)
+ */
+
+import type { Express, Request, Response } from "express";
+import { windowsMsiCapability } from "../agentMsi";
+import { isAuthenticated } from "../auth";
+import { InstallerBaseUrlError, resolveInstallerBaseUrl, type ResolvedInstallerBaseUrl } from "../lib/installerBaseUrl";
+import { createChildLogger } from "../logger";
+import { apiLimiter, enforceTenantIsolation } from "../security";
+
+const routeLog = createChildLogger("routes:agent-installer-capabilities");
+
+type ServerAddress =
+  | (Omit<ResolvedInstallerBaseUrl, "candidates"> & { candidates: ResolvedInstallerBaseUrl["candidates"] })
+  | { error: string; guidance: string[]; candidates: ResolvedInstallerBaseUrl["candidates"] };
+
+export function registerAgentInstallerCapabilitiesRoute(app: Express): void {
+  // `void (async () => …)()`: the handler answers on every path, and a file
+  // outside the lint baseline is held to zero findings (no-misused-promises).
+  app.get("/api/agents/installer-capabilities", isAuthenticated, apiLimiter, enforceTenantIsolation, (req: Request, res: Response) => { void (async () => {
+    res.setHeader("Cache-Control", "no-store");
+    let serverAddress: ServerAddress;
+    try {
+      serverAddress = await resolveInstallerBaseUrl(req);
+    } catch (e: any) {
+      if (!(e instanceof InstallerBaseUrlError)) {
+        routeLog.error(`installer address resolution failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+        return res.status(500).json({ error: "Failed to resolve the installer address" });
+      }
+      serverAddress = { error: e.message, guidance: e.guidance, candidates: e.candidates };
+    }
+    try {
+      const { exeToolingAvailable } = await import("../agentExe");
+      const exe = exeToolingAvailable();
+      res.json({
+        windowsExe: { available: exe.ok, ...(exe.reason ? { reason: exe.reason } : {}) },
+        windowsMsi: windowsMsiCapability(),
+        serverAddress,
+      });
+    } catch (e: any) {
+      routeLog.error(`installer capabilities failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+      res.status(500).json({ error: "Failed to determine installer capabilities" });
+    }
+  })(); });
+}

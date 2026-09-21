@@ -8,17 +8,23 @@
  * files verify swaps them into the install dir (backing the current files up to
  * a .bak rollback dir first) and restarts.
  *
- * TRUST MODEL (honest — identical to active-response):
+ * TRUST MODEL:
  *   - The agent authenticates every request with its Bearer API key over TLS.
- *     That authenticated channel is the real trust boundary.
  *   - The per-file sha256 gives integrity against a corrupted/truncated
  *     download — an all-or-nothing gate: ANY mismatch aborts before ANY file is
- *     swapped into the install dir.
- *   - The manifest HMAC signature is defence-in-depth the SERVER owns. The agent
- *     does NOT hold the server secret, so by DEFAULT it cannot verify the
- *     signature (exactly like active-response). An operator who wants true
- *     end-to-end verification sets config.updateVerifyToken to the server's HMAC
- *     signing secret; the agent then re-derives and checks the signature itself.
+ *     swapped into the install dir. It comes from the same server as the
+ *     files, so it proves nothing about WHO published the manifest.
+ *   - Authenticity comes from the manifest's Ed25519 `signatureEd25519`,
+ *     verified HERE against the server's public key this agent pins as
+ *     config.serverSigningKey (baked in by the installer, or pinned on first
+ *     contact — see exsiem-agent.js). No server secret is on the endpoint, so a
+ *     compromised endpoint cannot sign for the fleet. With a pinned key, a
+ *     manifest whose Ed25519 signature is missing, from another key, or
+ *     invalid is REFUSED (verify-failed / bad-signature).
+ *   - The legacy HMAC `signature` under a copied config.updateVerifyToken is
+ *     still checked when the token is configured — an additional check, not
+ *     the anchor. Without a pinned key the token/allowUnsignedUpgrade policy
+ *     below applies unchanged, and the agent says once that no key is pinned.
  *
  * ROLLBACK: a swap writes an "upgrade-in-progress" marker BEFORE moving files.
  * The post-restart agent calls onStartup() early (counts the boot attempt) and
@@ -88,6 +94,90 @@ function canonicalManifest(version, files) {
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .map((f) => `${f.name}:${f.sha256}`);
   return [version, ...lines].join("\n");
+}
+
+// ── Ed25519 (asymmetric) verification — shared with exsiem-ktelfetch.js and
+// exsiem-actions.js, which require these from here so the fleet has ONE
+// implementation of the check that gates root-privileged code.
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+
+/** True when `value` is a canonical base64 Ed25519 SPKI public key (44 DER bytes). */
+function isEd25519PublicKey(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9+/]+=*$/.test(value)) return false;
+  const der = Buffer.from(value, "base64");
+  return der.length === 44
+    && der.subarray(0, ED25519_SPKI_PREFIX.length).equals(ED25519_SPKI_PREFIX)
+    && der.toString("base64") === value;
+}
+
+/** First 8 hex of sha256 over the SPKI DER — the server's `signingKeyId`. */
+function signingKeyIdOf(publicKeyBase64) {
+  try {
+    return crypto.createHash("sha256").update(Buffer.from(String(publicKeyBase64), "base64")).digest("hex").slice(0, 8);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verify a base64 Ed25519 signature over a canonical string with a base64 SPKI
+ * public key. Never throws; anything malformed is a failed verification.
+ */
+function verifyEd25519Signature(canonical, signatureBase64, publicKeyBase64) {
+  try {
+    if (typeof signatureBase64 !== "string" || !signatureBase64 || !isEd25519PublicKey(publicKeyBase64)) return false;
+    const sig = Buffer.from(signatureBase64, "base64");
+    if (sig.length !== 64) return false;
+    const key = crypto.createPublicKey({ key: Buffer.from(publicKeyBase64, "base64"), format: "der", type: "spki" });
+    return crypto.verify(null, Buffer.from(String(canonical), "utf8"), key, sig);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The pinned-key verdict for a manifest-shaped object: `canonical` is the
+ * string both signatures cover, `manifest.signatureEd25519` the signature and
+ * `manifest.signingKeyId` the server's claim of which key signed. The reason
+ * distinguishes "no signature" (an older server, or one stripped in flight),
+ * "another key" (a rotated server, or an impersonator) and "invalid" so the
+ * refusal in the SIEM says what to do about it.
+ * @returns {{ok:boolean, reason?:string, keyId:string|null, signingKeyId:any}}
+ */
+function verifyEd25519Manifest(canonical, manifest, publicKeyBase64) {
+  const keyId = signingKeyIdOf(publicKeyBase64);
+  const signingKeyId = manifest && manifest.signingKeyId;
+  if (!isEd25519PublicKey(publicKeyBase64)) return { ok: false, reason: "pinned-key-invalid", keyId, signingKeyId };
+  if (!manifest || typeof manifest.signatureEd25519 !== "string" || !manifest.signatureEd25519) {
+    return { ok: false, reason: "no-ed25519-signature", keyId, signingKeyId };
+  }
+  if (typeof signingKeyId === "string" && signingKeyId && signingKeyId !== keyId) {
+    return { ok: false, reason: "other-key", keyId, signingKeyId };
+  }
+  if (!verifyEd25519Signature(canonical, manifest.signatureEd25519, publicKeyBase64)) {
+    return { ok: false, reason: "invalid", keyId, signingKeyId };
+  }
+  return { ok: true, keyId, signingKeyId };
+}
+
+/** Ed25519 verdict for an upgrade manifest (canonical form = canonicalManifest). */
+function verifyManifestEd25519(manifest, publicKeyBase64) {
+  const canonical = manifest ? canonicalManifest(manifest.version, manifest.files) : "";
+  return verifyEd25519Manifest(canonical, manifest, publicKeyBase64);
+}
+
+/** One sentence an operator can act on, for a failed Ed25519 verdict. */
+function describeEd25519Failure(verdict, what) {
+  switch (verdict && verdict.reason) {
+    case "pinned-key-invalid":
+      return `the pinned serverSigningKey in agent-config.json is not a valid Ed25519 public key — fix it or remove it and reinstall`;
+    case "no-ed25519-signature":
+      return `the ${what} carries no Ed25519 signature — this agent pins the server's signing key (${verdict.keyId}) and refuses an unsigned ${what}`;
+    case "other-key":
+      return `the ${what} was signed by key ${verdict.signingKeyId}, but this agent pins ${verdict.keyId}; if the server's key was rotated, update serverSigningKey in agent-config.json or reinstall`;
+    default:
+      return `the ${what}'s Ed25519 signature does not verify under the pinned server key (${verdict && verdict.keyId})`;
+  }
 }
 
 /**
@@ -169,6 +259,11 @@ function createSelfUpdate(opts = {}) {
   // Local-only, informed waiver of the signature requirement (see checkAndUpgrade).
   const allowUnsigned = () =>
     !!(typeof opts.allowUnsignedUpgrade === "function" ? opts.allowUnsignedUpgrade() : opts.allowUnsignedUpgrade);
+  // The server's Ed25519 public key this agent pins (config.serverSigningKey).
+  // Local-only like the token: a server that could set it would be choosing
+  // the key its own manifests are checked against.
+  const pinnedKey = () => (typeof opts.serverSigningKey === "function" ? opts.serverSigningKey() : opts.serverSigningKey) || null;
+  let noPinLogged = false;
 
   // Injected I/O — real agent wires these to its HTTP helpers; tests inject mocks.
   const fetchManifest = opts.fetchManifest; // async () => manifest
@@ -324,6 +419,37 @@ function createSelfUpdate(opts = {}) {
         { event: "available", fromVersion: currentVersion, toVersion: manifest.version, fileCount: manifest.files.length },
       );
 
+      // Asymmetric verification first: with the server's public key pinned, the
+      // manifest must carry an Ed25519 signature that verifies under it. This
+      // needs no secret on the endpoint, so it is the anchor; the HMAC token
+      // below is then an ADDITIONAL check when configured, never a substitute.
+      const pinned = pinnedKey();
+      if (pinned) {
+        const verdict = verifyManifestEd25519(manifest, pinned);
+        if (!verdict.ok) {
+          emitEvent(
+            `Agent upgrade ABORTED: ${describeEd25519Failure(verdict, "manifest")}`,
+            "error",
+            { event: "verify-failure", reason: "bad-signature", detail: verdict.reason, keyId: verdict.keyId, signingKeyId: verdict.signingKeyId, toVersion: manifest.version },
+          );
+          return { status: "verify-failed", reason: "bad-signature", detail: verdict.reason };
+        }
+        const extraToken = verifyToken();
+        if (extraToken && !verifyManifestSignature(manifest, extraToken)) {
+          emitEvent(
+            "Agent upgrade ABORTED: manifest signature verification failed (the Ed25519 signature verified; the HMAC under updateVerifyToken did not)",
+            "error",
+            { event: "verify-failure", reason: "signature", toVersion: manifest.version },
+          );
+          return { status: "verify-failed", reason: "signature" };
+        }
+      } else {
+        if (!noPinLogged) {
+          noPinLogged = true;
+          log("no server signing key is pinned yet (serverSigningKey); the manifest is checked under the updateVerifyToken / allowUnsignedUpgrade policy until the server's key is pinned");
+        }
+      }
+
       // End-to-end signature verification. FAIL CLOSED without a token.
       //
       // The manifest's per-file sha256 comes from the same server that serves
@@ -338,8 +464,10 @@ function createSelfUpdate(opts = {}) {
       // refused LOUDLY, naming the setting, and an operator who knowingly
       // accepts unsigned delivery says so locally via allowUnsignedUpgrade
       // (never remote-pushable, default false).
-      const token = verifyToken();
-      if (!token) {
+      const token = pinned ? null : verifyToken();
+      if (pinned) {
+        // Verified above under the pinned key (and the token, when set).
+      } else if (!token) {
         if (!allowUnsigned()) {
           emitEvent(
             "Agent upgrade ABORTED: no manifest verification token configured. The manifest's sha256 values " +
@@ -466,7 +594,10 @@ function createSelfUpdate(opts = {}) {
   function onStartup() {
     try {
       const marker = readMarker();
-      if (!marker) return { status: "no-marker" };
+      if (!marker) {
+        const swept = sweepStaleImages();
+        return swept.length ? { status: "no-marker", sweptStaleImages: swept } : { status: "no-marker" };
+      }
       marker.attempts = (marker.attempts || 0) + 1;
       writeMarker(marker);
       if (marker.toVersion === currentVersion) {
@@ -480,6 +611,40 @@ function createSelfUpdate(opts = {}) {
     } catch (err) {
       return { status: "error", error: err.message };
     }
+  }
+
+  // Everything a swap or rollback renamed aside — <name>.old-<timestamp> beside
+  // the executable — is deleted once the new version confirms healthy, EXCEPT
+  // the image that was still running, which Windows will not let go of. It is
+  // an 80 MB file nothing will ever clean up, and a rollback that itself
+  // failed can leave several. On a boot with no marker (nothing in flight) the
+  // install dir is swept for them: bounded, per name, and logged, so a sweep
+  // that fails on one file (still locked) says so and moves on.
+  const MAX_STALE_SWEEP = 20;
+  function sweepStaleImages() {
+    const swept = [];
+    try {
+      if (typeof fs.readdirSync !== "function") return swept;
+      const names = fs.readdirSync(installDir);
+      for (const name of names) {
+        if (!/\.old-\d+$/.test(name)) continue;
+        if (swept.length >= MAX_STALE_SWEEP) {
+          log(`stale-image sweep stopped at ${MAX_STALE_SWEEP} files; the rest go on the next start`);
+          break;
+        }
+        const abs = path.join(installDir, name);
+        try {
+          fs.rmSync(abs, { force: true });
+          swept.push(name);
+          log(`removed stale image ${name} left by a previous upgrade`);
+        } catch (e) {
+          log(`could not remove stale image ${name} (${e && e.message}); it will be retried on the next start`);
+        }
+      }
+    } catch (e) {
+      log(`stale-image sweep skipped: ${e && e.message}`);
+    }
+    return swept;
   }
 
   /** True while an upgrade marker is present (a swap not yet confirmed healthy). */
@@ -525,6 +690,13 @@ module.exports = {
   isNewerVersion,
   canonicalManifest,
   verifyManifestSignature,
+  // Ed25519 helpers — shared with exsiem-ktelfetch.js and exsiem-actions.js.
+  isEd25519PublicKey,
+  signingKeyIdOf,
+  verifyEd25519Signature,
+  verifyEd25519Manifest,
+  verifyManifestEd25519,
+  describeEd25519Failure,
   isSafeName,
   parseVersion,
   MAX_START_ATTEMPTS,

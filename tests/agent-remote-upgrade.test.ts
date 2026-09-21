@@ -57,7 +57,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(here, "..");
 const AGENT_SRC = join(ROOT, "agent");
 const requireCjs = createRequire(import.meta.url);
-const { createSelfUpdate, verifyManifestSignature, isSupervised } = requireCjs("../agent/exsiem-selfupdate.js");
+const { createSelfUpdate, verifyManifestSignature, verifyManifestEd25519, isSupervised } = requireCjs("../agent/exsiem-selfupdate.js");
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 
 // The server signs manifests with this; the agent verifies with the same value
@@ -121,6 +121,13 @@ console.log("\n2. a single-executable agent is offered the file that actually ru
       "and the AGENT's verifier accepts the SERVER's signature over the SEA manifest");
     ok(!verifyManifestSignature({ ...man, version: "0.0.1" }, effectiveManifestVerifyToken()),
       "while a manifest whose version was altered in flight is rejected");
+    // …and the Ed25519 signature beside the HMAC, verifiable with the public
+    // key alone (the pinned serverSigningKey), through the same agent module.
+    const { agentSigningPublicKeyBase64 } = await import("../server/agentSigning");
+    ok(verifyManifestEd25519(man, agentSigningPublicKeyBase64()).ok === true,
+      "the AGENT's Ed25519 verifier accepts the SERVER's signature over the SEA manifest with the public key");
+    ok(!verifyManifestEd25519({ ...man, version: "0.0.1" }, agentSigningPublicKeyBase64()).ok,
+      "and rejects the altered one");
     ok(canonicalManifest(man.version, man.files).startsWith(`${AGENT_VERSION}\n`),
       "the canonical form starts with the version, as the agent expects");
 

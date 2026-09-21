@@ -9,10 +9,12 @@
  * loop never once checked the service on any platform, and the uninstall path
  * quietly reported "scheduled task could not be removed". Node does not check
  * this at load time (a ReferenceError is a runtime error at the call site), and
- * eslint.config.js ignores agent/ entirely (LINT_ROOTS covers server/, shared/,
- * client/src, tests/ and tools/ — "the agent (plain JS with its own tests)"),
- * so no-undef, which is in js.configs.recommended and would have flagged both
- * lines, never ran on it.
+ * at the time eslint.config.js ignored agent/ entirely ("the agent (plain JS
+ * with its own tests)"), so no-undef, which is in js.configs.recommended and
+ * would have flagged both lines, never ran on it. agent/ is in the lint scope
+ * now (eslint.config.js "exsiem/agent", ratcheted by tools/lint-ratchet.mjs);
+ * this gate stays as the fast, focused check that fails on the one rule that
+ * matters here, independent of the baseline.
  *
  * WHAT THIS DOES. Runs ESLint's no-undef — that rule ONLY, so the agent's
  * other pre-existing recommended-rule findings do not make this gate noisy —
@@ -39,8 +41,8 @@ function ok(cond: unknown, msg: string) {
 
 const eslint = new ESLint({
   cwd: ROOT,
-  // Do not load eslint.config.js: its globalIgnores exclude agent/ on purpose,
-  // and this gate is about one rule on one directory.
+  // Do not load eslint.config.js: this gate is about one rule on one directory,
+  // and must stay red-capable on its own even if the config's scope changes.
   overrideConfigFile: true,
   ignore: false,
   overrideConfig: [

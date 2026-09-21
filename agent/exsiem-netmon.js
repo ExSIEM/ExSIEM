@@ -226,8 +226,8 @@ function parseProcNetConnections(text, file) {
     if (!Number.isFinite(localPort)) continue;
     const st = (f[3] || "").toUpperCase();
 
-    let state = null;
-    let direction = null;
+    let state;
+    let direction;
     if (proto === "tcp") {
       if (st === "0A") { state = "LISTEN"; direction = "listen"; }
       else if (st === "01") { state = "ESTABLISHED"; direction = "outbound"; }
@@ -285,12 +285,12 @@ function parseNetstatAno(output) {
     const remote = splitHostPort(t[2]);
 
     let rawState = "";
-    let pid = NaN;
+    let pid;
     if (proto === "tcp") { rawState = (t[3] || "").toUpperCase(); pid = parseInt(t[4], 10); }
     else { pid = parseInt(t[3], 10); }
 
-    let state = null;
-    let direction = null;
+    let state;
+    let direction;
     if (rawState === "LISTENING") { state = "LISTEN"; direction = "listen"; }
     else if (rawState === "ESTABLISHED") { state = "ESTABLISHED"; direction = "outbound"; }
     else continue; // UDP (no state) and transient TCP states are not reported
@@ -349,8 +349,8 @@ function parseMacNetstat(output) {
     if (!local) continue;
     const rawState = (t[5] || "").toUpperCase();
 
-    let state = null;
-    let direction = null;
+    let state;
+    let direction;
     if (rawState === "LISTEN") { state = "LISTEN"; direction = "listen"; }
     else if (rawState === "ESTABLISHED") { state = "ESTABLISHED"; direction = "outbound"; }
     else continue;
@@ -536,7 +536,7 @@ function createNetMon(options = {}) {
 
   function commForPid(pid, cache) {
     if (cache.has(pid)) return cache.get(pid);
-    let comm = null;
+    let comm;
     try { comm = String(deps.readFile(`/proc/${pid}/comm`)).trim() || null; } catch { comm = null; }
     cache.set(pid, comm);
     return comm;

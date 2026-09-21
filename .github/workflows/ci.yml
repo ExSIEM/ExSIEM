@@ -803,6 +803,8 @@ jobs:
         run: npx tsx tests/nvd-software-matching.test.ts
       - name: Dependency + Windows-update scanning (SCA lockfiles, ecosystem grouping)
         run: npx tsx tests/dep-scan.test.ts
+      - name: Agent package inventory (dpkg source packages and status, rpm epoch, apk, CRLF-safe Get-Package)
+        run: npx tsx tests/agent-package-inventory.test.ts
       - name: Microsoft parsers
         run: npx tsx tests/microsoft-parsers.test.ts
       - name: EDR collectors (mock)
@@ -817,7 +819,7 @@ jobs:
         run: npx tsx tests/agent-shutdown-inflight.test.ts
       - name: Agent config clamps (pushed/persisted values can't storm the scheduler, brick startup, mis-bind syslog, or uncap the OTLP body; tailer UTF-8-safe across reads)
         run: npx tsx tests/agent-config-clamps.test.ts
-      - name: Agent no-undef (the watchdog and the console uninstall called execFileSync without importing it; eslint.config.js ignores agent/, so no-undef never ran on it)
+      - name: Agent no-undef (the watchdog and the console uninstall called execFileSync without importing it while eslint.config.js ignored agent/; agent/ is ratcheted now, this is the fast one-rule check)
         run: npx tsx tests/agent-no-undef.test.ts
       - name: Agent core review fixes (execFileSync import, Security-log poll paging and failure report, list-key coercion, overlay before collectors, FIM baseline before watch, validated security-control keys, one interval clamp, AI-client collector enable-able)
         run: npx tsx tests/agent-review-core-fixes.test.ts
@@ -999,6 +1001,8 @@ jobs:
         run: npx tsx tests/agent-config-resolve.test.ts
       - name: Agent signed self-upgrade (semver, sha256/signature verify, stage→swap→rollback, all-or-nothing)
         run: npx tsx tests/agent-selfupdate.test.ts
+      - name: Agent Ed25519 signing (server key derivation, manifests/add-ons/actions verified on the agent, TOFU pin, pinned key not remotely replaceable, installer bakes the key, stale-image sweep, signing-key route)
+        run: npx tsx tests/agent-signing-ed25519.test.ts
       - name: Agent self-protection / anti-tamper (runtime+config integrity baseline, upgrade handshake, stop/unclean-shutdown recording)
         run: npx tsx tests/agent-selfprotect.test.ts
       - name: Agent groups + version manifest server (CRUD, assign, resolved config-pull, RBAC, signature roundtrip)

@@ -570,6 +570,24 @@ async function main(): Promise<void> {
   console.log("\n── Mutual verification ──");
   const peerKeys = sdk.generateIdentityKeys();
   let peerId = "", peerToken = "";
+  // The verifier's proof, in the documented canonical form, built from the
+  // SDK's general signRequest so that on an SDK predating signPeerVerification
+  // this gate reports red rather than dying on an undefined function. The
+  // SDK's own helper is exercised separately below.
+  const signVerifier = (priv: any, verifierId: string, peerInstanceId: string, nonce: string, ts?: number) =>
+    sdk.signRequest(priv, verifierId, "verify_peer", { nonce, peerInstanceId }, ts);
+  /** One complete request: the peer answers `nonce`, the verifier signs for it. */
+  const peerCheck = (verifierId: string, verifierPriv: any, over: Partial<any> = {}) => {
+    const nonce = over.nonce ?? sdk.newNonce();
+    const answer = over.answer ?? sdk.signPeerChallenge(peerKeys.privateKey, peerId, nonce);
+    const proof = over.proof ?? signVerifier(verifierPriv, verifierId, over.peerInstanceId ?? peerId, nonce);
+    return {
+      tenantId: TENANT, verifierInstanceId: verifierId,
+      verifierSignatureBase64: proof.signatureBase64, verifierTimestamp: proof.timestamp,
+      peerInstanceId: over.peerInstanceId ?? peerId, peerToken,
+      nonce, peerSignatureBase64: answer.signatureBase64, timestamp: answer.timestamp,
+    };
+  };
   {
     const reg = await AIS.registerAgent({
       tenantId: TENANT, agentType: "planner-agent", publicKeyBase64: peerKeys.publicKeyBase64,
@@ -579,14 +597,9 @@ async function main(): Promise<void> {
     peerToken = (await AIS.issueAttestation(TENANT, peerId, new Date(),
       sdk.signAttestChallenge(peerKeys.privateKey, peerId))).token!;
 
-    const nonce = sdk.newNonce();
-    const answer = sdk.signPeerChallenge(peerKeys.privateKey, peerId, nonce);
     AIS._resetReplayCache();
-    const r = await AIS.verifyPeer({
-      tenantId: TENANT, verifierInstanceId: instanceId, peerInstanceId: peerId,
-      peerToken, nonce, peerSignatureBase64: answer.signatureBase64, timestamp: answer.timestamp,
-    });
-    ok(r.ok === true, "a peer that answers the challenge correctly verifies");
+    const r = await AIS.verifyPeer(peerCheck(instanceId, keys.privateKey));
+    ok(r.ok === true, "a peer that answers the challenge correctly, asked by a verifier that signed, verifies");
     ok(r.peer?.capabilities.includes("send_message") === true,
       "…and its capability set is returned so the verifier can apply its OWN policy");
   }
@@ -596,10 +609,7 @@ async function main(): Promise<void> {
     const nonce = sdk.newNonce();
     const answer = sdk.signPeerChallenge(peerKeys.privateKey, peerId, sdk.newNonce());
     AIS._resetReplayCache();
-    const r = await AIS.verifyPeer({
-      tenantId: TENANT, verifierInstanceId: instanceId, peerInstanceId: peerId,
-      peerToken, nonce, peerSignatureBase64: answer.signatureBase64, timestamp: answer.timestamp,
-    });
+    const r = await AIS.verifyPeer(peerCheck(instanceId, keys.privateKey, { nonce, answer }));
     ok(r.ok === false, "an answer to a DIFFERENT nonce fails — a replayed transcript does not pass");
   }
   {
@@ -610,15 +620,120 @@ async function main(): Promise<void> {
       ownerPrincipal: "ian@corp.com", requestedCapabilities: ["search"],
     });
     await AIS.revokeInstance(TENANT, reg.instanceId!, "contained");
-    const nonce = sdk.newNonce();
-    const answer = sdk.signPeerChallenge(peerKeys.privateKey, peerId, nonce);
     AIS._resetReplayCache();
-    const r = await AIS.verifyPeer({
-      tenantId: TENANT, verifierInstanceId: reg.instanceId!, peerInstanceId: peerId,
-      peerToken, nonce, peerSignatureBase64: answer.signatureBase64, timestamp: answer.timestamp,
-    });
+    const r = await AIS.verifyPeer(peerCheck(reg.instanceId!, gone.privateKey));
     ok(r.ok === false && /verifier is not live/.test(r.reason),
-      "a REVOKED agent cannot use peer verification to keep probing its peers");
+      "a REVOKED agent cannot use peer verification to keep probing its peers — even holding its key");
+  }
+
+  // ── The verifier proves ITSELF ──────────────────────────────────────────
+  // A successful answer names the peer's owner and grant. Until the verifier
+  // had to sign, the only thing gating that on the verifier's side was NAMING
+  // a live instance id, which is printed in every audit line — so anyone who
+  // obtained a peer's fresh challenge answer could read the peer's grant as
+  // any live verifier. Everything below is a way of not having proved the
+  // verifier's key, and each must refuse.
+  console.log("\n── The verifier proves itself ──");
+  {
+    AIS._resetReplayCache();
+    const unsigned = peerCheck(instanceId, keys.privateKey);
+    const r = await AIS.verifyPeer({ ...unsigned, verifierSignatureBase64: "", verifierTimestamp: NaN });
+    ok(r.ok === false && /verifier did not prove key possession/.test(r.reason),
+      "THE POINT: naming a live verifier id with no verifier signature is refused — an id is not a secret");
+  }
+  {
+    // Someone who has the peer's answer but not the verifier's key.
+    AIS._resetReplayCache();
+    const impostor = generateKeyPairSync("ed25519");
+    const r = await AIS.verifyPeer(peerCheck(instanceId, impostor.privateKey));
+    ok(r.ok === false && /verifier did not prove key possession/.test(r.reason) && /does not verify/.test(r.reason),
+      "…and a verifier signature from the wrong key is refused, naming the verifier as what failed");
+  }
+  {
+    // The proof binds the peer and the challenge, so a captured proof cannot
+    // be re-aimed at another peer or reused for another nonce.
+    AIS._resetReplayCache();
+    const nonce = sdk.newNonce();
+    const otherPeer = signVerifier(keys.privateKey, instanceId, "00000000-0000-0000-0000-000000000000", nonce);
+    const r1 = await AIS.verifyPeer(peerCheck(instanceId, keys.privateKey, { nonce, proof: otherPeer }));
+    ok(r1.ok === false && /verifier did not prove key possession/.test(r1.reason),
+      "a verifier proof signed for a DIFFERENT peer id does not verify for this one");
+    AIS._resetReplayCache();
+    const otherNonce = signVerifier(keys.privateKey, instanceId, peerId, sdk.newNonce());
+    const r2 = await AIS.verifyPeer(peerCheck(instanceId, keys.privateKey, { nonce, proof: otherNonce }));
+    ok(r2.ok === false && /verifier did not prove key possession/.test(r2.reason),
+      "…and one signed for a different challenge does not verify for this one");
+  }
+  {
+    // Replay: the verifier's signature is single-use, exactly like a /verify
+    // request signature. A fresh peer answer for the same nonce isolates the
+    // verifier's proof as the thing being replayed.
+    AIS._resetReplayCache();
+    const nonce = sdk.newNonce();
+    const proof = signVerifier(keys.privateKey, instanceId, peerId, nonce);
+    const first = await AIS.verifyPeer(peerCheck(instanceId, keys.privateKey, { nonce, proof }));
+    const second = await AIS.verifyPeer(peerCheck(instanceId, keys.privateKey, {
+      nonce, proof, answer: sdk.signPeerChallenge(peerKeys.privateKey, peerId, nonce, Date.now() + 1),
+    }));
+    ok(first.ok === true && second.ok === false && /already been used/.test(second.reason),
+      "the same verifier signature spent twice → the second is refused as a replay");
+  }
+  {
+    AIS._resetReplayCache();
+    const stale = Date.now() - (AIS.REQUEST_SKEW_SECS + 60) * 1000;
+    const nonce = sdk.newNonce();
+    const proof = signVerifier(keys.privateKey, instanceId, peerId, nonce, stale);
+    const r = await AIS.verifyPeer(peerCheck(instanceId, keys.privateKey, { nonce, proof }));
+    ok(r.ok === false && /timestamp/.test(r.reason),
+      "a verifier signature from outside the skew window is refused — the same rule as /verify");
+  }
+  {
+    // Order matters: the proof is checked BEFORE the peer is looked up, so an
+    // unproven caller does not learn whether the peer id even exists.
+    AIS._resetReplayCache();
+    const unknownPeer = "00000000-0000-0000-0000-000000000000";
+    const r = await AIS.verifyPeer({
+      ...peerCheck(instanceId, keys.privateKey, { peerInstanceId: unknownPeer }),
+      verifierSignatureBase64: "", verifierTimestamp: NaN,
+    });
+    ok(r.ok === false && /verifier did not prove/.test(r.reason) && !/unknown peer/.test(r.reason),
+      "an unsigned request about an UNKNOWN peer is refused for the missing proof, not for the peer — the peer is not consulted first");
+  }
+  {
+    // The SDK's helper and the server agree on the bytes, and the SDK client
+    // actually sends the proof on the wire.
+    ok(typeof sdk.signPeerVerification === "function", "the SDK exports signPeerVerification");
+    ok(typeof (AIS as any).peerVerificationParamsHash === "function"
+      && sdk.paramsHash({ nonce: "n0nce-value", peerInstanceId: peerId }) === AIS.peerVerificationParamsHash(peerId, "n0nce-value"),
+      "…and its params hash over { nonce, peerInstanceId } is byte-identical to the server's canonical one");
+    if (typeof sdk.signPeerVerification === "function") {
+      AIS._resetReplayCache();
+      const nonce = sdk.newNonce();
+      const proof = sdk.signPeerVerification(keys.privateKey, instanceId, peerId, nonce);
+      const r = await AIS.verifyPeer(peerCheck(instanceId, keys.privateKey, { nonce, proof }));
+      ok(r.ok === true, "…so a proof from the SDK helper verifies");
+    }
+    // The client end to end: a fake transport captures the body verifyPeer()
+    // sends, and that exact body is then handed to the real service.
+    const sent: any[] = [];
+    const client = sdk.createAgentIdentityClient({
+      baseUrl: "https://siem.example", tenantId: TENANT, instanceId, privateKey: keys.privateKey,
+      fetchImpl: async (_url: string, init: any) => {
+        sent.push(JSON.parse(init.body));
+        return { status: 200, json: async () => ({ ok: true, reason: "captured" }) };
+      },
+    });
+    await client.verifyPeer(async (nonce: string) => {
+      const a = sdk.signPeerChallenge(peerKeys.privateKey, peerId, nonce);
+      return { instanceId: peerId, token: peerToken, timestamp: a.timestamp, signatureBase64: a.signatureBase64 };
+    });
+    const body = sent[0] ?? {};
+    ok(typeof body.verifierSignatureBase64 === "string" && body.verifierSignatureBase64.length > 0 && Number.isFinite(body.verifierTimestamp),
+      "the SDK client's verifyPeer() sends verifierSignatureBase64 and verifierTimestamp");
+    AIS._resetReplayCache();
+    const r = await AIS.verifyPeer({ ...body, verifierTimestamp: Number(body.verifierTimestamp), timestamp: Number(body.timestamp) });
+    ok(r.ok === true && r.peer?.capabilities.includes("search") === true,
+      "…and the body it sends is exactly what the service accepts");
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -738,18 +853,53 @@ async function main(): Promise<void> {
     ok(vAuth.status === 200 && /was not granted/.test(vAuth.text),
       "…while an authenticated caller denied on POLICY is still told which capability it lacks");
 
-    // /verify-peer: the caller proves nothing about itself beyond naming a
-    // verifier id, so an unknown verifier and a revoked one must read the same.
+    // /verify-peer: every refusal before the VERIFIER has proved its key must
+    // read the same — unknown verifier, revoked verifier, a live verifier that
+    // did not sign, one that signed with the wrong key, and a replay.
     const nonce = sdk.newNonce();
     const answer = sdk.signPeerChallenge(peerKeys.privateKey, peerId, nonce);
-    const pBody = (verifier: string) => ({
-      tenantId: TENANT, verifierInstanceId: verifier, peerInstanceId: peerId, peerToken, nonce,
-      peerSignatureBase64: answer.signatureBase64, timestamp: answer.timestamp,
-    });
-    const pU = await post("/api/ais/verify-peer", pBody(UNKNOWN));
-    const pR = await post("/api/ais/verify-peer", pBody(revoked.instanceId!));
+    const pBody = (verifier: string, priv: any) => {
+      const proof = signVerifier(priv, verifier, peerId, nonce);
+      return {
+        tenantId: TENANT, verifierInstanceId: verifier,
+        verifierSignatureBase64: proof.signatureBase64, verifierTimestamp: proof.timestamp,
+        peerInstanceId: peerId, peerToken, nonce,
+        peerSignatureBase64: answer.signatureBase64, timestamp: answer.timestamp,
+      };
+    };
+    AIS._resetReplayCache();
+    const pU = await post("/api/ais/verify-peer", pBody(UNKNOWN, wrongKey.privateKey));
+    const pR = await post("/api/ais/verify-peer", pBody(revoked.instanceId!, revKeys.privateKey));
     ok(pU.status === 200 && pU.text === pR.text && !leaks.test(pU.text + pR.text),
       "/verify-peer: an unknown verifier and a revoked verifier get the SAME refusal body");
+    // The cache is reset before each so the PEER's answer is fresh every time
+    // and the verifier's proof is the only thing wrong with the request —
+    // otherwise a route that ignored the proof would refuse the second call
+    // as a peer replay and pass this by accident.
+    AIS._resetReplayCache();
+    const { verifierSignatureBase64: _s, verifierTimestamp: _t, ...unsignedBody } = pBody(instanceId, keys.privateKey);
+    const pUnsigned = await post("/api/ais/verify-peer", unsignedBody);
+    AIS._resetReplayCache();
+    const pWrong = await post("/api/ais/verify-peer", pBody(instanceId, wrongKey.privateKey));
+    ok(pUnsigned.status === 200 && pUnsigned.text === pU.text,
+      "…a LIVE verifier that sends no verifier signature gets that same generic refusal, not a 400 that says what it forgot");
+    ok(pWrong.status === 200 && pWrong.text === pU.text,
+      "…and so does one that signs with the wrong key");
+    ok(pU.text.includes(routes.AIS_WIRE_REFUSAL) && !/peer|verifier|owner|helen/i.test(pU.text),
+      "…none of which names the peer, the verifier, or an owner");
+    // Correctly signed: the peer's grant is disclosed — to a caller that proved
+    // its key.
+    AIS._resetReplayCache();
+    const good = pBody(instanceId, keys.privateKey);
+    const pOk = await post("/api/ais/verify-peer", good);
+    ok(pOk.status === 200 && /"ok":true/.test(pOk.text) && /send_message/.test(pOk.text),
+      "…while a verifier that signed correctly is told the peer verified and gets its capability set");
+    // Replayed: the same verifier signature, with a fresh peer answer so the
+    // verifier's proof is the only thing being re-spent.
+    const fresh = sdk.signPeerChallenge(peerKeys.privateKey, peerId, nonce, Date.now() + 1);
+    const pReplay = await post("/api/ais/verify-peer", { ...good, peerSignatureBase64: fresh.signatureBase64, timestamp: fresh.timestamp });
+    ok(pReplay.status === 200 && pReplay.text === pU.text,
+      "…and re-sending that verifier signature is refused with the same generic body — single-use, like /verify");
     server.close();
   }
 

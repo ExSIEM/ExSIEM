@@ -36,7 +36,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RATCHET = join(ROOT, "tools", "lint-ratchet.mjs");
@@ -96,10 +96,35 @@ console.log("\n=== 1. eslint.config.js parses and the rules that matter are on =
      !("prettier" in ((JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).devDependencies) ?? {})),
     "no Prettier — nothing reformats the tree");
 
-  for (const ignored of ["client/src/components/ui/button.tsx", "agent/exsiem-agent.js", "migrations/x.sql", "dist/index.js", "test-exql-engine.ts"]) {
+  // The endpoint agent: plain CommonJS, linted without type information. It
+  // was out of scope until exsiem-agent.js was found calling execFileSync()
+  // without importing it — a no-undef finding the recommended set reports and
+  // nothing ran. The ratchet walks LINT_ROOTS, so the config un-ignoring the
+  // directory is only half of "in scope"; the root has to be listed too.
+  const { LINT_ROOTS } = await import(pathToFileURL(join(ROOT, "eslint.config.js")).href) as { LINT_ROOTS: string[] };
+  ok(LINT_ROOTS.includes("agent"), `LINT_ROOTS names agent/ so the ratchet enumerates it (${LINT_ROOTS.join(", ")})`);
+  const agentCfg = await eslint.calculateConfigForFile(join(ROOT, "agent/exsiem-spool.js"));
+  const agentRules = (agentCfg?.rules ?? {}) as Record<string, unknown>;
+  ok(agentCfg?.languageOptions?.sourceType === "commonjs", "agent/exsiem-spool.js: parsed as CommonJS (agent/package.json says so; ESLint does not read it)");
+  ok(severity(agentRules["no-undef"]) === 2 && severity(agentRules["no-useless-assignment"]) === 2 &&
+     severity(agentRules["no-unused-vars"]) === 2 && severity(agentRules["eqeqeq"]) === 2 && severity(agentRules["prefer-const"]) === 2,
+    "agent/exsiem-spool.js: no-undef, no-useless-assignment and the core rules are on");
+  const agentTyped = Object.keys(agentRules).filter((r) => r.startsWith("@typescript-eslint/") && severity(agentRules[r]) !== 0);
+  const agentPo = agentCfg?.languageOptions?.parserOptions as { projectService?: unknown } | undefined;
+  ok(agentTyped.length === 0 && agentPo?.projectService !== true,
+    `agent/exsiem-spool.js: no type-aware rule and no project service — there is no tsconfig project for the agent${agentTyped.length ? ` (on: ${agentTyped.join(", ")})` : ""}`);
+  const agentGlobals = (agentCfg?.languageOptions?.globals ?? {}) as Record<string, unknown>;
+  ok("require" in agentGlobals && "process" in agentGlobals && "Buffer" in agentGlobals, "agent/exsiem-spool.js: Node globals are declared");
+  ok(!("__EXSIEM_SEA_CONFIG__" in agentGlobals), "agent/exsiem-spool.js: the SEA build's injected global is NOT declared here (a bare reference is a typo)");
+  const seaCfg = await eslint.calculateConfigForFile(join(ROOT, "agent/exsiem-agent-sea.js"));
+  ok(((seaCfg?.languageOptions?.globals ?? {}) as Record<string, unknown>).__EXSIEM_SEA_CONFIG__ === "readonly",
+    "agent/exsiem-agent-sea.js: __EXSIEM_SEA_CONFIG__ is a readonly global (the single-executable build injects it)");
+
+  for (const ignored of ["client/src/components/ui/button.tsx", "agent/exsiem-proxy.d.ts", "migrations/x.sql", "dist/index.js", "test-exql-engine.ts"]) {
     ok(await eslint.isPathIgnored(join(ROOT, ignored)), `${ignored} is out of scope`);
   }
-  for (const linted of ["server/index.ts", "shared/schema.ts", "client/src/App.tsx", "tests/smoke.test.ts", "tools/lint-ratchet.mjs"]) {
+  for (const linted of ["server/index.ts", "shared/schema.ts", "client/src/App.tsx", "tests/smoke.test.ts", "tools/lint-ratchet.mjs",
+                        "agent/exsiem-agent.js", "agent/exsiem-agent-sea.js", "agent/exsiem-spool.js"]) {
     ok(!(await eslint.isPathIgnored(join(ROOT, linted))), `${linted} is in scope`);
   }
 }

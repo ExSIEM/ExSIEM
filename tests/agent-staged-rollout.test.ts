@@ -31,7 +31,10 @@ import {
   AGENT_ROLLOUT_MEMBER_STATUSES,
   AGENT_ROLLOUT_TERMINAL_MEMBER_STATUSES,
 } from "../shared/schema";
-import { rolloutTick, haltRollout, nextMemberState, isTerminalMemberStatus } from "../server/agentRollout";
+import {
+  rolloutTick, haltRollout, nextMemberState, isTerminalMemberStatus,
+  MAX_DISPATCH_ATTEMPTS, dispatchAttemptsOf, dispatchRetryDetail,
+} from "../server/agentRollout";
 import { verifyActionSignature } from "../server/activeResponse";
 // The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
 // handlers this file pins can move to a split module without warning.
@@ -115,6 +118,7 @@ class Fleet {
   /** The agent comes back alive at a version. THIS is the proof. */
   checkIn(agentId: string, version: string, at = new Date()) {
     const a = this.agents.get(agentId);
+    if (!a) return; // a fixture must report red, not throw, when the engine under test produced no such agent
     a.agentVersion = version; a.lastHeartbeatAt = at;
   }
 
@@ -343,7 +347,7 @@ console.log("\n8. a staged update is indistinguishable from a manual one on the 
 {
   const f = new Fleet();
   f.addAgent("a");
-  const r = f.startRollout(["a"], { canarySize: 1, waveSize: 1, actionTtlSecs: 1800 });
+  f.startRollout(["a"], { canarySize: 1, waveSize: 1, actionTtlSecs: 1800 });
   await tick(f);
   const act = Array.from(f.actions.values())[0];
   ok(act.actionType === "upgrade_agent", "it enqueues the same upgrade_agent verb");
@@ -500,6 +504,203 @@ console.log("\n12. a read that ERRORS is not a row that is GONE");
   g.checkIn("x", TARGET, pastGrace); g.checkIn("y", TARGET, pastGrace);
   await tick(g, pastGrace); await tick(g, pastGrace);
   ok(g.rollouts.get(r2.id).status === "completed", "and it completes once the reads work and the agents have checked in");
+}
+
+// ───────────────────────── 13. a database hiccup at DISPATCH is not a failed member either
+console.log("\n13. a dispatch that THROWS is retried, not counted against the build");
+{
+  // The write-side twin of section 12. Section 12's fix left a member alone
+  // when its state could not be READ; dispatch had no equivalent because
+  // nothing re-dispatched a pending member of the current wave, so a thrown
+  // createAgentAction or getAgentById during the canary's enqueue marked the
+  // member failed on the spot — tripping the default threshold of 1 and
+  // halting the fleet rollout over a query that never reached an agent.
+  class DispatchFlakyFleet extends Fleet {
+    /** One-shot errors thrown from createAgentAction, consumed one per call in
+     *  call order, whichever agent is being enqueued; empty = succeed. */
+    createErrors: string[] = [];
+    /** Agents whose enqueue throws EVERY time — the persistent case. */
+    brokenAgents = new Set<string>();
+    createCalls = 0;
+    lastError = "";
+    /** Same for getAgentById, but ONLY from dispatch (the settle loop never
+     *  reads a pending member's agent, so this cannot be confused with §12). */
+    agentReadErrors: string[] = [];
+    /** Throw from the member write that records a successful dispatch, once. */
+    failNextDispatchedWrite = false;
+    async createAgentAction(a: any) {
+      this.createCalls++;
+      const err = this.brokenAgents.has(a.agentId) ? `enqueue rejected #${this.createCalls}` : this.createErrors.shift();
+      if (err) { this.lastError = err; throw new Error(err); }
+      return super.createAgentAction(a);
+    }
+    async getAgentById(id: string) {
+      const err = this.agentReadErrors.shift();
+      if (err) throw new Error(err);
+      return super.getAgentById(id);
+    }
+    async updateAgentRolloutMember(id: string, patch: any) {
+      if (this.failNextDispatchedWrite && patch.status === "dispatched") {
+        this.failNextDispatchedWrite = false;
+        throw new Error("connection reset while recording the dispatch");
+      }
+      return super.updateAgentRolloutMember(id, patch);
+    }
+  }
+  const liveActions = (f: Fleet) => Array.from(f.actions.values()).filter((a) => a.status === "pending" || a.status === "sent");
+
+  // ── (a) throws once, then succeeds: the rollout proceeds ──────────────────
+  {
+    const f = new DispatchFlakyFleet();
+    const ids = ["a", "b", "c", "d", "e"];
+    ids.forEach((i) => f.addAgent(i));
+    const r = f.startRollout(ids, { canarySize: 2, waveSize: 3, failureThreshold: 1 });
+    f.createErrors = ["connection terminated unexpectedly"]; // the FIRST enqueue of the canary
+    const t0 = new Date();
+    const res0 = await tick(f, t0);
+    const deferred = f.wave(r.id, 0).find((m) => m.status === "pending");
+    ok(f.statuses(r.id, 0).join() === "dispatched,pending",
+      "THE POINT: a member whose enqueue threw stays PENDING — it is not failed, and the build is not implicated");
+    ok(Boolean(deferred) && /attempt 1 of \d+/.test(deferred?.detail ?? "") && /connection terminated/.test(deferred?.detail ?? ""),
+      "its detail records the attempt count and the error, so an operator can see what is being retried and why");
+    ok(deferred ? dispatchAttemptsOf(deferred) === 1 : false, "and the attempt count is read back from that same record");
+    ok(res0.dispatchesDeferred === 1 && res0.actionsDispatched === 1, "the tick counts the deferral");
+    ok(f.rollouts.get(r.id).status === "in_progress", "so one database hiccup at dispatch does not halt the fleet rollout");
+    ok(f.statuses(r.id, 1).join() === "pending,pending,pending", "wave 1 is still held");
+
+    // The other canary comes back healthy first; the wave must NOT be judged
+    // on it alone while its sibling is still pending a retry.
+    const okOne = f.wave(r.id, 0).find((m) => m.status === "dispatched")!.agentId;
+    const t1 = new Date(t0.getTime() + 60_000);
+    f.reportUpgraded(okOne, t1); f.checkIn(okOne, TARGET, new Date(t1.getTime() + 1000));
+    // The database is still down for this tick (the retry throws again).
+    f.createErrors = ["connection terminated unexpectedly"];
+    const res1 = await tick(f, t1);
+    ok(f.statuses(r.id, 0).join() === "pending,upgraded",
+      `a wave with a member still pending its retries is not settled (${f.statuses(r.id, 0).join()})`);
+    ok(res1.dispatchesRetried === 1 && res1.dispatchesDeferred === 1 && dispatchAttemptsOf(f.wave(r.id, 0).find((m) => m.status === "pending")!) === 2,
+      "the retry is attempted on the next tick, and a second throw is a second recorded attempt");
+    ok(f.rollouts.get(r.id).status === "in_progress" && f.statuses(r.id, 1).join() === "pending,pending,pending",
+      "and neither a halt nor the next wave happens while the retry is outstanding");
+
+    // The database comes back: the pending member is dispatched on the next tick.
+    const t2 = new Date(t1.getTime() + 60_000);
+    const res2 = await tick(f, t2);
+    ok(f.statuses(r.id, 0).join() === "dispatched,healthy",
+      "once the enqueue succeeds the member is dispatched like any other, and its healthy sibling was settled meanwhile");
+    ok(res2.dispatchesRetried === 1 && res2.actionsDispatched === 1 && f.createCalls === 4,
+      "via the ordinary dispatch path — the same signed action row, one more createAgentAction call");
+    ok(f.wave(r.id, 0).find((m) => m.status === "dispatched")?.detail === null,
+      "and the retry record is cleared from a member that has gone out");
+    ok(liveActions(f).length === 1 && f.actions.size === 2,
+      "exactly one live action exists for it — the failed attempts created nothing");
+
+    // Looked up by status rather than asserted-non-null: on an engine that
+    // failed the member, this must report red, not throw.
+    const late = f.wave(r.id, 0).find((m) => m.status === "dispatched")?.agentId ?? deferred?.agentId ?? "";
+    const t3 = new Date(t2.getTime() + 60_000);
+    const t3b = new Date(t3.getTime() + 1000);
+    f.reportUpgraded(late, t3); f.checkIn(late, TARGET, t3b);
+    await tick(f, t3b); await tick(f, t3b);
+    ok(f.statuses(r.id, 0).join() === "healthy,healthy" && f.statuses(r.id, 1).join() === "dispatched,dispatched,dispatched",
+      "and the rollout proceeds to wave 1 with both canaries healthy");
+  }
+
+  // ── (a') the same for a thrown agent READ at dispatch ─────────────────────
+  {
+    const f = new DispatchFlakyFleet();
+    ["a", "b"].forEach((i) => f.addAgent(i));
+    const r = f.startRollout(["a", "b"], { canarySize: 2, waveSize: 2, failureThreshold: 1 });
+    f.agentReadErrors = ["canceling statement due to statement timeout"];
+    await tick(f);
+    ok(f.statuses(r.id, 0).join() === "dispatched,pending" && !f.membersOf(r.id).some((m) => m.status === "failed"),
+      "a thrown getAgentById at dispatch is deferred the same way, not failed");
+    await tick(f, new Date(Date.now() + 60_000));
+    ok(f.statuses(r.id, 0).join() === "dispatched,dispatched" && f.actions.size === 2,
+      "and the member is dispatched once the read works");
+  }
+
+  // ── (b) throws every time: the member fails after the bound, threshold applies ─
+  {
+    const f = new DispatchFlakyFleet();
+    const ids = ["a", "b", "c", "d"];
+    ids.forEach((i) => f.addAgent(i));
+    const r = f.startRollout(ids, { canarySize: 2, waveSize: 2, failureThreshold: 1 });
+    f.brokenAgents.add("b"); // b's enqueue never succeeds; a's is fine
+    let t = new Date();
+    await tick(f, t);
+    const victim = f.wave(r.id, 0).find((m) => m.agentId === "b")!;
+    ok(victim.status === "pending" && dispatchAttemptsOf(victim) === 1 && f.statuses(r.id, 0).join() === "dispatched,pending",
+      "the persistently broken enqueue is deferred on its first attempt like any other");
+    t = new Date(t.getTime() + 60_000);
+    f.reportUpgraded("a", t); f.checkIn("a", TARGET, new Date(t.getTime() + 1000));
+    // Ticks 2 … MAX-1 keep retrying and keep the member pending.
+    for (let attempt = 2; attempt < MAX_DISPATCH_ATTEMPTS; attempt++) {
+      t = new Date(t.getTime() + 60_000);
+      await tick(f, t);
+      ok(victim.status === "pending" && dispatchAttemptsOf(victim) === attempt,
+        `attempt ${attempt} of ${MAX_DISPATCH_ATTEMPTS}: still pending, still counted`);
+      ok(f.rollouts.get(r.id).status === "in_progress", `…and the rollout is not judged on it (attempt ${attempt})`);
+    }
+    // The bounding tick.
+    t = new Date(t.getTime() + 60_000);
+    await tick(f, t);
+    ok(victim.status === "failed", `after ${MAX_DISPATCH_ATTEMPTS} attempts the member fails for real — a retry loop is not an excuse to never decide`);
+    ok(new RegExp(`after ${MAX_DISPATCH_ATTEMPTS} attempt`).test(victim.detail ?? "") && f.lastError !== "" && (victim.detail ?? "").includes(f.lastError),
+      `carrying the LAST error (${f.lastError}), so the record says what was still wrong when it gave up`);
+    ok(victim.settledAt instanceof Date, "and it is settled");
+    // Judged on this tick or the next; either way the threshold of 1 halts.
+    await tick(f, t);
+    const rr = f.rollouts.get(r.id);
+    ok(rr.status === "halted" && /threshold 1/.test(rr.haltReason ?? "") && /could not enqueue/.test(rr.haltReason ?? ""),
+      "and it then counts toward the failure threshold: at threshold 1 the rollout halts, naming the enqueue failure");
+    ok(f.statuses(r.id, 1).every((s) => s === "skipped"), "with the undispatched wave skipped, as for any halt");
+    ok(f.actions.size === 1, "and the broken member's attempts created no action at all — nothing reached the agent");
+
+    // The same fleet at threshold 2 tolerates it — proving the bound feeds the
+    // threshold rather than halting unconditionally.
+    const g = new DispatchFlakyFleet();
+    ids.forEach((i) => g.addAgent(i));
+    const r2 = g.startRollout(ids, { canarySize: 2, waveSize: 2, failureThreshold: 2 });
+    g.brokenAgents.add("b");
+    let u = new Date();
+    await tick(g, u);
+    u = new Date(u.getTime() + 60_000);
+    g.reportUpgraded("a", u); g.checkIn("a", TARGET, new Date(u.getTime() + 1000));
+    for (let i = 0; i <= MAX_DISPATCH_ATTEMPTS; i++) { u = new Date(u.getTime() + 60_000); await tick(g, u); }
+    ok(g.wave(r2.id, 0).find((m) => m.agentId === "b")?.status === "failed" && g.rollouts.get(r2.id).status === "in_progress"
+      && g.statuses(r2.id, 1).every((s) => s === "dispatched"),
+      "one exhausted dispatch under a threshold of two does not halt — the next wave goes out");
+  }
+
+  // ── (c) the enqueue succeeded but recording it failed: no duplicate update ─
+  {
+    const f = new DispatchFlakyFleet();
+    f.addAgent("a");
+    const r = f.startRollout(["a"], { canarySize: 1, waveSize: 1 });
+    f.failNextDispatchedWrite = true;
+    await tick(f);
+    ok(f.statuses(r.id, 0).join() === "pending", "a member whose dispatch record could not be written stays pending for a retry");
+    ok(liveActions(f).length === 0 && f.actions.size === 1,
+      "and the update that DID go out is recalled, so the retry cannot send the agent a second one");
+    await tick(f, new Date(Date.now() + 60_000));
+    ok(f.statuses(r.id, 0).join() === "dispatched" && liveActions(f).length === 1,
+      "the retry dispatches it, leaving exactly one live update for the agent");
+  }
+
+  // ── (d) the counter itself ────────────────────────────────────────────────
+  {
+    ok(MAX_DISPATCH_ATTEMPTS >= 2, "the bound allows at least one retry, or it is not a retry path");
+    ok(dispatchAttemptsOf({ status: "pending", detail: null }) === 0, "a never-dispatched member has used no attempts");
+    ok(dispatchAttemptsOf({ status: "pending", detail: dispatchRetryDetail(2, "x") }) === 2, "the retry detail round-trips its attempt count");
+    ok(dispatchAttemptsOf({ status: "failed", detail: dispatchRetryDetail(2, "x") }) === 0
+      && dispatchAttemptsOf({ status: "dispatched", detail: dispatchRetryDetail(2, "x") }) === 0,
+      "but only from a member that is still pending — once it has moved on the detail is not a counter");
+    ok(dispatchAttemptsOf({ status: "pending", detail: "the agent is revoked" }) === 0,
+      "and an unrelated detail is not mistaken for one");
+    ok(dispatchRetryDetail(1, "e".repeat(2000)).length <= 500 && dispatchAttemptsOf({ status: "pending", detail: dispatchRetryDetail(1, "e".repeat(2000)) }) === 1,
+      "a long error is truncated to the column without losing the count");
+  }
 }
 
 console.log(`\n${failed === 0 ? "✅" : "❌"} agent staged rollout: ${passed} passed, ${failed} failed`);

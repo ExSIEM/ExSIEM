@@ -6,17 +6,23 @@
  * tooling only (iptables/ip6tables/netsh/usermod/kill), so it ships alongside
  * exsiem-agent.js with nothing extra to install.
  *
- * ── TRUST MODEL (stated honestly) ─────────────────────────────────────────────
+ * ── TRUST MODEL ────────────────────────────────────────────────────────────────
  * The agent authenticates every request to the SIEM with its Bearer API key
- * over TLS. THAT authenticated channel is the real trust boundary for "is this
- * command really from my SIEM". The `signature` field on each action is an
- * HMAC-SHA256 the server computed with a secret the agent does NOT hold — so
- * the agent CANNOT itself verify the HMAC. It is defence-in-depth that the
- * SERVER re-verifies when the agent reports the result (detecting any
- * tampering/replay of the action row between enqueue and completion). What the
- * agent validates locally is the action STRUCTURE: an allowlisted actionType,
- * well-formed params, and that the action has not expired by its TTL — plus a
- * hard set of execution GUARDRAILS below.
+ * over TLS. Each action then carries two signatures over ONE canonical string
+ * (agentId | actionType | params with sorted keys | createdAt | ttlSecs):
+ *   - `sigEd25519` — Ed25519 under the server's agent signing key. THE AGENT
+ *     VERIFIES THIS LOCALLY (verifyActionEd25519) against the public key it
+ *     pins as serverSigningKey, bound to its OWN agent id so an action signed
+ *     for another endpoint cannot be replayed here. With a key pinned, an
+ *     action without a valid signature is refused and the refusal is reported
+ *     to the server as a failed result. No server secret is on the endpoint.
+ *   - `signature` — HMAC-SHA256 under a secret the agent does NOT hold, which
+ *     the SERVER re-verifies when the agent reports the result (tamper/replay
+ *     of the action row between enqueue and completion).
+ * While no key is pinned, the agent says so once and validates only the action
+ * STRUCTURE: an allowlisted actionType, well-formed params, and that the action
+ * has not expired by its TTL — plus a hard set of execution GUARDRAILS below,
+ * which apply in every case.
  *
  * ── NO SHELL, EVER ─────────────────────────────────────────────────────────────
  * Every command is spawned as an argv array (execFileSync), never as a string
@@ -62,6 +68,8 @@
 const os = require("os");
 const net = require("net");
 const path = require("path");
+// ONE implementation of the asymmetric check, shared with self-upgrade.
+const { verifyEd25519Signature, signingKeyIdOf, isEd25519PublicKey } = require("./exsiem-selfupdate");
 const nodeFs = require("fs");
 const { execFileSync } = require("child_process");
 
@@ -120,6 +128,57 @@ function ipv6SnapshotPath(p) {
   return s.endsWith(".rules") ? `${s.slice(0, -".rules".length)}.v6.rules` : `${s}.v6`;
 }
 
+// ── Ed25519 action verification ───────────────────────────────────────────────
+// MUST match server/activeResponse.ts canonicalizeParams + canonicalActionPayload
+// exactly: top-level keys sorted, JSON.stringify, then the five fields joined
+// with "|". createdAt is used as the string the server sent (its Date's ISO
+// form), never re-parsed — a re-serialised timestamp is a different string.
+function canonicalizeParams(params) {
+  const sorted = {};
+  for (const key of Object.keys(params || {}).sort()) sorted[key] = params[key];
+  return JSON.stringify(sorted);
+}
+
+function canonicalActionPayload(action, agentId) {
+  return [
+    String(agentId),
+    String(action.actionType),
+    canonicalizeParams(action.params),
+    String(action.createdAt),
+    String(action.ttlSecs),
+  ].join("|");
+}
+
+/**
+ * The pinned-key verdict for one action: does `action.sigEd25519` verify under
+ * `publicKeyBase64` over the canonical payload bound to THIS agent's id? Never
+ * throws. The reason is what the failed result reports to the server, so it
+ * names the actual problem: a missing signature (an older server), an unknown
+ * agent id (registration has not answered yet), an unusable pinned key, or a
+ * signature that does not verify (another key, or tampering).
+ * @returns {{ok:boolean, reason?:string, keyId:string|null}}
+ */
+function verifyActionEd25519(action, agentId, publicKeyBase64) {
+  const keyId = signingKeyIdOf(publicKeyBase64);
+  if (!isEd25519PublicKey(publicKeyBase64)) {
+    return { ok: false, keyId, reason: "the pinned serverSigningKey in agent-config.json is not a valid Ed25519 public key — fix it or remove it and reinstall" };
+  }
+  if (!action || typeof action !== "object") return { ok: false, keyId, reason: "action is not an object" };
+  if (typeof agentId !== "string" || !agentId) {
+    return { ok: false, keyId, reason: "this agent does not know its agent id yet (registration has not answered), so the action's signature cannot be bound to it" };
+  }
+  if (typeof action.sigEd25519 !== "string" || !action.sigEd25519) {
+    return { ok: false, keyId, reason: `the action carries no Ed25519 signature — this agent pins the server's signing key (${keyId}) and refuses an unsigned action` };
+  }
+  if (action.createdAt === undefined || action.createdAt === null || action.ttlSecs === undefined || action.ttlSecs === null) {
+    return { ok: false, keyId, reason: "the action has no createdAt/ttlSecs to bind the signature to" };
+  }
+  if (!verifyEd25519Signature(canonicalActionPayload(action, agentId), action.sigEd25519, publicKeyBase64)) {
+    return { ok: false, keyId, reason: `the action's Ed25519 signature does not verify under the pinned server key (${keyId}) for this agent — refused` };
+  }
+  return { ok: true, keyId };
+}
+
 /**
  * Structural validation the agent CAN do without the server secret:
  * allowlisted actionType, well-formed params, and not past its TTL.
@@ -132,10 +191,10 @@ function validateStructure(action, now) {
   }
   const nowMs = typeof now === "number" ? now : Date.now();
   const createdMs = action.createdAt ? new Date(action.createdAt).getTime() : NaN;
-  // The agent does NOT verify the server signature locally (by design), so the
-  // TTL is the only replay bound it enforces. A missing/unparseable createdAt
-  // therefore must FAIL CLOSED — otherwise a captured/forged action could be
-  // replayed forever simply by omitting the field.
+  // The Ed25519 check (verifyActionEd25519) proves who signed; the TTL is the
+  // replay bound, and the only bound while no key is pinned. A missing or
+  // unparseable createdAt therefore must FAIL CLOSED — otherwise a captured
+  // or forged action could be replayed forever simply by omitting the field.
   if (!Number.isFinite(createdMs)) {
     return { ok: false, reason: "action has no valid createdAt (cannot bound replay)" };
   }
@@ -655,4 +714,8 @@ module.exports = {
   isSafeName,
   ipv6SnapshotPath,
   validateStructure,
+  // Ed25519 action verification (the agent core calls this before dispatch).
+  canonicalizeParams,
+  canonicalActionPayload,
+  verifyActionEd25519,
 };

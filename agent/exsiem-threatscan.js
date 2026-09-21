@@ -483,7 +483,7 @@ function createThreatScan(deps = {}) {
         try { if (s.test(hay, lowerHay)) matched.add(s.id); }
         catch { /* a pathological regex on this input — treat as no match */ }
       }
-      let hit = false;
+      let hit;
       try { hit = rule.evalCondition(matched); } catch { hit = false; }
       if (hit) out.push({ matchType: "yara", severity: rule.severity, name: rule.name, ruleId: rule.id, matchedStrings: [...matched] });
     }

@@ -237,7 +237,10 @@ import { registerScheduledReportRoutes } from './routes/scheduledReports';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
-import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken, quarantineRecordFromResult, canonicalRestoreParams } from './activeResponse';
+import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken, quarantineRecordFromResult, canonicalRestoreParams, computeActionSigEd25519 } from './activeResponse';
+import { agentSigningKeyDescriptor } from './agentSigning';
+import { registerAgentSigningRoutes } from './routes/agentSigning';
+import { registerAgentInstallerCapabilitiesRoute } from './routes/agentInstallerCapabilities';
 import { rolloutTick, haltRollout } from './agentRollout';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
@@ -5070,8 +5073,14 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // master key itself is never returned.
   app.get("/api/agents/manifest-key", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { action: "agent_manifest_key_read" }, req);
-    res.json({ dedicated: Boolean((process.env.AGENT_MANIFEST_SIGNING_KEY ?? "").trim()), updateVerifyToken: effectiveManifestVerifyToken() });
+    // signingKey is the PUBLIC half of the Ed25519 key that signs manifests
+    // and actions, so a superadmin can bake it into a golden image and skip
+    // trust-on-first-use (server/routes/agentSigning.ts).
+    res.json({ dedicated: Boolean((process.env.AGENT_MANIFEST_SIGNING_KEY ?? "").trim()), updateVerifyToken: effectiveManifestVerifyToken(), signingKey: agentSigningKeyDescriptor() });
   });
+  // GET /api/agents/signing-key — agent-authenticated; registered before
+  // GET /api/agents/:id like /version so the literal path is never an :id.
+  registerAgentSigningRoutes(app, authenticateAgent, agentLimiter);
   app.get("/api/agents/version", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
@@ -5243,6 +5252,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         ttlSecs: action.ttlSecs,
         createdAt: action.createdAt,
         signature: action.signature,
+        // The Ed25519 signature the agent verifies LOCALLY against its pinned
+        // server key — deterministic over the stored row, so it is computed
+        // at delivery and a redelivery carries the same value.
+        sigEd25519: computeActionSigEd25519({ agentId: action.agentId, actionType: action.actionType, params: action.params ?? {}, createdAt: action.createdAt, ttlSecs: action.ttlSecs }),
       }));
 
       await storage.updateAgentLastSeen(agent.id, req.ip);
@@ -6598,39 +6611,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // it can say "you will get the PowerShell script, here is why" up front,
   // instead of the operator discovering it from the downloaded filename.
   // Literal path, registered before /api/agents/:id like /config and /enroll.
-  app.get("/api/agents/installer-capabilities", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
-    res.setHeader("Cache-Control", "no-store");
-    // The address that will be baked in, resolved exactly as the download
-    // routes resolve it, so the dialog can SHOW it before anyone runs the file
-    // on an endpoint. Silence here is what let http://127.0.0.1:5000 reach a
-    // fleet: the operator had no way to see the value until an agent failed.
-    let serverAddress: (Omit<ResolvedInstallerBaseUrl, "candidates"> & { candidates: ResolvedInstallerBaseUrl["candidates"] }) | { error: string; guidance: string[]; candidates: ResolvedInstallerBaseUrl["candidates"] };
-    try {
-      serverAddress = await resolveInstallerBaseUrl(req);
-    } catch (e: any) {
-      if (!(e instanceof InstallerBaseUrlError)) {
-        routeLog.error(`installer address resolution failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
-        return res.status(500).json({ error: "Failed to resolve the installer address" });
-      }
-      serverAddress = { error: e.message, guidance: e.guidance, candidates: e.candidates };
-    }
-    // windowsExe is the one the page leads with, so report it first. It needs
-    // only what ships with ExSIEM plus the official node.exe (public,
-    // checksum-verified, cached after the first build) — no release asset, no
-    // msitools, no Windows machine.
-    try {
-      const { exeToolingAvailable } = await import("./agentExe");
-      const exe = exeToolingAvailable();
-      res.json({
-        windowsExe: { available: exe.ok, ...(exe.reason ? { reason: exe.reason } : {}) },
-        windowsMsi: windowsMsiCapability(),
-        serverAddress,
-      });
-    } catch (e: any) {
-      routeLog.error(`installer capabilities failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
-      res.status(500).json({ error: "Failed to determine installer capabilities" });
-    }
-  });
+  registerAgentInstallerCapabilitiesRoute(app);
 
   app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res, next) => {
     try {
@@ -7176,7 +7157,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         status: "success",
       });
 
-      res.json({ message: "Registered", agentId: agent.id });
+      // signingKey: the server's Ed25519 public key. An agent installed without
+      // one baked in pins it here (trust-on-first-use) and refuses any other
+      // key from then on — see agent/README.md → Signed self-upgrade.
+      res.json({ message: "Registered", agentId: agent.id, signingKey: agentSigningKeyDescriptor() });
     } catch (error: any) {
       routeLog.error(`POST /api/agents/register failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Registration failed" });
@@ -7237,7 +7221,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         },
       });
 
-      res.json({ message: "ok" });
+      // agentId too, so a boot whose register call failed still learns its id
+      // on the first heartbeat; signingKey as on register.
+      res.json({ message: "ok", agentId: agent.id, signingKey: agentSigningKeyDescriptor() });
     } catch (error: any) {
       routeLog.error(`POST /api/agents/heartbeat failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Heartbeat failed" });
@@ -7484,10 +7470,21 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         .slice(0, 5000)
         .map((d: any) => ({ name: String(d.name).slice(0, 300), version: String(d.version).slice(0, 100), ecosystem: String(d.ecosystem).slice(0, 40) }));
 
+      // An Ubuntu desktop routinely carries more than 2,000 dpkg packages, and
+      // the old cap of 2,000 dropped the tail without a word while the host
+      // read as fully assessed. 6,000 covers any real host well inside the
+      // agent routes' 10 MB body limit; a list that still overflows it is
+      // recorded as truncated so nobody reads the inventory as complete.
+      const INVENTORY_PACKAGE_CAP = 6000;
+      const packageList = Array.isArray(packages) ? packages : [];
+      if (packageList.length > INVENTORY_PACKAGE_CAP) {
+        routeLog.warn(`Inventory from agent ${agent.id}: ${packageList.length} packages, recording the first ${INVENTORY_PACKAGE_CAP}`);
+      }
       const metadata = {
         source: "exsiem-agent",
         agentId: agent.id,
-        packages: Array.isArray(packages) ? packages.slice(0, 2000) : [],
+        packages: packageList.slice(0, INVENTORY_PACKAGE_CAP),
+        ...(packageList.length > INVENTORY_PACKAGE_CAP ? { packagesTruncated: packageList.length } : {}),
         ports: Array.isArray(ports) ? ports.slice(0, 500) : [],
         users: Array.isArray(users) ? users.slice(0, 500) : [],
         patches: patches && typeof patches === "object" ? patches : {},

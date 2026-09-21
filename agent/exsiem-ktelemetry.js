@@ -773,7 +773,7 @@ function createKTelemetry(options = {}) {
       return false;
     }
     if (!expectedSha256) return true;
-    let actual = null;
+    let actual;
     try {
       actual = String(computeSha256(sidecarPath)).toLowerCase();
     } catch (e) {

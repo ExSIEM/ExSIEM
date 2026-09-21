@@ -3,20 +3,26 @@
  * verified sidecar delivery.
  *
  * GET /api/agents/addons returns { version, addons:[{name, os, arch,
- * version, sha256, size}], signature }. The binaries themselves are served from
- * /downloads/agent-addons/<name> (whitelisted to the manifest names, no
- * traversal). Each binary's sha256 is computed at request time and cached,
- * invalidated on mtime/size change. The manifest is signed with HMAC-SHA256 over
- * a canonical string (version + sorted name:sha256) using the SAME server
- * secret the agent-version manifest + active-response signatures use.
+ * version, sha256, size}], signature, signatureEd25519, signingKeyId }. The
+ * binaries themselves are served from /downloads/agent-addons/<name>
+ * (whitelisted to the manifest names, no traversal). Each binary's sha256 is
+ * computed at request time and cached, invalidated on mtime/size change.
  *
- * TRUST MODEL (identical to agentVersion.ts — honest): the agent authenticates
- * with its Bearer API key over TLS; that channel is the trust boundary. The
- * per-binary sha256 lets the agent VERIFY THE NATIVE BINARY BEFORE EXECUTING IT —
- * a real integrity/anti-tamper control, since a swapped sidecar would run with
- * the agent's privileges. The manifest HMAC is defence-in-depth the server owns.
- * The CI pipeline additionally publishes cosign (keyless) signatures over the
- * release artifacts for out-of-band supply-chain verification.
+ * Signed exactly like the upgrade manifest (server/agentVersion.ts): one
+ * canonical string (version + sorted name:sha256), an HMAC `signature` under
+ * the manifest key for agents that still verify with a copied token, and an
+ * Ed25519 `signatureEd25519` under the server's agent signing key
+ * (server/agentSigning.ts) that an agent verifies against the public key it
+ * pins as `serverSigningKey`. `signingKeyId` names the key.
+ *
+ * TRUST MODEL (identical to agentVersion.ts): the agent authenticates with its
+ * Bearer API key over TLS. The per-binary sha256 lets the agent VERIFY THE
+ * NATIVE BINARY BEFORE EXECUTING IT — a real integrity/anti-tamper control,
+ * since a swapped sidecar would run with the agent's privileges. The Ed25519
+ * signature makes the manifest itself authentic without any server secret on
+ * the endpoint. The CI pipeline additionally publishes cosign (keyless)
+ * signatures over the release artifacts for out-of-band supply-chain
+ * verification.
  *
  * The sidecar binaries are native build artifacts (NOT committed to the repo);
  * an operator populates the add-ons dist directory from the signed CI release
@@ -31,6 +37,7 @@ import { existsSync, readFileSync, statSync } from "fs";
 import { resolve as pathResolve } from "path";
 import { AGENT_VERSION } from "./agentInstaller";
 import { agentManifestHmac } from "./activeResponse";
+import { agentSigningKeyId, signAgentPayload } from "./agentSigning";
 
 export interface AddonArtifact {
   /** CI artifact basename served under /downloads/agent-addons/. */
@@ -46,7 +53,12 @@ export interface AddonArtifact {
 export interface AgentAddonsManifest {
   version: string;
   addons: AddonArtifact[];
+  /** HMAC-SHA256 hex under the manifest key (legacy, symmetric). */
   signature: string;
+  /** Ed25519 base64 under the server's agent signing key, over the SAME canonical string. */
+  signatureEd25519: string;
+  /** First 8 hex of sha256 over the signing public key (SPKI DER). */
+  signingKeyId: string;
 }
 
 /**
@@ -114,6 +126,8 @@ export function buildAgentAddonsManifest(addonsDir: string): AgentAddonsManifest
     const { sha256, size } = fileHash(abs);
     addons.push({ name: spec.name, os: spec.os, arch: spec.arch, version: spec.version, sha256, size });
   }
-  const signature = agentManifestHmac(canonicalAddonsManifest(AGENT_VERSION, addons));
-  return { version: AGENT_VERSION, addons, signature };
+  const canonical = canonicalAddonsManifest(AGENT_VERSION, addons);
+  const signature = agentManifestHmac(canonical);
+  const signatureEd25519 = signAgentPayload(canonical);
+  return { version: AGENT_VERSION, addons, signature, signatureEd25519, signingKeyId: agentSigningKeyId() };
 }

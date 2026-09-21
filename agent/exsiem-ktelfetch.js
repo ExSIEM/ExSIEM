@@ -10,12 +10,16 @@
  * POSIX). It returns the verified { path, sha256 } the agent feeds straight into
  * the kernel-telemetry consumer's verify-before-spawn gate.
  *
- * TRUST MODEL (mirrors exsiem-selfupdate.js): the Bearer-auth'd TLS channel is
- * the trust boundary; the manifest's per-binary sha256 gives integrity against a
+ * TRUST MODEL (mirrors exsiem-selfupdate.js): the agent authenticates over TLS
+ * with its API key; the manifest's per-binary sha256 gives integrity against a
  * corrupted/swapped download and is re-verified AFTER writing — FAIL CLOSED: any
  * mismatch deletes the staged file and provisions nothing (the agent stays on
- * userland polling). An operator holding the server's signing token can also
- * enable end-to-end manifest-signature verification (verifyToken).
+ * userland polling). Authenticity of the manifest itself comes from its Ed25519
+ * `signatureEd25519`, verified here against the server public key the agent
+ * pins as serverSigningKey; with a key pinned, a manifest without a valid one
+ * is refused (verify-failed / bad-signature). The HMAC under a copied
+ * verifyToken remains an additional check when configured, and the only check
+ * (with the allowUnsignedManifest waiver) while no key is pinned yet.
  *
  * The agent core stays pure-JS and zero-dependency: every external effect (fetch
  * manifest, download, fs, hash, clock) is injected, so this is fully unit-testable
@@ -30,6 +34,8 @@
 const nodeFs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+// ONE implementation of the asymmetric check, shared with self-upgrade.
+const { verifyEd25519Manifest, describeEd25519Failure } = require("./exsiem-selfupdate");
 
 // process.platform / process.arch → the manifest's os / arch tokens (the CI
 // artifact naming). Unmapped values (e.g. darwin, 386) yield null → "no sidecar
@@ -72,6 +78,12 @@ function canonicalAddonsManifest(version, addons) {
   return [version, ...lines].join("\n");
 }
 
+/** Ed25519 verdict for an add-ons manifest (canonical form = canonicalAddonsManifest). */
+function verifyAddonsManifestEd25519(manifest, publicKeyBase64) {
+  const canonical = manifest ? canonicalAddonsManifest(manifest.version, manifest.addons) : "";
+  return verifyEd25519Manifest(canonical, manifest, publicKeyBase64);
+}
+
 function verifyManifestSignature(manifest, token) {
   try {
     if (!manifest || typeof manifest.signature !== "string") return false;
@@ -96,6 +108,7 @@ function verifyManifestSignature(manifest, token) {
  *   arch?: string,                      // defaults to process.arch
  *   enabled?: boolean | (() => boolean),
  *   verifyToken?: string | (() => string|null),
+ *   serverSigningKey?: string | (() => string|null), // pinned Ed25519 public key (base64 SPKI)
  *   allowUnsignedManifest?: boolean | (() => boolean), // default false; see ensure()
  *   fetchAddonsManifest: () => Promise<object>, // GET /api/agents/addons
  *   downloadAddon: (name: string, destAbsPath: string) => Promise<void>,
@@ -120,6 +133,8 @@ function createSidecarProvisioner(opts = {}) {
   // Local-only and default false: absent configuration must never mean "accept unsigned".
   const allowUnsigned = () =>
     !!(typeof opts.allowUnsignedManifest === "function" ? opts.allowUnsignedManifest() : opts.allowUnsignedManifest);
+  const pinnedKey = () => (typeof opts.serverSigningKey === "function" ? opts.serverSigningKey() : opts.serverSigningKey) || null;
+  let noPinLogged = false;
   const fetchAddonsManifest = opts.fetchAddonsManifest;
   const downloadAddon = opts.downloadAddon;
   const sha256File = typeof opts.sha256File === "function"
@@ -168,6 +183,28 @@ function createSidecarProvisioner(opts = {}) {
         return { status: "invalid-manifest" };
       }
 
+      // Asymmetric verification first (see exsiem-selfupdate.js): with the
+      // server's public key pinned, the manifest must carry an Ed25519 signature
+      // that verifies under it, and the token below becomes an additional check.
+      const pinned = pinnedKey();
+      if (pinned) {
+        const verdict = verifyAddonsManifestEd25519(manifest, pinned);
+        if (!verdict.ok) {
+          emitEvent(`Sidecar provisioning ABORTED: ${describeEd25519Failure(verdict, "add-ons manifest")}`, "error",
+            { event: "verify-failure", reason: "bad-signature", detail: verdict.reason, keyId: verdict.keyId, signingKeyId: verdict.signingKeyId });
+          return { status: "verify-failed", reason: "bad-signature", detail: verdict.reason };
+        }
+        const extraToken = verifyToken();
+        if (extraToken && !verifyManifestSignature(manifest, extraToken)) {
+          emitEvent("Sidecar provisioning ABORTED: manifest signature verification failed (the Ed25519 signature verified; the HMAC under the verify token did not)", "error",
+            { event: "verify-failure", reason: "signature" });
+          return { status: "verify-failed", reason: "signature" };
+        }
+      } else if (!noPinLogged) {
+        noPinLogged = true;
+        log("no server signing key is pinned yet (serverSigningKey); the add-ons manifest is checked under the verify-token policy until the server's key is pinned");
+      }
+
       // End-to-end signature verification (pre-shared token path) — REQUIRED by default.
       //
       // This manifest names a binary that will be downloaded and SPAWNED AS ROOT, and the
@@ -183,8 +220,10 @@ function createSidecarProvisioner(opts = {}) {
       // configure, and an operator who knowingly accepts unsigned delivery can opt out
       // explicitly via allowUnsignedManifest (local-only, default false) — an informed
       // choice rather than an invisible default.
-      const token = verifyToken();
-      if (!token) {
+      const token = pinned ? null : verifyToken();
+      if (pinned) {
+        // Verified above under the pinned key (and the token, when set).
+      } else if (!token) {
         if (!allowUnsigned()) {
           emitEvent(
             "Sidecar provisioning ABORTED: no manifest verification token configured. This manifest selects a binary " +
@@ -288,4 +327,5 @@ module.exports = {
   isSafeName,
   canonicalAddonsManifest,
   verifyManifestSignature,
+  verifyAddonsManifestEd25519,
 };

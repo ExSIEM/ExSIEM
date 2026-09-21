@@ -334,8 +334,6 @@ function createProcTree(options = {}) {
     log(`${name} failed (continuing): ${err && err.message ? err.message : err}`);
   }
 
-  const shq = (p) => `'${String(p).replace(/'/g, "'\\''")}'`;
-
   // ── auid/uid → username (cached 60s) ──
   function resolveUid(uid) {
     if (uid === null || uid === undefined || !Number.isFinite(uid)) return null;

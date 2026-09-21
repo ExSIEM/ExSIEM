@@ -4,14 +4,20 @@
  * Kept pure and dependency-light (crypto + zod only) so the route layer and
  * the unit tests can share exactly the same canonicalization/validation code.
  *
- * TRUST MODEL (honest): the agent authenticates every request with its Bearer
- * API key over TLS — that authenticated channel is the real trust boundary.
- * The HMAC `signature` is defence-in-depth integrity, NOT a second
- * authentication factor: the endpoint agent does not hold the server secret,
- * so it cannot itself verify the HMAC. The SERVER re-verifies the signature
- * when the agent reports a result, which detects tampering/replay of the
- * action row between enqueue and completion. See agent/exsiem-actions.js for
- * the agent-side structural validation that complements this.
+ * TRUST MODEL: the agent authenticates every request with its Bearer API key
+ * over TLS. Every action then carries TWO signatures over ONE canonical string
+ * (canonicalActionPayload — agentId | actionType | sorted params | createdAt |
+ * ttlSecs):
+ *   - `signature` — HMAC-SHA256 under the server secret. The agent does not
+ *     hold that secret and cannot verify it; the SERVER re-verifies it when
+ *     the agent reports a result, which detects tampering/replay of the action
+ *     row between enqueue and completion.
+ *   - `sigEd25519` — Ed25519 under the server's agent signing key
+ *     (server/agentSigning.ts), which the agent VERIFIES LOCALLY against the
+ *     public key it pins as `serverSigningKey`. A pinned agent refuses an
+ *     action without a valid one and reports that refusal as a failed result.
+ * See agent/exsiem-actions.js for the agent-side verification and the
+ * structural validation that complements this.
  *
  * #StumpIndustriesLLC;)
  */
@@ -20,6 +26,7 @@ import { createHmac, timingSafeEqual, hkdfSync } from "crypto";
 import { isIP } from "net";
 import { z } from "zod";
 import { AGENT_ACTION_TYPES, type AgentActionType } from "@shared/schema";
+import { signAgentPayload } from "./agentSigning";
 
 // Same key resolution the rest of the server uses for HMAC signing
 // (forensicExporter, federatedSearch): FIELD_ENCRYPTION_KEY, else SESSION_SECRET.
@@ -126,6 +133,17 @@ export function canonicalActionPayload(input: ActionSignatureInput): string {
 
 export function computeActionSignature(input: ActionSignatureInput): string {
   return createHmac("sha256", signKey()).update(canonicalActionPayload(input), "utf8").digest("hex");
+}
+
+/**
+ * The Ed25519 signature an agent verifies locally — over the EXACT string the
+ * HMAC covers, so the two can never disagree about what was signed. Computed
+ * at delivery time (GET /api/agents/actions/pending) from the stored row:
+ * Ed25519 is deterministic, so every redelivery carries the same value and
+ * nothing new needs a column.
+ */
+export function computeActionSigEd25519(input: ActionSignatureInput): string {
+  return signAgentPayload(canonicalActionPayload(input));
 }
 
 /** Constant-time signature comparison. */

@@ -6,18 +6,20 @@
  * the OSV.dev vulnerability database (https://osv.dev) and reconciles the
  * results into the vulnerability_findings table:
  *
- *   inventory snapshot ──▶ mapOsToEcosystem ──▶ scanPackages (OSV querybatch
- *   + per-vuln detail, 24h in-memory cache) ──▶ runAssetScan reconcile
- *   (upsert active findings, resolve stale ones).
+ *   inventory snapshot ──▶ mapOsToEcosystem ──▶ scanPackagesDetailed (OSV
+ *   querybatch on the SOURCE package + per-vuln detail, 24h in-memory cache)
+ *   ──▶ runAssetScan reconcile (upsert what was confirmed; resolve stale
+ *   findings only when the scan completed).
  *
  * Ecosystem coverage is honest: OSV publishes distro-package advisories for
- * Ubuntu, Debian, Alpine, Rocky Linux, AlmaLinux and openSUSE/SUSE. Windows
- * (Get-Package) and macOS (pkgutil) inventories have no OSV ecosystem, so
- * those hosts are skipped rather than matched against the wrong data — see
- * mapOsToEcosystem.
+ * Ubuntu, Debian, Alpine, Rocky Linux, AlmaLinux, openSUSE/SUSE and Red Hat
+ * Enterprise Linux. Windows and macOS inventories have no OSV ecosystem, so
+ * this path skips them — runSoftwareScan matches their installed software
+ * against NVD by CPE and runWindowsUpdateScan records a Windows host's
+ * missing security updates with the CVEs MSRC says they fix.
  *
- * Network failures never propagate into the ingest path: scanPackages logs
- * and returns [] on any OSV API error.
+ * Network failures never propagate into the ingest path: an OSV error marks
+ * the scan incomplete, which records what was confirmed and resolves nothing.
  *
  * #StumpIndustriesLLC;)
  */
@@ -35,6 +37,16 @@ const vulnLog = createChildLogger("vuln-scanner");
 export interface InventoryPackage {
   name: string;
   version?: string | null;
+  /**
+   * The SOURCE package the binary was built from, when it differs (dpkg
+   * `${source:Package}`, the rpm SOURCERPM name, apk's origin). Distribution
+   * advisories are keyed on it — "openssl", "glibc", "util-linux" — and a
+   * binary such as libssl3, libc6 or bsdutils matches nothing under its own
+   * name. See agent/exsiem-inventory.js for what the agent reports.
+   */
+  source?: string | null;
+  /** The source package's version, when it differs from the binary's (epoch, binNMU). */
+  sourceVersion?: string | null;
 }
 
 export interface VulnMatch {
@@ -112,7 +124,11 @@ export function mapOsToEcosystem(os: string | null | undefined): string | null {
     return m ? `Ubuntu:${m[1]}` : "Ubuntu";
   }
   if (lower.includes("debian")) {
-    const m = s.match(/(\d+)/); // major release: "Debian GNU/Linux 12 (bookworm)" → 12
+    // Major release: "Debian GNU/Linux 12 (bookworm)" → 12. The number has to
+    // follow the product name: the agent appends the kernel release to the
+    // string, so a testing box ("Debian GNU/Linux trixie/sid 6.12.0-1-amd64")
+    // used to read as Debian:6 and be matched against squeeze's advisories.
+    const m = s.match(/debian(?:\s+gnu\/linux)?(?:\s+release)?\s+(\d+)/i);
     return m ? `Debian:${m[1]}` : "Debian";
   }
   if (lower.includes("alpine")) {
@@ -321,24 +337,47 @@ function extractSeverity(vuln: any): { severity: VulnMatch["severity"]; cvssScor
 
 /**
  * First "fixed" version published for this (ecosystem, package) in the
- * advisory's affected ranges. Ecosystem match tolerates release suffixes:
- * "Ubuntu:22.04" matches an affected entry keyed "Ubuntu" and vice versa.
+ * advisory's affected ranges.
+ *
+ * A distribution advisory lists every release it covers, oldest first, each
+ * with its own fixed version — a USN for openssl names focal's 1.1.1f-1ubuntu2.20
+ * and jammy's 3.0.2-0ubuntu1.12. This used to accept the first entry whose
+ * ecosystem shared the base name, so a jammy host was told to deploy focal's
+ * 1.1.1 build, and the alert, the report and the finding all carried that
+ * version. The host's own release is preferred: an entry whose ecosystem is the
+ * query's ("Ubuntu:22.04") or extends it ("Ubuntu:22.04:LTS"). When the query
+ * has no release ("Red Hat", "openSUSE") or the advisory has no entry for it,
+ * the base-name match remains the fallback — and when the host's release IS
+ * listed but has no fix yet, that is the answer: null, not another release's.
  */
 function extractFixedIn(vuln: any, ecosystem: string, packageName: string): string | null {
-  const ecoBase = ecosystem.split(":")[0].toLowerCase();
+  const ecoLower = ecosystem.toLowerCase();
+  const ecoBase = ecoLower.split(":")[0];
   const pkgLower = packageName.toLowerCase();
-  for (const affected of Array.isArray(vuln?.affected) ? vuln.affected : []) {
-    const affEco = String(affected?.package?.ecosystem ?? "");
-    const affName = String(affected?.package?.name ?? "");
-    if (affName.toLowerCase() !== pkgLower) continue;
-    if (affEco.split(":")[0].toLowerCase() !== ecoBase) continue;
+  const firstFixed = (affected: any): string | null => {
     for (const range of Array.isArray(affected?.ranges) ? affected.ranges : []) {
       for (const event of Array.isArray(range?.events) ? range.events : []) {
         if (typeof event?.fixed === "string" && event.fixed) return event.fixed;
       }
     }
+    return null;
+  };
+  let sawRelease = false;
+  let baseFallback: string | null = null;
+  for (const affected of Array.isArray(vuln?.affected) ? vuln.affected : []) {
+    const affEco = String(affected?.package?.ecosystem ?? "").toLowerCase();
+    const affName = String(affected?.package?.name ?? "");
+    if (affName.toLowerCase() !== pkgLower) continue;
+    if (affEco === ecoLower || affEco.startsWith(`${ecoLower}:`)) {
+      sawRelease = true;
+      const fixed = firstFixed(affected);
+      if (fixed) return fixed;
+      continue;
+    }
+    if (affEco.split(":")[0] !== ecoBase) continue;
+    if (baseFallback === null) baseFallback = firstFixed(affected);
   }
-  return null;
+  return sawRelease ? null : baseFallback;
 }
 
 // ── OSV API queries ──────────────────────────────────────────────────────────
@@ -346,8 +385,33 @@ function extractFixedIn(vuln: any, ecosystem: string, packageName: string): stri
 const OSV_QUERYBATCH_URL = "https://api.osv.dev/v1/querybatch";
 const OSV_VULN_URL = "https://api.osv.dev/v1/vulns";
 const OSV_TIMEOUT_MS = 15_000;
-const OSV_MAX_DETAIL_FETCHES = 200;
+// A first sight of a host fans out one GET per advisory id. The bound used to
+// be 200, and hitting it threw the WHOLE scan away (null → nothing recorded,
+// nothing resolved). A real Ubuntu host returns several hundred ids — every
+// open UBUNTU-CVE record of every package, fixed or not — so the hosts with
+// the most to report were exactly the ones that recorded nothing, and because
+// the detail cache expires on the same 24h rhythm as the inventory the next
+// scan started from scratch. The cap is now a cap on THIS scan's fetches: what
+// was fetched is recorded, the rest is picked up next time, and the scan is
+// marked incomplete so nothing is resolved off it.
+const OSV_MAX_DETAIL_FETCHES = 1_000;
+const OSV_DETAIL_CONCURRENCY = 6;
 const BATCH_CHUNK_SIZE = 500;
+
+/** What one OSV pass over an inventory produced. */
+export interface PackageScanOutcome {
+  /** Every match confirmed by an advisory detail. */
+  matches: VulnMatch[];
+  /**
+   * False when a batch chunk or a detail fetch was shed, failed, timed out or
+   * fell past the per-scan cap. The matches are still real; a package that is
+   * NOT in them may simply not have been assessed, so a caller must not resolve
+   * anything off an incomplete outcome.
+   */
+  complete: boolean;
+  /** Distinct (package, version) pairs sent to OSV. 0 means nothing was assessable. */
+  assessed: number;
+}
 
 /**
  * Match a package list against OSV for the given ecosystem. Uses the batch
@@ -356,38 +420,38 @@ const BATCH_CHUNK_SIZE = 500;
  * behind a 24h in-memory TTL cache, so steady-state agent check-ins with an
  * unchanged package set cost zero OSV calls.
  *
- * Never throws: any network/API failure is logged and yields [] so the
- * ingest path stays healthy.
+ * Each package is queried as the SOURCE package the agent reports for it
+ * (falling back to its own name and version), because that is what the
+ * distribution advisories are keyed on; the binaries of one source collapse
+ * into one query and the match names the source. Never throws.
  */
-/**
- * Returns the vuln matches for an inventory, or `null` when the scan did NOT
- * complete (no versioned candidates to assess, an OSV batch/detail request
- * failed, or an exception). Callers MUST NOT resolve existing findings on a
- * `null` result — a failed/empty inventory pull is not a clean bill of health
- * (mirrors runWindowsUpdateScan's guard). `[]` means the scan ran and genuinely
- * found nothing (safe to reconcile/resolve).
- */
-export async function scanPackages(
+export async function scanPackagesDetailed(
   ecosystem: string,
   packages: InventoryPackage[],
   fetchFn: FetchLike = fetch as unknown as FetchLike,
-): Promise<VulnMatch[] | null> {
+): Promise<PackageScanOutcome> {
   try {
     let incomplete = false;
     // Only versioned packages are matchable — an unversioned OSV query
     // returns every advisory ever filed for the package, which is noise.
-    const candidates = packages.filter(
-      (p): p is { name: string; version: string } =>
-        typeof p?.name === "string" && p.name.length > 0 &&
-        typeof p?.version === "string" && p.version.length > 0,
-    );
+    const keyOf = (p: { name: string; version: string }) => `${ecosystem}|${p.name}|${p.version}`;
+    const byKey = new Map<string, { name: string; version: string }>();
+    for (const p of packages) {
+      if (!p || typeof p.name !== "string" || !p.name) continue;
+      const name = typeof p.source === "string" && p.source ? p.source : p.name;
+      const version = typeof p.sourceVersion === "string" && p.sourceVersion ? p.sourceVersion
+        : (typeof p.version === "string" && p.version ? p.version : "");
+      if (!version) continue;
+      const q = { name, version };
+      if (!byKey.has(keyOf(q))) byKey.set(keyOf(q), q);
+    }
+    const candidates = [...byKey.values()];
     // No versioned package to match ⇒ the scan couldn't assess anything (empty
     // inventory or names without versions). Signal "did not run", not "clean".
-    if (candidates.length === 0) return null;
+    if (candidates.length === 0) return { matches: [], complete: false, assessed: 0 };
 
     // Resolve per-package vuln ID lists, from cache where possible.
     const hitsByPackage = new Map<string, string[]>(); // cache key → vuln ids
-    const keyOf = (p: { name: string; version: string }) => `${ecosystem}|${p.name}|${p.version}`;
     const uncached: Array<{ name: string; version: string }> = [];
     for (const pkg of candidates) {
       const cached = cacheGet(batchCache, keyOf(pkg));
@@ -403,12 +467,19 @@ export async function scanPackages(
           version: p.version,
         })),
       };
-      const resp = await fetchFn(OSV_QUERYBATCH_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(OSV_TIMEOUT_MS),
-      });
+      let resp: Awaited<ReturnType<FetchLike>>;
+      try {
+        resp = await fetchFn(OSV_QUERYBATCH_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(OSV_TIMEOUT_MS),
+        });
+      } catch (err: any) {
+        vulnLog.warn(`OSV querybatch failed for ecosystem ${ecosystem}: ${err?.message ?? String(err)}; skipping chunk`);
+        incomplete = true;
+        continue;
+      }
       if (!resp.ok) {
         vulnLog.warn(`OSV querybatch returned HTTP ${resp.status} for ecosystem ${ecosystem}; skipping chunk`);
         incomplete = true; // a shed chunk means we can't trust a "no match" as remediation
@@ -424,23 +495,31 @@ export async function scanPackages(
       });
     }
 
-    // Fetch details for every unique vuln id we haven't cached yet.
+    // Fetch details for every unique vuln id we haven't cached yet, a bounded
+    // number per scan and a few at a time. A stalled OSV connection held a
+    // socket for undici's 300 s default, hence the per-request timeout.
     const uniqueIds = new Set<string>();
     for (const ids of hitsByPackage.values()) for (const id of ids) uniqueIds.add(id);
     const details = new Map<string, any>();
-    let detailFetches = 0;
+    const toFetch: string[] = [];
     for (const id of uniqueIds) {
       const cached = cacheGet(vulnDetailCache, id);
-      if (cached !== undefined) { details.set(id, cached); continue; }
-      // A stalled OSV connection held a socket for undici's 300 s default, and
-      // the first sight of a host fanned out one GET per vuln id unbounded.
-      if (++detailFetches > OSV_MAX_DETAIL_FETCHES) { incomplete = true; break; }
+      if (cached !== undefined) details.set(id, cached);
+      else toFetch.push(id);
+    }
+    if (toFetch.length > OSV_MAX_DETAIL_FETCHES) {
+      vulnLog.warn(`OSV: ${toFetch.length} advisories to read for ecosystem ${ecosystem}; reading ${OSV_MAX_DETAIL_FETCHES} this scan, the rest next time (nothing will be resolved until the scan is complete)`);
+      toFetch.length = OSV_MAX_DETAIL_FETCHES;
+      incomplete = true;
+    }
+    let cursor = 0;
+    const readOne = async (id: string): Promise<void> => {
       try {
         const resp = await fetchFn(`${OSV_VULN_URL}/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(OSV_TIMEOUT_MS) });
         if (!resp.ok) {
           vulnLog.warn(`OSV vuln detail ${id} returned HTTP ${resp.status}; skipping`);
           incomplete = true; // couldn't confirm a known-hit vuln → don't let it look resolved
-          continue;
+          return;
         }
         const vuln = await resp.json();
         cacheSet(vulnDetailCache, id, vuln);
@@ -449,7 +528,11 @@ export async function scanPackages(
         vulnLog.warn(`OSV vuln detail fetch failed for ${id}: ${err?.message ?? String(err)}`);
         incomplete = true;
       }
-    }
+    };
+    const workers = Array.from({ length: Math.min(OSV_DETAIL_CONCURRENCY, toFetch.length) }, async () => {
+      while (cursor < toFetch.length) await readOne(toFetch[cursor++]);
+    });
+    await Promise.all(workers);
 
     // Assemble matches.
     const matches: VulnMatch[] = [];
@@ -457,7 +540,7 @@ export async function scanPackages(
       const ids = hitsByPackage.get(keyOf(pkg)) ?? [];
       for (const id of ids) {
         const vuln = details.get(id);
-        if (!vuln) continue; // detail fetch failed — skip rather than emit an empty finding
+        if (!vuln) continue; // detail not read — skip rather than emit an empty finding
         const { severity, cvssScore } = extractSeverity(vuln);
         matches.push({
           vulnId: id,
@@ -473,13 +556,27 @@ export async function scanPackages(
         });
       }
     }
-    // If any OSV request was shed, a missing match may be a shed request rather
-    // than genuine remediation — signal "did not complete" so callers don't resolve.
-    return incomplete ? null : matches;
+    return { matches, complete: !incomplete, assessed: candidates.length };
   } catch (err: any) {
     vulnLog.error(`scanPackages failed for ecosystem ${ecosystem}: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    return null;
+    return { matches: [], complete: false, assessed: 0 };
   }
+}
+
+/**
+ * The matches for an inventory, or `null` when the scan did NOT complete (no
+ * versioned candidates, a shed OSV request, the detail cap, an exception).
+ * `[]` means the scan ran and genuinely found nothing. The reconcilers use
+ * scanPackagesDetailed so that a partial scan still records what it read;
+ * this shape remains for callers that only need a complete answer.
+ */
+export async function scanPackages(
+  ecosystem: string,
+  packages: InventoryPackage[],
+  fetchFn: FetchLike = fetch as unknown as FetchLike,
+): Promise<VulnMatch[] | null> {
+  const outcome = await scanPackagesDetailed(ecosystem, packages, fetchFn);
+  return outcome.complete ? outcome.matches : null;
 }
 
 // ── Reconcile against the findings table ─────────────────────────────────────
@@ -502,20 +599,57 @@ export async function runAssetScan(
   storage: VulnFindingStore,
   fetchFn: FetchLike = fetch as unknown as FetchLike,
 ): Promise<number> {
+  return serializedPerHost(input.tenantId, input.hostname, "osv", () => runAssetScanUnlocked(input, storage, fetchFn));
+}
+
+// ── One scan of one (tenant, host, source) at a time ─────────────────────────
+//
+// Every reconciler reads the host's active set, then inserts what is new and
+// resolves what is gone — and vulnerability_findings has no unique key on
+// (tenant, host, vuln, package, source). Two scans of one host in flight at
+// once (an agent retrying a slow inventory POST, a manual rescan landing while
+// the check-in's fire-and-forget scan runs) both read "no prior", both insert,
+// and the host carries two rows for one finding until the next scan resolves
+// one of them as if it had been fixed. In-process and therefore per-worker;
+// it fails toward the duplicate the database was always able to produce
+// rather than toward blocking a scan.
+const scanQueues = new Map<string, Promise<unknown>>();
+
+async function serializedPerHost<T>(tenantId: string, hostname: string, source: string, fn: () => Promise<T>): Promise<T> {
+  const key = `${tenantId}|${String(hostname ?? "").toLowerCase()}|${source}`;
+  const prior = scanQueues.get(key) ?? Promise.resolve();
+  const run = prior.then(fn, fn);
+  const tail = run.then(() => undefined, () => undefined);
+  scanQueues.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (scanQueues.get(key) === tail) scanQueues.delete(key);
+  }
+}
+
+async function runAssetScanUnlocked(
+  input: AssetScanInput,
+  storage: VulnFindingStore,
+  fetchFn: FetchLike,
+): Promise<number> {
   const ecosystem = mapOsToEcosystem(input.operatingSystem);
   if (!ecosystem) {
     vulnLog.info(`Vuln scan skipped for ${input.hostname}: ${osvCoverage(input.operatingSystem).covered ? "no ecosystem" : (osvCoverage(input.operatingSystem) as any).reason}`);
     return 0;
   }
 
-  const matches = await scanPackages(ecosystem, input.packages ?? [], fetchFn);
-  // A null result means the scan did not complete (empty/unversioned inventory
-  // or an OSV outage). Leave existing findings untouched rather than resolving
-  // them off a non-scan — a failed scan is not a clean bill of health.
-  if (matches === null) {
-    vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): inventory unavailable or OSV incomplete — existing findings left untouched`);
+  const outcome = await scanPackagesDetailed(ecosystem, input.packages ?? [], fetchFn);
+  // Nothing assessable (empty or unversioned inventory): leave existing
+  // findings untouched rather than resolving them off a non-scan.
+  if (outcome.assessed === 0) {
+    vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): no versioned packages in the inventory — existing findings left untouched`);
     return 0;
   }
+  // An incomplete scan (an OSV request shed, the detail cap) still RECORDS
+  // every match it confirmed; it only must not resolve, because a finding it
+  // did not see again may sit behind the request it never made.
+  const matches = outcome.matches;
   // Reconcile only within the OS-package namespace (source "osv"), so this
   // scan never resolves app-dependency ("osv-dep") or missing-KB
   // ("windows-update") findings for the same host.
@@ -580,10 +714,14 @@ export async function runAssetScan(
     }
   }
 
-  // Anything active that this scan no longer sees is fixed/removed.
-  for (const f of existing) {
-    if (!matchedKeys.has(keyOf(f.vulnId, f.packageName))) {
-      await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
+  // Anything active that a COMPLETE scan no longer sees is fixed/removed.
+  let resolved = 0;
+  if (outcome.complete) {
+    for (const f of existing) {
+      if (!matchedKeys.has(keyOf(f.vulnId, f.packageName))) {
+        await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
+        resolved++;
+      }
     }
   }
 
@@ -591,7 +729,7 @@ export async function runAssetScan(
     tenantId: input.tenantId, hostname: input.hostname, assetId: input.assetId ?? null, agentId: input.agentId ?? null,
   }, created, now);
 
-  vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): ${matchedKeys.size} active finding(s), ${existing.length - [...existingByKey.keys()].filter((k) => matchedKeys.has(k)).length} resolved`);
+  vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): ${matchedKeys.size} active finding(s), ${created.length} new, ${resolved} resolved${outcome.complete ? "" : " — OSV incomplete, so nothing was resolved"}`);
   return matchedKeys.size;
 }
 
@@ -639,6 +777,14 @@ export async function runDependencyScan(
   storage: VulnFindingStore,
   fetchFn: FetchLike = fetch as unknown as FetchLike,
 ): Promise<number> {
+  return serializedPerHost(input.tenantId, input.hostname, DEP_SOURCE, () => runDependencyScanUnlocked(input, storage, fetchFn));
+}
+
+async function runDependencyScanUnlocked(
+  input: DependencyScanInput,
+  storage: VulnFindingStore,
+  fetchFn: FetchLike,
+): Promise<number> {
   // Group valid deps by ecosystem.
   const byEcosystem = new Map<string, InventoryPackage[]>();
   for (const d of input.dependencies ?? []) {
@@ -652,13 +798,14 @@ export async function runDependencyScan(
 
   // One OSV scan per ecosystem, tagging each match with its ecosystem.
   const tagged: Array<VulnMatch & { ecosystem: string }> = [];
-  // Ecosystems whose scan did not complete — their existing findings must not be
-  // resolved (a failed/empty pull is not a clean bill of health).
+  // Ecosystems whose scan did not complete — what they DID confirm is still
+  // recorded, but their existing findings must not be resolved (a failed or
+  // partial pull is not a clean bill of health).
   const incompleteEcos = new Set<string>();
   for (const [eco, pkgs] of byEcosystem) {
-    const matches = await scanPackages(eco, pkgs, fetchFn);
-    if (matches === null) { incompleteEcos.add(eco); continue; }
-    for (const m of matches) tagged.push({ ...m, ecosystem: eco });
+    const outcome = await scanPackagesDetailed(eco, pkgs, fetchFn);
+    if (!outcome.complete) incompleteEcos.add(eco);
+    for (const m of outcome.matches) tagged.push({ ...m, ecosystem: eco });
   }
 
   const existing = await storage.getVulnerabilityFindings(input.tenantId, {
@@ -747,7 +894,7 @@ export async function runDependencyScan(
   return matchedKeys.size;
 }
 
-// ── Windows "missing security updates" (honest: NOT CVE matching) ─────────────
+// ── Windows "missing security updates" (KB → CVE through MSRC) ────────────────
 
 /** Missing/pending Windows update as reported by the Windows Update Agent. */
 export interface PendingWindowsUpdate {
@@ -803,6 +950,14 @@ export async function runWindowsUpdateScan(
   input: WindowsUpdateScanInput,
   storage: VulnFindingStore,
   opts: { msrcFetch?: MsrcFetchLike; now?: Date } = {},
+): Promise<number> {
+  return serializedPerHost(input.tenantId, input.hostname, WINDOWS_UPDATE_SOURCE, () => runWindowsUpdateScanUnlocked(input, storage, opts));
+}
+
+async function runWindowsUpdateScanUnlocked(
+  input: WindowsUpdateScanInput,
+  storage: VulnFindingStore,
+  opts: { msrcFetch?: MsrcFetchLike; now?: Date },
 ): Promise<number> {
   const os = input.operatingSystem ?? "";
   // No trailing \b: the agent emits Node's os.type() string "Windows_NT 10.0.19045"
@@ -961,6 +1116,14 @@ export interface SoftwareScanInput {
  * must not resolve anything on a null.
  */
 export async function runSoftwareScan(
+  input: SoftwareScanInput,
+  storage: VulnFindingStore,
+  fetchFn?: NvdFetchLike,
+): Promise<number | null> {
+  return serializedPerHost(input.tenantId, input.hostname, SOFTWARE_SOURCE, () => runSoftwareScanUnlocked(input, storage, fetchFn));
+}
+
+async function runSoftwareScanUnlocked(
   input: SoftwareScanInput,
   storage: VulnFindingStore,
   fetchFn?: NvdFetchLike,

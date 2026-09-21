@@ -18,14 +18,17 @@
  * any rule or any file whose count went UP. Fix what you touch; the baseline
  * only ever tightens. See CONTRIBUTING.md → Linting.
  *
- * SCOPE. server/, shared/, client/src/, tests/ and tools/ — type-aware for
- * TypeScript (parserOptions.projectService finds the nearest tsconfig.json:
+ * SCOPE. server/, shared/, client/src/, tests/, tools/ and agent/ — type-aware
+ * for TypeScript (parserOptions.projectService finds the nearest tsconfig.json:
  * the root one for server/shared/client, tests/tsconfig.json and
  * tools/tsconfig.json for the two directories the root config excludes).
- * Plain JS (tools/*.mjs, tools/*.cjs, tests/fixtures/*.mjs) gets the same
- * core rules without type information. Everything else — generated shadcn
- * components, the agent (plain JS with its own tests), migrations, build
- * output, one-off root-level scripts — is ignored below, each with a reason.
+ * Plain JS (tools/*.mjs, tools/*.cjs, tests/fixtures/*.mjs, and every file of
+ * the endpoint agent) gets the same core rules without type information. The
+ * agent was ignored here until the watchdog was found calling execFileSync()
+ * without ever importing it — for months, on every customer host, as root —
+ * which no-undef would have reported on day one. Everything else — generated
+ * shadcn components, migrations, build output, one-off root-level scripts — is
+ * ignored below, each with a reason.
  *
  * #StumpIndustriesLLC;)
  */
@@ -35,7 +38,7 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 /** Directories the linter covers. tools/lint-ratchet.mjs reads this. */
-export const LINT_ROOTS = ["server", "shared", "client/src", "tests", "tools"];
+export const LINT_ROOTS = ["server", "shared", "client/src", "tests", "tools", "agent"];
 
 const unusedVarsOptions = {
   // A leading underscore is the codebase's way of saying "this parameter is
@@ -59,6 +62,12 @@ export default defineConfig([
       "!shared",
       "!tests",
       "!tools",
+      // The endpoint agent: plain CommonJS that runs as root on customer
+      // hosts. Its one .d.ts (exsiem-proxy.d.ts, the server's type view of
+      // exsiem-proxy.js) belongs to no tsconfig project, so the type-aware
+      // block cannot parse it; only the JavaScript is in scope.
+      "!agent",
+      "agent/**/*.ts",
       // Unignoring `client/src` means unignoring `client` and re-ignoring its
       // other children — ESLint cannot descend into an ignored directory to
       // find an unignored one inside it.
@@ -126,6 +135,28 @@ export default defineConfig([
     name: "exsiem/cjs",
     files: ["**/*.cjs"],
     languageOptions: { sourceType: "commonjs" },
+  },
+
+  // ── The endpoint agent (agent/*.js) ─────────────────────────────────────
+  // CommonJS by agent/package.json ("type": "commonjs"), which ESLint does
+  // not read: without this a `.js` file is parsed as an ES module. No
+  // type-aware rules — there is no tsconfig project for it and the code is
+  // plain JS — so this is js.configs.recommended plus the core rules above,
+  // with Node + ES2024 globals from exsiem/js.
+  {
+    name: "exsiem/agent",
+    files: ["agent/**/*.js"],
+    languageOptions: {
+      sourceType: "commonjs",
+      globals: { ...globals.node, ...globals.es2024 },
+    },
+  },
+  {
+    // The single-executable build (tools/build-agent-exe, exsiem-agent-sea.js)
+    // injects the baked config as this global; nothing else may use it.
+    name: "exsiem/agent-sea",
+    files: ["agent/exsiem-agent-sea.js"],
+    languageOptions: { globals: { __EXSIEM_SEA_CONFIG__: "readonly" } },
   },
   // Browser-driving scripts pass callbacks to page.evaluate() that run inside
   // the page, where `document` and `window` are real. Only these files get

@@ -298,7 +298,7 @@ function createContainerMonitor(options = {}) {
   function resolveRuntime() {
     runtimeResolved = true;
     for (const rt of RUNTIME_CANDIDATES) {
-      let out = "";
+      let out;
       try { out = String(deps.exec(`${rt} version --format '{{.Server.Version}}'`, execTimeoutMs) || ""); }
       catch { out = ""; }
       const ver = out.trim();

@@ -71,7 +71,6 @@ const RATE_SUMMARY_MIN_INTERVAL_MS = 10_000;
 const DEFAULT_SEEN_CAP = 50_000;         // bound the already-seen domain set
 const DEFAULT_TAIL_BYTES = 256 * 1024;   // Linux query-log tail window (last N KB)
 const DEFAULT_MAX_DOMAINS_PER_POLL = 20_000; // cap domains parsed per cycle
-const MAX_FIELD_LEN = 300;               // per-field string cap (a FQDN is ≤253)
 const DEFAULT_DGA_THRESHOLD = 0.75;      // scoreDga gate (0..1)
 const TUNNEL_SUBDOMAIN_CARDINALITY = 30; // distinct TUNNEL-SHAPED subdomains/parent → tunneling
 const MAX_TUNNEL_PARENTS = 4096;         // bound the cardinality map (memory)
@@ -151,14 +150,6 @@ function techniqueFamily(id) {
   const s = String(id || "");
   const dot = s.indexOf(".");
   return dot === -1 ? s : s.slice(0, dot);
-}
-
-/** Clamp a string field to MAX_FIELD_LEN, collapsing whitespace. Null-safe. */
-function clampField(s) {
-  if (s == null) return null;
-  const t = String(s).replace(/\s+/g, " ").trim();
-  if (!t) return null;
-  return t.length > MAX_FIELD_LEN ? t.slice(0, MAX_FIELD_LEN) : t;
 }
 
 /**
@@ -664,7 +655,7 @@ function createDnsMon(options = {}) {
    * an empty [] which means "source present, nothing new".
    */
   function enumerate() {
-    let domains = null;
+    let domains;
     try {
       if (platform === "win32") domains = collectWindows();
       else if (platform === "linux") domains = collectLinux();

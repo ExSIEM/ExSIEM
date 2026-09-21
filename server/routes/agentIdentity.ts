@@ -26,7 +26,10 @@
  *     key ExSIEM has never held, over a canonical payload that binds the
  *     instance, the action, the parameters and a timestamp. An unauthenticated
  *     caller cannot produce one, and a captured one is bounded by the skew
- *     window and single-use replay suppression.
+ *     window and single-use replay suppression. On verify-peer that is the
+ *     VERIFIER's signature — the caller's own — checked before the peer's
+ *     answer is; the peer's answer is evidence about the peer, not
+ *     authentication of the caller.
  *
  * The signature-authenticated routes are rate-limited independently. They are
  * high-frequency by design (an attestation every few minutes per agent, a verify
@@ -91,7 +94,11 @@ const agentInstanceLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req: Request) => {
-    const instanceId = typeof req.body?.instanceId === "string" ? req.body.instanceId.slice(0, 100) : "none";
+    // /verify-peer names the caller as verifierInstanceId, not instanceId;
+    // without the fallback every peer check from an address shared one bucket.
+    const caller = typeof req.body?.instanceId === "string" ? req.body.instanceId
+      : typeof req.body?.verifierInstanceId === "string" ? req.body.verifierInstanceId : "";
+    const instanceId = caller ? caller.slice(0, 100) : "none";
     return `ais:${req.ip}:${instanceId}`;
   },
   validate: { keyGeneratorIpFallback: false },
@@ -469,23 +476,43 @@ router.post("/verify", agentLimiter, async (req: Request, res: Response) => {
  * captured transcript. On success A gets B's type, owner and capability set —
  * enough to apply its OWN policy, because knowing a peer is authentic is not the
  * same as agreeing to what it asks for.
+ *
+ * A also signs the request — `verifierSignatureBase64` over
+ * verifierInstanceId|verify_peer|sha256({"nonce":…,"peerInstanceId":…})|verifierTimestampMs
+ * with its own key — and that is checked first. Until it was, the route only
+ * confirmed that the NAMED verifier was a live instance, and an instance id is
+ * not a secret: anyone holding a peer's fresh challenge answer could read the
+ * peer's owner and grant. The peer's answer is evidence about the peer; the
+ * verifier's signature is the caller's authentication.
  */
 router.post("/verify-peer", agentLimiter, async (req: Request, res: Response) => {
   try {
+    // The verifier's proof is deliberately NOT in this list. These fields are
+    // body shape, and a missing one is a 400 that says which. The proof is the
+    // caller's authentication: a caller that omits it has proved exactly as
+    // much as one that signs with the wrong key, and both get the one generic
+    // refusal below. A distinct "you did not sign" would let an unproven
+    // caller tell the two apart, and it would be a second answer on a surface
+    // that is supposed to have one.
     const miss = missing(req.body, ["tenantId", "verifierInstanceId", "peerInstanceId", "peerToken", "nonce", "peerSignatureBase64", "timestamp"]);
     if (miss) return res.status(400).json({ error: `${miss} is required` });
     const result = await verifyPeer({
       tenantId: String(req.body.tenantId),
       verifierInstanceId: String(req.body.verifierInstanceId),
+      verifierSignatureBase64: String(req.body.verifierSignatureBase64 ?? ""),
+      verifierTimestamp: Number(req.body.verifierTimestamp),
       peerInstanceId: String(req.body.peerInstanceId),
       peerToken: String(req.body.peerToken),
       nonce: String(req.body.nonce),
       peerSignatureBase64: String(req.body.peerSignatureBase64),
       timestamp: Number(req.body.timestamp),
     });
-    // The verifier on this route proves nothing about itself beyond naming a
-    // live instance id, so every refusal is pre-authentication and gets the
-    // generic message; verifyPeer audits the real one.
+    // Every refusal — the verifier unknown, not live, unsigned, wrongly signed
+    // or replayed, or the peer failing any of its checks — gets the generic
+    // message. The peer's checks come after the verifier has proved its key,
+    // but a proven verifier is still an agent, and the peer's precise state
+    // (revoked, expired, mismatched grant) is for the audit record, which
+    // verifyPeer writes with the real reason.
     if (!result.ok) {
       log.warn("AIS verify-peer refused", {
         tenantId: String(req.body.tenantId), verifierInstanceId: String(req.body.verifierInstanceId),

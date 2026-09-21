@@ -262,7 +262,7 @@ function createRootcheck(options = {}) {
       if (psPids.has(pid)) continue;
       // Kernel threads have an empty cmdline; a PID whose cmdline is gone
       // has already exited. Either way, not a suspect.
-      let cmdline = "";
+      let cmdline;
       try {
         cmdline = String(deps.readFile(`/proc/${pid}/cmdline`)).replace(/\0/g, " ").trim();
       } catch {
@@ -346,7 +346,7 @@ function createRootcheck(options = {}) {
   function collectProcNetListeners() {
     const entries = [];
     for (const file of ["tcp", "tcp6", "udp", "udp6"]) {
-      let text = "";
+      let text;
       try { text = String(deps.readFile(`/proc/net/${file}`)); } catch { continue; }
       entries.push(...parseProcNetEntries(text, file));
     }
@@ -361,11 +361,11 @@ function createRootcheck(options = {}) {
   }
   function pidForSocketInode(inode) {
     const target = `socket:[${inode}]`;
-    let names = [];
+    let names;
     try { names = deps.readdir("/proc"); } catch { return null; }
     for (const name of names) {
       if (!/^\d+$/.test(name)) continue;
-      let fds = [];
+      let fds;
       try { fds = deps.readdir(`/proc/${name}/fd`); } catch { continue; }
       for (const fd of fds) {
         try {

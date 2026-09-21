@@ -1325,6 +1325,8 @@ HyperLogLog sketches behind the *distinct users / distinct IPs* tiles.
 |---|---|---|
 | `AGENT_MANIFEST_SIGNING_KEY` | *(unset → a key **derived** from `FIELD_ENCRYPTION_KEY`)* | HMAC key for the agent self-upgrade manifest (`GET /api/agents/version`) and the sidecar add-ons manifest. This is the value an agent needs as its `UPDATE_VERIFY_TOKEN` to verify an upgrade before installing it, so it is the **one server secret that is meant to leave the server**. Set it (`openssl rand -hex 32`) rather than handing agents `FIELD_ENCRYPTION_KEY`, which is also the at-rest encryption master key, the audit-seal key and the active-response signing key. When unset the server signs with an HKDF-derived verify-only key (label `exsiem-agent-manifest-v1`) — **never the master itself** — logs a warning at the first signature, and a superadmin can read the value agents need from `GET /api/agents/manifest-key`. Agents that were handed `FIELD_ENCRYPTION_KEY` under the old fallback stop verifying: set a fresh dedicated key and re-issue their token. Agents refuse unsigned upgrades by default; see `agent/README.md` → *Signed self-upgrade*. |
 
+**Agent signing key (Ed25519).** Every upgrade manifest, add-on manifest and active-response action is also signed with an Ed25519 key the server derives from `FIELD_ENCRYPTION_KEY` (else `SESSION_SECRET`) under the label `exsiem-agent-signing-ed25519-v1`; only the public half leaves the server (`GET /api/agents/signing-key`, the register/heartbeat responses, `GET /api/agents/manifest-key`, and every generated installer's `serverSigningKey`). No setting is required; a cluster sharing the master secret shares the key, and it rotates with that secret (agents must then re-pin: edit `serverSigningKey` in `agent-config.json` or reinstall). `AGENT_MANIFEST_SIGNING_KEY` / `UPDATE_VERIFY_TOKEN` remain an optional additional HMAC check.
+
 ---
 
 ## Agent Fleet Enrollment
@@ -1438,10 +1440,13 @@ the executable, built by this server (below). Until that build exists the manife
 lists **no files** and the agent says so; `install.sh` and `exsiem-update` build
 it, and `npm run agent:exe` builds it by hand.
 
-For end-to-end authenticity — not just integrity — set
-`AGENT_MANIFEST_SIGNING_KEY` on the server and give agents that value as
-`UPDATE_VERIFY_TOKEN`. Without it the agent refuses unsigned delivery unless the
-operator has locally set `allowUnsignedUpgrade`.
+For end-to-end authenticity — not just integrity — agents verify the manifest's
+Ed25519 signature against the server public key they pin as `serverSigningKey`
+(baked in by every generated installer, else pinned on first contact); see
+*Agent signing key (Ed25519)* above. `AGENT_MANIFEST_SIGNING_KEY` on the server,
+given to agents as `UPDATE_VERIFY_TOKEN`, is an optional extra HMAC check. An
+agent with no key pinned yet refuses unsigned delivery unless the operator has
+locally set `allowUnsignedUpgrade`.
 
 ## Realtime file integrity (agent)
 
@@ -1643,7 +1648,7 @@ report's *Coverage and method* section names the gap.
 
 | Operating system | OS packages | How |
 |---|---|---|
-| Ubuntu, Debian, Alpine | assessed | OSV, keyed by release (`Ubuntu:22.04`, `Debian:12`, `Alpine:v3.18`). |
+| Ubuntu, Debian, Alpine | assessed | OSV, keyed by source package and release (`Ubuntu:22.04`, `Debian:12`, `Alpine:v3.18`). |
 | Rocky Linux, AlmaLinux | assessed | OSV, keyed by major release. |
 | openSUSE, SUSE | assessed | OSV. |
 | Red Hat Enterprise Linux | assessed | OSV carries Red Hat's own advisories, keyed by package NVR (no release suffix). |

@@ -30,22 +30,127 @@ function safeExec(cmd, timeout = 5000) {
   }
 }
 
+// ── Package-list parsers (pure: recorded tool output → [{name, version, …}]) ──
+//
+// The server matches OS packages against OSV.dev, and OSV keys a distribution's
+// advisories on the SOURCE package: Debian's and Ubuntu's trackers name
+// "openssl", "glibc" and "util-linux", never the binaries libssl3, libc6 and
+// bsdutils that dpkg actually lists. An inventory of binary names therefore
+// matched only the packages whose binary happens to share the source's name —
+// on the repository's own build host that is 115 of 686 — and the rest of the
+// estate looked assessed while nothing had assessed it. Each parser reports the
+// source package next to the binary, with the source's own version where it
+// differs (bsdutils 1:2.39.3-9ubuntu6.5 is built from util-linux
+// 2.39.3-9ubuntu6.5; cpp 4:13.2.0-7ubuntu1 from gcc-defaults 1.214ubuntu1),
+// because that pair is what the advisory's fixed version is written against.
+//
+// rpm needs the epoch as well: Rocky, AlmaLinux and Red Hat advisories write
+// "1:3.0.7-24.el9", and an installed "3.0.7-25.el9" reported without its epoch
+// compares as 0:3.0.7-25 < 1:3.0.7-24 — patched hosts stayed vulnerable forever.
+
+/** dpkg-query output: "want flag status<TAB>Package<TAB>Version<TAB>source:Package<TAB>source:Version". */
+function parseDpkgPackages(text) {
+  const out = [];
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const parts = raw.split("\t");
+    if (parts.length < 3) continue;
+    // ${Status} is three words; only "installed" is on the disk. A package that
+    // was removed but not purged is "deinstall ok config-files" and still has a
+    // version, and reporting it filed findings against software that was gone.
+    if (parts[0].trim().split(/\s+/).pop() !== "installed") continue;
+    const name = parts[1].trim();
+    if (!name) continue;
+    const version = parts[2].trim() || null;
+    const pkg = { name, version };
+    const source = (parts[3] || "").trim();
+    const sourceVersion = (parts[4] || "").trim();
+    if (source && source !== name) pkg.source = source;
+    if (sourceVersion && sourceVersion !== version) pkg.sourceVersion = sourceVersion;
+    out.push(pkg);
+  }
+  return out;
+}
+
+/** rpm -qa output: "NAME<TAB>[EPOCH:]VERSION-RELEASE<TAB>SOURCERPM". */
+function parseRpmPackages(text) {
+  const out = [];
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const parts = raw.split("\t");
+    const name = (parts[0] || "").trim();
+    if (!name) continue;
+    const pkg = { name, version: (parts[1] || "").trim() || null };
+    // "openssl-3.0.7-24.el9.src.rpm" → "openssl". Pseudo-packages (gpg-pubkey)
+    // report "(none)".
+    const srpm = (parts[2] || "").trim();
+    const m = srpm.match(/^(.+)-[^-]+-[^-]+\.src\.rpm$/);
+    if (m && m[1] !== name) pkg.source = m[1];
+    out.push(pkg);
+  }
+  return out;
+}
+
+/** Alpine's installed database (/lib/apk/db/installed): P: name, V: version, o: origin. */
+function parseApkInstalled(text) {
+  const out = [];
+  let cur = null;
+  const flush = () => {
+    if (cur && cur.name) {
+      const pkg = { name: cur.name, version: cur.version || null };
+      if (cur.origin && cur.origin !== cur.name) pkg.source = cur.origin;
+      out.push(pkg);
+    }
+    cur = null;
+  };
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) { flush(); continue; }
+    if (!cur) cur = { name: "", version: "", origin: "" };
+    if (line.startsWith("P:")) cur.name = line.slice(2).trim();
+    else if (line.startsWith("V:")) cur.version = line.slice(2).trim();
+    else if (line.startsWith("o:")) cur.origin = line.slice(2).trim();
+  }
+  flush();
+  return out;
+}
+
+/**
+ * Get-Package | ConvertTo-Csv output. PowerShell ends every line with CRLF, and
+ * a parser that split on "\n" alone left a "\r" on each line so the anchored
+ * `"…","…"$` never matched: a Windows host reported at most its LAST package
+ * (the only line with nothing after it), and the NVD software scan then saw an
+ * inventory of one.
+ */
+function parseGetPackageCsv(text) {
+  const out = [];
+  const unquote = (s) => s.replace(/""/g, '"').trim();
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#TYPE") || /^"Name","Version"$/i.test(line)) continue;
+    const m = line.match(/^"((?:[^"]|"")*)","((?:[^"]|"")*)"$/);
+    if (!m) continue;
+    const name = unquote(m[1]);
+    if (!name) continue;
+    out.push({ name, version: unquote(m[2]) || null });
+  }
+  return out;
+}
+
 function collectPackages() {
   if (PLATFORM === "linux") {
-    let out = safeExec("dpkg-query -W -f='${Package} ${Version}\\n' 2>/dev/null");
-    if (out.trim()) {
-      return out.trim().split("\n").map((l) => {
-        const [name, version] = l.trim().split(/\s+/);
-        return { name, version: version || null };
-      });
-    }
-    out = safeExec("rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\\n' 2>/dev/null");
-    if (out.trim()) {
-      return out.trim().split("\n").map((l) => {
-        const [name, version] = l.trim().split(/\s+/);
-        return { name, version: version || null };
-      });
-    }
+    // \t and \n are dpkg-query's own escapes; an unknown virtual field prints
+    // empty rather than failing, so a dpkg too old for ${source:Package} still
+    // reports name and version.
+    let out = safeExec("dpkg-query -W -f='${Status}\\t${Package}\\t${Version}\\t${source:Package}\\t${source:Version}\\n' 2>/dev/null");
+    if (out.trim()) return parseDpkgPackages(out);
+    // %|EPOCH?{…}| prints the epoch only when the package has one, so the
+    // version reads exactly as the advisory writes it.
+    out = safeExec("rpm -qa --qf '%{NAME}\\t%|EPOCH?{%{EPOCH}:}|%{VERSION}-%{RELEASE}\\t%{SOURCERPM}\\n' 2>/dev/null");
+    if (out.trim()) return parseRpmPackages(out);
+    // Alpine: no dpkg, no rpm. apk's database is a plain text file, which is
+    // what every scanner reads (no apk invocation needed).
+    try {
+      if (fs.existsSync("/lib/apk/db/installed")) return parseApkInstalled(fs.readFileSync("/lib/apk/db/installed", "utf8"));
+    } catch { /* unreadable: report nothing rather than guess */ }
     return [];
   }
   if (PLATFORM === "darwin") {
@@ -79,12 +184,7 @@ function collectPackages() {
       'powershell -NoProfile -Command "Get-Package | Select-Object Name,Version | ConvertTo-Csv -NoTypeInformation"',
       15000,
     );
-    return out.trim().split("\n").slice(1)
-      .map((l) => {
-        const m = l.match(/^"(.*)","(.*)"$/);
-        return m ? { name: m[1], version: m[2] || null } : null;
-      })
-      .filter(Boolean);
+    return parseGetPackageCsv(out);
   }
   return [];
 }
@@ -202,11 +302,12 @@ function collectUsers() {
   }
 }
 
-// Windows KB / update posture. Honest scope: OSV has no Windows-OS ecosystem,
-// so we DON'T claim CVE coverage here. We report installed hotfix KBs, the OS
-// build, and — when the Windows Update Agent can be queried — the list of
-// *missing* (pending) updates so the server can surface them as
-// "missing security updates" (inventory, not CVE matching).
+// Windows KB / update posture. OSV has no Windows-OS ecosystem, so nothing
+// here is matched against OSV. We report installed hotfix KBs, the OS build,
+// and — when the Windows Update Agent can be queried — the list of *missing*
+// (pending) updates. The server records each missing update as a finding and
+// maps its KB to the CVEs it fixes through Microsoft's monthly security-release
+// feed (server/msrcFeed.ts); the agent itself claims nothing about CVEs.
 function normalizeKb(kb) {
   if (!kb) return null;
   const first = String(kb).split(",")[0].trim();
@@ -359,4 +460,9 @@ module.exports = {
   collectPatchStatus,
   collectFirewallStatus,
   collectDependencies,
+  // Pure parsers, exported so the gates can feed them recorded tool output.
+  parseDpkgPackages,
+  parseRpmPackages,
+  parseApkInstalled,
+  parseGetPackageCsv,
 };

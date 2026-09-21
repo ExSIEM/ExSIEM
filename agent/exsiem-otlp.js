@@ -1013,7 +1013,7 @@ function createOtlpReceiver(deps) {
           if (signal === "logs" && typeof feedDetectionLog === "function" && entry.message) {
             feedDetectionLog(entry.message, `otlp:${entry.source}`);
           }
-        } catch (e) {
+        } catch {
           stats.rejected++;
         }
       }

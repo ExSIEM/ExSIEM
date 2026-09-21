@@ -117,7 +117,7 @@ function createBudget(options = {}) {
    */
   function withinMemory(what = "scan") {
     if (memBytes <= 0) return true;
-    let rss = 0;
+    let rss;
     try { rss = memoryUsage().rss || 0; } catch { return true; }
     if (rss <= memBytes) return true;
     scansSkipped++;

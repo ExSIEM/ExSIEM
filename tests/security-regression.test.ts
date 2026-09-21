@@ -23481,6 +23481,54 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 908. The inventory cap fits a real host, and a truncated list says so ────
+// POST /api/agents/inventory kept the first 2,000 packages of a report and
+// dropped the rest silently. An Ubuntu desktop carries more than that, so its
+// tail was never assessed against OSV while the host read as fully covered.
+{
+  const routes = readRouteSource();
+  const cap = /const INVENTORY_PACKAGE_CAP = (\d+);/.exec(routes);
+  ok(cap !== null && Number(cap[1]) >= 6000,
+    "908: the inventory package cap is at least 6,000 — above any real host's dpkg count");
+  ok(/packages: packageList\.slice\(0, INVENTORY_PACKAGE_CAP\)/.test(routes),
+    "908: the recorded package list is cut at the named cap, not a literal");
+  ok(/packageList\.length > INVENTORY_PACKAGE_CAP \? \{ packagesTruncated: packageList\.length \}/.test(routes),
+    "908: a report that overflows the cap is recorded as truncated, with the count it had");
+}
+
+// ── 909. What the server tells an agent to do is signed with a key the agent can check ─
+// Manifests and actions carried only an HMAC whose key the agent does not hold
+// (it can be verified by the server alone) or a pre-shared token that sat on
+// every endpoint (anyone holding it could sign for the fleet). The Ed25519 key
+// is derived from the master secret under its own label, only its public half
+// leaves the server, and the agent pins it locally and refuses to change it
+// from any remote source.
+{
+  // Comments in the module SAY why the manifest token is not the seed; the pin
+  // reads the code alone, so the statement cannot satisfy it.
+  const signing = read("server/agentSigning.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  ok(!/effectiveManifestVerifyToken|AGENT_MANIFEST_SIGNING_KEY|from "\.\/activeResponse"/.test(signing),
+    "909: the Ed25519 seed is not derived from the manifest token that endpoints hold");
+  ok(/hkdfSync\("sha256", secret, "", AGENT_SIGNING_KEY_INFO, 32\)/.test(signing),
+    "909: the seed is HKDF over the master secret under the agent-signing label");
+  const core = read("agent/exsiem-agent.js");
+  const remoteKeys = core.slice(core.indexOf("const REMOTE_CONFIG_KEYS"), core.indexOf("];", core.indexOf("const REMOTE_CONFIG_KEYS")))
+    .replace(/\/\/[^\n]*/g, "");
+  ok(remoteKeys.length > 0 && /"enableAutoUpgrade"/.test(remoteKeys) && !/serverSigningKey/.test(remoteKeys),
+    "909: serverSigningKey is not a remote-pushable config key");
+  ok(/remote\.serverSigningKey !== undefined/.test(core) && /event: "remote-signing-key"/.test(core),
+    "909: a config push that carries serverSigningKey is reported as tamper, not applied");
+  const tick = core.indexOf("const sigVerdict = checkActionSignature(action);");
+  ok(tick > 0 && tick < core.indexOf("} else if (!permitted) {", tick),
+    "909: the action signature is checked before the permission check");
+  const selfupdate = read("agent/exsiem-selfupdate.js");
+  ok(/verifyManifestEd25519\(manifest, pinned\)/.test(selfupdate) && /reason: "bad-signature"/.test(selfupdate),
+    "909: with a key pinned, a manifest that does not verify under it is refused as bad-signature");
+  const routes = readRouteSource();
+  ok(/sigEd25519: computeActionSigEd25519\(/.test(routes) && /registerAgentSigningRoutes\(app, authenticateAgent, agentLimiter\)/.test(routes),
+    "909: pending actions carry the Ed25519 signature and the public key route is registered");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -145,7 +145,8 @@ We welcome contributions in these areas:
 ### Linting
 
 ESLint runs type-aware over `server/`, `shared/`, `client/src/`, `tests/` and
-`tools/` (`eslint.config.js`). It is a correctness linter, not a formatter: the
+`tools/`, and without type information over the endpoint agent's plain CommonJS in
+`agent/` (`eslint.config.js`). It is a correctness linter, not a formatter: the
 rules are `@typescript-eslint/no-floating-promises`, `no-misused-promises`,
 `no-unused-vars` (a leading `_` marks a parameter as deliberately unused),
 `eqeqeq`, `no-var`, `prefer-const`, `no-constant-condition`, `no-debugger`,

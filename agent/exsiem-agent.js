@@ -26,7 +26,6 @@ const crypto = require("crypto");
 // for exactly this class of defect.
 const { execSync, exec, execFileSync } = require("child_process");
 const dgram = require("dgram");
-const readline = require("readline");
 const { StringDecoder } = require("string_decoder");
 const sca = require("./exsiem-sca");
 const inventory = require("./exsiem-inventory");
@@ -34,13 +33,13 @@ const { createSpool } = require("./exsiem-spool");
 const { createRootcheck } = require("./exsiem-rootcheck");
 const { createWhodata } = require("./exsiem-whodata");
 const { createRegistryFim, DEFAULT_REGISTRY_PATHS } = require("./exsiem-regfim");
-const { createActions } = require("./exsiem-actions");
+const { createActions, verifyActionEd25519 } = require("./exsiem-actions");
 const { createThreatScan } = require("./exsiem-threatscan");
 const { createPreDetect } = require("./exsiem-predetect");
 const { createNetMon } = require("./exsiem-netmon");
 const { createContainerMonitor } = require("./exsiem-container");
 const { createLiveQuery } = require("./exsiem-livequery");
-const { createSelfUpdate, isSupervised } = require("./exsiem-selfupdate");
+const { createSelfUpdate, isSupervised, isEd25519PublicKey, signingKeyIdOf } = require("./exsiem-selfupdate");
 const { applyProxy, describeProxy } = require("./exsiem-proxy");
 const { watchdogTick } = require("./exsiem-watchdog");
 const { collectFile, quarantineFile, restoreFile, quarantineDir } = require("./exsiem-files");
@@ -84,7 +83,7 @@ function loadConfig() {
       // Tolerate a UTF-8 BOM: Windows PowerShell 5.1's `Set-Content -Encoding
       // UTF8` writes one, JSON.parse refuses it, and the agent then exited
       // "EXSIEM_URL is required" on every Windows host the installer set up.
-      fileConfig = JSON.parse(fs.readFileSync(configPath, "utf8").replace(/^﻿/, ""));
+      fileConfig = JSON.parse(fs.readFileSync(configPath, "utf8").replace(/^\uFEFF/, ""));
     } catch (e) {
       console.warn("[config] Failed to parse agent-config.json:", e.message);
     }
@@ -605,6 +604,18 @@ function loadConfig() {
     cloudMetadataRefreshSecs: Math.max(300, parseInt(get("CLOUD_METADATA_REFRESH_SECS", "cloudMetadataRefreshSecs", "3600"), 10) || 3600),
     // Disk spool cap for undeliverable logs — 0 disables spooling entirely.
     queueMaxDiskMb: parseInt(get("QUEUE_MAX_DISK_MB", "queueMaxDiskMb", "50"), 10),
+    // The server's Ed25519 agent-signing PUBLIC key (base64 SPKI) that upgrade
+    // manifests, add-on manifests and actions are verified against on this
+    // endpoint. The installer bakes it in; an agent installed without one pins
+    // the key the server offers on first contact (see adoptServerIdentity).
+    // LOCAL-ONLY, like updateVerifyToken: a server that could push it would be
+    // choosing the key its own instructions are checked against. Rotation =
+    // edit this file or reinstall; a remote push that carries it is tamper.
+    serverSigningKey: get("EXSIEM_SERVER_SIGNING_KEY", "serverSigningKey", null),
+    // This agent's server-side id — written to agent-config.json by enrollment,
+    // and answered by register()/heartbeat. Actions are signed FOR an agent id,
+    // so every signature is bound to this one (no cross-endpoint replay).
+    agentId: typeof fileConfig.agentId === "string" && fileConfig.agentId ? fileConfig.agentId : null,
   };
 }
 
@@ -716,6 +727,9 @@ const REMOTE_CONFIG_KEYS = [
   // by default, a pushed enable can only install what the operator's own key
   // signed — the fleet-wide toggle keeps working for an operator who has
   // provisioned the token, and is inert for a server that has not.
+  // serverSigningKey — the server's Ed25519 public key that manifests AND
+  // actions are verified against — is the strongest form of the same rule: a
+  // push that carries it is not ignored but recorded as tamper (pullRemoteConfig).
   "enableAutoUpgrade", "upgradeCheckSecs", "enableRemoteUpgrade",
   "enableWatchdog", "watchdogIntervalSecs",
   // uninstallToken, proxyUrl and noProxy are deliberately NOT here. It decides where this agent's traffic
@@ -827,6 +841,108 @@ function persistRuntimeConfig(configUpdatedAt) {
   } catch (e) {
     console.warn("[config] Failed to persist runtime config:", e.message);
   }
+}
+
+// ── Server signing key (Ed25519): pin once, persist, never change remotely ────
+// Every instruction the server sends this endpoint — the upgrade manifest, the
+// add-on manifest, each action — carries an Ed25519 signature that is verified
+// HERE against config.serverSigningKey. The installer bakes the key into
+// agent-config.json; an agent installed without one pins the key the server
+// offers in its register/heartbeat response on FIRST CONTACT. That is
+// trust-on-first-use over TLS with this agent's API key — the same tradeoff
+// the mTLS self-enroll documents: an attacker who could answer that first
+// request already held the key, so it is no worse than the status quo, and
+// every instruction after it is verified. Once pinned, the key changes only
+// by editing agent-config.json or reinstalling: an offer of a DIFFERENT key
+// is refused and reported as tamper, because a rotated server and an
+// impersonator look identical from here and only the operator can tell them
+// apart. A remote config push carrying the key is tamper too.
+let serverAgentId = config.agentId;
+const signingKeyMismatchReported = new Set();
+let actionsNoPinLogged = false;
+
+function pinnedSigningKeyId() {
+  return config.serverSigningKey ? signingKeyIdOf(config.serverSigningKey) : null;
+}
+
+// Write ONE local-only value into agent-config.json, preserving everything else
+// in it — the same read-modify-write, BOM-tolerant, 0600 as persistEnrolledKey.
+function persistLocalConfigValue(key, value) {
+  const configPath = path.join(process.cwd(), "agent-config.json");
+  let existing = {};
+  if (fs.existsSync(configPath)) {
+    try { existing = JSON.parse(fs.readFileSync(configPath, "utf8").replace(/^\uFEFF/, "")); } catch { existing = {}; }
+  }
+  existing[key] = value;
+  fs.writeFileSync(configPath, JSON.stringify(existing, null, 2), { encoding: "utf8", mode: 0o600 });
+  try { fs.chmodSync(configPath, 0o600); } catch { /* windows / unsupported */ }
+}
+
+/**
+ * Take what a register/heartbeat response says about this agent: its id, and
+ * the signing key the server offers. Pins the key on first contact, refuses to
+ * replace a pinned one. Never throws — a malformed answer changes nothing.
+ */
+function adoptServerIdentity(parsed) {
+  try {
+    if (!parsed || typeof parsed !== "object") return;
+    if (typeof parsed.agentId === "string" && parsed.agentId) serverAgentId = parsed.agentId;
+    const offered = parsed.signingKey;
+    if (!offered || typeof offered !== "object" || typeof offered.publicKey !== "string" || !offered.publicKey) return;
+    const offeredId = signingKeyIdOf(offered.publicKey);
+    if (config.serverSigningKey) {
+      if (offered.publicKey === config.serverSigningKey || signingKeyMismatchReported.has(offeredId)) return;
+      signingKeyMismatchReported.add(offeredId);
+      const msg = `The server offers signing key ${offeredId}, but this agent pins ${pinnedSigningKeyId()}. Keeping the pin: ` +
+        "manifests and actions signed by the offered key will be refused. If the server's key was legitimately rotated, " +
+        "update serverSigningKey in agent-config.json or reinstall; if it was not, this is an impersonation attempt.";
+      console.warn(`[signing] ${msg}`);
+      enqueue({
+        message: msg, source: "agent-tamper", level: "warning", category: "agent-tamper",
+        metadata: { event: "signing-key-mismatch", offeredKeyId: offeredId, pinnedKeyId: pinnedSigningKeyId() },
+      });
+      return;
+    }
+    if (!isEd25519PublicKey(offered.publicKey)) {
+      console.warn("[signing] The server offered a signing key that is not a valid Ed25519 public key; not pinning it.");
+      return;
+    }
+    config.serverSigningKey = offered.publicKey;
+    try {
+      persistLocalConfigValue("serverSigningKey", offered.publicKey);
+    } catch (e) {
+      console.error(`[signing] Pinned the server's signing key ${offeredId} for this run but could not persist it to agent-config.json (${e.message}); it will be pinned again on the next start.`);
+    }
+    // The pin is a legitimate change to the file self-protection watches.
+    try { if (config.enableSelfProtection) selfProtect.rebaseline("signing-key-pinned"); } catch { /* best-effort */ }
+    const msg = `Pinned the server's Ed25519 signing key ${offeredId} on first contact (trust-on-first-use over TLS with this agent's API key). ` +
+      "Upgrade manifests, add-on manifests and actions must now carry a signature that verifies under it; " +
+      "to rotate, edit serverSigningKey in agent-config.json or reinstall.";
+    console.log(`[signing] ${msg}`);
+    enqueue({
+      message: msg, source: "agent-health", level: "info", category: "agent-health",
+      metadata: { event: "signing-key-pinned", keyId: offeredId, trustOnFirstUse: true },
+    });
+  } catch (e) {
+    console.warn(`[signing] Could not read the server's identity answer: ${e.message}`);
+  }
+}
+
+/**
+ * The pinned-key verdict for one action before ANYTHING else looks at it.
+ * Without a pinned key: today's behaviour (the authenticated channel plus the
+ * structural checks), said once. With one: verifyActionEd25519, bound to this
+ * agent's own id.
+ */
+function checkActionSignature(action) {
+  if (!config.serverSigningKey) {
+    if (!actionsNoPinLogged) {
+      actionsNoPinLogged = true;
+      console.log("[active-response] no server signing key is pinned yet (serverSigningKey); actions are accepted on the authenticated channel alone until the server's key is pinned");
+    }
+    return { ok: true };
+  }
+  return verifyActionEd25519(action, serverAgentId, config.serverSigningKey);
 }
 
 // Interval handles keyed by name so a config push can re-arm a running
@@ -1637,7 +1753,7 @@ function startWindowsEventWatcher() {
         // poll (bounded duplicates) rather than risk skipping.
         if (maxSystemTime) lastWinEventTime = maxSystemTime;
       });
-    } catch (err) {
+    } catch {
       // Non-fatal — Windows may not have wevtutil
     }
   }
@@ -1801,7 +1917,7 @@ function startFileTail(filePath, source, category) {
         } catch { fd = null; return; }
         try { drainTo(fs.fstatSync(fd).size); } catch {}
       }
-    } catch (err) {
+    } catch {
       // Transient (file briefly absent mid-rotation) — retry next cycle.
     }
   }, 2000);
@@ -1956,7 +2072,7 @@ let knownPids = new Set();
 // Cross-platform process listing — shared with the SCA interpreter's `p:`
 // (process running) rule type so it doesn't need its own ps/tasklist logic.
 function listProcesses() {
-  let processList = [];
+  const processList = [];
   try {
     if (PLATFORM === "win32") {
       const out = execSync(
@@ -2010,7 +2126,7 @@ async function checkProcesses() {
     }
 
     knownPids = currentPids;
-  } catch (err) {
+  } catch {
     // Non-fatal — ps may not be available in restricted environments
   }
 }
@@ -2875,6 +2991,7 @@ const sidecarProvisioner = createSidecarProvisioner({
   platform: PLATFORM,
   enabled: () => !!(config.enableKernelTelemetry && config.kernelTelemetryAutoProvision),
   verifyToken: () => config.updateVerifyToken,
+  serverSigningKey: () => config.serverSigningKey,
   // Local-only (never a REMOTE_CONFIG_KEY, like updateVerifyToken itself): a server that
   // could set this would be waiving the very check that protects against it.
   allowUnsignedManifest: () => config.kernelTelemetryAllowUnsignedManifest,
@@ -3551,6 +3668,8 @@ const selfUpdate = createSelfUpdate({
   markerPath: UPGRADE_MARKER_PATH,
   enabled: () => !!config.enableAutoUpgrade,
   verifyToken: () => config.updateVerifyToken,
+  // The pinned server key (see adoptServerIdentity); local-only like the token.
+  serverSigningKey: () => config.serverSigningKey,
   // Local-only (never a REMOTE_CONFIG_KEY): a server that could set this would
   // be waiving the very check that protects against it.
   allowUnsignedUpgrade: () => config.allowUnsignedUpgrade,
@@ -4510,7 +4629,16 @@ async function actionsTick() {
         : (isUpgrade || isRestartSelf) ? config.enableRemoteUpgrade
         : config.enableActiveResponse;
       void isFileAction;
-      if (!permitted) {
+      // Authenticity before anything else: with the server's key pinned, an
+      // action without a valid Ed25519 signature bound to this agent is refused
+      // here — before the permission check, before any dispatch — and the
+      // refusal is reported as a failed result so the server records it.
+      const sigVerdict = checkActionSignature(action);
+      if (!sigVerdict.ok) {
+        outcome = { status: "failed", result: {
+          message: `refused: ${sigVerdict.reason}`,
+          stdout: "", stderr: "", exitCode: null, commands: [] } };
+      } else if (!permitted) {
         outcome = { status: "failed", result: {
           message: (isUpgrade || isRestartSelf)
             ? "remote upgrade is disabled on this agent (enableRemoteUpgrade=false)"
@@ -4747,7 +4875,7 @@ async function register() {
     if (config.enableMtls && mtls && mtls.isReady()) capabilities.push("mtls");
     if (config.enableCloudMetadata && cloudMeta.isActive()) capabilities.push("cloud-metadata");
 
-    await sendWithRetry(
+    const res = await sendWithRetry(
       `${config.url}/api/agents/register`,
       "POST",
       {
@@ -4766,6 +4894,9 @@ async function register() {
       },
     );
     console.log("[agent] Registered with ExSIEM");
+    // The answer carries our agent id and the server's signing key (pinned on
+    // first contact, never replaced — see adoptServerIdentity).
+    try { adoptServerIdentity(JSON.parse(res.body || "{}")); } catch { /* an empty or non-JSON answer changes nothing */ }
     return true;
   } catch (err) {
     console.warn("[agent] Registration failed (will retry on next start):", err.message);
@@ -4776,7 +4907,7 @@ async function register() {
 // ── Heartbeat ─────────────────────────────────────────────────────────────────
 async function sendHeartbeat() {
   try {
-    await sendWithRetry(
+    const res = await sendWithRetry(
       `${config.url}/api/agents/heartbeat`,
       "POST",
       {
@@ -4800,6 +4931,9 @@ async function sendHeartbeat() {
         cloudMetadata: (config.enableCloudMetadata && cloudMeta.isActive()) ? cloudMeta.getContext() : undefined,
       },
     );
+    // Same answer shape as register(): an agent whose registration did not get
+    // through at boot still learns its id and pins the key on the first heartbeat.
+    try { adoptServerIdentity(JSON.parse(res.body || "{}")); } catch { /* an empty or non-JSON answer changes nothing */ }
   } catch {
     // Non-fatal
   }
@@ -4827,6 +4961,19 @@ async function pullRemoteConfig() {
       }
     }
     coerceListConfig();
+    // serverSigningKey is local-only, and a push that carries it is not merely
+    // ignored but recorded as tamper: the only reason a server has to set the
+    // key its own instructions are checked against is to bring one of its own
+    // choosing. Never applied.
+    if (remote.serverSigningKey !== undefined) {
+      enqueue({
+        message: "Remote config attempted to set serverSigningKey — ignored (local-only: the pinned server signing key changes only through agent-config.json or a reinstall)",
+        source: "agent-tamper",
+        level: "warning",
+        category: "agent-tamper",
+        metadata: { event: "remote-signing-key", configUpdatedAt: parsed.configUpdatedAt },
+      });
+    }
     // A pushed change that turns a security control OFF is recorded as tamper:
     // self-protection only watched the operator file, so a remote disable of
     // FIM / local detection / threat scan left no trace at all.
@@ -5405,7 +5552,7 @@ function persistEnrolledKey(apiKey, agentId, agentName) {
     let existing = {};
     if (fs.existsSync(configPath)) {
       try {
-        existing = JSON.parse(fs.readFileSync(configPath, "utf8").replace(/^﻿/, ""));
+        existing = JSON.parse(fs.readFileSync(configPath, "utf8").replace(/^\uFEFF/, ""));
       } catch { existing = {}; }
     }
     existing.apiKey = apiKey;
@@ -5542,6 +5689,7 @@ async function main() {
   console.log(`  AIClient : ${config.enableAiClientMonitor ? `enabled (local AI desktop/CLI client telemetry, poll every ${Math.round(aiClientPollMs() / 1000)}s, ${config.aiClientCaptureToolInput === true ? "tool input captured" : "metadata only"})` : "disabled"}`);
   console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.round(upgradeCheckMs() / 1000)}s${config.updateVerifyToken ? ", signature-verified" : config.allowUnsignedUpgrade ? ", UNSIGNED (allowUnsignedUpgrade=true)" : ", NO VERIFY TOKEN — upgrades will be refused"})` : "disabled"}`);
   console.log(`  SelfProt : ${config.enableSelfProtection ? `enabled (runtime+config tamper detection + stop/kill recording, every ${Math.round(selfProtectIntervalMs() / 1000)}s)` : "disabled"}`);
+  console.log(`  Signing  : ${config.serverSigningKey ? (isEd25519PublicKey(config.serverSigningKey) ? `server key pinned (${pinnedSigningKeyId()}) — manifests and actions verified locally` : "serverSigningKey in agent-config.json is NOT a valid Ed25519 public key — every manifest and action will be refused until it is fixed") : "no server key pinned yet — the key the server offers on first contact will be pinned (trust-on-first-use)"}`);
   console.log(`  mTLS     : ${config.enableMtls ? (mtls && mtls.isReady() ? `enabled (client cert pinned, fingerprint ${mtls.getFingerprint().slice(0, 16)}…)` : `enabled but cert NOT ready (${(mtls && mtls.getReason && mtls.getReason()) || "unavailable"}) — Bearer-only`) : "disabled"}`);
   console.log(`  CloudMeta: ${config.enableCloudMetadata ? `enabled (IMDS detect + enrich, ${cloudMeta.describe()}; refresh every ${Math.round(cloudMetaRefreshMs() / 1000)}s)` : "disabled"}`);
   console.log(`  KTelem   : ${config.enableKernelTelemetry ? `enabled (kernel-telemetry sidecar consumer, source: ${kTelemetryStarted ? kTelemetry.getSource() : "pending"})` : "disabled"}`);

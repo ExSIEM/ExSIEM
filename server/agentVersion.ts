@@ -2,21 +2,26 @@
  * Signed agent version manifest — the server half of the agent self-upgrade.
  *
  * GET /api/agents/version returns { version, files:[{name, sha256, size}],
- * signature }. The `files` are the RUNTIME_JS set served from /downloads/agent/.
- * Each file's sha256 is computed at request time and cached, invalidated on
- * mtime/size change. The manifest is signed with HMAC-SHA256 over a canonical
- * string (version + sorted file hashes) using the SAME server secret the
- * active-response signatures use (agentSecretHmac).
+ * signature, signatureEd25519, signingKeyId }. The `files` are the RUNTIME_JS
+ * set served from /downloads/agent/. Each file's sha256 is computed at request
+ * time and cached, invalidated on mtime/size change.
  *
- * TRUST MODEL (honest — mirrors active-response): the agent authenticates with
- * its Bearer API key over TLS; that authenticated channel is the trust
- * boundary. The per-file sha256 gives the agent integrity against a
- * corrupted/truncated download. The manifest HMAC is defence-in-depth the
- * SERVER owns — the agent does NOT hold the server secret, so by default it
- * cannot verify the signature (exactly like active-response). An operator who
- * wants true end-to-end verification can set the agent's `updateVerifyToken`
- * to the server's HMAC signing secret; the agent then re-derives and checks the
- * signature itself. Default path is sha256-per-file + TLS.
+ * TWO SIGNATURES OVER ONE CANONICAL STRING (version + sorted file hashes):
+ *   - `signature` — HMAC-SHA256 under AGENT_MANIFEST_SIGNING_KEY (or the key
+ *     derived from the master when it is unset). Kept for agents that verify
+ *     with a copied `updateVerifyToken`; symmetric, so every holder of the
+ *     token can also forge it.
+ *   - `signatureEd25519` — Ed25519 under the server's agent signing key
+ *     (server/agentSigning.ts), whose PUBLIC half an agent pins as
+ *     `serverSigningKey`. The agent verifies it locally; no server secret ever
+ *     leaves the server. `signingKeyId` says which key signed so an agent
+ *     pinning a different key can report the mismatch rather than a bare
+ *     failure.
+ *
+ * TRUST MODEL: the agent authenticates with its Bearer API key over TLS; the
+ * per-file sha256 gives integrity against a corrupted/truncated download; the
+ * Ed25519 signature gives authenticity of the manifest independent of the
+ * transport and of anything stored on other endpoints.
  *
  * #StumpIndustriesLLC;)
  */
@@ -26,6 +31,7 @@ import { existsSync, readFileSync, statSync } from "fs";
 import { resolve as pathResolve } from "path";
 import { AGENT_VERSION, RUNTIME_JS } from "./agentInstaller";
 import { agentManifestHmac } from "./activeResponse";
+import { agentSigningKeyId, signAgentPayload } from "./agentSigning";
 
 export interface ManifestFile {
   name: string;
@@ -36,7 +42,12 @@ export interface ManifestFile {
 export interface AgentVersionManifest {
   version: string;
   files: ManifestFile[];
+  /** HMAC-SHA256 hex under the manifest key (legacy, symmetric). */
   signature: string;
+  /** Ed25519 base64 under the server's agent signing key, over the SAME canonical string. */
+  signatureEd25519: string;
+  /** First 8 hex of sha256 over the signing public key (SPKI DER). */
+  signingKeyId: string;
 }
 
 // sha256 cache keyed by absolute path; invalidated when the file's mtimeMs or
@@ -83,8 +94,15 @@ export function buildAgentVersionManifest(agentDir: string): AgentVersionManifes
     const { sha256, size } = fileHash(abs);
     files.push({ name, sha256, size });
   }
-  const signature = agentManifestHmac(canonicalManifest(AGENT_VERSION, files));
-  return { version: AGENT_VERSION, files, signature };
+  return signManifest(files);
+}
+
+/** Both signatures over the one canonical string, plus the key id. */
+function signManifest(files: ManifestFile[]): AgentVersionManifest {
+  const canonical = canonicalManifest(AGENT_VERSION, files);
+  const signature = agentManifestHmac(canonical);
+  const signatureEd25519 = signAgentPayload(canonical);
+  return { version: AGENT_VERSION, files, signature, signatureEd25519, signingKeyId: agentSigningKeyId() };
 }
 
 /**
@@ -111,8 +129,7 @@ export function buildAgentSeaManifest(exePath: string | null): AgentVersionManif
     const { sha256, size } = fileHash(exePath);
     files.push({ name: SEA_MANIFEST_FILENAME, sha256, size });
   }
-  const signature = agentManifestHmac(canonicalManifest(AGENT_VERSION, files));
-  return { version: AGENT_VERSION, files, signature };
+  return signManifest(files);
 }
 
 /**

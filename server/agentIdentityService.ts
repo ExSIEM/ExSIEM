@@ -679,11 +679,30 @@ export function actionToCapability(action: string): string {
 // channel an attacker uses to steer B's peers. So B proves itself to A the same
 // way it proves itself to a gateway — a live identity, a valid AIS attestation,
 // and a signature over a challenge A chose.
+//
+// And A proves itself to the AIS. The answer to a successful peer check names
+// the peer's owner and capability set, and until the verifier had to sign, the
+// only thing gating that answer on the verifier's side was NAMING a live
+// instance id — which is printed in every audit line. Anyone who obtained a
+// peer's fresh challenge answer (a compromised transport, a peer tricked into
+// answering the wrong challenger) could call the route as any live verifier
+// and read the peer's grant. So the verifier signs the request with its own
+// key, over the same canonical form as every other request, and that proof is
+// checked before the peer is so much as looked up.
 export interface PeerVerifyRequest {
   tenantId: string;
   /** The agent doing the asking. Must itself be live — a revoked agent does not
    *  get to keep enumerating its peers. */
   verifierInstanceId: string;
+  /** The verifier's proof of key possession: an Ed25519 signature over
+   *  canonicalRequest(verifierInstanceId, VERIFIER_PROOF_ACTION,
+   *  peerVerificationParamsHash(peerInstanceId, nonce), verifierTimestamp),
+   *  checked against the VERIFIER's registered key with the same skew window
+   *  and single-use rule as a /verify request signature. */
+  verifierSignatureBase64: string;
+  /** Ms epoch the verifier signed at. Separate from `timestamp`, which is the
+   *  peer's, because the two signatures are made by two parties at two times. */
+  verifierTimestamp: number;
   peerInstanceId: string;
   peerToken: string;
   /** A fresh value chosen by the VERIFIER. This is what makes the exchange a
@@ -699,11 +718,28 @@ export interface PeerVerifyResult {
   peer?: { agentType: string; ownerPrincipal: string | null; capabilities: string[] };
 }
 
+/** The action inside the verifier's signed bytes. Distinct from the peer's
+ *  `peer_attest` answer, from `attest`, and from every grantable capability, so
+ *  a verifier's proof cannot be spent as a peer's answer, an attestation, or an
+ *  action on /verify (where it would be an ungranted capability and deny). */
+export const VERIFIER_PROOF_ACTION = "verify_peer";
+
+/** The params hash the verifier signs over: the canonical form of
+ *  `{ nonce, peerInstanceId }`. Binding both means a captured proof cannot be
+ *  re-aimed at a different peer, and cannot be reused for a different
+ *  challenge even inside the skew window. Only the canonical form is accepted
+ *  — this contract is new, so there is no legacy spelling to carry. */
+export function peerVerificationParamsHash(peerInstanceId: string, nonce: string): string {
+  return paramsHashOf({ nonce, peerInstanceId });
+}
+
 export async function verifyPeer(req: PeerVerifyRequest): Promise<PeerVerifyResult> {
   const now = req.now ?? new Date();
-  const fail = (reason: string, agentType?: string | null): PeerVerifyResult => {
+  // `about` is the instance the denial is ABOUT: the verifier for a failure on
+  // its side, the peer otherwise. The audit line names the verifier either way.
+  const fail = (reason: string, agentType?: string | null, about: string = req.peerInstanceId): PeerVerifyResult => {
     emitDecision({
-      tenantId: req.tenantId, decision: "deny", instanceId: req.peerInstanceId,
+      tenantId: req.tenantId, decision: "deny", instanceId: about,
       agentType, action: "verify_peer", level: "warn",
       reason: `peer verification refused for verifier=${req.verifierInstanceId}: ${reason}`,
     });
@@ -715,9 +751,20 @@ export async function verifyPeer(req: PeerVerifyRequest): Promise<PeerVerifyResu
   }
 
   const verifier = await loadIdentity(req.tenantId, req.verifierInstanceId);
-  if (!verifier) return fail("unknown verifier instance");
+  if (!verifier) return fail("unknown verifier instance", null, req.verifierInstanceId);
   const verifierDead = await livenessDenial(verifier, now);
-  if (verifierDead) return fail(`verifier is not live: ${verifierDead}`, verifier.agentType);
+  if (verifierDead) return fail(`verifier is not live: ${verifierDead}`, verifier.agentType, req.verifierInstanceId);
+
+  // The verifier proves it holds ITS key before the peer is consulted at all:
+  // an unproven caller must not learn even whether the peer id exists. Same
+  // skew and replay rules as step 5 of verifyRequest, and the failure names the
+  // verifier, because the verifier is what failed.
+  const proof = verifyAgentSignature(
+    verifier.publicKey, req.verifierInstanceId, VERIFIER_PROOF_ACTION,
+    [peerVerificationParamsHash(req.peerInstanceId, req.nonce)],
+    req.verifierTimestamp, req.verifierSignatureBase64, now.getTime(),
+  );
+  if (!proof.ok) return fail(`verifier did not prove key possession: ${proof.reason}`, verifier.agentType, req.verifierInstanceId);
 
   const peer = await loadIdentity(req.tenantId, req.peerInstanceId);
   if (!peer) return fail("unknown peer instance");

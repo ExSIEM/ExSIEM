@@ -437,7 +437,6 @@ function diffAccounts(prev, curr) {
  *   pollSecs?: number,
  *   maxEventsPerSec?: number,
  *   maxRecords?: number,
- *   homeRoot?: string,               // where per-user homes live (default /home)
  *   now?: () => number,
  *   log?: (msg: string) => void,
  *   emit?: (event: object) => void,
@@ -445,7 +444,6 @@ function diffAccounts(prev, curr) {
  *   exec?: (cmd: string, timeoutMs: number) => string,
  *   readFileSync?: (p: string) => string,
  *   readdirSync?: (p: string) => string[],
- *   existsSync?: (p: string) => boolean,
  * }} options
  */
 function createIdentity(options = {}) {
@@ -454,7 +452,6 @@ function createIdentity(options = {}) {
   const maxEventsPerSec = options.maxEventsPerSec > 0 ? options.maxEventsPerSec : DEFAULT_MAX_EVENTS_PER_SEC;
   const maxRecords = options.maxRecords > 0 ? options.maxRecords : DEFAULT_MAX_RECORDS;
   const execTimeoutMs = options.execTimeoutMs > 0 ? options.execTimeoutMs : DEFAULT_EXEC_TIMEOUT_MS;
-  const homeRoot = options.homeRoot || "/home";
   const now = typeof options.now === "function" ? options.now : () => Date.now();
   const log = options.log || ((m) => console.warn("[identity] " + m));
   const emitRaw = typeof options.emit === "function" ? options.emit : () => {};
@@ -480,7 +477,6 @@ function createIdentity(options = {}) {
     // reader (tests) is used as-is.
     readFileSync: options.readFileSync || ((p) => safeReadTextSync(p)),
     readdirSync: options.readdirSync || ((p) => fs.readdirSync(p)),
-    existsSync: options.existsSync || ((p) => fs.existsSync(p)),
   };
 
   // ── State ──
@@ -514,9 +510,6 @@ function createIdentity(options = {}) {
   }
   function listDir(p) {
     try { const l = deps.readdirSync(p); return Array.isArray(l) ? l : []; } catch { return []; }
-  }
-  function exists(p) {
-    try { return !!deps.existsSync(p); } catch { return false; }
   }
   function joinPath(dir, name) {
     const sep = platform === "win32" ? "\\" : "/";
@@ -764,7 +757,7 @@ function createIdentity(options = {}) {
     // Feed the offending record through pre-detection (added/changed only — a
     // removed entry has no live subject to rule-match). Same as persist.
     if (rec.changeType === "removed") return;
-    let detections = [];
+    let detections;
     try {
       detections = evalProcess({
         pid: null,

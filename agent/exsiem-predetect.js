@@ -523,7 +523,7 @@ function createPreDetect(deps = {}) {
     if (step.target !== target) return false;
     let all = true;
     for (const c of step.conditions) {
-      let hit = false;
+      let hit;
       const v = fields[c.field];
       try { hit = c.test(v == null ? "" : String(v)); } catch { hit = false; }
       if (step.mode === "any") { if (hit) return true; }
@@ -613,7 +613,7 @@ function createPreDetect(deps = {}) {
     let allMatched = true;
     for (const c of rule.conditions) {
       const v = fields[c.field];
-      let hit = false;
+      let hit;
       try { hit = c.test(v == null ? "" : String(v)); }
       catch { hit = false; } // a pathological regex on this input — treat as no match
       if (hit) {
@@ -707,13 +707,6 @@ function createPreDetect(deps = {}) {
     }
     if (windowInfo) { metadata.count = windowInfo.count; metadata.windowSecs = rule.threshold.windowMs / 1000; }
     if (ctx && ctx.who) metadata.who = ctx.who;
-    const detail = target === "process"
-      ? `${label} — ${truncate(fields.cmd, 200)}`
-      : target === "connection"
-      ? `${label} — ${fields.proto || "?"} ${fields.direction || ""} ${fields.process ? `(${fields.process})` : ""}`.trim()
-      : target === "container"
-      ? `${label} — ${fields.image || "?"}${fields.privileged === "true" ? " [privileged]" : ""}`.trim()
-      : `${label} — ${truncate(matchedOn, 200)}`;
     return {
       message: `Pre-detection: ${rule.name} [${label}]${windowInfo ? ` (${windowInfo.count} in ${rule.threshold.windowMs / 1000}s)` : ""}`,
       source: "pre-detection",
