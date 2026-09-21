@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1334.0] - 2026-09-21
+
+### Fixed
+- **Every column of the generic JSON fallback had the same ragged key list.** The address lists fixed last release were not special — every list grew one spelling at a time and went ragged the same way. `user_name` and `UserName` were read and **`userName`** was not; `upn` was read and `UPN` was not; `action` was read and `Action` was not; `protocol` was read and `Protocol` was not; `MachineName` was read and `machineName` was not; and `port` accepted three spellings out of nine.
+
+| column | read before | read now |
+|---|---|---|
+| user | 11 of 23 | 15 |
+| action | 2 of 13 | 4 |
+| protocol | 2 of 8 | 4 |
+| hostname | 3 of 17 | 11 |
+| port | 3 of 9 | 9 |
+
+- Case and separator siblings of already-accepted keys only, which makes the existing policy consistent rather than widening it.
+
+### Notes
+- **What was deliberately not added, and is now pinned so a later sweep cannot quietly accept it:** `status`, `result`, `outcome`, `verdict` and `disposition` are not spellings of `action` — they are different fields with their own vocabularies, and an HTTP `status` of 403 read as a verdict would invent one. `account` may name a tenant rather than a person, `subject` may be an email's subject line, and `login` and `principal` have no accepted sibling to be consistent with.
+- Bare **`Host`** is refused even though lowercase `host` is already read here. In a JSON web log `Host` is the HTTP Host header, which names the *destination* the client asked for, not the machine that wrote the line — the exact confusion the asset-column work had to undo for WatchGuard, squid and postfix. The lowercase key already carries that exposure; widening it to a second spelling would double it for nothing.
+- Blast radius over the corpus: **0**.
+- Shown to fail three ways — the user siblings removed (2 failures), `status` accepted as an action (1), and bare `Host` accepted into hostname (1). The last two are *over*-widening, which is what the refusal section exists for: making the gate pass can never become a reason to relax the policy.
+- The gate is renamed `a-field-survives-its-own-spelling`, since it is no longer only about addresses.
+
 ## [2.1333.0] - 2026-09-20
 
 ### Fixed

@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1333.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,341 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1334.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,341 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -243,7 +243,9 @@ and the data volume are what you must decide) · **[Development setup](#developm
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1333.0)** — **The JSON fallback read `source_ip` but not `sourceIp`.** Its key lists had grown one spelling at a time and gone ragged in both directions, with the schema's own canonical name among the casualties — so any JSON product without a dedicated parser reached storage with no peer address at all, which is what IP-keyed thresholds, geo enrichment and threat-intel matching all run on. Measured across 34 real-world spellings: 9 were read, 25 were dropped; now 16 are read. Only siblings of already-accepted keys were added, and what stays refused is pinned so the policy cannot be loosened to make a sweep pass.
+> **Latest (2.1334.0)** — **Every column of the JSON fallback had the same ragged key list.** Last release fixed the addresses; the addresses were not special. `user_name` and `UserName` were read and `userName` was not, `action` was read and `Action` was not, `MachineName` was read and `machineName` was not — five columns went from 21 spellings read out of 70 to 43. Case and separator siblings only, and what stays refused is pinned: `status` is not a spelling of `action`, `subject` is not a user, and bare `Host` is the HTTP header naming the destination rather than the machine that wrote the line.
+
+> **2.1333.0** — **The JSON fallback read `source_ip` but not `sourceIp`.** Its key lists had grown one spelling at a time and gone ragged in both directions, with the schema's own canonical name among the casualties — so any JSON product without a dedicated parser reached storage with no peer address at all, which is what IP-keyed thresholds, geo enrichment and threat-intel matching all run on. Measured across 34 real-world spellings: 9 were read, 25 were dropped; now 16 are read. Only siblings of already-accepted keys were added, and what stays refused is pinned so the policy cannot be loosened to make a sweep pass.
 
 > **2.1332.0** — **The two records a VPN log exists for reached no parser.** strongSwan's gate required an outcome word on top of its marker, and neither `authentication of 'CN=alice' … successful` nor `received AUTHENTICATION_FAILED notify error` carries one — the second because `\bfailed\b` cannot match inside `AUTHENTICATION_FAILED`, where `_` leaves no word boundary. OpenVPN's gate named `TLS Auth Error` but not `TLS Error:`, the line it writes most when a client cannot get in. 8 of 15 real VPN lines reached no vendor parser; now none do. Also adds parsers for vsftpd, Unbound and chronyd, three products whose real lines had none.
 
