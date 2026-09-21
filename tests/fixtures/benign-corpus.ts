@@ -2473,6 +2473,21 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // Remote desktop used the way an administrator uses it. The externality test
   // in `Exposed RDP Port on Internet` is RFC 1918, not a guess about the
   // customer's network, and these are what it has to keep quiet.
+  // The browser and the USB stick, used the way they are meant to be. The
+  // extension rule's whole discrimination is the update host, and the USB
+  // transfer rule must not fire on the device merely arriving.
+  { id: "edge-forcelist-official-store", bucket: "clean", why: "An enterprise deploying an extension from Microsoft's OWN store — how it is supposed to be done. The rule used to allow this only if the URL avoided a list of suspicious TLDs.",
+    line: `<13>Oct 05 09:03:00 WS0{i} Sysmon: Registry value set: TargetObject: HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\ExtensionInstallForcelist\\1 Details: ggjhpefgjjfobnfoldnjipclpcfbgbhl;https://edge.microsoft.com/extensionwebstorebase/v1/crx Image: C:\\Windows\\System32\\svchost.exe User: NT AUTHORITY\\SYSTEM` },
+  { id: "chrome-forcelist-google-store", bucket: "clean", why: "…and the same from Google's own CRX service, which is where a supported extension updates from.",
+    line: `<13>Oct 05 09:04:00 WS0{i} Sysmon: Registry value set: TargetObject: HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\ExtensionInstallForcelist\\2 Details: cjpalhdlnbpafiamejdnhcphjbkeiagm;https://clients2.google.com/service/update2/crx Image: C:\\Windows\\System32\\svchost.exe User: NT AUTHORITY\\SYSTEM` },
+  // POLICY, not clean, and the bench is what settled it. `USB Mass Storage
+  // Device Connected` fires on this 100 times out of 100 — by design: telling a
+  // small business that somebody plugged a stick into a finance machine is the
+  // rule's whole purpose, and whether that deserves an alert is the customer's
+  // tuning choice, not a defect. It is here because the TRANSFER rule must not
+  // count it: at this moment no file has moved.
+  { id: "usb-stick-plugged-in", bucket: "policy", why: "A USB stick being PLUGGED IN. `USB Mass Storage Device Connected` alerts on it deliberately — that is the control working. The transfer rule must stay quiet, because no file has moved yet.",
+    line: `<13>Oct 05 09:10:00 WS0{i} Microsoft-Windows-Security-Auditing: 6416 A new external device was recognized by the system. Subject: Account Name: jdoe Device ID: USBSTOR\\Disk&Ven_SanDisk&Prod_Cruzer&Rev_1.00\\4C53000{i} Class Name: DiskDrive` },
   { id: "fw-rdp-inbound-from-lan", bucket: "clean", why: "RDP allowed from INSIDE the network — how an administrator reaches a server, all day.",
     line: `<13>Oct 04 08:25:00 fw1 kernel: IN=eth0 OUT= SRC=10.0.0.{i} DST=10.0.0.20 PROTO=TCP SPT=49222 DPT=3389 ACTION=ACCEPT` },
   { id: "fw-rdp-inbound-dropped", bucket: "clean", why: "An inbound RDP attempt the firewall DROPPED. The port being probed is not the port being exposed, and the brute-force rules own the attempts.",

@@ -566,11 +566,38 @@ export const RULES_PACK07: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // A side-loaded extension does not announce itself as malicious. It shows
-      // up as a Chrome/Edge Extensions registry key whose `update_url` points at
-      // an IP or a throwaway TLD instead of the web store, as a force-install
-      // list entry doing the same, or as `--load-extension` on a command line.
-      // The web-store update_url every normal extension carries stays quiet.
-      { field: "message", operator: "regex", value: "(?i)((\\bChrome|\\bEdge|\\bChromium)[^\\n]{0,60}Extensions\\\\[a-p]{32}[^\\n]{0,40}update_url[^\\n]{0,40}(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|\\.(\\btop|\\bxyz|\\bru|\\btk|\\bcc|\\bsu|\\bpw|\\bgq)\\b)|ExtensionInstallForcelist[^\\n]{0,120}(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|\\.(\\btop|\\bxyz|\\bru|\\btk|\\bcc|\\bsu)\\b)|--load-extension=|(\\bbrowser|\\bChrome|\\bFirefox|\\bEdge)[^\\n]{0,20}(\\bextension|\\baddon|add-on)[^\\n]{0,30}(\\bsideload|side-load|\\bunpacked|developer\\s?mode))" },
+      // up as a Chrome/Edge `Extensions\<id>\update_url` registry key, as an
+      // `ExtensionInstallForcelist` policy entry, or as `--load-extension` on a
+      // command line — and what separates the attack from an enterprise
+      // deployment is WHERE it updates from, not what the log calls it.
+      //
+      // THE TLD BLOCKLIST IS GONE, and that is the substantive change. This
+      // rule used to require the update URL to be a raw IP address or to end in
+      // `.top`, `.xyz`, `.ru`, `.tk`, `.cc`, `.su`, `.pw` or `.gq` — a list of
+      // somebody's idea of a bad neighbourhood. An attacker on a `.com` was
+      // invisible, and measured: a side-load key pointing at
+      // `https://cdn.evil.example/crx` raised NOTHING anywhere in the library.
+      //
+      // The record carries the discriminating fact without any guess about
+      // neighbourhoods: an extension installed the supported way updates from
+      // the BROWSER VENDOR'S OWN CRX HOST, and one installed any other way does
+      // not. So the positive reads the persistence — the forcelist policy, the
+      // `Extensions\\<32-char id>\\update_url` side-load key, an unpacked
+      // extension loaded off disk — and the negation excludes the two official
+      // update services. An enterprise deploying an extension from the Chrome
+      // or Edge store is how it is supposed to be done and stays quiet.
+      //
+      // `Browser Extension Persistence Installation` is withdrawn in the same
+      // commit: it claimed the forcelist case in prose and fired on neither of
+      // the two real registry writes.
+      //
+      // `\\{1,2}` before the extension id for the same reason as the Terminal
+      // Services\\Shadow path two releases ago: a record that arrives as JSON has
+      // its backslashes escaped once more by the time a rule sees the message,
+      // and a path written for one spelling misses the other. The side-load key
+      // still missed after the rewrite until this was measured.
+      { field: "message", operator: "regex", value: "(?i)((\\bChrome|\\bEdge|\\bChromium)[^\\n]{0,60}Extensions\\\\{1,2}[a-p]{32}[^\\n]{0,40}update_url|ExtensionInstallForcelist[^\\n]{0,140}https?://|--load-extension=|(\\bbrowser|\\bChrome|\\bFirefox|\\bEdge)[^\\n]{0,20}(\\bextension|\\baddon|add-on)[^\\n]{0,30}(\\bsideload|side-load|\\bunpacked|developer\\s?mode))" },
+      { field: "message", operator: "not_regex", value: "(?i)(clients2\\.google\\.com/service/update2/crx|edge\\.microsoft\\.com/extensionwebstorebase|addons\\.mozilla\\.org/)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

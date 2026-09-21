@@ -1066,9 +1066,27 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects large data transfers to USB mass storage devices on sensitive systems.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(USB.*mass.*storage.*data.*transfer.*large|removable.*media.*data.*copy.*large|USB.*drive.*data.*exfil|external.*USB.*file.*copy.*anomaly|removable.*storage.*sensitive.*data.*copy|USB.*storage.*DLP.*alert)" },
+      // WHAT THIS REPLACED: six prose chains wanting the endpoint to have drawn
+      // the conclusion — `USB.*drive.*data.*exfil`,
+      // `external.*USB.*file.*copy.*anomaly`, `USB.*storage.*DLP.*alert`. A DLP
+      // agent writes what it saw: a source path, a destination path and a size.
+      //
+      // Measured MISS against the whole library on a real endpoint-DLP copy to
+      // removable media, which instead raised `High Volume File Download Before
+      // Resignation` through its `file…copy` branch — a rule about a departing
+      // employee, on a USB stick event, because nothing else would take it.
+      //
+      // The DEVICE ARRIVING is deliberately not here: `USB Mass Storage Device
+      // Connected` owns the 6416 and the kernel's `Attached SCSI removable
+      // disk`, and at that moment no file has moved. This rule is about files
+      // moving, which is why it counts them.
+      { field: "message", operator: "regex", value: "(?i)((cop(y|ied)|writ\\w{0,3}|transferr?\\w{0,2}|mov\\w{0,2})[^\\n]{0,40}(removable|\\bUSB\\b)[^\\n]{0,24}(media|storage|drive|device|disk)|FileCopiedToRemovableMedia|removable[\\s_-]?(media|storage|disk)[^\\n]{0,40}(cop(y|ied)|written|transferred))" },
     ],
-    ruleLogic: { threshold: 100 },
+    // IT HAD NO groupBy AT ALL, so a hundred file copies anywhere in the
+    // company inside half an hour counted as one transfer. Per user: the alert
+    // names somebody, and one person moving a hundred files onto a stick is the
+    // claim this rule's title makes.
+    ruleLogic: { threshold: 100, groupBy: "user" },
     timeWindowMinutes: 30,
     outputSeverity: "high",
     outputCategory: "Exfiltration",
