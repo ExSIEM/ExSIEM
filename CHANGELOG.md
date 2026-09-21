@@ -3,6 +3,35 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1339.0] - 2026-09-21
+
+### Agents: the last unsigned channels, and rotation without a reinstall
+- **Live queries** carry `sigEd25519` over the canonical string the HMAC already covers; with a key pinned the agent verifies it, bound to its own id, before any collector runs, and refuses an unsigned, foreign, other-agent or altered query with a failed result the server records.
+- **The config document** (`GET /api/agents/config`) carries `sigEd25519` and `signingKeyId` over `agentId|config|sha256(canonical JSON)|configUpdatedAt`; with a key pinned the agent applies nothing that does not verify, keeps the last applied configuration, and reports `agent-tamper` `config-signature` once per `configUpdatedAt`. The key is pinned from the register answer, which precedes the first pull.
+- **Rotation:** `AGENT_SIGNING_SEED` derives the signing key from its own value; `AGENT_SIGNING_PREVIOUS_SEED` opens a rotation window in which the descriptor carries `continuity { previousKeyId, signature }` signed by the retiring key. The agent (`exsiem-keypin.js`) rotates its pin only when the continuity names the pinned key and verifies under it, reports `signing-key-rotated`, and refuses everything else as before, now with a reason. Runbook in `docs/CONFIGURATION.md` → *Agent Manifest Signing*.
+- **MSI:** `EXSIEM_SERVER_SIGNING_KEY` is a bakeable property; the Agents page's copies carry it, and a set-but-invalid value fails the install visibly. `GET /api/agents/manifest-key` moves to `server/routes/agentSigning.ts`.
+- **Rollouts:** the status card renders each member's detail line (the retry counter and failure reason).
+- Gates: `agent-signed-queries-config` (new, 76), `agent-signing-key-continuity` (new, 78), `agent-livequery` 39 → 50, `agent-msi-bake` 22, `rollout-member-detail-rendered` 18, security-regression 910–911.
+
+### Detection: Linux injection and fileless tradecraft, Windows script blocks and WMI subscriptions
+- **rootcheck** gains `ld-preload` (T1574.006: `ld.so.preload`, profile files, systemd unit environments, live process environments), `fileless` (T1620/T1055: `memfd:` or deleted executables and executable maps backed by deleted files; a deleted image under a core OS path is the upgrade shape, reported at info) and `ptrace` (T1055.008: a non-debugger tracer; `ptrace_scope` 0 at info), over one bounded `/proc` walk, deduped against the persisted baseline.
+- **winlog** reassembles multi-part 4104 script blocks (8 KB of text, message under 4 KB); **persist** enumerates WMI event subscriptions with one `Get-CimInstance` call, and the persistence remover disarms a subscription by removing exactly its binding, refusing an unbound consumer with the reason.
+- Two rules for the two signals that do not promote on their own — *Linux Yama ptrace Restrictions Disabled* and *PowerShell In-Memory Script Block Spanning Multiple Parts* — proven through the correlation engine (1,339 → 1,341 rules; the scenario lines also prove *Process Injection via ptrace Detected*).
+- Gates: `agent-rootcheck` 162, `agent-persist` 122, `agent-winlog-channels` 159, `agent-telemetry-rules` 46, `agent-host-actions` 184. Windows itself is not exercised here: parsers on recorded output, command strings pinned as text.
+
+### CI: Windows and macOS lanes
+- `.github/workflows/platform-gates.yml` runs the DB-free agent gates on `windows-latest` and `macos-latest` on every push, pull request and dispatch: the real SEA build and its SYSTEM task, icacls DACLs, Windows PowerShell's parser over the installers, `log show` with the collector's own command, plutil over the launchd plist, BSD `ar` over the `.deb`. `tests/platform-gates-workflow.test.ts` (237 assertions) pins its shape; `tests/_platform.ts` marks platform-only sections.
+- **Found by the Windows lane and fixed** — three defects in the Windows install paths that no Linux gate could see:
+  - The installing account kept full control of `agent-config.json` after the installer stripped inheritance, because the creator's own ACE is not inherited. The executable, the MSI configurator and the PowerShell installer now remove that ACE by SID unless the installer is SYSTEM, and the executable prints the DACL it read back.
+  - The executable's installer read that SID from `whoami`, which exits non-zero inside the single-executable build; it now asks `WindowsIdentity.GetCurrent()` through PowerShell.
+  - Every generated PowerShell installer was unparseable under Windows PowerShell 5.1, the shell the documented `powershell -ExecutionPolicy Bypass -File …` path runs it with: without a byte-order mark the script is read as ANSI, and the em-dash in a `throw` message decoded to a smart quote its parser took for a string terminator. The scripts now carry a UTF-8 BOM and ASCII dashes, and a non-ASCII quotation mark is refused at generation time.
+  - The agent's Windows CPU, disk and process facts came from `wmic`, which Windows 11 24H2 and Server 2025 no longer ship; each caller swallowed the failure and answered 0%, 0% and no processes, so on a current build the process monitor and the SCA `p:` rules saw an empty host, a live `processes` query returned nothing, and the heartbeat's metrics were not measurements. `agent/exsiem-winsys.js` reads them from `Get-CimInstance` (`-EncodedCommand`, tab-separated records, UTF-8 out), keeps `wmic` as the fallback for an older build where PowerShell is blocked, reads CPU from `os.cpus()` without starting a process, and prints one `[winsys]` line per fact per boot when neither source answers. The support bundle's memory and disk entries go the same way.
+  - Gates: `agent-exe-build` 91, `msi-configure` 28, `agent-installer` 123, `agent-installer-windows-acl` 36, `agent-winsys` (new, 72; on the lane, the real host), `agent-bundle` 758 (both platform registries held to the read-only bar from one runner). On the lane, Windows PowerShell's own parser, `icacls`, the SYSTEM task and `Get-CimInstance` are the gate. Five gates also lost Linux assumptions the lane exposed: a symlink target read back with a drive prefix, a temp directory removed before the killed agent had released it, the `tar` first on a Git-bash PATH being MSYS GNU tar (which reads `C:` as a host), and two path comparisons spelled with forward slashes.
+- **Fixed on the way:** the macOS unified-log collector stripped the double quotes NSPredicate needs and formatted `--start` in UTC where `log show` reads local time, so it had never returned a record on a real Mac. `agent-oslog-collection` 119.
+
+### Module size
+- The key=value backfill that `parseLogLine` runs on every non-JSON record (81 lines) leaves `server/logParsers.ts` for `server/parsers/kvGenericFallback.ts`, and its synonym lists are spelled once beside the JSON lane's in `server/parsers/jsonFallbackFields.ts`, so the two fallback lanes are extended in one place; `GET /api/agents/manifest-key` joins `server/routes/agentSigning.ts`. The module-size baseline records `logParsers.ts` at 12,480 and `routes.ts` at 22,351.
+
 ## [2.1338.0] - 2026-09-21
 
 ### Fixed
