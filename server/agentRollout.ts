@@ -370,7 +370,7 @@ export async function rolloutTick(opts: RolloutTickOptions): Promise<RolloutTick
   for (const rollout of rollouts) {
     result.rolloutsSeen++;
     try {
-      let members = await storage.getAgentRolloutMembers(rollout.id);
+      const members = await storage.getAgentRolloutMembers(rollout.id);
 
       // ── 1. Settle whatever moved since the last tick ─────────────────────
       for (const m of members) {

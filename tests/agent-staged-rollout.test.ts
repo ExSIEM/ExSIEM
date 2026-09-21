@@ -347,7 +347,7 @@ console.log("\n8. a staged update is indistinguishable from a manual one on the 
 {
   const f = new Fleet();
   f.addAgent("a");
-  const r = f.startRollout(["a"], { canarySize: 1, waveSize: 1, actionTtlSecs: 1800 });
+  f.startRollout(["a"], { canarySize: 1, waveSize: 1, actionTtlSecs: 1800 });
   await tick(f);
   const act = Array.from(f.actions.values())[0];
   ok(act.actionType === "upgrade_agent", "it enqueues the same upgrade_agent verb");
