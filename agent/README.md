@@ -407,7 +407,23 @@ The agent is managed from the SIEM, not just by hand-editing
 SCA/inventory/rootcheck toggles described below. `serverSigningKey`,
 `updateVerifyToken` and `allowUnsignedUpgrade` are never pushable: a push
 carrying `serverSigningKey` is recorded as an `agent-tamper` event, and the
-other two are simply ignored (see *Signed self-upgrade*). Enabling/disabling active
+other two are simply ignored (see *Signed self-upgrade*).
+
+**The document is signed.** `GET /api/agents/config` returns the effective
+document with `sigEd25519` and `signingKeyId`: an Ed25519 signature over
+`agentId | config | sha256(canonical JSON of the document, keys sorted at every
+depth) | configUpdatedAt (ms)` under the server's agent signing key. With
+`serverSigningKey` pinned, the agent verifies it before applying **anything**;
+a document whose signature is missing (an older server), from another key, for
+another agent, altered in flight, or re-stamped with a different
+`configUpdatedAt` is **not applied** — the last applied configuration stays in
+force — and the refusal is logged and reported as an `agent-tamper` event
+(`config-signature`, with the reason `no-ed25519-signature`, `other-key`,
+`invalid` or `pinned-key-invalid`) **once per `configUpdatedAt`**, not once per
+heartbeat. With no key pinned yet the agent applies the document as before and
+says so once. The key is pinned from the register answer, which precedes the
+first config pull, so a fresh install with no baked key still applies its first
+document. Enabling/disabling active
 response and changing its poll interval take effect live (the poll loop is
 (dis)armed on the next heartbeat). Toggling threat scanning or changing its
 rule set recompiles the engine and re-pulls the tenant's server-managed rules
@@ -1840,17 +1856,23 @@ collection logic is duplicated.
 | `service_status` | `{name}` | `{name, state, running}` (Linux `systemctl is-active`, Windows `sc query`, macOS `launchctl`) |
 | `kernel_modules` | — | loaded modules: `{name, size, instances, usedBy}` (Linux `/proc/modules`) |
 
-**Trust model + read-only boundary (stated honestly).** Same anchor as Active
-Response: the agent authenticates every request to the SIEM with its Bearer API
-key over TLS — **that authenticated channel is the real trust boundary.** Each
-query carries an HMAC-SHA256 `signature` the server computed with a secret the
-agent does **not** hold, so the agent cannot itself verify it; the *server*
-re-verifies on the result callback (tamper/replay detection). What the agent
-enforces locally is the query **structure** (an allowlisted `queryType`,
-well-formed params, not past TTL) and — critically — a **read-only allowlist**:
-each `queryType` maps to exactly ONE fixed collector. There is **no arbitrary
-command execution**, no shell interpolation of a caller-supplied command, and no
-writes. A `queryType` outside the allowlist is refused.
+**Trust model + read-only boundary.** Same anchor as Active Response: the
+agent authenticates every request to the SIEM with its Bearer API key over TLS.
+Each query then carries two signatures over one canonical string
+(`agentId | queryType | params with sorted keys | createdAt | ttlSecs`):
+`sigEd25519`, which **the agent verifies locally** against the
+`serverSigningKey` it pins, bound to its **own** agent id — so with a key
+pinned, a query that is unsigned, signed by another key, signed for another
+endpoint, or altered in flight is refused **before any collector runs** and
+reported as a failed result (`refused: …`) the server records; and an
+HMAC-SHA256 `signature` the server computed with a secret the agent does not
+hold, which the *server* re-verifies on the result callback (tamper/replay
+detection of the stored row). With no key pinned yet the agent says so once and
+the previous rule stands. In every case it enforces the query **structure** (an
+allowlisted `queryType`, well-formed params, not past TTL) and a **read-only
+allowlist**: each `queryType` maps to exactly ONE fixed collector. There is
+**no arbitrary command execution**, no shell interpolation of a caller-supplied
+command, and no writes. A `queryType` outside the allowlist is refused.
 
 **Bounds & honest limits.** Rows are capped (default 5000) with a per-query
 wall-clock budget; `file` only hashes files up to a byte cap (larger files

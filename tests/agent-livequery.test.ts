@@ -12,11 +12,17 @@
  *  - find_file honours depth / match / (glob) bounds
  *  - an executor that throws reports status 'failed' (never crashes)
  *  - structural validation of param shapes (path/name/dir)
+ *  - the Ed25519 verdict (verifyQueryEd25519) the agent core takes before
+ *    execute(): bound to the agent's own id, refusing unsigned / other-key /
+ *    tampered / other-agent queries, never throwing. The server side of the
+ *    same contract and a real agent process are in
+ *    tests/agent-signed-queries-config.test.ts.
  *
  * Same standalone style as tests/agent-actions.test.ts.
  */
 
 import { createRequire } from "module";
+import { createHash, generateKeyPairSync, sign as edSign } from "crypto";
 
 const requireCjs = createRequire(import.meta.url);
 const {
@@ -28,6 +34,9 @@ const {
   isSafeNamePattern,
   globToRegExp,
   validateStructure,
+  canonicalizeQueryParams,
+  canonicalQueryPayload,
+  verifyQueryEd25519,
 } = requireCjs("../agent/exsiem-livequery.js");
 
 let passed = 0;
@@ -195,6 +204,32 @@ async function main() {
   assert(unknown.status === "failed" && /unknown queryType/.test(unknown.error), "unknown queryType at execute -> failed (allowlist enforced)");
   const ttlFail = lq.execute(expired);
   assert(ttlFail.status === "failed" && /expired/.test(ttlFail.error), "TTL-expired at execute -> failed");
+
+  // ── Ed25519 verdict (what the core checks BEFORE execute) ────────────────────
+  section("Ed25519 query verification (agent side, pure)");
+  const keyOf = () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const publicKeyBase64 = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    return { publicKeyBase64, keyId: createHash("sha256").update(Buffer.from(publicKeyBase64, "base64")).digest("hex").slice(0, 8),
+      sign: (c: string) => edSign(null, Buffer.from(c, "utf8"), privateKey).toString("base64") };
+  };
+  const server = keyOf(), impostor = keyOf();
+  const q = mk("find_file", { namePattern: "*.conf", dir: "/etc" });
+  assert(canonicalizeQueryParams({ namePattern: "*.conf", dir: "/etc" }) === '{"dir":"/etc","namePattern":"*.conf"}', "params canonicalize with top-level keys sorted");
+  assert(canonicalQueryPayload(q, "agent-1") === `agent-1|find_file|{"dir":"/etc","namePattern":"*.conf"}|${q.createdAt}|300`,
+    "the canonical payload is agentId|queryType|params|createdAt|ttlSecs, createdAt as sent");
+  const signed = { ...q, sigEd25519: server.sign(canonicalQueryPayload(q, "agent-1")) };
+  const v = verifyQueryEd25519(signed, "agent-1", server.publicKeyBase64);
+  assert(v.ok === true && v.keyId === server.keyId, "a query signed by the pinned key for this agent verifies, naming the key");
+  assert(!verifyQueryEd25519({ ...signed, params: { namePattern: "*", dir: "/" } }, "agent-1", server.publicKeyBase64).ok, "tampered params -> refused");
+  assert(!verifyQueryEd25519({ ...signed, ttlSecs: 3600 }, "agent-1", server.publicKeyBase64).ok, "widened TTL -> refused");
+  assert(!verifyQueryEd25519(signed, "agent-2", server.publicKeyBase64).ok, "signed for another agent -> refused here");
+  assert(!verifyQueryEd25519({ ...q, sigEd25519: impostor.sign(canonicalQueryPayload(q, "agent-1")) }, "agent-1", server.publicKeyBase64).ok, "signed by another key -> refused");
+  const unsigned = verifyQueryEd25519(q, "agent-1", server.publicKeyBase64);
+  assert(!unsigned.ok && /carries no Ed25519 signature/.test(unsigned.reason) && unsigned.reason.includes(server.keyId), "unsigned -> refused, naming the pinned key");
+  assert(!verifyQueryEd25519(signed, null, server.publicKeyBase64).ok && /agent id/.test(verifyQueryEd25519(signed, null, server.publicKeyBase64).reason), "agent id unknown -> refused, saying why");
+  assert(!verifyQueryEd25519(signed, "agent-1", "garbage").ok && /not a valid Ed25519 public key/.test(verifyQueryEd25519(signed, "agent-1", "garbage").reason), "unusable pinned key -> refused, naming the config problem");
+  assert(!verifyQueryEd25519({ ...signed, sigEd25519: "!!" }, "agent-1", server.publicKeyBase64).ok && !verifyQueryEd25519(null, "agent-1", server.publicKeyBase64).ok, "malformed signature / non-object -> refused, never a throw");
 
   console.log(`\n═══════════════════════════════════════════════════`);
   console.log(`  Live Query agent tests: ${passed} passed, ${failed} failed`);

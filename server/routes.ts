@@ -237,17 +237,17 @@ import { registerScheduledReportRoutes } from './routes/scheduledReports';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
-import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken, quarantineRecordFromResult, canonicalRestoreParams, computeActionSigEd25519 } from './activeResponse';
+import { computeActionSignature, verifyActionSignature, validateAction, quarantineRecordFromResult, canonicalRestoreParams, computeActionSigEd25519 } from './activeResponse';
 import { agentSigningKeyDescriptor } from './agentSigning';
 import { registerAgentSigningRoutes } from './routes/agentSigning';
 import { registerAgentInstallerCapabilitiesRoute } from './routes/agentInstallerCapabilities';
 import { rolloutTick, haltRollout } from './agentRollout';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
-import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
+import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult, computeQuerySigEd25519 } from './liveQuery';
 import { clientCertFingerprint, evaluateAgentCertPin, describeCertPinVerdict, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
 import { assembleThreatScanBlock, validateThreatRuleDefinition, VALID_SEVERITIES } from './threatScan';
 import { annotateRejectedRules, assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
-import { resolveAgentConfig, effectiveConfigUpdatedAt, isLiveQueryEnabled } from './agentConfig';
+import { resolveAgentConfig, effectiveConfigUpdatedAt, isLiveQueryEnabled, signAgentConfig } from './agentConfig';
 import { assembleAgentVulnerabilityStatus } from "./agentHubStatus";
 import { buildAgentVersionManifest, buildAgentSeaManifest } from './agentVersion';
 import { genericExeIfReady as seaExeIfReady, ensureGenericWindowsExe } from './agentExe';
@@ -5053,9 +5053,15 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         } catch {}
       }
       const resolved = resolveAgentConfig(groupConfig, agent.config as any);
+      const configUpdatedAt = effectiveConfigUpdatedAt(agent.configUpdatedAt, groupUpdatedAt);
       res.json({
         config: resolved,
-        configUpdatedAt: effectiveConfigUpdatedAt(agent.configUpdatedAt, groupUpdatedAt),
+        configUpdatedAt,
+        // The Ed25519 signature the agent verifies LOCALLY against its pinned
+        // server key, bound to this agent's id, the document's canonical hash
+        // and configUpdatedAt (server/agentConfig.ts signAgentConfig). The two
+        // fields above are unchanged, so an older agent ignores the new ones.
+        ...signAgentConfig({ agentId: agent.id, config: resolved, configUpdatedAt }),
       });
     } catch (error: any) {
       routeLog.error(`GET /api/agents/config failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -5562,6 +5568,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         ttlSecs: query.ttlSecs,
         createdAt: query.createdAt,
         signature: query.signature,
+        // The Ed25519 signature the agent verifies LOCALLY against its pinned
+        // server key — deterministic over the stored row, so it is computed
+        // at delivery and a redelivery carries the same value.
+        sigEd25519: computeQuerySigEd25519({ agentId: query.agentId, queryType: query.queryType, params: query.params ?? {}, createdAt: query.createdAt, ttlSecs: query.ttlSecs }),
       }));
 
       await storage.updateAgentLastSeen(agent.id, req.ip);

@@ -982,6 +982,68 @@ function checkActionSignature(action) {
   return verifyActionEd25519(action, serverAgentId, config.serverSigningKey);
 }
 
+/**
+ * The same verdict for one live query (liveQueryTick), before any collector
+ * runs. Without a pinned key: today's behaviour, said once. With one:
+ * verifyQueryEd25519, bound to this agent's own id.
+ */
+function checkQuerySignature(query) {
+  if (!config.serverSigningKey) {
+    if (!queriesNoPinLogged) {
+      queriesNoPinLogged = true;
+      console.log("[live-query] no server signing key is pinned yet (serverSigningKey); queries are accepted on the authenticated channel alone until the server's key is pinned");
+    }
+    return { ok: true };
+  }
+  return verifyQueryEd25519(query, serverAgentId, config.serverSigningKey);
+}
+
+/**
+ * The same verdict for the config document GET /api/agents/config returned,
+ * before ANY of it is applied (pullRemoteConfig). Without a pinned key: today's
+ * behaviour, said once. With one: verifyConfigEd25519 bound to this agent's own
+ * id, and a document that does not verify is NOT applied, logged, and reported
+ * as an agent-tamper event — once per configUpdatedAt, because the server
+ * re-serves the same document on every heartbeat and a refusal repeated every
+ * 60 s is noise the operator learns to ignore. Returns {ok} only; the caller
+ * has nothing to add.
+ */
+function checkConfigSignature(parsed) {
+  if (!config.serverSigningKey) {
+    if (!configNoPinLogged) {
+      configNoPinLogged = true;
+      console.log("[config] no server signing key is pinned yet (serverSigningKey); the config document is applied on the authenticated channel alone until the server's key is pinned");
+    }
+    return { ok: true };
+  }
+  const verdict = verifyConfigEd25519(parsed, serverAgentId, config.serverSigningKey);
+  if (verdict.ok) return { ok: true };
+  const stamp = String(parsed && parsed.configUpdatedAt);
+  if (configSignatureRefused.has(stamp)) return { ok: false };
+  if (configSignatureRefused.size >= CONFIG_SIGNATURE_REFUSED_MAX) {
+    configSignatureRefused.delete(configSignatureRefused.values().next().value);
+  }
+  configSignatureRefused.add(stamp);
+  const why = verdict.reason === "no-agent-id"
+    ? "this agent does not know its agent id yet (registration has not answered), so the document's signature cannot be bound to it"
+    : describeEd25519Failure(verdict, "config document");
+  const msg = `Refused the config document (configUpdatedAt ${stamp}): ${why}. Nothing in it was applied; the last applied configuration stays in force.`;
+  console.warn(`[config] ${msg}`);
+  // A document that cannot be bound to this agent because registration has not
+  // answered is a local state, not evidence about the server; it is logged and
+  // not applied, but not reported as tamper.
+  if (verdict.reason !== "no-agent-id") {
+    enqueue({
+      message: msg, source: "agent-tamper", level: "warning", category: "agent-tamper",
+      metadata: {
+        event: "config-signature", reason: verdict.reason, configUpdatedAt: parsed && parsed.configUpdatedAt,
+        pinnedKeyId: verdict.keyId, signingKeyId: verdict.signingKeyId === undefined ? null : verdict.signingKeyId,
+      },
+    });
+  }
+  return { ok: false };
+}
+
 // Interval handles keyed by name so a config push can re-arm a running
 // setInterval with a new period instead of requiring a process restart.
 const managedIntervals = new Map();
@@ -3478,10 +3540,21 @@ async function liveQueryTick() {
 
     for (const query of queries) {
       let outcome;
-      try {
-        outcome = liveQuery.execute(query);
-      } catch (e) {
-        outcome = { status: "failed", rows: [], rowCount: 0, error: `execute threw: ${e.message}` };
+      // Authenticity before anything else: with the server's key pinned, a
+      // query without a valid Ed25519 signature bound to this agent is refused
+      // here — before structural validation, before any collector runs — and
+      // the refusal is reported as a failed result so the server records it
+      // (the same shape as an execute failure; the server's ownership and HMAC
+      // checks on the result callback are about the stored row, not this).
+      const sigVerdict = checkQuerySignature(query);
+      if (!sigVerdict.ok) {
+        outcome = { status: "failed", rows: [], rowCount: 0, error: `refused: ${sigVerdict.reason}` };
+      } else {
+        try {
+          outcome = liveQuery.execute(query);
+        } catch (e) {
+          outcome = { status: "failed", rows: [], rowCount: 0, error: `execute threw: ${e.message}` };
+        }
       }
 
       enqueue({
@@ -4987,6 +5060,13 @@ async function pullRemoteConfig() {
     const res = await sendWithRetry(`${config.url}/api/agents/config`, "GET", {});
     const parsed = JSON.parse(res.body || "{}");
     if (!parsed || parsed.configUpdatedAt === lastConfigUpdatedAt) return true;
+    // Authenticity before anything else: with the server's key pinned, a
+    // document whose Ed25519 signature is missing, from another key, for
+    // another agent or for a different configUpdatedAt is not applied (and
+    // lastConfigUpdatedAt is left alone, so a later correctly-signed copy of
+    // the same document still applies). The server WAS reachable, so this is
+    // still `true` to the caller (the upgrade-confirm gate in main()).
+    if (!checkConfigSignature(parsed).ok) return true;
 
     const remote = parsed.config || {};
     const changedKeys = [];
@@ -5728,7 +5808,7 @@ async function main() {
   console.log(`  AIClient : ${config.enableAiClientMonitor ? `enabled (local AI desktop/CLI client telemetry, poll every ${Math.round(aiClientPollMs() / 1000)}s, ${config.aiClientCaptureToolInput === true ? "tool input captured" : "metadata only"})` : "disabled"}`);
   console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.round(upgradeCheckMs() / 1000)}s${config.updateVerifyToken ? ", signature-verified" : config.allowUnsignedUpgrade ? ", UNSIGNED (allowUnsignedUpgrade=true)" : ", NO VERIFY TOKEN — upgrades will be refused"})` : "disabled"}`);
   console.log(`  SelfProt : ${config.enableSelfProtection ? `enabled (runtime+config tamper detection + stop/kill recording, every ${Math.round(selfProtectIntervalMs() / 1000)}s)` : "disabled"}`);
-  console.log(`  Signing  : ${config.serverSigningKey ? (isEd25519PublicKey(config.serverSigningKey) ? `server key pinned (${pinnedSigningKeyId()}) — manifests and actions verified locally` : "serverSigningKey in agent-config.json is NOT a valid Ed25519 public key — every manifest and action will be refused until it is fixed") : "no server key pinned yet — the key the server offers on first contact will be pinned (trust-on-first-use)"}`);
+  console.log(`  Signing  : ${config.serverSigningKey ? (isEd25519PublicKey(config.serverSigningKey) ? `server key pinned (${pinnedSigningKeyId()}) — manifests, actions, live queries and the config document verified locally` : "serverSigningKey in agent-config.json is NOT a valid Ed25519 public key — every manifest, action, live query and config document will be refused until it is fixed") : "no server key pinned yet — the key the server offers on first contact will be pinned (trust-on-first-use)"}`);
   console.log(`  mTLS     : ${config.enableMtls ? (mtls && mtls.isReady() ? `enabled (client cert pinned, fingerprint ${mtls.getFingerprint().slice(0, 16)}…)` : `enabled but cert NOT ready (${(mtls && mtls.getReason && mtls.getReason()) || "unavailable"}) — Bearer-only`) : "disabled"}`);
   console.log(`  CloudMeta: ${config.enableCloudMetadata ? `enabled (IMDS detect + enrich, ${cloudMeta.describe()}; refresh every ${Math.round(cloudMetaRefreshMs() / 1000)}s)` : "disabled"}`);
   console.log(`  KTelem   : ${config.enableKernelTelemetry ? `enabled (kernel-telemetry sidecar consumer, source: ${kTelemetryStarted ? kTelemetry.getSource() : "pending"})` : "disabled"}`);

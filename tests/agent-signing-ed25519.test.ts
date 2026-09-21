@@ -81,6 +81,7 @@ const { buildAgentSeaManifest, buildAgentVersionManifest, canonicalManifest: ser
 const { buildAgentAddonsManifest, KNOWN_ADDONS } = await import("../server/agentAddons");
 const { generateInstaller, installerSigningKey, RUNTIME_JS } = await import("../server/agentInstaller");
 const { registerAgentSigningRoutes } = await import("../server/routes/agentSigning");
+const { signAgentConfig } = await import("../server/agentConfig");
 
 const selfupdate = requireCjs("../agent/exsiem-selfupdate.js");
 const ktelfetch = requireCjs("../agent/exsiem-ktelfetch.js");
@@ -366,7 +367,14 @@ function startMock(state: Mock) {
       const identity = () => ({ agentId: "mock-agent-1", ...(state.offeredKey ? { signingKey: { publicKey: state.offeredKey, keyId: sha256(Buffer.from(state.offeredKey, "base64")).slice(0, 8), algorithm: "ed25519" } } : {}) });
       if (url === "/api/agents/register") return json({ message: "Registered", ...identity() });
       if (url === "/api/agents/heartbeat") return json({ message: "ok", ...identity() });
-      if (url === "/api/agents/config") return json({ config: state.pushConfig, configUpdatedAt: "2026-09-21T00:00:00.000Z" });
+      // Signed like the real route (server/agentConfig.ts signAgentConfig): a
+      // pinned agent now refuses an UNSIGNED document outright, and what (a)
+      // proves is that a push the server DID sign still may not carry the key.
+      // tests/agent-signed-queries-config.test.ts covers the unsigned case.
+      if (url === "/api/agents/config") {
+        const doc = { agentId: "mock-agent-1", config: state.pushConfig, configUpdatedAt: "2026-09-21T00:00:00.000Z" };
+        return json({ config: doc.config, configUpdatedAt: doc.configUpdatedAt, ...signAgentConfig(doc) });
+      }
       if (url === "/api/agents/logs") { state.logBodies.push(body); return json({ ok: true }); }
       if (url === "/api/agents/actions/pending") {
         state.polls++;
@@ -503,7 +511,10 @@ const readAgentConfig = (dir: string) => { try { return JSON.parse(readFileSync(
     const legacy = state.results.get("act-legacy");
     ok(legacy?.status === "failed" && /active response is disabled/.test(legacy.message) && !/refused:/.test(legacy.message),
       `an unsigned action is handled as before — it reaches the permission check (${legacy?.message})`);
-    ok((out.match(/no server signing key is pinned yet/g) || []).length === 1, "…and the agent says exactly once that no key is pinned yet");
+    // Once PER CHANNEL: the config pull and the live-query poll say it for
+    // themselves (tests/agent-signed-queries-config.test.ts counts those), so
+    // this counts the actions line alone.
+    ok((out.match(/\[active-response\] no server signing key is pinned yet/g) || []).length === 1, "…and the agent says exactly once that no key is pinned yet");
   } finally { await mock.close(); rmSync(dir, { recursive: true, force: true }); }
 }
 

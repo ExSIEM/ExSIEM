@@ -20,8 +20,28 @@
  * Kept pure so the machine config-pull route and the tests share exactly the
  * same code.
  *
+ * SIGNING. The resolved document is the one instruction the server sends an
+ * agent on EVERY heartbeat, and it carried nothing the agent could check: a
+ * pinned agent verified every manifest and action and then applied whatever
+ * GET /api/agents/config returned. signAgentConfig() puts the same Ed25519
+ * signature on it (server/agentSigning.ts) over
+ *
+ *     agentId | config | sha256(canonical JSON of the document) | configUpdatedAtMs
+ *
+ * where the canonical JSON has keys sorted at every depth and no whitespace —
+ * the form docs/AGENT_IDENTITY_SERVICE.md documents and canonicalParamsJson()
+ * in server/agentIdentityService.ts implements; canonicalConfigJson() below
+ * mirrors it byte for byte (that module imports the database, this one must
+ * stay importable without it). The agent rebuilds the string from the wire
+ * body with its OWN id and canonicalConfigJson in agent/exsiem-actions.js, so
+ * a document signed for another agent, altered in flight or re-stamped with a
+ * different configUpdatedAt does not verify there.
+ *
  * #StumpIndustriesLLC;)
  */
+
+import { createHash } from "crypto";
+import { agentSigningKeyId, signAgentPayload, verifyAgentPayload } from "./agentSigning";
 
 function isPlainObject(v: any): v is Record<string, any> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
@@ -98,4 +118,71 @@ export function isLiveQueryEnabled(
   agentConfig: Record<string, any> | null | undefined,
 ): boolean {
   return resolveAgentConfig(groupConfig, agentConfig).enableLiveQuery === true;
+}
+
+// ── Signed config document ───────────────────────────────────────────────────
+
+/**
+ * Canonical JSON: keys sorted at every depth (plain `.sort()`, UTF-16 code unit
+ * order), no whitespace, arrays in order, `undefined` members dropped, a value
+ * with toJSON() (a Date) serialised through it. MUST stay byte-identical to
+ * canonicalParamsJson() in server/agentIdentityService.ts and to
+ * canonicalConfigJson() in agent/exsiem-actions.js — the gate holds all three
+ * to one fixture.
+ */
+export function canonicalConfigJson(value: unknown): string {
+  if (value !== null && typeof value === "object" && typeof (value as any).toJSON === "function") {
+    return canonicalConfigJson((value as any).toJSON());
+  }
+  if (value === null || typeof value !== "object") {
+    const scalar = JSON.stringify(value);
+    return scalar === undefined ? "null" : scalar;
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalConfigJson).join(",")}]`;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).filter((k) => obj[k] !== undefined).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalConfigJson(obj[k])}`).join(",")}}`;
+}
+
+/** sha256 (hex) of the canonical JSON of a config document. */
+export function configDocumentHash(config: Record<string, any> | null | undefined): string {
+  return createHash("sha256").update(canonicalConfigJson(config ?? {}), "utf8").digest("hex");
+}
+
+/**
+ * configUpdatedAt as integer milliseconds, or null when there is none. The
+ * signature binds the INSTANT, not the spelling: the server holds a Date, the
+ * agent receives the ISO string res.json made of it, and both resolve to the
+ * same number.
+ */
+export function configUpdatedAtMs(value: Date | string | number | null | undefined): number | null {
+  if (value == null || value === "") return null;
+  const t = value instanceof Date ? value.getTime() : typeof value === "number" ? value : new Date(value).getTime();
+  return Number.isFinite(t) ? t : null;
+}
+
+export interface AgentConfigSignatureInput {
+  agentId: string;
+  config: Record<string, any> | null | undefined;
+  configUpdatedAt: Date | string | number | null | undefined;
+}
+
+/** The string the config-document signature covers. */
+export function canonicalAgentConfigPayload(input: AgentConfigSignatureInput): string {
+  const ms = configUpdatedAtMs(input.configUpdatedAt);
+  return [String(input.agentId), "config", configDocumentHash(input.config), ms === null ? "none" : String(ms)].join("|");
+}
+
+/**
+ * What GET /api/agents/config attaches beside the untouched `config` and
+ * `configUpdatedAt` fields: the Ed25519 signature and the id of the key that
+ * made it, so an agent pinning another key can say which one signed.
+ */
+export function signAgentConfig(input: AgentConfigSignatureInput): { sigEd25519: string; signingKeyId: string } {
+  return { sigEd25519: signAgentPayload(canonicalAgentConfigPayload(input)), signingKeyId: agentSigningKeyId() };
+}
+
+/** Server-side check of a config-document signature (the gate's oracle; the agent has its own). */
+export function verifyAgentConfigSignature(input: AgentConfigSignatureInput, sigEd25519: string | null | undefined, publicKeyBase64?: string): boolean {
+  return verifyAgentPayload(canonicalAgentConfigPayload(input), sigEd25519, publicKeyBase64);
 }

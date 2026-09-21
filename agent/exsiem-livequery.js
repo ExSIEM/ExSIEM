@@ -8,19 +8,27 @@
  * existing collectors (listProcesses, netmon enumeration, inventory collectors,
  * hashFile) rather than duplicating any collection logic.
  *
- * ── TRUST MODEL (stated honestly) ─────────────────────────────────────────────
+ * ── TRUST MODEL ────────────────────────────────────────────────────────────────
  * The agent authenticates every request to the SIEM with its Bearer API key
- * over TLS. THAT authenticated channel is the real trust boundary for "is this
- * query really from my SIEM". The `signature` field on each query is an
- * HMAC-SHA256 the server computed with a secret the agent does NOT hold — so
- * the agent CANNOT itself verify the HMAC. It is defence-in-depth that the
- * SERVER re-verifies when the agent reports the result (detecting tampering or
- * replay of the query row between enqueue and completion). What the agent
- * validates locally is the query STRUCTURE (an allowlisted queryType,
- * well-formed params, not past TTL) and — critically — it ENFORCES A READ-ONLY
- * ALLOWLIST: each queryType maps to exactly ONE fixed collector. There is NO
- * arbitrary command execution, no shell interpolation of a caller-supplied
- * command, no writes. A queryType outside the allowlist is refused.
+ * over TLS. Each query then carries two signatures over ONE canonical string
+ * (agentId | queryType | params with sorted keys | createdAt | ttlSecs) — the
+ * same shape, and the same rule, as an action in exsiem-actions.js:
+ *   - `sigEd25519` — Ed25519 under the server's agent signing key. THE AGENT
+ *     VERIFIES THIS LOCALLY (verifyQueryEd25519) against the public key it
+ *     pins as serverSigningKey, bound to its OWN agent id so a query signed
+ *     for another endpoint cannot be replayed here. With a key pinned, a query
+ *     without a valid signature is refused BEFORE any collector runs and the
+ *     refusal is reported to the server as a failed result. No server secret
+ *     is on the endpoint.
+ *   - `signature` — HMAC-SHA256 under a secret the agent does NOT hold, which
+ *     the SERVER re-verifies when the agent reports the result (tamper/replay
+ *     of the query row between enqueue and completion).
+ * While no key is pinned, the agent says so once and validates only the query
+ * STRUCTURE (an allowlisted queryType, well-formed params, not past TTL). In
+ * every case it ENFORCES A READ-ONLY ALLOWLIST: each queryType maps to exactly
+ * ONE fixed collector. There is NO arbitrary command execution, no shell
+ * interpolation of a caller-supplied command, no writes. A queryType outside
+ * the allowlist is refused.
  *
  * ── SAFETY BOUNDS ─────────────────────────────────────────────────────────────
  *  - rows capped (default 5000) and each query has a wall-clock budget.
@@ -41,6 +49,9 @@
 "use strict";
 
 const path = require("path");
+// The fleet's ONE Ed25519 implementation (shared with exsiem-actions.js and
+// exsiem-ktelfetch.js): a query is verified with exactly the code an action is.
+const { verifyEd25519Signature, signingKeyIdOf, isEd25519PublicKey } = require("./exsiem-selfupdate");
 
 const QUERY_TYPES = [
   "processes",
@@ -149,6 +160,59 @@ function globToRegExp(pattern) {
   return { test: m, source: String(pattern) };
 }
 
+// ── Ed25519 query verification ────────────────────────────────────────────────
+// MUST match server/liveQuery.ts canonicalizeQueryParams + canonicalQueryPayload
+// exactly: top-level keys sorted, JSON.stringify, then the five fields joined
+// with "|". createdAt is used as the string the server sent (its Date's ISO
+// form), never re-parsed — a re-serialised timestamp is a different string.
+// Mirrors canonicalizeParams / canonicalActionPayload in exsiem-actions.js.
+function canonicalizeQueryParams(params) {
+  const sorted = {};
+  for (const key of Object.keys(params || {}).sort()) sorted[key] = params[key];
+  return JSON.stringify(sorted);
+}
+
+function canonicalQueryPayload(query, agentId) {
+  return [
+    String(agentId),
+    String(query.queryType),
+    canonicalizeQueryParams(query.params),
+    String(query.createdAt),
+    String(query.ttlSecs),
+  ].join("|");
+}
+
+/**
+ * The pinned-key verdict for one query: does `query.sigEd25519` verify under
+ * `publicKeyBase64` over the canonical payload bound to THIS agent's id? Never
+ * throws. The reason is what the failed result reports to the server, so it
+ * names the actual problem: a missing signature (an older server), an unknown
+ * agent id (registration has not answered yet), an unusable pinned key, or a
+ * signature that does not verify (another key, another agent, or tampering).
+ * Same contract as verifyActionEd25519 in exsiem-actions.js.
+ * @returns {{ok:boolean, reason?:string, keyId:string|null}}
+ */
+function verifyQueryEd25519(query, agentId, publicKeyBase64) {
+  const keyId = signingKeyIdOf(publicKeyBase64);
+  if (!isEd25519PublicKey(publicKeyBase64)) {
+    return { ok: false, keyId, reason: "the pinned serverSigningKey in agent-config.json is not a valid Ed25519 public key — fix it or remove it and reinstall" };
+  }
+  if (!query || typeof query !== "object") return { ok: false, keyId, reason: "query is not an object" };
+  if (typeof agentId !== "string" || !agentId) {
+    return { ok: false, keyId, reason: "this agent does not know its agent id yet (registration has not answered), so the query's signature cannot be bound to it" };
+  }
+  if (typeof query.sigEd25519 !== "string" || !query.sigEd25519) {
+    return { ok: false, keyId, reason: `the query carries no Ed25519 signature — this agent pins the server's signing key (${keyId}) and refuses an unsigned query` };
+  }
+  if (query.createdAt === undefined || query.createdAt === null || query.ttlSecs === undefined || query.ttlSecs === null) {
+    return { ok: false, keyId, reason: "the query has no createdAt/ttlSecs to bind the signature to" };
+  }
+  if (!verifyEd25519Signature(canonicalQueryPayload(query, agentId), query.sigEd25519, publicKeyBase64)) {
+    return { ok: false, keyId, reason: `the query's Ed25519 signature does not verify under the pinned server key (${keyId}) for this agent — refused` };
+  }
+  return { ok: true, keyId };
+}
+
 /**
  * Structural validation the agent CAN do without the server secret:
  * allowlisted queryType, well-formed params, and not past its TTL.
@@ -161,9 +225,10 @@ function validateStructure(query, now) {
   }
   const nowMs = typeof now === "number" ? now : Date.now();
   const createdMs = query.createdAt ? new Date(query.createdAt).getTime() : NaN;
-  // TTL is the only replay bound the agent enforces locally (no local signature
-  // verification), so a missing/unparseable createdAt must FAIL CLOSED — else a
-  // captured/forged query replays forever by omitting the field.
+  // The Ed25519 check (verifyQueryEd25519) proves who signed; the TTL is the
+  // replay bound, and the only bound while no key is pinned. A missing or
+  // unparseable createdAt must therefore FAIL CLOSED — else a captured/forged
+  // query replays forever by omitting the field.
   if (!Number.isFinite(createdMs)) {
     return { ok: false, reason: "query has no valid createdAt (cannot bound replay)" };
   }
@@ -556,4 +621,8 @@ module.exports = {
   globToRegExp,
   globToMatcher,
   validateStructure,
+  // Ed25519 query verification (the agent core calls this before execute()).
+  canonicalizeQueryParams,
+  canonicalQueryPayload,
+  verifyQueryEd25519,
 };

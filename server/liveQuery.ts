@@ -7,14 +7,23 @@
  * server signing secret (agentSecretHmac) so live-query signatures share one
  * trust anchor with active-response and the signed self-upgrade manifest.
  *
- * TRUST MODEL (honest): the agent authenticates every request with its Bearer
- * API key over TLS — that authenticated channel is the real trust boundary.
- * The HMAC `signature` is defence-in-depth integrity, NOT a second
- * authentication factor: the endpoint agent does not hold the server secret,
- * so it cannot itself verify the HMAC. The SERVER re-verifies the signature
- * when the agent reports a result, which detects tampering/replay of the query
- * row between enqueue and completion. See agent/exsiem-livequery.js for the
- * agent-side structural validation + read-only allowlist that complements this.
+ * TRUST MODEL: the agent authenticates every request with its Bearer API key
+ * over TLS. Every query then carries TWO signatures over ONE canonical string
+ * (canonicalQueryPayload — agentId | queryType | sorted params | createdAt |
+ * ttlSecs), exactly as actions do (server/activeResponse.ts):
+ *   - `signature` — HMAC-SHA256 under the server secret. The endpoint agent
+ *     does not hold that secret and cannot verify it; the SERVER re-verifies
+ *     it when the agent reports a result, which detects tampering/replay of
+ *     the query row between enqueue and completion.
+ *   - `sigEd25519` — Ed25519 under the server's agent signing key
+ *     (server/agentSigning.ts), which the agent VERIFIES LOCALLY against the
+ *     public key it pins as `serverSigningKey`, bound to its OWN agent id. A
+ *     pinned agent refuses a query without a valid one BEFORE running it and
+ *     reports the refusal as a failed result. Until 2.1336.0 a live query was
+ *     one of the two instruction channels (with the config document) that
+ *     reached a pinned agent with nothing it could check.
+ * See agent/exsiem-livequery.js for the agent-side verification, structural
+ * validation and read-only allowlist that complement this.
  *
  * SAFETY BOUNDARY: every query type is READ-ONLY and allowlisted. There is NO
  * arbitrary command execution — the agent maps each queryType to one fixed
@@ -26,6 +35,7 @@
 import { timingSafeEqual } from "crypto";
 import { z } from "zod";
 import { agentSecretHmac } from "./activeResponse";
+import { signAgentPayload } from "./agentSigning";
 import { AGENT_QUERY_TYPES, type AgentQueryType } from "@shared/schema";
 
 /** Deterministically stringify params with sorted keys (stable across hosts). */
@@ -60,6 +70,20 @@ export function canonicalQueryPayload(input: QuerySignatureInput): string {
 /** HMAC-SHA256 the canonical payload with the shared server secret. */
 export function computeQuerySignature(input: QuerySignatureInput): string {
   return agentSecretHmac(canonicalQueryPayload(input));
+}
+
+/**
+ * The Ed25519 signature an agent verifies locally — over the EXACT string the
+ * HMAC covers, so the two can never disagree about what was signed. Computed
+ * at delivery time (GET /api/agents/queries/pending) from the stored row:
+ * Ed25519 is deterministic, so every redelivery carries the same value and
+ * nothing new needs a column. The agent rebuilds the string from the wire
+ * fields (agent/exsiem-livequery.js canonicalQueryPayload) with its own id in
+ * the agentId slot, so a query signed for another endpoint does not verify
+ * there.
+ */
+export function computeQuerySigEd25519(input: QuerySignatureInput): string {
+  return signAgentPayload(canonicalQueryPayload(input));
 }
 
 /** Constant-time signature comparison. */

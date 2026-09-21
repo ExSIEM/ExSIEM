@@ -24,6 +24,13 @@
  * has not expired by its TTL — plus a hard set of execution GUARDRAILS below,
  * which apply in every case.
  *
+ * This module also holds the agent's check of the CONFIG DOCUMENT
+ * (verifyConfigEd25519): not an action, but the other instruction the server
+ * sends, on every heartbeat, and the one that decides which of these checks
+ * are even switched on. It lives here so the core imports every Ed25519
+ * verdict it acts on from one place. A live query is verified by its own
+ * module, exsiem-livequery.js, with the same helpers.
+ *
  * ── NO SHELL, EVER ─────────────────────────────────────────────────────────────
  * Every command is spawned as an argv array (execFileSync), never as a string
  * for /bin/sh or cmd.exe to parse. That is what makes the guardrails sound: the
@@ -68,6 +75,7 @@
 const os = require("os");
 const net = require("net");
 const path = require("path");
+const crypto = require("crypto");
 // ONE implementation of the asymmetric check, shared with self-upgrade.
 const { verifyEd25519Signature, signingKeyIdOf, isEd25519PublicKey } = require("./exsiem-selfupdate");
 const nodeFs = require("fs");
@@ -177,6 +185,69 @@ function verifyActionEd25519(action, agentId, publicKeyBase64) {
     return { ok: false, keyId, reason: `the action's Ed25519 signature does not verify under the pinned server key (${keyId}) for this agent — refused` };
   }
   return { ok: true, keyId };
+}
+
+// ── Ed25519 config-document verification ──────────────────────────────────────
+// MUST match server/agentConfig.ts canonicalConfigJson + canonicalAgentConfigPayload
+// exactly. The document is a NESTED object (group template ⊕ agent overrides,
+// rule lists, path lists), so the top-level-only sort of canonicalizeParams
+// above is not enough: keys are sorted at EVERY depth, no whitespace, arrays in
+// order, `undefined` members dropped, a value with toJSON() (a Date) serialised
+// through it — the form docs/AGENT_IDENTITY_SERVICE.md documents. The string
+// signed is agentId | "config" | sha256(canonical JSON) | configUpdatedAt as
+// integer milliseconds ("none" when the server sent null), so the signature
+// binds the instant, not the spelling of the timestamp.
+function canonicalConfigJson(value) {
+  if (value !== null && typeof value === "object" && typeof value.toJSON === "function") {
+    return canonicalConfigJson(value.toJSON());
+  }
+  if (value === null || typeof value !== "object") {
+    const scalar = JSON.stringify(value);
+    return scalar === undefined ? "null" : scalar;
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalConfigJson).join(",")}]`;
+  const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalConfigJson(value[k])}`).join(",")}}`;
+}
+
+function configUpdatedAtMs(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const t = value instanceof Date ? value.getTime() : typeof value === "number" ? value : new Date(value).getTime();
+  return Number.isFinite(t) ? t : null;
+}
+
+function canonicalConfigPayload(doc, agentId) {
+  const hash = crypto.createHash("sha256").update(canonicalConfigJson((doc && doc.config) || {}), "utf8").digest("hex");
+  const ms = configUpdatedAtMs(doc && doc.configUpdatedAt);
+  return [String(agentId), "config", hash, ms === null ? "none" : String(ms)].join("|");
+}
+
+/**
+ * The pinned-key verdict for a config document as GET /api/agents/config
+ * returned it: `doc.config` + `doc.configUpdatedAt` + `doc.sigEd25519` (+ the
+ * server's `doc.signingKeyId` claim of which key signed). Never throws. The
+ * reason is a short code, as the manifest verdicts use, because the core
+ * reports it as agent-tamper metadata a detection rule can key on;
+ * describeEd25519Failure() in exsiem-selfupdate.js turns it into the sentence:
+ *   pinned-key-invalid      the local serverSigningKey is unusable
+ *   no-agent-id             registration has not answered, nothing to bind to
+ *   no-ed25519-signature    an older server, or a signature stripped in flight
+ *   other-key               signed by a key this agent does not pin
+ *   invalid                 does not verify: tampered, re-stamped, or for another agent
+ * @returns {{ok:boolean, reason?:string, keyId:string|null, signingKeyId:any}}
+ */
+function verifyConfigEd25519(doc, agentId, publicKeyBase64) {
+  const keyId = signingKeyIdOf(publicKeyBase64);
+  const signingKeyId = doc && typeof doc === "object" ? doc.signingKeyId : undefined;
+  if (!isEd25519PublicKey(publicKeyBase64)) return { ok: false, reason: "pinned-key-invalid", keyId, signingKeyId };
+  if (!doc || typeof doc !== "object") return { ok: false, reason: "invalid", keyId, signingKeyId };
+  if (typeof agentId !== "string" || !agentId) return { ok: false, reason: "no-agent-id", keyId, signingKeyId };
+  if (typeof doc.sigEd25519 !== "string" || !doc.sigEd25519) return { ok: false, reason: "no-ed25519-signature", keyId, signingKeyId };
+  if (typeof signingKeyId === "string" && signingKeyId && signingKeyId !== keyId) return { ok: false, reason: "other-key", keyId, signingKeyId };
+  if (!verifyEd25519Signature(canonicalConfigPayload(doc, agentId), doc.sigEd25519, publicKeyBase64)) {
+    return { ok: false, reason: "invalid", keyId, signingKeyId };
+  }
+  return { ok: true, keyId, signingKeyId };
 }
 
 /**
@@ -718,4 +789,10 @@ module.exports = {
   canonicalizeParams,
   canonicalActionPayload,
   verifyActionEd25519,
+  // Ed25519 config-document verification (the agent core calls this before
+  // applying what GET /api/agents/config returned).
+  canonicalConfigJson,
+  canonicalConfigPayload,
+  configUpdatedAtMs,
+  verifyConfigEd25519,
 };
