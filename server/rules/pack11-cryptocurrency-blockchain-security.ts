@@ -660,17 +660,49 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Email Security Advanced ───────────────────────────────────────────────────
   {
-    name: "Email Auto-Forward to External Domain",
-    description: "Detects email auto-forwarding rules configured to external domains, often used in BEC and espionage.",
+    name: "Tenant-Wide External Auto-Forwarding Enabled",
+    description:
+      "The ORGANISATION-LEVEL switch that permits every mailbox to auto-forward mail outside the company was turned on. Microsoft ships it off, and Google warns about it, because business email compromise uses it: one setting, no inbox rule in anybody's Outlook, and the attacker receives a copy of the whole company's mail. Its sibling 'Email Forwarding Rule Created to External Domain' covers the per-mailbox case; this one is the switch above it.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(email.*auto.*forward.*external|mailbox.*forward.*external.*domain|auto-forward.*rule.*outside.*org|email.*redirect.*external.*anomaly|Set-Mailbox.*ForwardingAddress.*external|inbox.*rule.*forward.*personal.*email)" },
+      // WHAT THIS REPLACED: six prose chains — `email.*auto.*forward.*external`,
+      // `mailbox.*forward.*external.*domain`, `auto-forward.*rule.*outside.*org`
+      // — which is analyst vocabulary, not anything a mail platform writes.
+      //
+      // MEASURED, against the whole library, on the three records that perform
+      // this change:
+      //
+      //   Set-RemoteDomain -Identity Default -AutoForwardEnabled $true
+      //   Set-HostedOutboundSpamFilterPolicy -AutoForwardingMode On
+      //   CHANGE_EMAIL_SETTING setting=EMAIL_FORWARDING_OUT_OF_DOMAIN value=true
+      //
+      // The first two raised NOTHING anywhere — not this rule, not the inbox-rule
+      // sibling, not the transport-rule rule, which reads `New/Set-TransportRule`
+      // and is a different mechanism. The tenant-wide switch was unwatched.
+      //
+      // The third DID raise an alert, and it was the wrong one: the sibling
+      // matched on the bare token `email_forwarding_out_of_domain`, which Google
+      // writes both for a USER changing their own forwarding (applicationName
+      // `user_accounts`) and inside an ADMIN changing the tenant setting
+      // (`CHANGE_EMAIL_SETTING`). An estate-wide policy change was reported as one
+      // person's inbox rule. The sibling now excludes the admin form and this rule
+      // takes it, so one event raises one alert that names what happened.
+      { field: "message", operator: "regex", value: "(?i)((Set-RemoteDomain|Set-TransportConfig|Set-HostedOutboundSpamFilterPolicy|Set-OrganizationConfig)[^\\n]{0,200}AutoForward\\w{0,8}[=:\\s\"']{1,4}\\$?(true|on|automatic|1)\\b|AutoForward(Enabled|ingMode)[=:\\s\"']{1,4}\\$?(true|on|automatic|1)\\b|CHANGE_EMAIL_SETTING[^\\n]{0,100}(EMAIL_FORWARDING_OUT_OF_DOMAIN|AUTOMATIC_FORWARDING)[^\\n]{0,60}(true|enabled|allow)|ENABLE_AUTOMATIC_FORWARDING)" },
+      // The DISABLE is the remediation, not the attack, and it is written with
+      // the same parameter name. Without this the alert fires on the fix.
+      // `NEW_?VALUE` in both spellings, and that underscore is the whole point:
+      // Google's JSON writes the parameter as `NEW_VALUE` and this product's
+      // parser renders it `newValue`, so a negation written for one spelling is
+      // absent for the other — the same escaping-shape trap as the extension
+      // rule's backslashes last release, one layer up. Measured on the rendered
+      // form, which is what a rule sees.
+      { field: "message", operator: "not_regex", value: "(?i)(AutoForward\\w{0,8}[=:\\s\"']{1,4}\\$?(false|off|0|disabled)\\b|Remove-RemoteDomain|NEW[_-]?VALUE[\"':=\\s]{1,4}\"?(false|0)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "high",
+    outputSeverity: "critical",
     outputCategory: "Exfiltration",
-    alertTitle: "Email Auto-Forward to External Domain Detected",
+    alertTitle: "Tenant-Wide External Auto-Forwarding Enabled",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1114.003"],
   },

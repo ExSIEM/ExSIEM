@@ -567,6 +567,30 @@ export const RULES_PACK02: SeedRule[] = [
       // Known and accepted: a forward to a SUBDOMAIN of the company reads as
       // external. A record cannot say which subdomains a tenant owns.
       { field: "message", operator: "regex", value: "(?i)(by [^\\s@]{1,64}@([A-Za-z0-9.-]{1,60})(?![A-Za-z0-9.-])[^\\n]{0,300}(ForwardTo|RedirectTo|ForwardAsAttachmentTo|ForwardingSmtpAddress|ForwardingAddress)[=:\\s\"']{1,4}(smtp:)?[^\\s@\"']{1,64}@(?!\\2(?![A-Za-z0-9.-]))|(\\bForwardTo|\\bRedirectTo|ForwardingSmtpAddress|\\bforward\\w{0,3}|\\bredirect\\w{0,3})[^\\n]{0,40}@(gmail|yahoo|hotmail|outlook|proton(mail)?|aol|gmx|mail)\\.(com|me|ru)\\b|email_forwarding_out_of_domain)" },
+      // Google writes `EMAIL_FORWARDING_OUT_OF_DOMAIN` twice over: once as the
+      // user_accounts event for a PERSON changing their own forwarding, which is
+      // this rule's business, and once as the SETTING_NAME inside an admin
+      // `CHANGE_EMAIL_SETTING` that opens out-of-domain forwarding for the whole
+      // tenant. Measured: the admin record fired this rule, so an estate-wide
+      // policy change was reported as one person's inbox rule. That event belongs
+      // to `Tenant-Wide External Auto-Forwarding Enabled`, and it is excluded here
+      // so the two do not both alert on it.
+      { field: "message", operator: "not_regex", value: "(?i)CHANGE_EMAIL_SETTING" },
+      // A LEAD, MEASURED AND DELIBERATELY NOT ACTED ON HERE. The source gate
+      // above reads the PARSER's key, not the vendor's name. An Exchange audit
+      // record shipped as O365 JSON parses to `o365-exchange` and fires; the
+      // SAME cmdlet relayed as syslog — which is how an on-premises Exchange
+      // reaches a SIEM — parses to `audit` and is rejected before the message is
+      // read. Measured: `Set-Mailbox -Identity jdoe@contoso.com
+      // -ForwardingSmtpAddress smtp:attacker@gmail.com by admin@contoso.com`
+      // raises nothing anywhere in the library in that form.
+      //
+      // The gate is load-bearing for branch 2, whose `\bforward\w{0,3}` and
+      // `\bredirect\w{0,3}` alternatives would match ordinary prose about
+      // forwarding a message to a gmail address. Closing this properly means
+      // tightening branch 2 to a parameter-shaped assignment first and then
+      // dropping the source gate — a change to this rule's shape, not a patch,
+      // and it is written down here rather than made in passing.
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

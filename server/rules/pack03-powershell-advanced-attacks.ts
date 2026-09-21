@@ -1939,7 +1939,15 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
       // device — /dev/sda, an nvme namespace, an LVM mapper node — which is the
       // same discriminator the MBR rule uses. `dd if=/dev/sda of=backup.img` reads
       // a disk and writes a file, and stays quiet as it should.
-      { field: "message", operator: "regex", value: "(?i)(disk[^\\n]{0,20}wipe|diskpart[^\\n]{0,20}clean\\b|\\bdd\\b[^\\n]{0,60}of=/dev/(sd[a-z]|nvme\\d+n\\d+|vd[a-z]|hd[a-z]|mapper/)|shred[^\\n]{0,40}/dev/(sd[a-z]|\\bnvme|vd[a-z]|hd[a-z])|cipher[^\\n]{0,20}/w[^\\n]{0,20}(\\bdrive|[a-z]:)|format[^\\n]{0,20}(\\bentire|\\bwhole)[^\\n]{0,10}disk|diskcryptor[^\\n]{0,20}ransom|\\bnotpetya|\\bshamoon|\\bkillDisk\\b|wiper[^\\n]{0,20}(\\bpayload|\\bmalware|\\bexecuted))" },
+      //
+      // `cipher /w` IS GONE from this rule, and that is a correction rather than
+      // a narrowing. `cipher /w:C:\Users\jdoe` overwrites FREE space — the blocks
+      // behind deleted files — and destroys no live data whatever. Reporting it
+      // as "Disk Encryption or Wiper Activity" at CRITICAL sent an analyst
+      // looking for ransomware or a destroyed volume; the only reason anyone runs
+      // it is to make deleted files unrecoverable, which is anti-forensics.
+      // `Anti-Forensics Tool Detected` owns it now, beside sdelete and Eraser.
+      { field: "message", operator: "regex", value: "(?i)(disk[^\\n]{0,20}wipe|diskpart[^\\n]{0,20}clean\\b|\\bdd\\b[^\\n]{0,60}of=/dev/(sd[a-z]|nvme\\d+n\\d+|vd[a-z]|hd[a-z]|mapper/)|shred[^\\n]{0,40}/dev/(sd[a-z]|\\bnvme|vd[a-z]|hd[a-z])|format[^\\n]{0,20}(\\bentire|\\bwhole)[^\\n]{0,10}disk|diskcryptor[^\\n]{0,20}ransom|\\bnotpetya|\\bshamoon|\\bkillDisk\\b|wiper[^\\n]{0,20}(\\bpayload|\\bmalware|\\bexecuted))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

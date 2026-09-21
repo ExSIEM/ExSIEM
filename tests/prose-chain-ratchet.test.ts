@@ -23,11 +23,15 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch. Two left the class — the malicious browser
+// The count as of this batch. Two left the class — the tenant-wide auto-forward
+// switch and the anti-forensics tool list, both rewritten onto evidence — and
+// one more prose rule was withdrawn as a duplicate.
+//
+// Before that, in 2.1335.0: the malicious browser
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 332;
+const BASELINE = 330;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

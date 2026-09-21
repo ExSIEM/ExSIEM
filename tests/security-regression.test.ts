@@ -23557,6 +23557,125 @@ function goCaseWords(src: string, probe: string): string[] {
     "909: pending actions carry the Ed25519 signature and the public key route is registered");
 }
 
+// ── 910. The switch above the inbox rule, and a wiper that wiped nothing ─────
+//
+// `Email Auto-Forward to External Domain` was six prose chains against three
+// real records, and it read none of them. Two of the three — Exchange's
+// `Set-RemoteDomain -AutoForwardEnabled $true` and the outbound spam policy's
+// `AutoForwardingMode On` — raised NOTHING anywhere in the library: the
+// ORGANISATION-wide switch, which permits every mailbox to forward mail out of
+// the company at once, was unwatched while its per-mailbox sibling was covered
+// twice over. The third raised the wrong alert.
+{
+  const compile910 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `910: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [], srcPos: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "(message|source)", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[3] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `910: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] === "source" ? srcPos : m[2] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return {
+      pos, neg, srcPos,
+      fires: (l: string, s = "") => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l))
+        && (srcPos.length === 0 || srcPos.every((r) => r.test(s))),
+    };
+  };
+  const tw = compile910("server/rules/pack11-cryptocurrency-blockchain-security.ts", "Tenant-Wide External Auto-Forwarding Enabled");
+  const af = compile910("server/rules/pack04-security-tools-abuse.ts", "Anti-Forensics Tool Detected");
+  const wp = compile910("server/rules/pack03-powershell-advanced-attacks.ts", "Disk Encryption or Wiper Activity");
+
+  // The three records that perform the change, in the spellings they arrive in,
+  // and the three that UNDO it — written with the same parameter name, which is
+  // how a rule ends up alerting on the administrator who applied the fix.
+  for (const [line, want, why] of [
+    ["Set-RemoteDomain by admin@contoso.com Identity=Default AutoForwardEnabled=True", true,
+      "the tenant switch as the O365 audit JSON renders it"],
+    ["Set-RemoteDomain -Identity Default -AutoForwardEnabled $true by admin@contoso.com", true,
+      "…and the same cmdlet relayed as syslog, where no vendor parser names the source — so this rule carries no source gate"],
+    ["Cmdlet Set-HostedOutboundSpamFilterPolicy -Identity Default -AutoForwardingMode On Actor=admin@contoso.com", true,
+      "…and the newer control, which spells the same permission a different way"],
+    ["CHANGE_EMAIL_SETTING by admin@contoso.com setting=EMAIL_FORWARDING_OUT_OF_DOMAIN newValue=true", true,
+      "…and Google's admin console opening out-of-domain forwarding for the whole tenant"],
+    ["Set-RemoteDomain by admin@contoso.com Identity=Default AutoForwardEnabled=False", false,
+      "the administrator turning it OFF, which is Microsoft's own hardening advice"],
+    ["Cmdlet Set-HostedOutboundSpamFilterPolicy -Identity Default -AutoForwardingMode Off Actor=admin@contoso.com", false,
+      "…and the same remediation through the newer control"],
+    // THE ONE THE NEGATION IS FOR. Google writes both values, so the record
+    // that turns the setting OFF still contains the word `true` — in
+    // OLD_VALUE — within reach of the positive. Every other disable above is
+    // refused by the positive itself; this one is not, and without the
+    // negation the alert lands on the administrator who did the hardening.
+    ["CHANGE_EMAIL_SETTING by admin@contoso.com setting=EMAIL_FORWARDING_OUT_OF_DOMAIN newValue=false oldValue=true", false,
+      "Google's own record of the setting being turned OFF, which still carries `true` as the old value"],
+    ["CHANGE_EMAIL_SETTING SETTING_NAME=EMAIL_FORWARDING_OUT_OF_DOMAIN NEW_VALUE=false OLD_VALUE=true", false,
+      "…and the same record in Google's own spelling, because the parameter is `NEW_VALUE` in the JSON and `newValue` once parsed"],
+    ["Set-Mailbox by admin@contoso.com Identity=jdoe@contoso.com ForwardingSmtpAddress=smtp:attacker@gmail.com", false,
+      "ONE mailbox forwarded externally — that is the sibling rule's claim, and two rules on one event is two tuning decisions"],
+  ] as Array<[string, boolean, string]>) {
+    ok(tw.fires(line) === want, `910: the tenant-wide rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(tw.srcPos.length === 0,
+    "910: …and it gates on no `source`, because the parser key for a relayed Exchange record is `audit`, not the vendor's name");
+
+  // One event, one alert: Google writes EMAIL_FORWARDING_OUT_OF_DOMAIN both as
+  // a user's own change and inside the admin setting, and the per-mailbox rule
+  // was taking the admin one — reporting an estate-wide policy change as one
+  // person's inbox rule.
+  {
+    const fw = compile910("server/rules/pack02-cloud-security-rules.ts", "Email Forwarding Rule Created to External Domain");
+    const ADMIN = "CHANGE_EMAIL_SETTING by admin@contoso.com setting=EMAIL_FORWARDING_OUT_OF_DOMAIN newValue=true";
+    ok(!fw.fires(ADMIN, "gworkspace-admin"),
+      "910: the per-mailbox rule no longer takes the tenant-level setting change");
+    ok(fw.fires("email_forwarding_out_of_domain by jdoe@contoso.com", "gworkspace-user_accounts"),
+      "910: …while the USER changing their own forwarding still reaches it, which is its business");
+    ok(!tw.fires("email_forwarding_out_of_domain by jdoe@contoso.com"),
+      "910: …and the tenant rule does not take the user's own change in exchange");
+  }
+
+  // The tools, by their command lines. Four of the nine branches this rule used
+  // to carry waited for the log to call the act what it is.
+  for (const [line, want, why] of [
+    ["sdelete64.exe -p 3 -s -z C:\\Users\\jdoe\\Documents", true, "sdelete, whose one purpose is this"],
+    ["\"C:\\Program Files\\Eraser\\Eraser.exe\" --task=erase --target=C:\\Cases", true,
+      "…and Eraser's real command line, which `Eraser.*secure` could not read and nothing else in the library matched"],
+    ["cipher.exe /w:C:\\Users\\jdoe", true,
+      "…and `cipher /w`, which overwrites the blocks behind deleted files"],
+    ["audit: type=EXECVE argc=3 a0=\"srm\" a1=\"-rf\" a2=\"/home/jdoe/case-notes\"", true, "…and srm on the case notes"],
+    ["cipher.exe /c C:\\Users\\jdoe\\report.docx", false,
+      "`cipher /c` reports whether a file is encrypted and changes nothing — it is `/w` specifically"],
+    ["audit: type=EXECVE argc=3 a0=\"rm\" a1=\"-rf\" a2=\"/tmp/build\"", false,
+      "an ordinary rm of a build directory, because deleting is not securely erasing"],
+  ] as Array<[string, boolean, string]>) {
+    ok(af.fires(line) === want, `910: the anti-forensics rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE MISLABEL. `cipher /w` destroys no live data; it was reported as
+  // destruction of a disk, at CRITICAL, which sends a responder the wrong way.
+  ok(!wp.fires("cipher.exe /w:C:\\Users\\jdoe"),
+    "910: the disk-wiper rule no longer claims `cipher /w`, which wipes FREE space and destroys nothing");
+  ok(wp.fires("dd if=/dev/urandom of=/dev/sda bs=1M"),
+    "910: …and still fires on a real device being overwritten, so the correction did not hollow it out");
+
+  {
+    const rules = stripComments(readRuleSource());
+    ok(!rules.includes('name: "Evidence Destruction - Secure Delete Tool"'),
+      "910: the duplicate secure-delete rule is withdrawn from the packs");
+    ok(/"Evidence Destruction - Secure Delete Tool":\s*null/.test(read("server/outOfBoxRules.ts")),
+      "910: …and declared in RETIRED_RULE_NAMES, so its rows are withdrawn rather than orphaned");
+    ok(/"Email Auto-Forward to External Domain":\s*"Tenant-Wide External Auto-Forwarding Enabled"/.test(read("server/outOfBoxRules.ts")),
+      "910: …and the renamed rule is declared as a RENAME, so the row keeps its id and its alert history");
+    ok(!rules.includes('name: "Email Auto-Forward to External Domain"'),
+      "910: …with the old name gone from the packs, because a rename that ships both names ships two rules");
+    const m = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(m !== null && Number(m[1]) <= 330,
+      `910: …and the prose-chain baseline came down with this batch too  [${m?.[1] ?? "absent"}]`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

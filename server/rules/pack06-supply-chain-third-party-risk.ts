@@ -566,21 +566,21 @@ export const RULES_PACK06: SeedRule[] = [
   },
 
   // ── Forensic & Incident Response Triggers ────────────────────────────────
-  {
-    name: "Evidence Destruction - Secure Delete Tool",
-    description: "Detects use of secure deletion tools intended to destroy forensic evidence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sdelete.*secure.*delete|shred.*overwrite.*evidence|Eraser.*secure.*wipe|cipher.*overwrite.*free.*space|secure.*erase.*evidence.*destroy)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Evidence Destruction via Secure Delete Tool",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1485"],
-  },
+  // WITHDRAWN: "Evidence Destruction - Secure Delete Tool". Five prose chains,
+  // every one of them requiring the log to editorialise about evidence:
+  // `sdelete.*secure.*delete`, `shred.*overwrite.*evidence`,
+  // `cipher.*overwrite.*free.*space`. Sysmon writes `sdelete64.exe -p 3 -s -z
+  // C:\Users\jdoe\Documents`; auditd writes the argv of `shred`. Measured
+  // against the real command lines of all five tools, this rule matched none.
+  //
+  // It was also a duplicate. `Anti-Forensics Tool Detected` (pack04) claims the
+  // same tools at the same severity for the same reason, with T1070.004 against
+  // this one's T1485 — and it is the one that fired. Two rules for one act is
+  // two alerts and two tuning decisions for a customer, so the weaker
+  // definition goes and the survivor was widened to read the command lines the
+  // tools actually produce, including Eraser's, which neither rule could read.
+  //
+  // Declared in RETIRED_RULE_NAMES so existing rows are withdrawn, not orphaned.
   {
     name: "Browser History and Cache Wiping",
     description: "Detects automated clearing of browser history, cookies, and cache to destroy forensic evidence.",

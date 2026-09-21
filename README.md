@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1337.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,340 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1338.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,339 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,888 log parsers · 1,340 detection rules mapped to MITRE ATT&CK
-(1,267 out-of-box · 42 cloud · 31 AI/MCP), of which **1,325 are enabled on a fresh
+**In the box:** 3,888 log parsers · 1,339 detection rules mapped to MITRE ATT&CK
+(1,266 out-of-box · 42 cloud · 31 AI/MCP), of which **1,324 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -243,7 +243,9 @@ and the data volume are what you must decide) · **[Development setup](#developm
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1337.0)** — **A field's fate depended on which encoding the vendor shipped.** There are two generic fallbacks, one for JSON and one for text `key=value`, and they had drifted apart: the KV lane read `caller_ip`, `ip_address` and `ip_proto` while the JSON lane did not, the JSON lane read `remote_ip` and `destinationPort` while the KV lane did not, and `dest_port` was missed by the lane that already read `destport`. Both now read the same set, and the gate asserts the two lanes AGREE rather than keeping two lists — which caught a pair the fix itself had overlooked.
+> **Latest (2.1338.0)** — **the switch above the inbox rule, and a wiper that wiped nothing.** Business email compromise does not always need an inbox rule. Exchange has an ORGANISATION-level switch — `Set-RemoteDomain -AutoForwardEnabled $true`, and the outbound spam policy's `AutoForwardingMode On` — that permits **every mailbox in the company** to forward mail outside it at once, which is why Microsoft ships it off; Google has the same control in its admin console. **Measured against the whole library, two of those three records raised nothing at all**, while the per-mailbox case they sit above was covered twice over. The third raised the wrong alert: Google writes `EMAIL_FORWARDING_OUT_OF_DOMAIN` both for a person changing their own forwarding and inside the admin setting that changes it for the tenant, and the per-mailbox rule was matching the bare token — **an estate-wide policy change reported as one person's inbox rule.** `Email Auto-Forward to External Domain` — six prose chains that read none of the three — is renamed **`Tenant-Wide External Auto-Forwarding Enabled`** and rewritten onto all four spellings of the switch, at CRITICAL, with **no source gate**, because a relayed Exchange record parses to `audit` and a rule gated on the vendor's name is dark for the customer who relays it. **The remediation is written with the same parameter as the attack**, so the disables are negated — and Google's own OFF record still carries `true`, in `OLD_VALUE`, within reach of the positive; that record is the one the negation exists for, and the negation had to learn `NEW_VALUE` in both spellings, since the JSON says `NEW_VALUE` and the parser renders it `newValue`. **And `cipher /w` was reported as a disk wiper.** It overwrites the blocks behind deleted files and destroys no live data whatever, so a CRITICAL titled *Disk Encryption or Wiper Activity* sent a responder looking for ransomware; it belongs to `Anti-Forensics Tool Detected`, which now also reads Eraser's real command line — `Eraser.exe --task=erase`, which matched nothing anywhere — plus `srm`, `shred -u` and `cipher /w`, in place of four branches that waited for the log to call the act what it is. **`Evidence Destruction - Secure Delete Tool` is withdrawn** as a duplicate of that rule: same tools, same severity, worse patterns, and it fired on none of the five. Efficacy **1372/1372**, false positives **0.00%** over 89,900 clean events, threshold-bench FPs **0**, multiplicity **1.38** at coverage **1241**. PROVEN **749**, UNTESTED **574**. Prose chains **332 → 330**. New gate 910; nine mutations shown red and restored. See [CHANGELOG.md](CHANGELOG.md).
+
+> **2.1337.0** — **A field's fate depended on which encoding the vendor shipped.** There are two generic fallbacks, one for JSON and one for text `key=value`, and they had drifted apart: the KV lane read `caller_ip`, `ip_address` and `ip_proto` while the JSON lane did not, the JSON lane read `remote_ip` and `destinationPort` while the KV lane did not, and `dest_port` was missed by the lane that already read `destport`. Both now read the same set, and the gate asserts the two lanes AGREE rather than keeping two lists — which caught a pair the fix itself had overlooked.
 
 > **2.1336.0** — **the server signs what it tells agents to do, and the CVE pipeline asks the advisories the question they answer.** Upgrade manifests, add-on manifests and active-response actions are now **Ed25519-signed** with a key derived from the master secret; only the public half leaves the server, every installer bakes it in, and an agent installed without it pins the key on first contact and refuses any other from then on (a different key, or a config push carrying one, is an `agent-tamper` event). `UPDATE_VERIFY_TOKEN` becomes an optional extra check instead of a fleet-wide secret. The vulnerability pipeline was reviewed adversarially and ten defects fixed: dpkg reported binary names where advisories key on the **source package** (571 of 686 packages on an Ubuntu 24.04 host could only ever come back clean), rpm dropped the epoch so patched hosts stayed vulnerable, Windows software inventories lost every line but the last, Alpine had no collector, a USN's fixed-in came from another release, the 200-advisory cap threw whole scans away, NVD was never paged past a product's first years, and two overlapping scans duplicated findings. A rollout no longer fails a member because the database refused the enqueue, `/api/ais/verify-peer` requires the verifier to prove its key, the endpoint agent's JavaScript is under the lint ratchet, and the generic JSON dispatcher moves to its own module so the parser file stops tripping the module-size ratchet. See [CHANGELOG.md](CHANGELOG.md).
 
@@ -7189,7 +7191,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,267 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,266 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -7616,7 +7618,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,267 out-of-box correlation rules, 3,888 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,266 out-of-box correlation rules, 3,888 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -7802,7 +7804,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,267 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,266 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more
