@@ -18,7 +18,7 @@ Lightweight Node.js agent (v1.29.7) for shipping logs, system metrics, and secur
 - **Asset Inventory** — installed packages (dpkg, rpm and Alpine apk; each with the source package it was built from and, on rpm, its epoch — the form OSV's advisories are keyed on), listening ports, local users, pending OS updates, and firewall status, on a slow interval; feeds the SIEM's network asset inventory and its vulnerability matching
 - **Application-Dependency Scanning (SCA)** — walks deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and reports pinned `{name, version, ecosystem}` for OSV CVE matching. Lockfiles only — no code execution, no installs, no network. **Off by default.**
 - **Windows Missing-Update Inventory** — installed hotfix KBs plus, best-effort, pending Windows updates from the Windows Update Agent. The server records each missing update as a finding (source `windows-update`) and maps its KB to the CVEs it fixes, with CVSS scores, through Microsoft's monthly MSRC security-release feed; installed Windows and macOS software is matched against NVD by CPE through a curated product map (source `nvd`). The agent itself does no CVE matching, and the Windows OS is never matched against OSV, which has no Windows ecosystem
-- **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, and unowned files
+- **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, unowned files, LD_PRELOAD injection (`ld.so.preload`, profile and unit environments, live process environments), fileless executables (`memfd:` and deleted images) and non-debugger ptrace attachments
 - **On-Endpoint Threat Scanning** — when FIM flags a file as added/modified, scans it against server-distributed known-bad hash lists (MD5/SHA-1/SHA-256) and a built-in **YARA-subset** engine (no external `yara` binary). Matches raise a higher-severity `threat-scan`/`malware` event. **Off by default.** See the dedicated section below for the rule schema and honest limits
 - **Edge Log Pipeline (filter / sample / redact / enrich)** — an ordered, server-distributable rule set that runs **at the edge, inside `enqueue()`, BEFORE events are shipped**, so a noisy host stops flooding the SIEM (cost + bandwidth + storage): **drop** low-value noise, **sample** high-volume sources (deterministic hash-based, reproducible), **redact** secrets/PII (built-in email/ipv4/credit-card/jwt/aws-key/`password=…` sets + custom regex), and **enrich** with static tags/fields. **Off by default (pure passthrough — zero behavior change).** The agent's *own* operational/health events always bypass. **Fail-open**: a bad rule can never lose data. See the dedicated section below for the rule schema, examples, and honest limits
 - **Local Offline Detection (pre-detection)** — a compiled detection-rule engine that evaluates new processes, tailed log lines, and network connections **on the endpoint**, so high-confidence threats are flagged locally *even when the SIEM manager is unreachable*; the verdicts ride the durable spool and sync on reconnect (unlike a dumb log shipper where every rule runs on the manager). The 11 formerly-hardcoded process patterns ship as built-in rules; server-managed + inline rules add to them. **On by default.** See the dedicated section below for the rule schema and honest limits
@@ -971,6 +971,34 @@ What each check does — and honestly, what it can't do:
 - **unowned** (Linux) — files under `/usr/local` owned by a nonexistent
   uid/gid (deleted-account leftovers or attacker-dropped files), capped at
   20 findings per scan. Level `warn`.
+- **ld-preload** (Linux) — dynamic-linker hijacking (T1574.006): any entry in
+  `/etc/ld.so.preload`; `LD_PRELOAD=` set in `/etc/environment`, `/etc/profile`,
+  `/etc/profile.d/*`, `/etc/bash.bashrc`, or a systemd unit's
+  `Environment=`/`EnvironmentFile=` (drop-ins included); and `LD_PRELOAD` in the
+  environment of a running process (`/proc/<pid>/environ`, readable for other
+  users' processes only as root). Reports the library and whether it exists /
+  is world-writable. `ld.so.preload` entries are level `error`; others escalate
+  on a scratch/home/world-writable/missing library. The finding promotes to an
+  alert on its own, so no server rule duplicates it.
+- **fileless** (Linux) — a process whose `/proc/<pid>/exe` is a `memfd:` or
+  `(deleted)` target (T1620), or with executable `/proc/<pid>/maps` entries
+  backed by a memfd/deleted file (T1055): code no file on disk accounts for.
+  Reports pid, comm, cmdline, target. Limits: a binary or library replaced on
+  disk by a package upgrade looks identical, so a deleted target under a core
+  OS path (`/usr`, `/lib*`, `/bin`, `/sbin`) is reported at info with no
+  technique (a restart reminder, never an alert), and known runtime memfds
+  (.NET `doublemapper`, `libffi` trampolines) are allowlisted.
+- **ptrace** (Linux) — `/proc/<pid>/status` `TracerPid` set to a tracer whose
+  comm is not a known debugger (`gdb`, `lldb`, `strace`, `ltrace`, `rr`,
+  `perf`, … — a short, configurable allowlist), level `error`, T1055.008. Plus
+  a config-level finding (info, no technique) when `kernel.yama.ptrace_scope`
+  is 0, which the server's *Linux Yama ptrace Restrictions Disabled* rule
+  raises.
+
+  The three share one bounded `/proc` walk (capped at 2048 processes, each
+  file read once and never past 256 KB), never throw on a vanished pid or
+  EACCES, and dedupe against the persisted baseline: a finding is reported when
+  it appears, remembered while it persists, and reported again if it recurs.
 - **Windows** — only the hidden-process cross-view runs (`wmic`/PowerShell
   process list vs `tasklist`, with the same double-check). Hidden-port,
   SUID, and ownership checks are deliberately not attempted: there is no
@@ -1955,6 +1983,24 @@ with a 16 MB buffer; a burst larger than a page drains over the following
 polls, and if the poll fails outright the agent sends an `agent-health` event
 (`Windows Security log poll failed`) and another when it recovers, instead of
 silently stopping.
+
+PowerShell script-block logging (event 4104 on
+`Microsoft-Windows-PowerShell/Operational`, a default channel) is reassembled:
+Windows splits a block larger than a page across several 4104 records sharing a
+`ScriptBlockId`. When every part is in one poll they ship as one event;
+otherwise each part ships with its id and `MessageNumber/MessageTotal` so an
+analyst can join them. The script text is kept up to 8 KB and the message stays
+under the 4 KB a server rule reads; a multi-part block with no script file
+behind it raises the *PowerShell In-Memory Script Block Spanning Multiple
+Parts* rule.
+
+WMI event subscriptions (T1546.003) are enumerated with the other persistence
+surfaces: `root\subscription` `__EventFilter`, `CommandLineEventConsumer`,
+`ActiveScriptEventConsumer` and `__FilterToConsumerBinding`, read with one
+`Get-CimInstance` call (never the deprecated `wmic`). Each binding is one
+autorun — the consumer's command plus the filter's trigger query — and a
+consumer staged without a binding is reported on its own. Baselined and diffed
+like scheduled tasks, services and Run keys.
 
 ```powershell
 # Create agent directory

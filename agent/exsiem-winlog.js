@@ -29,6 +29,20 @@
  * ship every process start twice. Operators who want the rest of Sysmon add it
  * to WINLOG_CHANNELS.
  *
+ * PowerShell script blocks (4104 on Microsoft-Windows-PowerShell/Operational)
+ * get one extra step on the same path. Windows splits a block larger than a
+ * page across several 4104 records that share a ScriptBlockId and carry
+ * MessageNumber/MessageTotal; a rule that reads one record sees a fragment.
+ * When every part of a block is in the same poll batch the parts are shipped
+ * as ONE event, in order, tagged reassembled; when they are not (the block
+ * straddled a poll, or a part was already shipped) each part ships on its own
+ * with its id and position so the analyst can still join them. The script text
+ * is kept whole up to SCRIPT_BLOCK_TEXT_CHARS in metadata.script_block.text,
+ * and the message carries the first SCRIPT_BLOCK_MESSAGE_CHARS of it: the
+ * server's rule regexes read the first 4 KB of a message, so a longer message
+ * would only be storage. 4103 (module logging) needs nothing special — its
+ * Payload/ContextInfo fields already arrive as named event_data.
+ *
  * Every event goes through the agent's normal enqueue(), so the edge log
  * pipeline (exsiem-logpipe.js) can drop, sample and redact before anything is
  * shipped or spooled.
@@ -68,6 +82,17 @@ const MAX_CHANNELS = 24;
 const MAX_MESSAGE_CHARS = 4000;
 const MAX_DATA_FIELDS = 40;
 const MAX_FIELD_CHARS = 1000;
+
+// PowerShell script-block logging. The text is the payload, so it is kept far
+// past the generic field cap — 8 KB, the largest per-event text the agent
+// ships anywhere — while the message stays under the 4 KB the server's rule
+// regexes read (head + SCRIPT_BLOCK_MESSAGE_CHARS < 4096).
+const SCRIPT_BLOCK_CHANNEL = "microsoft-windows-powershell/operational";
+const SCRIPT_BLOCK_EVENT_ID = 4104;
+const SCRIPT_BLOCK_TEXT_CHARS = 8192;
+const SCRIPT_BLOCK_MESSAGE_CHARS = 3800;
+const SCRIPT_BLOCK_MAX_PARTS = 64;
+const FIELD_CAPS = { ScriptBlockText: SCRIPT_BLOCK_TEXT_CHARS };
 
 // Windows Level → the agent's event level. 0 ("LogAlways") carries no severity
 // and is treated as informational rather than promoted.
@@ -151,7 +176,8 @@ function parseEvents(xml, channelName) {
       const key = nameAttr ? unescapeXml(nameAttr[1]) : `Data${fields}`;
       const value = unescapeXml(m[2]).trim();
       if (!key) continue;
-      data[key.slice(0, 100)] = value.slice(0, MAX_FIELD_CHARS);
+      const k = key.slice(0, 100);
+      data[k] = value.slice(0, FIELD_CAPS[k] ?? MAX_FIELD_CHARS);
       fields++;
     }
     out.push({
@@ -184,6 +210,120 @@ function summarize(rec) {
     .slice(0, 12)
     .map(([k, v]) => `${k}=${String(v).replace(/\s+/g, " ").slice(0, 200)}`);
   return `${head}${pairs.length ? ` — ${pairs.join(" ")}` : ""}`.slice(0, MAX_MESSAGE_CHARS);
+}
+
+/**
+ * The script-block fields of a record, or null for anything that is not a
+ * 4104 on the PowerShell operational channel. Part numbers default to 1/1
+ * when the fields are absent (older hosts), so a lone record is a whole block.
+ */
+function scriptBlockOf(rec) {
+  if (!rec || rec.eventId !== SCRIPT_BLOCK_EVENT_ID) return null;
+  if (String(rec.channel || "").toLowerCase() !== SCRIPT_BLOCK_CHANNEL) return null;
+  const d = rec.data || {};
+  const number = parseInt(d.MessageNumber ?? "1", 10);
+  const total = parseInt(d.MessageTotal ?? "1", 10);
+  return {
+    id: String(d.ScriptBlockId || "").trim() || null,
+    part: Number.isFinite(number) && number > 0 ? number : 1,
+    parts: Number.isFinite(total) && total > 0 ? total : 1,
+    path: String(d.Path || "").trim() || null,
+    text: String(d.ScriptBlockText ?? ""),
+  };
+}
+
+/**
+ * Plan the reassembly of multi-part script blocks in one batch (oldest first).
+ * Returns Map(recordId → { merged: record } | { skip: true }): a group whose
+ * every part 1..MessageTotal is present is shipped as ONE record at the FIRST
+ * part's position (its text the parts concatenated in order), and the other
+ * parts are skipped — the cursor still advances past them. Shipping at the
+ * first part means a rate-limited merged event stops the cursor BEFORE any of
+ * its parts, so the next poll re-reads the whole group; shipping at the last
+ * would have let the earlier parts slip past the cursor unshipped. A group
+ * with a part missing (in an earlier poll, or beyond the batch cap) is not
+ * planned: each part ships on its own, carrying its id and position.
+ */
+function reassembleScriptBlocks(recs) {
+  const plan = new Map();
+  const groups = new Map();
+  for (const rec of Array.isArray(recs) ? recs : []) {
+    const sb = scriptBlockOf(rec);
+    if (!sb || !sb.id || sb.parts <= 1 || sb.parts > SCRIPT_BLOCK_MAX_PARTS) continue;
+    const g = groups.get(sb.id) || { parts: sb.parts, byPart: new Map(), order: [] };
+    if (g.parts !== sb.parts) continue; // two blocks reusing an id with different totals: leave both alone
+    if (!g.byPart.has(sb.part)) { g.byPart.set(sb.part, rec); g.order.push(rec); }
+    groups.set(sb.id, g);
+  }
+  for (const [id, g] of groups) {
+    if (g.byPart.size !== g.parts) continue;
+    let complete = true;
+    for (let i = 1; i <= g.parts; i++) if (!g.byPart.has(i)) { complete = false; break; }
+    if (!complete) continue;
+    const first = g.order[0];
+    let text = "";
+    let chars = 0;
+    for (let i = 1; i <= g.parts; i++) {
+      const t = scriptBlockOf(g.byPart.get(i)).text;
+      chars += t.length;
+      if (text.length < SCRIPT_BLOCK_TEXT_CHARS) text += t.slice(0, SCRIPT_BLOCK_TEXT_CHARS - text.length);
+    }
+    const merged = {
+      ...first,
+      data: { ...first.data, ScriptBlockText: text, MessageNumber: "1", MessageTotal: String(g.parts) },
+      scriptBlockMerged: { id, parts: g.parts, chars, recordIds: g.order.map((r) => r.recordId).sort((a, b) => a - b) },
+    };
+    plan.set(first.recordId, { merged });
+    for (const rec of g.order) if (rec !== first) plan.set(rec.recordId, { skip: true });
+  }
+  return plan;
+}
+
+/**
+ * The event for a script-block record (single part, lone part, or merged).
+ * The message is a fixed sentence: channel and id first so rules keyed on
+ * "4104" still hit, then id / position / origin, then the text.
+ */
+function scriptBlockEvent(rec, sb, level) {
+  const merged = rec.scriptBlockMerged || null;
+  const chars = merged ? merged.chars : sb.text.length;
+  const text = sb.text.slice(0, SCRIPT_BLOCK_TEXT_CHARS);
+  // parseEvents already capped a single part's ScriptBlockText at the field cap,
+  // so an over-long single block arrives at exactly the cap — flag it truncated;
+  // for a merged block the true concatenated length is known and compared.
+  const truncated = chars > text.length || sb.text.length >= SCRIPT_BLOCK_TEXT_CHARS;
+  return {
+    message: `${rec.channel} EventID ${rec.eventId} PowerShell script block ${sb.id || "(no id)"} ${merged ? `reassembled from ${merged.parts} parts` : `part ${sb.part}/${sb.parts}`} ${!sb.path ? "in-memory (no script file)" : `from ${sb.path}`}: ${text.slice(0, SCRIPT_BLOCK_MESSAGE_CHARS)}`.slice(0, MAX_MESSAGE_CHARS),
+    source: "windows-eventlog",
+    level,
+    category: "endpoint",
+    metadata: {
+      collector: "winlog",
+      channel: rec.channel,
+      event_id: rec.eventId,
+      record_id: rec.recordId,
+      provider: rec.provider,
+      level: rec.levelLabel,
+      event_time: rec.timeCreated,
+      computer: rec.computer,
+      process_id: rec.processId,
+      user_sid: rec.userId,
+      task: rec.task,
+      opcode: rec.opcode,
+      script_block: {
+        id: sb.id,
+        part: merged ? 1 : sb.part,
+        parts: sb.parts,
+        reassembled: !!merged,
+        record_ids: merged ? merged.recordIds : [rec.recordId],
+        path: sb.path,
+        chars,
+        truncated,
+        text,
+      },
+      event_data: { ...rec.data, ScriptBlockText: undefined },
+    },
+  };
 }
 
 /**
@@ -307,6 +447,12 @@ function createWinLog(options = {}) {
 
   function ship(rec) {
     if (!allowedByRate()) return false;
+    const sb = scriptBlockOf(rec);
+    if (sb) {
+      emit(scriptBlockEvent(rec, sb, LEVEL_NAMES[rec.level] ?? "info"));
+      totalShipped++;
+      return true;
+    }
     emit({
       message: summarize(rec),
       source: "windows-eventlog",
@@ -362,11 +508,16 @@ function createWinLog(options = {}) {
         const after = cursors.get(key);
         const recs = parseEvents(exec(buildQuery(spec, after, maxPerPoll), execTimeoutMs), spec.name);
         if (!recs.length) continue;
+        const plan = reassembleScriptBlocks(recs);
         let advanced = after;
         for (const rec of recs) {
+          const step = plan.get(rec.recordId);
+          // A later part of a block already shipped whole at its first part:
+          // nothing to emit, but the cursor moves past it.
+          if (step && step.skip) { advanced = rec.recordId; continue; }
           // Only advance the cursor past an event that was actually shipped, so
           // a rate-limited batch is re-read next poll instead of being lost.
-          if (!ship(rec)) break;
+          if (!ship(step && step.merged ? step.merged : rec)) break;
           advanced = rec.recordId;
           shipped++;
         }
@@ -411,9 +562,15 @@ module.exports = {
   DEFAULT_MAX_EVENTS_PER_POLL,
   DEFAULT_MAX_EVENTS_PER_SEC,
   LEVEL_NAMES,
+  SCRIPT_BLOCK_TEXT_CHARS,
+  SCRIPT_BLOCK_MESSAGE_CHARS,
+  SCRIPT_BLOCK_MAX_PARTS,
   // Pure helpers, exported for the gate
   parseChannelSpec,
   buildQuery,
   parseEvents,
   summarize,
+  scriptBlockOf,
+  reassembleScriptBlocks,
+  scriptBlockEvent,
 };

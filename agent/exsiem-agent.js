@@ -4246,6 +4246,7 @@ async function scanRootcheck() {
       message: `Rootcheck scan complete: ${total} finding${total === 1 ? "" : "s"} ` +
         `(hidden-process ${result.counts["hidden-process"]}, hidden-port ${result.counts["hidden-port"]}, ` +
         `suid-new ${result.counts["suid-new"]}, world-writable ${result.counts["world-writable"]}, ` +
+        `ld-preload ${result.counts["ld-preload"] ?? 0}, fileless ${result.counts["fileless"] ?? 0}, ptrace ${result.counts["ptrace"] ?? 0}, ` +
         `unowned ${result.counts["unowned"]}) in ${result.durationMs}ms` +
         (result.firstRun ? " — SUID baseline established" : ""),
       source: "rootcheck",

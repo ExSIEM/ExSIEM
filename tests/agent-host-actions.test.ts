@@ -352,6 +352,65 @@ console.log("\n4. disable where disabling exists; back up where it does not");
     "if the agent cannot enumerate its own autoruns it removes NOTHING and says so");
 }
 
+// ───────────────────────── 4b. WMI subscriptions: the binding goes, the halves stay
+console.log("\n4b. a WMI subscription is disarmed by removing its binding; an unbound consumer is refused");
+{
+  const calls: string[][] = [];
+  const written = new Map<string, string>();
+  const fakeFs = {
+    readFileSync: (p: string) => written.get(p) ?? "",
+    writeFileSync: (p: string, b: string) => { written.set(p, b); },
+    mkdirSync: () => {},
+  };
+  let exitCode = 0;
+  const exec = (file: string, args: string[]) => { calls.push([file, ...args]); return { stdout: "", code: exitCode }; };
+  const run = (records: any[], params: any) =>
+    pr.removePersistence(params, { fs: fakeFs, installDir: "/opt/exsiem-agent", exec, enumerate: () => records });
+  const sub = (filter: string, consumer: string) => [{
+    surface: "wmi-subscription", id: `wmi-subscription|${filter}|${consumer}`, path: "root\\subscription",
+    command: `CommandLineEventConsumer ${consumer}: powershell -enc … ; filter ${filter}: SELECT * FROM __InstanceModificationEvent`, techniqueId: "T1546.003",
+  }];
+
+  ok(pr.REMOVABLE_SURFACES["wmi-subscription"] === "remove-cim-binding", "a bound subscription is removable, by its binding");
+  ok(typeof pr.REFUSED_SURFACES["wmi-consumer"] === "string" && /binding/.test(pr.REFUSED_SURFACES["wmi-consumer"]),
+    "an unbound consumer is refused, and the reason points at the binding");
+
+  const r1 = run(sub("EvilFilter", "EvilConsumer"), { surface: "wmi-subscription", id: "wmi-subscription|EvilFilter|EvilConsumer" });
+  ok(r1.status === "completed", `removing a bound subscription completes (${r1.result?.message})`);
+  const last = calls[calls.length - 1] ?? [];
+  ok(last[0] === "powershell.exe" && last.slice(1, 4).join(" ") === "-NoProfile -NonInteractive -Command",
+    "…through powershell.exe with argv, no profile, non-interactive");
+  const script = last[4] ?? "";
+  ok(/Remove-CimInstance/.test(script) && /__FilterToConsumerBinding/.test(script) && /root\/subscription/.test(script),
+    "…removing a __FilterToConsumerBinding in root/subscription");
+  ok(/\$f='EvilFilter'/.test(script) && /\$c='EvilConsumer'/.test(script) && /-eq \$f/.test(script) && /-eq \$c/.test(script),
+    "…and only the binding whose filter AND consumer names match the record");
+  ok(!/wmic/i.test(script) && !/__EventFilter\b/.test(script.replace(/ClassName __FilterToConsumerBinding/, "")),
+    "…never wmic, and the filter and consumer objects themselves are not touched");
+  ok([...written.keys()].some((k) => /wmi-subscription-EvilFilter-EvilConsumer/.test(k)),
+    "…after the record is written to the quarantine directory as the undo trail");
+  ok(/inert without a binding/.test(r1.result?.message ?? "") && /New-CimInstance/.test(r1.result?.reversible ?? ""),
+    "…and the answer says the halves remain and how to re-arm them deliberately");
+
+  exitCode = 3;
+  const r2 = run(sub("EvilFilter", "EvilConsumer"), { surface: "wmi-subscription", id: "wmi-subscription|EvilFilter|EvilConsumer" });
+  ok(r2.status === "failed" && /nothing was changed/.test(r2.result.message), "a binding that vanished between scan and action is a failure that changed nothing");
+  exitCode = 1;
+  const r3 = run(sub("EvilFilter", "EvilConsumer"), { surface: "wmi-subscription", id: "wmi-subscription|EvilFilter|EvilConsumer" });
+  ok(r3.status === "failed" && /Remove-CimInstance failed/.test(r3.result.message), "a PowerShell failure is reported as one");
+  exitCode = 0;
+
+  const before = calls.length;
+  const r4 = run(sub("Evil'Filter", "X"), { surface: "wmi-subscription", id: "wmi-subscription|Evil'Filter|X" });
+  ok(r4.status === "failed" && /does not pass to PowerShell/.test(r4.result.message) && calls.length === before,
+    "a name outside the whitelist is refused before anything runs — the quote never reaches a command line");
+  ok(pr.wmiRemoveBindingScript("a'b", "c").includes("$f='a''b'"), "the script doubles a single quote if one ever did get through");
+
+  const r5 = run([{ surface: "wmi-consumer", id: "wmi-consumer|CommandLineEventConsumer|Staged", path: "root\\subscription", command: "x", techniqueId: "T1546.003" }],
+    { surface: "wmi-consumer", id: "wmi-consumer|CommandLineEventConsumer|Staged" });
+  ok(r5.status === "failed" && r5.result.refused === true, "an unbound consumer is refused with its reason, not deleted");
+}
+
 // ───────────────────────── 5. restart_host
 console.log("\n5. restarting the host is a reboot, never a shutdown");
 {

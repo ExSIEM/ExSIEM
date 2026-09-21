@@ -32,6 +32,14 @@
  *     • services (`sc query` + registry ImagePath).                   (T1543.003)
  *     • Winlogon Shell/Userinit + Image File Execution Options
  *       Debugger hijacks.                                             (T1546.012)
+ *     • WMI permanent event subscriptions in root\subscription — every
+ *       __FilterToConsumerBinding with its __EventFilter query and the
+ *       CommandLineEventConsumer / ActiveScriptEventConsumer it runs, plus
+ *       any such consumer staged without a binding. One PowerShell
+ *       Get-CimInstance call (wmic is deprecated and gone from new builds).
+ *       The binding is the persistence; the filter is WHEN, the consumer
+ *       is WHAT. The SCM Event Log binding present on every host is
+ *       enumerated too and simply sits in the baseline.               (T1546.003)
  *   macOS (best-effort):
  *     • LaunchAgents / LaunchDaemons plists in the standard dirs.     (T1543.001)
  *     • login items (osascript).                                      (T1547.015)
@@ -121,6 +129,7 @@ const TECHNIQUES = {
   "T1543.003": "Create or Modify System Process: Windows Service",
   "T1546.004": "Event Triggered Execution: Unix Shell Configuration Modification",
   "T1546.012": "Event Triggered Execution: Image File Execution Options Injection",
+  "T1546.003": "Event Triggered Execution: Windows Management Instrumentation Event Subscription",
   "T1547.001": "Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder",
   "T1547.015": "Boot or Logon Autostart Execution: Login Items",
   "T1037.004": "Boot or Logon Initialization Scripts: RC Scripts",
@@ -241,6 +250,146 @@ function parseSystemdUnit(text, opts = {}) {
     return bits.join(" ");
   }
   return execs.join(" ; ");
+}
+
+/**
+ * The Environment= / EnvironmentFile= directives of a systemd unit (or drop-in).
+ *
+ * `Environment=` takes whitespace-separated KEY=VALUE assignments, any of which
+ * may be double- or single-quoted as a whole ("A=1 B=2" is one assignment with a
+ * space in the value); the directive may repeat. `EnvironmentFile=` names a
+ * file, with a leading `-` meaning "ignore if missing". Returns
+ * { env: [{ key, value }], envFiles: [{ path, optional }] }. Never throws.
+ *
+ * Exported because exsiem-rootcheck.js reads the same directives for its
+ * LD_PRELOAD check — a unit that sets `Environment=LD_PRELOAD=/tmp/x.so` is
+ * dynamic-linker hijacking (T1574.006), which is not an autorun and so is not
+ * a record of THIS module; but the parsing is one thing and lives here.
+ */
+function parseSystemdEnvironment(text) {
+  const env = [];
+  const envFiles = [];
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const eq = line.indexOf("=");
+    if (eq === -1) continue;
+    const key = line.slice(0, eq).trim();
+    const val = line.slice(eq + 1).trim();
+    if (/^EnvironmentFile$/i.test(key)) {
+      if (!val) continue;
+      const optional = val.startsWith("-");
+      envFiles.push({ path: optional ? val.slice(1).trim() : val, optional });
+    } else if (/^Environment$/i.test(key)) {
+      for (const tok of splitShellWords(val)) {
+        const teq = tok.indexOf("=");
+        if (teq <= 0) continue;
+        env.push({ key: tok.slice(0, teq), value: tok.slice(teq + 1) });
+      }
+    }
+  }
+  return { env, envFiles };
+}
+
+/** Whitespace-split honouring "…" and '…' quoting (systemd's Environment= rules). */
+function splitShellWords(s) {
+  const out = [];
+  let cur = "";
+  let quote = null;
+  let any = false;
+  for (const c of String(s || "")) {
+    if (quote) {
+      if (c === quote) quote = null; else cur += c;
+    } else if (c === '"' || c === "'") { quote = c; any = true; }
+    else if (/\s/.test(c)) { if (any || cur) { out.push(cur); cur = ""; any = false; } }
+    else { cur += c; any = true; }
+  }
+  if (any || cur) out.push(cur);
+  return out;
+}
+
+/**
+ * The one PowerShell call that enumerates the WMI permanent-subscription
+ * surface. Pinned as a constant so the gate can assert the exact text: it is
+ * the only thing here that runs on a real Windows host, and it cannot be
+ * exercised from a Linux CI box, so at least the string is checked verbatim.
+ *
+ * Why this shape:
+ *   - Get-CimInstance, not wmic (deprecated, removed from Windows 11 24H2 and
+ *     Server 2025) and not Get-WmiObject (absent from PowerShell 7).
+ *   - -ErrorAction SilentlyContinue per class: an edition without the class
+ *     yields an empty array, not a failed command.
+ *   - The binding's Filter / Consumer are CIM references; `.Name` resolves
+ *     the key and `[string]$_.Consumer` keeps the reference text as a fallback
+ *     the parser can read a Name out of if the object form ever changes.
+ *   - One ConvertTo-Json at the end: four queries, one process, one parse.
+ *   - Single quotes only inside the -Command: the outer double quotes belong
+ *     to cmd.exe, which treats `|` and `$` inside them as literal text.
+ */
+const WMI_SUBSCRIPTION_PS =
+  "powershell -NoProfile -NonInteractive -Command \""
+  + "$ns='root/subscription'; $ea='SilentlyContinue'; "
+  + "$f=@(Get-CimInstance -Namespace $ns -ClassName __EventFilter -ErrorAction $ea | Select-Object Name,Query,QueryLanguage); "
+  + "$c=@(Get-CimInstance -Namespace $ns -ClassName CommandLineEventConsumer -ErrorAction $ea | Select-Object Name,CommandLineTemplate,ExecutablePath); "
+  + "$s=@(Get-CimInstance -Namespace $ns -ClassName ActiveScriptEventConsumer -ErrorAction $ea | Select-Object Name,ScriptingEngine,ScriptText,ScriptFileName); "
+  + "$b=@(Get-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding -ErrorAction $ea | ForEach-Object { [pscustomobject]@{ Filter=[string]$_.Filter.Name; FilterRef=[string]$_.Filter; Consumer=[string]$_.Consumer.Name; ConsumerRef=[string]$_.Consumer; ConsumerClass=[string]$_.Consumer.CimClass.CimClassName } }); "
+  + "@{ filters=$f; commandLine=$c; activeScript=$s; bindings=$b } | ConvertTo-Json -Depth 4 -Compress"
+  + "\"";
+
+/**
+ * Parse the JSON WMI_SUBSCRIPTION_PS prints into
+ * { filters: Map(name -> { query, language }),
+ *   consumers: Map(name -> { class, command }),
+ *   bindings: [{ filter, consumer, consumerClass }] }.
+ * Tolerates a BOM, console chatter before the first "{", a single object where
+ * ConvertTo-Json collapsed a one-element array, and any missing key. Returns
+ * null when there is no JSON object at all (the command failed). Never throws.
+ */
+function parseWmiSubscriptions(text) {
+  const raw = String(text || "");
+  const start = raw.indexOf("{");
+  if (start === -1) return null;
+  let obj;
+  try { obj = JSON.parse(raw.slice(start).replace(/^\uFEFF/, "").trim()); } catch { return null; }
+  if (!obj || typeof obj !== "object") return null;
+  const list = (v) => (Array.isArray(v) ? v : (v && typeof v === "object" ? [v] : []));
+  const str = (v) => (v == null ? "" : String(v).trim());
+  // `__EventFilter (Name = "x")` from CIM, `__EventFilter.Name="x"` from WMI.
+  const nameOfRef = (ref) => { const m = /Name\s*=\s*"([^"]*)"/.exec(str(ref)); return m ? m[1] : ""; };
+
+  const filters = new Map();
+  for (const f of list(obj.filters)) {
+    const name = str(f && f.Name);
+    if (name) filters.set(name, { query: str(f.Query), language: str(f.QueryLanguage) || "WQL" });
+  }
+  const consumers = new Map();
+  for (const c of list(obj.commandLine)) {
+    const name = str(c && c.Name);
+    if (!name) continue;
+    const cmd = str(c.CommandLineTemplate) || str(c.ExecutablePath);
+    consumers.set(name, { class: "CommandLineEventConsumer", command: cmd });
+  }
+  for (const c of list(obj.activeScript)) {
+    const name = str(c && c.Name);
+    if (!name) continue;
+    const body = str(c.ScriptText) || (str(c.ScriptFileName) ? `file:${str(c.ScriptFileName)}` : "");
+    const engine = str(c.ScriptingEngine);
+    consumers.set(name, { class: "ActiveScriptEventConsumer", command: engine ? `${engine}: ${body}` : body });
+  }
+  const bindings = [];
+  for (const b of list(obj.bindings)) {
+    if (!b || typeof b !== "object") continue;
+    const filter = str(b.Filter) || nameOfRef(b.FilterRef);
+    const consumer = str(b.Consumer) || nameOfRef(b.ConsumerRef);
+    if (!filter && !consumer) continue;
+    let consumerClass = str(b.ConsumerClass);
+    if (!consumerClass) {
+      const m = /^([A-Za-z_][\w]*)\s*[.(]/.exec(str(b.ConsumerRef));
+      consumerClass = m ? m[1] : "";
+    }
+    bindings.push({ filter, consumer, consumerClass });
+  }
+  return { filters, consumers, bindings };
 }
 
 /**
@@ -692,6 +841,32 @@ function createPersist(options = {}) {
     }
   }
 
+  function collectWindowsWmiSubscriptions(out) {
+    const text = safeExec(WMI_SUBSCRIPTION_PS, "wmi-subscription");
+    if (!text) return;
+    const parsed = parseWmiSubscriptions(text);
+    if (!parsed) return; // no JSON at all: PowerShell missing or refused — skipped, not "no subscriptions"
+    const ns = "root\\subscription";
+    const bound = new Set();
+    for (const b of parsed.bindings) {
+      const filter = parsed.filters.get(b.filter);
+      const consumer = parsed.consumers.get(b.consumer);
+      if (consumer) bound.add(b.consumer);
+      const cls = (consumer && consumer.class) || b.consumerClass || "consumer";
+      const what = consumer ? consumer.command : `(${cls} not enumerated)`;
+      const when = filter ? filter.query : "(filter not enumerated)";
+      out.push(makeRecord("wmi-subscription", `wmi-subscription|${b.filter}|${b.consumer}`, ns,
+        `${cls} ${b.consumer}: ${what} ; filter ${b.filter}: ${when}`, "SYSTEM", "T1546.003"));
+    }
+    // A consumer nobody has bound yet runs nothing, but it is the half an
+    // attacker stages first; its appearance is signal in its own right.
+    for (const [name, c] of parsed.consumers) {
+      if (bound.has(name)) continue;
+      out.push(makeRecord("wmi-consumer", `wmi-consumer|${c.class}|${name}`, ns,
+        `${c.class} ${name}: ${c.command} ; unbound`, "SYSTEM", "T1546.003"));
+    }
+  }
+
   // ── macOS collectors ──────────────────────────────────────────────────────
   function collectMacLaunch(out) {
     const dirs = [
@@ -751,6 +926,7 @@ function createPersist(options = {}) {
       run("schtasks", collectWindowsSchtasks);
       run("services", collectWindowsServices);
       run("winlogon", collectWindowsWinlogon);
+      run("wmi-subscription", collectWindowsWmiSubscriptions);
     } else if (platform === "darwin") {
       run("launch", collectMacLaunch);
       run("login-items", collectMacLoginItems);
@@ -880,6 +1056,9 @@ module.exports = {
   // Pure helpers exported for unit tests
   parseCrontab,
   parseSystemdUnit,
+  parseSystemdEnvironment,
+  parseWmiSubscriptions,
+  WMI_SUBSCRIPTION_PS,
   parseRegValues,
   parseSchtasksCsv,
   parseCsvLine,

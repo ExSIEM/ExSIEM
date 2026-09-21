@@ -25,6 +25,33 @@
  *    without the sticky bit.
  *  - unowned (Linux):         files under /usr/local owned by a nonexistent
  *    uid/gid (leftovers from deleted accounts, or dropped by an attacker).
+ *  - ld-preload (Linux):      dynamic-linker hijacking (T1574.006). Any entry
+ *    in /etc/ld.so.preload; LD_PRELOAD= set in /etc/environment, /etc/profile,
+ *    /etc/profile.d/*, /etc/bash.bashrc; Environment=/EnvironmentFile= of a
+ *    systemd unit or drop-in (parsed with exsiem-persist's directive parser);
+ *    and LD_PRELOAD in the environment of a RUNNING process (/proc/<pid>/
+ *    environ, readable for other users' processes only as root). Each finding
+ *    names the library and whether it exists on disk / is world-writable.
+ *  - fileless (Linux):        a process whose /proc/<pid>/exe resolves to a
+ *    memfd or a deleted file (T1620), or which has EXECUTABLE mappings in
+ *    /proc/<pid>/maps backed by a memfd or a deleted file (T1055) — code no
+ *    file on disk accounts for. A binary or library replaced on disk by a
+ *    package upgrade looks the same, so a deleted target under a system
+ *    path is reported at info level with no technique (a restart reminder,
+ *    not an alert), and known runtime memfds (.NET's doublemapper, libffi's
+ *    closure trampolines) are allowlisted.
+ *  - ptrace (Linux):          /proc/<pid>/status TracerPid != 0 where the
+ *    tracer's comm is not a known debugger (T1055.008); the allowlist is
+ *    short and configurable. Plus ptrace-scope, a configuration finding when
+ *    kernel.yama.ptrace_scope is 0 (any same-uid process may attach).
+ *    The three /proc checks share ONE walk, capped at MAX_PROC_SCAN
+ *    processes, read each per-process file at most once and never past
+ *    MAX_PROC_FILE_BYTES, and treat a vanished pid or EACCES as "skip".
+ *    Their findings are deduped against the persisted baseline: a finding
+ *    is reported the first time it is seen (including on the very first
+ *    scan — an ld.so.preload entry that predates the agent is still worth
+ *    knowing about), remembered while it persists, and forgotten once it
+ *    disappears so a recurrence is reported again.
  *  - Windows (win32):         hidden-process only — `wmic`/`Get-Process`
  *    PIDs diffed against `tasklist`. The port/SUID/ownership checks are
  *    deliberately not attempted on Windows: there is no /proc/net second
@@ -45,6 +72,9 @@
 
 const fs = require("fs");
 const { execSync } = require("child_process");
+// Environment=/EnvironmentFile= parsing is the persistence monitor's; a unit
+// that sets LD_PRELOAD is read with the same parser rather than a second one.
+const { parseSystemdEnvironment } = require("./exsiem-persist");
 
 // Default SUID/world-writable audit path list (also used by the agent when
 // no rootcheckPaths are configured).
@@ -65,6 +95,35 @@ const MAX_FINDINGS_PER_CHECK = 25;
 // is where stale/attacker-dropped ownership most often hides).
 const UNOWNED_SCAN_DIRS = ["/usr/local"];
 const MAX_UNOWNED_FINDINGS = 20;
+
+// ── Injection / fileless checks (one shared /proc walk) ─────────────────────
+// Processes examined per scan. A box with more is scanned in pid order up to
+// the cap and the remainder is counted, not silently skipped.
+const MAX_PROC_SCAN = 2048;
+// Ceiling on any single per-process or attacker-influenced file read
+// (/proc/<pid>/maps of a browser is hundreds of KB; an EnvironmentFile= may be
+// anything). Past this the tail is not read — a partial view, never a stall.
+const MAX_PROC_FILE_BYTES = 256 * 1024;
+// Tracers that are debuggers/tracers by trade. Anything else attached to a
+// process is reported. Overridable per agent (rootcheck option / scan option).
+const DEFAULT_PTRACE_ALLOW = ["gdb", "gdbserver", "lldb", "lldb-server", "strace", "ltrace", "rr", "perf", "valgrind"];
+// memfd names runtimes create for their OWN executable code: the .NET runtime
+// double-maps its JIT output through memfd_create("doublemapper"); libffi >= 3.4
+// builds closure trampolines in memfd_create("libffi") on hardened kernels
+// (Python ctypes, GObject introspection, most of a GNOME session).
+const DEFAULT_MEMFD_ALLOW = ["doublemapper", "libffi"];
+// A deleted executable under one of the CORE OS dirs is what a package upgrade
+// leaves behind in every long-running daemon: reported for the operator (a
+// restart is due) at info level with no technique, so it never promotes. Kept
+// deliberately narrow — /opt, /snap, /nix and other third-party trees are NOT
+// here, so a deleted binary running from one of those is reported, not dismissed
+// as upgrade noise.
+const SYSTEM_PATH_RE = /^\/(?:usr|lib|lib32|lib64|libx32|bin|sbin)(?:\/|$)/;
+// Where LD_PRELOAD is set persistently, besides /etc/ld.so.preload itself.
+const LD_PRELOAD_ENV_FILES = ["/etc/environment", "/etc/profile", "/etc/bash.bashrc"];
+const LD_PRELOAD_PROFILE_DIR = "/etc/profile.d";
+const SYSTEMD_UNIT_DIRS = ["/etc/systemd/system", "/run/systemd/system", "/lib/systemd/system", "/usr/lib/systemd/system"];
+const MAX_UNIT_FILES = 4096;
 
 // ── Pure parsing helpers (exported for tests) ────────────────────────────────
 
@@ -164,6 +223,118 @@ function parseTasklistPids(output) {
   return pids;
 }
 
+/** TracerPid from /proc/<pid>/status text, or null when the line is absent. */
+function parseTracerPid(statusText) {
+  const m = /^TracerPid:\s*(\d+)/m.exec(String(statusText || ""));
+  return m ? parseInt(m[1], 10) : null;
+}
+
+/**
+ * Executable mappings in /proc/<pid>/maps backed by a memfd or a deleted file:
+ * [{ path, memfd, deleted, name }], deduped by path. Anonymous executable
+ * mappings (every JIT) have no path and are ignored; a mapping that is not
+ * executable is data, however it is backed. Never throws.
+ */
+function findFilelessMappings(mapsText) {
+  const text = String(mapsText || "");
+  const out = [];
+  if (!text.includes("memfd:") && !text.includes("(deleted)")) return out;
+  const seen = new Set();
+  for (const line of text.split("\n")) {
+    // address perms offset dev inode [path]
+    const m = /^\S+\s+(\S{4})\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(line.trim());
+    if (!m || m[1][2] !== "x") continue;
+    const path = m[2].trim();
+    const memfd = /^\/?memfd:/.test(path);
+    const deleted = / \(deleted\)$/.test(path);
+    if (!memfd && !deleted) continue;
+    if (seen.has(path)) continue;
+    seen.add(path);
+    out.push({ path, memfd, deleted, name: memfd ? path.replace(/^\/?memfd:/, "").replace(/ \(deleted\)$/, "") : null });
+  }
+  return out;
+}
+
+/** Library paths listed in /etc/ld.so.preload (whitespace- or colon-separated, # comments). */
+function parseLdSoPreload(text) {
+  const libs = [];
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.replace(/#.*$/, "").trim();
+    if (!line) continue;
+    for (const lib of line.split(/[\s:]+/)) if (lib) libs.push(lib);
+  }
+  return libs;
+}
+
+/**
+ * Every LD_PRELOAD value assigned in shell-style text (/etc/environment,
+ * /etc/profile, profile.d, an EnvironmentFile): `LD_PRELOAD=…`,
+ * `export LD_PRELOAD=…`, quoted or not, after `;` or at line start. Comment
+ * lines are skipped. Returns the raw values; the caller splits libraries.
+ */
+function findLdPreloadAssignments(text) {
+  const values = [];
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const re = /(?:^|[;\s])(?:export\s+)?LD_PRELOAD=("([^"]*)"|'([^']*)'|([^\s;]*))/g;
+    let m;
+    while ((m = re.exec(line)) !== null) {
+      const v = m[2] != null ? m[2] : (m[3] != null ? m[3] : m[4]);
+      if (v) values.push(v);
+    }
+  }
+  return values;
+}
+
+/** The LD_PRELOAD value in a NUL-separated /proc/<pid>/environ, or null. */
+function findEnvironLdPreload(environText) {
+  for (const entry of String(environText || "").split("\0")) {
+    if (entry.startsWith("LD_PRELOAD=")) { const v = entry.slice("LD_PRELOAD=".length).trim(); return v || null; }
+  }
+  return null;
+}
+
+/** One LD_PRELOAD value → its individual libraries (colon or space separated). */
+function splitPreloadLibs(value) {
+  return String(value || "").split(/[\s:]+/).map((v) => v.trim()).filter(Boolean);
+}
+
+/** A read refused by permissions, as opposed to a file that is simply gone. */
+function isAccessError(e) {
+  return !!(e && (e.code === "EACCES" || e.code === "EPERM"));
+}
+
+/**
+ * Bounded, non-blocking read of a file whose size or nature is not ours to
+ * trust: /proc files (size 0 until read), an EnvironmentFile= an attacker may
+ * have pointed at a FIFO. O_NONBLOCK so a FIFO with no writer returns instead
+ * of freezing the agent's single event loop; O_NOFOLLOW so a symlinked final
+ * component is refused; anything that is not a regular file is refused; and
+ * never more than maxBytes come back. Throws on refusal (callers catch and
+ * classify with isAccessError).
+ */
+function boundedReadSync(p, maxBytes) {
+  let fd = null;
+  try {
+    fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) { const e = new Error(`not a regular file: ${p}`); e.code = "ENOTREG"; throw e; }
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.alloc(64 * 1024);
+    while (total < maxBytes) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, maxBytes - total), null);
+      if (n <= 0) break;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+      total += n;
+    }
+    return Buffer.concat(chunks, total).toString("utf8");
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { /* already gone */ } }
+  }
+}
+
 // ── Factory ───────────────────────────────────────────────────────────────────
 
 /**
@@ -180,11 +351,18 @@ function parseTasklistPids(output) {
  *   log?: (msg: string) => void,
  *   execTimeoutMs?: number,     // per-command cap (default 10s)
  *   findTimeoutMs?: number,     // cap for the SUID/unowned find (default 30s)
+ *   procRoot?: string,          // "/proc" — a recorded tree in tests
+ *   readFileCapped?: (p: string, maxBytes: number) => string, // bounded read (throws)
+ *   ptraceAllow?: string[],     // tracer comms that are not reported (default DEFAULT_PTRACE_ALLOW)
+ *   memfdAllow?: string[],      // memfd names that are a runtime's own code (default DEFAULT_MEMFD_ALLOW)
  * }} options
  */
 function createRootcheck(options = {}) {
   const platform = options.platform || process.platform;
   const baselinePath = options.baselinePath || null;
+  const procRoot = String(options.procRoot || "/proc").replace(/\/+$/, "") || "/proc";
+  const ptraceAllowDefault = Array.isArray(options.ptraceAllow) && options.ptraceAllow.length ? options.ptraceAllow : DEFAULT_PTRACE_ALLOW;
+  const memfdAllow = new Set((Array.isArray(options.memfdAllow) ? options.memfdAllow : DEFAULT_MEMFD_ALLOW).map((n) => String(n).toLowerCase()));
   const execTimeoutMs = options.execTimeoutMs > 0 ? options.execTimeoutMs : 10_000;
   const findTimeoutMs = options.findTimeoutMs > 0 ? options.findTimeoutMs : 30_000;
   const log = options.log || ((msg) => console.warn(msg));
@@ -204,6 +382,10 @@ function createRootcheck(options = {}) {
       }
     }),
     readFile: options.readFile || ((p) => fs.readFileSync(p, "utf8")),
+    // An injected readFile (tests) serves the bounded reads too, sliced; the
+    // default is the hardened bounded reader above.
+    readFileCapped: options.readFileCapped
+      || (options.readFile ? ((p, n) => String(options.readFile(p)).slice(0, n)) : boundedReadSync),
     writeFile: options.writeFile || ((p, data) => fs.writeFileSync(p, data, "utf8")),
     readdir: options.readdir || ((p) => fs.readdirSync(p)),
     readlink: options.readlink || ((p) => fs.readlinkSync(p)),
@@ -243,7 +425,7 @@ function createRootcheck(options = {}) {
 
   // ── Hidden processes (Linux): /proc vs ps ────────────────────────────────
   function listProcPids() {
-    return deps.readdir("/proc").filter((n) => /^\d+$/.test(n)).map(Number);
+    return deps.readdir(procRoot).filter((n) => /^\d+$/.test(n)).map(Number);
   }
   function listPsPids() {
     return parsePidList(deps.exec("ps -eo pid=", execTimeoutMs));
@@ -264,7 +446,7 @@ function createRootcheck(options = {}) {
       // has already exited. Either way, not a suspect.
       let cmdline;
       try {
-        cmdline = String(deps.readFile(`/proc/${pid}/cmdline`)).replace(/\0/g, " ").trim();
+        cmdline = String(deps.readFile(`${procRoot}/${pid}/cmdline`)).replace(/\0/g, " ").trim();
       } catch {
         continue;
       }
@@ -280,9 +462,9 @@ function createRootcheck(options = {}) {
     if (freshPs.size === 0) return findings;
     for (const s of suspects) {
       if (freshPs.has(s.pid)) continue;
-      if (!deps.existsSync(`/proc/${s.pid}`)) continue;
+      if (!deps.existsSync(`${procRoot}/${s.pid}`)) continue;
       let exe = null;
-      try { exe = deps.readlink(`/proc/${s.pid}/exe`); } catch {}
+      try { exe = deps.readlink(`${procRoot}/${s.pid}/exe`); } catch {}
       findings.push({
         check: "hidden-process",
         level: "error",
@@ -347,7 +529,7 @@ function createRootcheck(options = {}) {
     const entries = [];
     for (const file of ["tcp", "tcp6", "udp", "udp6"]) {
       let text;
-      try { text = String(deps.readFile(`/proc/net/${file}`)); } catch { continue; }
+      try { text = String(deps.readFile(`${procRoot}/net/${file}`)); } catch { continue; }
       entries.push(...parseProcNetEntries(text, file));
     }
     return entries;
@@ -362,14 +544,14 @@ function createRootcheck(options = {}) {
   function pidForSocketInode(inode) {
     const target = `socket:[${inode}]`;
     let names;
-    try { names = deps.readdir("/proc"); } catch { return null; }
+    try { names = deps.readdir(procRoot); } catch { return null; }
     for (const name of names) {
       if (!/^\d+$/.test(name)) continue;
       let fds;
-      try { fds = deps.readdir(`/proc/${name}/fd`); } catch { continue; }
+      try { fds = deps.readdir(`${procRoot}/${name}/fd`); } catch { continue; }
       for (const fd of fds) {
         try {
-          if (deps.readlink(`/proc/${name}/fd/${fd}`) === target) return parseInt(name, 10);
+          if (deps.readlink(`${procRoot}/${name}/fd/${fd}`) === target) return parseInt(name, 10);
         } catch {}
       }
     }
@@ -520,12 +702,276 @@ function createRootcheck(options = {}) {
     return findings;
   }
 
+  // ── Injection & fileless tradecraft: one /proc walk, three checks ───────
+  function readCapped(p, maxBytes, stats) {
+    try { return String(deps.readFileCapped(p, maxBytes)); }
+    catch (e) { if (stats && isAccessError(e)) stats.unreadable++; return null; }
+  }
+  function describeLib(lib) {
+    const info = { lib, exists: null, worldWritable: null, highRisk: HIGH_RISK_DIR_RE.test(lib) };
+    if (!lib.startsWith("/")) return info; // $VAR or a bare soname: resolved by the loader, not statable here
+    try {
+      const st = deps.statSync(lib);
+      info.exists = true;
+      info.worldWritable = (st.mode & 0o002) !== 0;
+    } catch { info.exists = false; }
+    return info;
+  }
+  function preloadLevel(info, where) {
+    if (where === "ld.so.preload") return "error"; // its use in the wild is rootkits; legitimate entries are rare and reported once
+    return (info.highRisk || info.worldWritable || info.exists === false) ? "error" : "warn";
+  }
+  function preloadFinding(lib, where, source, extra) {
+    const info = describeLib(lib);
+    // Worded in the agent's own register: this finding PROMOTES to an alert on
+    // its category, so it must not also read like the auditd line the shipped
+    // "Linux LD_PRELOAD Injection" rule keys on (that would be two alerts for
+    // one finding). The exact file and variable are in metadata.
+    const via = where === "process"
+      ? `the environment of ${extra.comm} (pid ${extra.pid})`
+      : where === "ld.so.preload"
+        ? "the system preload list (ld.so.preload)"
+        : `${where} ${source}`;
+    return {
+      check: "ld-preload",
+      key: `${where}|${source}|${lib}`,
+      level: preloadLevel(info, where),
+      message: `Rootcheck: preload library ${lib} configured in ${via} — the dynamic linker loads it into every process that starts under it (hijack, T1574.006)`,
+      metadata: {
+        where, source, library: lib, libraryExists: info.exists, libraryWorldWritable: info.worldWritable,
+        highRisk: info.highRisk, ...(extra || {}), mitre: "T1574.006", mitreName: "Hijack Execution Flow: Dynamic Linker Hijacking",
+      },
+    };
+  }
+
+  /** LD_PRELOAD set persistently in files: ld.so.preload, env/profile files, systemd units. */
+  function collectPreloadFromFiles(stats) {
+    const out = [];
+    const preload = readCapped("/etc/ld.so.preload", MAX_PROC_FILE_BYTES, stats);
+    for (const lib of parseLdSoPreload(preload)) out.push(preloadFinding(lib, "ld.so.preload", "/etc/ld.so.preload"));
+
+    const envFiles = LD_PRELOAD_ENV_FILES.slice();
+    let profileD = [];
+    try { profileD = deps.readdir(LD_PRELOAD_PROFILE_DIR); } catch { /* absent */ }
+    for (const name of profileD) envFiles.push(`${LD_PRELOAD_PROFILE_DIR}/${name}`);
+    for (const file of envFiles) {
+      const text = readCapped(file, MAX_PROC_FILE_BYTES, stats);
+      if (text === null) continue;
+      for (const value of findLdPreloadAssignments(text)) {
+        for (const lib of splitPreloadLibs(value)) out.push(preloadFinding(lib, "env-file", file));
+      }
+    }
+
+    // systemd: unit files and their drop-ins, Environment= inline and via EnvironmentFile=.
+    let unitFiles = 0;
+    const seenEnvFiles = new Set();
+    for (const dir of SYSTEMD_UNIT_DIRS) {
+      let names;
+      try { names = deps.readdir(dir); } catch { continue; }
+      for (const name of names) {
+        if (unitFiles >= MAX_UNIT_FILES) break;
+        const candidates = [];
+        if (/\.(service|socket|mount|swap)$/i.test(name)) candidates.push(`${dir}/${name}`);
+        else if (/\.(service|socket|mount|swap)\.d$/i.test(name)) {
+          let confs = [];
+          try { confs = deps.readdir(`${dir}/${name}`); } catch { /* not a dir */ }
+          for (const c of confs) if (/\.conf$/i.test(c)) candidates.push(`${dir}/${name}/${c}`);
+        }
+        for (const unitPath of candidates) {
+          unitFiles++;
+          const text = readCapped(unitPath, MAX_PROC_FILE_BYTES, stats);
+          if (text === null) continue;
+          const parsed = parseSystemdEnvironment(text);
+          for (const { key, value } of parsed.env) {
+            if (key !== "LD_PRELOAD") continue;
+            for (const lib of splitPreloadLibs(value)) out.push(preloadFinding(lib, "systemd-unit", unitPath));
+          }
+          for (const { path: envPath } of parsed.envFiles) {
+            if (!envPath.startsWith("/") || seenEnvFiles.has(envPath)) continue;
+            seenEnvFiles.add(envPath);
+            const envText = readCapped(envPath, MAX_PROC_FILE_BYTES, stats);
+            if (envText === null) continue;
+            for (const value of findLdPreloadAssignments(envText)) {
+              for (const lib of splitPreloadLibs(value)) {
+                out.push(preloadFinding(lib, "systemd-env-file", envPath, { unit: unitPath }));
+              }
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The shared walk: LD_PRELOAD in process environments, fileless executables
+   * and mappings, and ptrace attachments, from one pass over /proc/<pid>.
+   * Every per-process read is optional — a pid that exits mid-walk, or a
+   * process the agent may not read, contributes nothing and throws nothing.
+   */
+  function walkProcesses(ptraceAllow, stats) {
+    const out = [];
+    let names;
+    try { names = deps.readdir(procRoot); } catch (e) { warnOnce("proc-walk", e); return out; }
+    const pids = [...new Set(names.filter((n) => /^\d+$/.test(n)).map(Number))].sort((a, b) => a - b);
+    if (pids.length > MAX_PROC_SCAN) { stats.capped = pids.length - MAX_PROC_SCAN; pids.length = MAX_PROC_SCAN; }
+    const allow = new Set(ptraceAllow.map((n) => String(n).toLowerCase()));
+    const commOf = (pid) => {
+      const c = readCapped(`${procRoot}/${pid}/comm`, 256, null);
+      return c === null ? null : c.trim();
+    };
+
+    for (const pid of pids) {
+      const dir = `${procRoot}/${pid}`;
+      const comm = commOf(pid);
+      if (comm === null) continue; // vanished between readdir and now
+      stats.scanned++;
+      const cmdlineRaw = readCapped(`${dir}/cmdline`, 4096, null);
+      const cmdline = cmdlineRaw === null ? "" : cmdlineRaw.replace(/\0/g, " ").trim().slice(0, 500);
+      const who = { pid, comm, cmdline };
+
+      // exe → memfd / deleted
+      let exe = null;
+      try { exe = deps.readlink(`${dir}/exe`); }
+      catch (e) { if (isAccessError(e)) stats.unreadable++; } // kernel threads: ENOENT
+      if (exe) {
+        const memfd = /^\/?memfd:/.test(exe);
+        const deleted = / \(deleted\)$/.test(exe);
+        const target = exe.replace(/ \(deleted\)$/, "");
+        const name = memfd ? target.replace(/^\/?memfd:/, "") : null;
+        if (memfd && !memfdAllow.has(String(name).toLowerCase())) {
+          out.push({
+            check: "fileless", key: `exe|${target}|${comm}`, level: "error",
+            message: `Rootcheck: process ${comm} (pid ${pid}) runs from an anonymous memfd — executable ${exe}, no file on disk backs it`,
+            metadata: { kind: "exe", ...who, exe, target, memfd: true, deleted, mitre: "T1620", mitreName: "Reflective Code Loading" },
+          });
+        } else if (deleted && !memfd) {
+          if (SYSTEM_PATH_RE.test(target)) {
+            out.push({
+              check: "fileless", key: `replaced|${target}|${comm}`, level: "info",
+              message: `Rootcheck: process ${comm} (pid ${pid}) runs a binary replaced on disk since it started — ${target} (a package upgrade; restart it to run the new one)`,
+              metadata: { kind: "replaced", ...who, exe, target, memfd: false, deleted: true, likelyUpgrade: true },
+            });
+          } else {
+            out.push({
+              check: "fileless", key: `exe|${target}|${comm}`, level: HIGH_RISK_DIR_RE.test(target) ? "error" : "warn",
+              message: `Rootcheck: process ${comm} (pid ${pid}) runs from a deleted file — executable ${exe}, no file on disk backs it`,
+              metadata: { kind: "exe", ...who, exe, target, memfd: false, deleted: true, highRisk: HIGH_RISK_DIR_RE.test(target), mitre: "T1620", mitreName: "Reflective Code Loading" },
+            });
+          }
+        }
+      }
+
+      // maps → executable memfd / deleted mappings
+      const maps = readCapped(`${dir}/maps`, MAX_PROC_FILE_BYTES, stats);
+      if (maps !== null) {
+        for (const m of findFilelessMappings(maps)) {
+          const target = m.path.replace(/ \(deleted\)$/, "");
+          if (m.memfd && memfdAllow.has(String(m.name).toLowerCase())) continue;
+          if (!m.memfd && SYSTEM_PATH_RE.test(target)) continue; // an upgraded library, in every process that loaded it
+          if (exe && target === exe.replace(/ \(deleted\)$/, "")) continue; // the exe itself, already reported above
+          out.push({
+            check: "fileless", key: `map|${target}|${comm}`,
+            level: (m.memfd || HIGH_RISK_DIR_RE.test(target)) ? "error" : "warn",
+            message: `Rootcheck: process ${comm} (pid ${pid}) has executable code mapped from ${m.path} — memfd-backed or deleted, no file on disk accounts for it (possible in-memory injection)`,
+            metadata: { kind: "map", ...who, exe, target, memfd: m.memfd, deleted: m.deleted, mitre: "T1055", mitreName: "Process Injection" },
+          });
+        }
+      }
+
+      // environ → LD_PRELOAD
+      const environ = readCapped(`${dir}/environ`, MAX_PROC_FILE_BYTES, stats);
+      const preload = environ === null ? null : findEnvironLdPreload(environ);
+      if (preload) {
+        for (const lib of splitPreloadLibs(preload)) {
+          const f = preloadFinding(lib, "process", exe || comm, { ...who, exe });
+          f.key = `process|${exe || comm}|${lib}`;
+          out.push(f);
+        }
+      }
+
+      // status → TracerPid
+      const status = readCapped(`${dir}/status`, 8192, stats);
+      const tracer = status === null ? null : parseTracerPid(status);
+      if (tracer && tracer !== pid) {
+        const tracerComm = commOf(tracer) || "";
+        if (!allow.has(tracerComm.toLowerCase())) {
+          const tracerCmd = readCapped(`${procRoot}/${tracer}/cmdline`, 4096, null);
+          let tracerExe = null;
+          try { tracerExe = deps.readlink(`${procRoot}/${tracer}/exe`); } catch { /* gone or unreadable */ }
+          out.push({
+            check: "ptrace", key: `${comm}|${tracerComm || tracer}`, level: "error",
+            message: `Rootcheck: process ${comm} (pid ${pid}) is being traced by ${tracerComm || "an unknown process"} (pid ${tracer}), which is not a known debugger — possible ptrace injection or credential scraping`,
+            metadata: {
+              ...who, exe, tracerPid: tracer, tracerComm: tracerComm || null,
+              tracerCmdline: tracerCmd === null ? null : tracerCmd.replace(/\0/g, " ").trim().slice(0, 500), tracerExe,
+              mitre: "T1055.008", mitreName: "Process Injection: Ptrace System Calls",
+            },
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  function checkPtraceScope(stats) {
+    const text = readCapped(`${procRoot}/sys/kernel/yama/ptrace_scope`, 64, stats);
+    if (text === null) return []; // no Yama on this kernel — nothing to say
+    if (text.trim() !== "0") return [];
+    return [{
+      check: "ptrace-scope", key: "0", level: "info",
+      message: "Rootcheck: kernel.yama.ptrace_scope is 0 — any process may ptrace any other process of the same user, so credentials in memory are one attach away; set it to 1 (or higher) in sysctl",
+      metadata: { sysctl: "kernel.yama.ptrace_scope", value: 0, recommended: 1 },
+    }];
+  }
+
+  /**
+   * Run the ld-preload / fileless / ptrace / ptrace-scope checks and dedupe
+   * against the baseline's `seen` map: a finding is emitted the first time its
+   * key appears, kept quiet while it persists, and pruned when it goes away.
+   * Returns { findings, stats } where stats counts the walk.
+   */
+  function checkInjection(ptraceAllow) {
+    const stats = { scanned: 0, capped: 0, unreadable: 0 };
+    const raw = [];
+    const run = (name, fn) => { try { raw.push(...fn()); } catch (e) { warnOnce(name, e); } };
+    run("ld-preload-files", () => collectPreloadFromFiles(stats));
+    run("proc-walk", () => walkProcesses(ptraceAllow, stats));
+    run("ptrace-scope", () => checkPtraceScope(stats));
+
+    const baseline = loadBaseline();
+    const known = baseline && baseline.seen && typeof baseline.seen === "object" ? baseline.seen : {};
+    const nowIso = new Date().toISOString();
+    const seen = {};
+    const findings = [];
+    for (const f of raw) {
+      const key = `${f.check}|${f.key}`;
+      if (seen[key]) continue; // the same thing in two processes: one finding
+      seen[key] = known[key] || nowIso;
+      if (known[key]) continue; // already reported while it persists
+      const { key: _k, ...finding } = f;
+      finding.metadata = { ...finding.metadata, firstSeen: nowIso };
+      findings.push(finding);
+    }
+    // Write only when the set of live keys moved (something appeared or went
+    // away): an hourly scan that finds nothing new must not touch the file —
+    // and must not resurrect a baseline the SUID check just declined to write.
+    const knownKeys = Object.keys(known).sort().join("\n");
+    const seenKeys = Object.keys(seen).sort().join("\n");
+    if (knownKeys !== seenKeys) {
+      saveBaseline({ ...(baseline && typeof baseline === "object" ? baseline : {}), seen, seenUpdatedAt: nowIso });
+    }
+    return { findings, stats };
+  }
+
   // ── Scan orchestration ───────────────────────────────────────────────────
   /**
    * Run every check applicable to this platform. Never throws: each
    * collector is individually wrapped, failures are console-warned once and
-   * counted in `errors`. Returns:
-   * { findings, counts, suidTotal, firstRun, truncated, errors, durationMs, platform }
+   * counted in `errors`. opts.ptraceAllow overrides the tracer allowlist.
+   * Returns:
+   * { findings, counts, suidTotal, firstRun, truncated, errors, procScan, durationMs, platform }
+   * where procScan = { scanned, capped, unreadable } describes the /proc walk.
    */
   function scan(opts = {}) {
     const started = Date.now();
@@ -533,12 +979,18 @@ function createRootcheck(options = {}) {
       ? opts.paths
       : DEFAULT_ROOTCHECK_PATHS;
 
+    const ptraceAllow = Array.isArray(opts.ptraceAllow) && opts.ptraceAllow.length ? opts.ptraceAllow : ptraceAllowDefault;
+
     const findings = [];
-    const counts = { "hidden-process": 0, "hidden-port": 0, "suid-new": 0, "world-writable": 0, "unowned": 0 };
+    const counts = {
+      "hidden-process": 0, "hidden-port": 0, "suid-new": 0, "world-writable": 0, "unowned": 0,
+      "ld-preload": 0, "fileless": 0, "ptrace": 0, "ptrace-scope": 0,
+    };
     let truncated = 0;
     let errors = 0;
     let suidTotal = 0;
     let firstRun = false;
+    let procScan = { scanned: 0, capped: 0, unreadable: 0 };
 
     const add = (list) => {
       for (const f of (Array.isArray(list) ? list : [])) {
@@ -559,6 +1011,8 @@ function createRootcheck(options = {}) {
       if (suid) { add(suid.findings); suidTotal = suid.total; firstRun = suid.firstRun; }
       add(run("world-writable", () => checkWorldWritable(paths)));
       add(run("unowned", checkUnowned));
+      const inj = run("injection", () => checkInjection(ptraceAllow));
+      if (inj) { add(inj.findings); procScan = inj.stats; }
     } else if (platform === "darwin") {
       // macOS: cross-view /proc-style checks don't exist (no procfs), and a
       // ps-vs-sysctl diff isn't worth the noise — only the SUID audit runs.
@@ -577,6 +1031,7 @@ function createRootcheck(options = {}) {
       firstRun,
       truncated,
       errors,
+      procScan,
       durationMs: Date.now() - started,
       platform,
     };
@@ -589,10 +1044,20 @@ module.exports = {
   createRootcheck,
   DEFAULT_ROOTCHECK_PATHS,
   MAX_FINDINGS_PER_CHECK,
+  MAX_PROC_SCAN,
+  MAX_PROC_FILE_BYTES,
+  DEFAULT_PTRACE_ALLOW,
+  DEFAULT_MEMFD_ALLOW,
   // Pure helpers exported for unit tests
   decodeHexAddress,
   parseProcNetEntries,
   parseToolPorts,
   parsePidList,
   parseTasklistPids,
+  parseTracerPid,
+  findFilelessMappings,
+  parseLdSoPreload,
+  findLdPreloadAssignments,
+  findEnvironLdPreload,
+  boundedReadSync,
 };

@@ -404,6 +404,126 @@ async function main() {
     ok(/npx tsx tests\/agent-winlog-channels\.test\.ts/.test(ci), "CI runs this gate");
   }
 
+  section("7. PowerShell script blocks (4104): parsed, reassembled in one poll, or shipped part-by-part; text capped");
+  {
+    const { scriptBlockOf, reassembleScriptBlocks, SCRIPT_BLOCK_TEXT_CHARS } = winlog;
+
+    // A 4104 record on the PowerShell operational channel, as wevtutil /f:xml
+    // renders it: the script text and its part numbers are named EventData.
+    function ps4104(recordId: number, o: { id: string; num: number; total: number; text: string; path?: string; level?: number }): string {
+      const data =
+        `<Data Name='MessageNumber'>${o.num}</Data><Data Name='MessageTotal'>${o.total}</Data>` +
+        `<Data Name='ScriptBlockText'>${o.text.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</Data>` +
+        `<Data Name='ScriptBlockId'>${o.id}</Data>` +
+        (o.path ? `<Data Name='Path'>${o.path}</Data>` : "<Data Name='Path'></Data>");
+      return `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>` +
+        `<Provider Name='Microsoft-Windows-PowerShell' Guid='{a0c1853b}'/><EventID>4104</EventID><Version>1</Version>` +
+        `<Level>${o.level ?? 5}</Level><Task>2</Task><Opcode>15</Opcode><Keywords>0x0</Keywords>` +
+        `<TimeCreated SystemTime='2026-09-18T05:00:0${recordId % 10}.000Z'/><EventRecordID>${recordId}</EventRecordID>` +
+        `<Correlation/><Execution ProcessID='4444' ThreadID='9'/><Channel>Microsoft-Windows-PowerShell/Operational</Channel>` +
+        `<Computer>WIN-01.corp.example</Computer><Security UserID='S-1-5-21-7'/></System>` +
+        `<EventData>${data}</EventData></Event>`;
+    }
+    const CH = "Microsoft-Windows-PowerShell/Operational";
+
+    // ── the discriminator ──
+    {
+      const [rec] = parseEvents(ps4104(10, { id: "AAA", num: 1, total: 1, text: "whoami" }), CH);
+      const sb = scriptBlockOf(rec);
+      ok(sb && sb.id === "AAA" && sb.part === 1 && sb.parts === 1 && sb.text === "whoami", "a 4104 record yields id, part, parts and text");
+      const [notPs] = parseEvents(evt(11, 4103, 4, "", CH), CH);
+      ok(scriptBlockOf(notPs) === null, "a non-4104 event on the same channel is not a script block (4103 rides the normal path)");
+      const [wrong] = parseEvents(ps4104(12, { id: "B", num: 1, total: 1, text: "x" }).replace("Microsoft-Windows-PowerShell/Operational", "System"), "System");
+      ok(scriptBlockOf(wrong) === null, "a 4104 id on another channel is not treated as a script block");
+    }
+
+    // ── reassembly plan ──
+    {
+      const recs = parseEvents(
+        ps4104(21, { id: "G1", num: 2, total: 3, text: "-middle-" }) +
+        ps4104(20, { id: "G1", num: 1, total: 3, text: "start-" }) +
+        ps4104(22, { id: "G1", num: 3, total: 3, text: "-end" }), CH);
+      const plan = reassembleScriptBlocks(recs);
+      ok(plan.get(20)?.merged && plan.get(21)?.skip && plan.get(22)?.skip, "a complete group merges at its FIRST record; the later parts are skipped");
+      ok(scriptBlockOf(plan.get(20)!.merged).text === "start--middle--end", "…with the parts concatenated in MessageNumber order");
+      const partial = parseEvents(ps4104(30, { id: "G2", num: 1, total: 2, text: "half" }), CH);
+      ok(reassembleScriptBlocks(partial).size === 0, "a group missing a part is not planned — each part ships on its own");
+    }
+
+    // ── end to end: three parts in one poll → ONE event ──
+    {
+      const emitted: any[] = [];
+      const script = ps4104(101, { id: "SB", num: 1, total: 3, text: "$a=1;" }) +
+        ps4104(102, { id: "SB", num: 2, total: 3, text: "IEX(...);" }) +
+        ps4104(103, { id: "SB", num: 3, total: 3, text: "Invoke-Mimikatz" });
+      const exec = (cmd: string) => {
+        if (/\/rd:true \/f:xml/.test(cmd)) return ps4104(100, { id: "seed", num: 1, total: 1, text: "seed" });
+        return /EventRecordID>100\b/.test(cmd) ? script : "";
+      };
+      const wl = createWinLog({ platform: "win32", channels: [CH], exec, log: () => {}, emit: (e: any) => emitted.push(e), readState: () => "", writeState: () => {} });
+      wl.start();
+      eq(wl.poll(), 0, "the first poll seeds");
+      eq(wl.poll(), 1, "the three parts ship as ONE reassembled event");
+      const e = emitted[0];
+      eq(e.source, "windows-eventlog", "…on the windows-eventlog source");
+      eq(e.metadata.script_block.reassembled, true, "…tagged reassembled");
+      eq(e.metadata.script_block.text, "$a=1;IEX(...);Invoke-Mimikatz", "…with the full text in order");
+      eq(JSON.stringify(e.metadata.script_block.record_ids), JSON.stringify([101, 102, 103]), "…carrying every part's record id");
+      ok(/reassembled from 3 parts/.test(e.message) && /Invoke-Mimikatz/.test(e.message), "…and the message says so and carries the text");
+      eq(wl.cursors()[CH], 103, "the cursor advances past all three parts");
+      eq(wl.poll(), 0, "nothing is shipped twice");
+    }
+
+    // ── a block that straddles a poll ships its parts singly ──
+    {
+      const emitted: any[] = [];
+      let batch = 0;
+      const exec = (cmd: string) => {
+        if (/\/rd:true \/f:xml/.test(cmd)) return ps4104(200, { id: "seed", num: 1, total: 1, text: "s" });
+        if (!/EventRecordID>/.test(cmd)) return "";
+        batch++;
+        if (batch === 1) return ps4104(201, { id: "SP", num: 1, total: 2, text: "part-one" });
+        if (batch === 2) return ps4104(202, { id: "SP", num: 2, total: 2, text: "part-two" });
+        return "";
+      };
+      const wl = createWinLog({ platform: "win32", channels: [CH], exec, log: () => {}, emit: (e: any) => emitted.push(e), readState: () => "", writeState: () => {} });
+      wl.start(); wl.poll();
+      eq(wl.poll(), 1, "poll A ships part 1 on its own (its sibling has not arrived)");
+      eq(wl.poll(), 1, "poll B ships part 2 on its own");
+      ok(/part 1\/2/.test(emitted[0].message) && emitted[0].metadata.script_block.reassembled === false, "each part carries its position and is not marked reassembled");
+      ok(/part 2\/2/.test(emitted[1].message) && emitted[1].metadata.script_block.id === "SP", "…and both carry the shared ScriptBlockId so an analyst can join them");
+    }
+
+    // ── an oversized block: text capped, message bounded, truncation flagged ──
+    {
+      const emitted: any[] = [];
+      const huge = "A".repeat(SCRIPT_BLOCK_TEXT_CHARS + 5000);
+      const exec = (cmd: string) => {
+        if (/\/rd:true \/f:xml/.test(cmd)) return ps4104(300, { id: "seed", num: 1, total: 1, text: "s" });
+        return /EventRecordID>300\b/.test(cmd) ? ps4104(301, { id: "BIG", num: 1, total: 1, text: huge }) : "";
+      };
+      const wl = createWinLog({ platform: "win32", channels: [CH], exec, log: () => {}, emit: (e: any) => emitted.push(e), readState: () => "", writeState: () => {} });
+      wl.start(); wl.poll(); wl.poll();
+      const sbm = emitted[0].metadata.script_block;
+      eq(sbm.text.length, SCRIPT_BLOCK_TEXT_CHARS, `the shipped text is capped at ${SCRIPT_BLOCK_TEXT_CHARS} chars`);
+      eq(sbm.truncated, true, "…and the record says it was truncated");
+      ok(emitted[0].message.length <= 4096, `the message stays under the 4 KB a server rule regex reads (${emitted[0].message.length})`);
+    }
+
+    // ── a script block from a file names the file, not "in-memory" ──
+    {
+      const emitted: any[] = [];
+      const exec = (cmd: string) => {
+        if (/\/rd:true \/f:xml/.test(cmd)) return ps4104(400, { id: "seed", num: 1, total: 1, text: "s" });
+        return /EventRecordID>400\b/.test(cmd) ? ps4104(401, { id: "F", num: 1, total: 1, text: "Get-Content", path: "C:\\ops\\deploy.ps1" }) : "";
+      };
+      const wl = createWinLog({ platform: "win32", channels: [CH], exec, log: () => {}, emit: (e: any) => emitted.push(e), readState: () => "", writeState: () => {} });
+      wl.start(); wl.poll(); wl.poll();
+      ok(/from C:\\ops\\deploy\.ps1/.test(emitted[0].message) && !/in-memory/.test(emitted[0].message), "a block backed by a file names the path, not in-memory");
+      eq(emitted[0].metadata.script_block.path, "C:\\ops\\deploy.ps1", "…and the path is in metadata");
+    }
+  }
+
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  Windows event channels: ${passed} passed, ${failed} failed`);
   console.log("═══════════════════════════════════════════════════");

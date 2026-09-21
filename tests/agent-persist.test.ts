@@ -29,6 +29,9 @@ const {
   TECHNIQUES,
   parseCrontab,
   parseSystemdUnit,
+  parseSystemdEnvironment,
+  parseWmiSubscriptions,
+  WMI_SUBSCRIPTION_PS,
   parseRegValues,
   parseSchtasksCsv,
   parseCsvLine,
@@ -426,6 +429,117 @@ section("Rate limiting");
   assert(dropSummaries(h).length >= 1, "rate-limit: a drop-count summary is emitted");
 }
 
+// ── Pure parsers: systemd Environment=/EnvironmentFile= ───────────────────────
+section("Pure parsers: systemd Environment= / EnvironmentFile=");
+{
+  const unit = [
+    "[Service]",
+    "# a comment",
+    'Environment="LD_PRELOAD=/tmp/x.so" FOO=1',
+    "Environment=BAR=two words",         // unquoted, one assignment with a space
+    "EnvironmentFile=-/etc/default/app", // optional (leading '-')",
+    "EnvironmentFile=/etc/app.env",
+    "ExecStart=/usr/bin/app",
+  ].join("\n");
+  const e = parseSystemdEnvironment(unit);
+  assertEq(e.env.find((x: any) => x.key === "LD_PRELOAD")?.value, "/tmp/x.so", "Environment=: quoted KEY=VALUE parsed");
+  assertEq(e.env.find((x: any) => x.key === "FOO")?.value, "1", "Environment=: a second assignment on the same line parsed");
+  assertEq(e.env.find((x: any) => x.key === "BAR")?.value, "two", "Environment=: an unquoted value stops at whitespace");
+  assertEq(e.envFiles, [{ path: "/etc/default/app", optional: true }, { path: "/etc/app.env", optional: false }],
+    "EnvironmentFile=: the optional '-' prefix is stripped and recorded");
+  assertEq(parseSystemdEnvironment("").env.length, 0, "empty unit -> no env");
+  assertEq(parseSystemdEnvironment(null as any).envFiles.length, 0, "null -> no env files, no throw");
+}
+
+// ── Pure parsers: WMI subscription CIM/JSON ───────────────────────────────────
+section("Pure parsers: WMI __EventFilter / __EventConsumer / __FilterToConsumerBinding");
+{
+  // The JSON WMI_SUBSCRIPTION_PS prints: filters, CommandLine + ActiveScript
+  // consumers, and bindings that reference them by name.
+  const json = JSON.stringify({
+    filters: [
+      { Name: "Timer", Query: "SELECT * FROM __InstanceModificationEvent WITHIN 60 WHERE TargetInstance ISA 'Win32_LocalTime'", QueryLanguage: "WQL" },
+      { Name: "SCM Event Log Filter", Query: "select * from MSFT_SCMEventLogEvent", QueryLanguage: "WQL" },
+    ],
+    commandLine: [
+      { Name: "Updater", CommandLineTemplate: "powershell -w hidden -enc SQBFAFgA", ExecutablePath: "" },
+      { Name: "Staged", CommandLineTemplate: "cmd /c calc.exe", ExecutablePath: "C:\\Windows\\System32\\cmd.exe" },
+    ],
+    activeScript: [
+      { Name: "ASEC", ScriptingEngine: "VBScript", ScriptText: "CreateObject(\"WScript.Shell\").Run \"evil\"", ScriptFileName: "" },
+    ],
+    bindings: [
+      { Filter: "Timer", FilterRef: "__EventFilter (Name = \"Timer\")", Consumer: "Updater", ConsumerRef: "CommandLineEventConsumer (Name = \"Updater\")", ConsumerClass: "CommandLineEventConsumer" },
+      { Filter: "ASEC-Filter", FilterRef: "", Consumer: "ASEC", ConsumerRef: "ActiveScriptEventConsumer (Name = \"ASEC\")", ConsumerClass: "ActiveScriptEventConsumer" },
+      { Filter: "SCM Event Log Filter", FilterRef: "", Consumer: "SCM Event Log Consumer", ConsumerRef: "NTEventLogEventConsumer (Name = \"SCM Event Log Consumer\")", ConsumerClass: "NTEventLogEventConsumer" },
+    ],
+  });
+  const w = parseWmiSubscriptions(json);
+  assert(!!w, "a JSON object parses");
+  assertEq(w.filters.get("Timer")?.query.startsWith("SELECT * FROM __InstanceModificationEvent"), true, "an __EventFilter query is parsed by name");
+  assertEq(w.consumers.get("Updater"), { class: "CommandLineEventConsumer", command: "powershell -w hidden -enc SQBFAFgA" }, "a CommandLineEventConsumer's template is its command");
+  assertEq(w.consumers.get("ASEC")?.class, "ActiveScriptEventConsumer", "an ActiveScriptEventConsumer is captured");
+  assert(/VBScript: CreateObject/.test(w.consumers.get("ASEC")?.command), "…with its engine and script text");
+  assertEq(w.bindings.map((b: any) => [b.filter, b.consumer]), [["Timer", "Updater"], ["ASEC-Filter", "ASEC"], ["SCM Event Log Filter", "SCM Event Log Consumer"]],
+    "every __FilterToConsumerBinding is parsed, resolving names from the reference when the .Name field is empty");
+
+  // Tolerances.
+  assertEq(parseWmiSubscriptions("gibberish before {\"filters\":[],\"commandLine\":[],\"activeScript\":[],\"bindings\":[]}")?.bindings.length, 0,
+    "console chatter before the first { is skipped");
+  const single = parseWmiSubscriptions(JSON.stringify({ filters: { Name: "F", Query: "q" }, commandLine: { Name: "C", CommandLineTemplate: "c" }, activeScript: [], bindings: { Filter: "F", Consumer: "C", ConsumerClass: "CommandLineEventConsumer" } }));
+  assertEq([single?.filters.size, single?.consumers.size, single?.bindings.length], [1, 1, 1], "ConvertTo-Json collapsing a one-element array to an object is tolerated");
+  assertEq(parseWmiSubscriptions("no json here"), null, "no JSON object -> null (the command failed), not an empty result");
+  assertEq(parseWmiSubscriptions(null as any), null, "null -> null, no throw");
+  assert(/Get-CimInstance/.test(WMI_SUBSCRIPTION_PS) && /root\/subscription/.test(WMI_SUBSCRIPTION_PS) && !/\bwmic\b/.test(WMI_SUBSCRIPTION_PS),
+    "the enumeration command uses Get-CimInstance over root/subscription, never the deprecated wmic");
+}
+
+// ── Windows enumeration: WMI event-subscription persistence ───────────────────
+section("Windows enumeration: WMI event subscriptions (bindings + unbound consumers)");
+{
+  const wmiJson = JSON.stringify({
+    filters: [{ Name: "Timer", Query: "SELECT * FROM __InstanceModificationEvent WITHIN 60", QueryLanguage: "WQL" }],
+    commandLine: [
+      { Name: "Updater", CommandLineTemplate: "powershell -w hidden -enc SQBFAFgA", ExecutablePath: "" },
+      { Name: "Lurker", CommandLineTemplate: "cmd /c payload.bat", ExecutablePath: "" },   // present, but never bound
+    ],
+    activeScript: [],
+    bindings: [
+      { Filter: "Timer", Consumer: "Updater", ConsumerClass: "CommandLineEventConsumer" },
+    ],
+  });
+  const h = makePersist({
+    platform: "win32",
+    dirs: {},
+    exec: { "root/subscription": wmiJson },
+  });
+  const recs = h.p.enumerate();
+  const subs = recs.filter((r: any) => r.surface === "wmi-subscription");
+  assertEq(subs.length, 1, "a bound filter→consumer pair is one wmi-subscription record");
+  assertEq(subs[0].techniqueId, "T1546.003", "…mapped to T1546.003");
+  assertEq(subs[0].techniqueName, TECHNIQUES["T1546.003"], "…with the technique name resolved");
+  assertEq(subs[0].id, "wmi-subscription|Timer|Updater", "…keyed on the filter and consumer so a re-run diffs stably");
+  assert(/CommandLineEventConsumer Updater: powershell -w hidden -enc SQBFAFgA/.test(subs[0].command), "…the command carries the consumer action");
+  assert(/filter Timer: SELECT \* FROM __InstanceModificationEvent/.test(subs[0].command), "…and the filter query (when, then what)");
+  assertEq(subs[0].user, "SYSTEM", "…owned by SYSTEM (permanent subscriptions run as SYSTEM)");
+
+  const unbound = recs.filter((r: any) => r.surface === "wmi-consumer");
+  assertEq(unbound.length, 1, "a consumer staged without a binding is reported on its own");
+  assertEq(unbound[0].id, "wmi-consumer|CommandLineEventConsumer|Lurker", "…keyed on its class and name");
+  assert(/unbound/.test(unbound[0].command), "…and flagged as unbound (staged, runs nothing yet)");
+  assertEq(unbound[0].techniqueId, "T1546.003", "…also T1546.003");
+
+  // A host with no subscriptions but a working command: nothing, no crash.
+  const empty = makePersist({ platform: "win32", dirs: {}, exec: { "root/subscription": JSON.stringify({ filters: [], commandLine: [], activeScript: [], bindings: [] }) } });
+  assertEq(empty.p.enumerate().filter((r: any) => /^wmi-/.test(r.surface)).length, 0, "no subscriptions -> no records");
+
+  // A host where the command failed (no JSON): skipped, not "no subscriptions".
+  const broken = makePersist({ platform: "win32", dirs: {}, exec: {} });
+  let threw = false;
+  try { broken.p.enumerate(); } catch { threw = true; }
+  assert(!threw, "a failed WMI command never throws out of enumerate()");
+}
+
 // ── Resilience ────────────────────────────────────────────────────────────────
 section("Resilience — garbage / throwing fs+exec isolated");
 {
@@ -447,6 +561,8 @@ section("Resilience — garbage / throwing fs+exec isolated");
   try {
     parseCrontab(null as any, {});
     parseSystemdUnit(undefined as any, { timer: true });
+    parseSystemdEnvironment(null as any);
+    parseWmiSubscriptions(undefined as any);
     parseRegValues(null as any);
     parseSchtasksCsv(undefined as any);
     parsePlistProgram(null as any);

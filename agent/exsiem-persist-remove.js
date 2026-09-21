@@ -131,6 +131,7 @@ const REMOVABLE_SURFACES = {
   "startup-folder": "quarantine",
   "scheduled-task": "disable-task",
   "ifeo": "reg-value",
+  "wmi-subscription": "remove-cim-binding", // the binding is what fires; filter and consumer stay, inert
   // macOS
   "launch-item": "quarantine",
 };
@@ -141,7 +142,23 @@ const REFUSED_SURFACES = {
   "shell-profile": "the record covers a whole profile file, not one entry — there is nothing here to remove without truncating a file that has legitimate content. Use quarantine_file on the file itself.",
   "rc-local": "the record covers the whole rc.local script, not one entry. Use quarantine_file on the file itself.",
   "login-item": "macOS login items have no safe scripted removal — deletion by name removes the wrong item often enough not to offer it.",
+  "wmi-consumer": "an unbound WMI consumer runs nothing — what fires is the binding, and every binding is a wmi-subscription record that can be removed from the console. Deleting the consumer by name while its filter waits is the cleanup an attacker's re-arm script expects; remove the binding, then clear the consumer and filter by hand (Remove-CimInstance) with the host in view.",
 };
+
+/** A WMI filter or consumer name is pasted into a PowerShell command line, so
+ *  it is whitelisted, not escaped: a name outside this pattern is refused. */
+const WMI_NAME_RE = /^[A-Za-z0-9 _.\-]{1,128}$/;
+
+/** The PowerShell that removes exactly the __FilterToConsumerBinding joining
+ *  `filter` to `consumer` — nothing else in root/subscription. Exit 3 when no
+ *  such binding exists any more, so the caller can say "nothing was changed". */
+function wmiRemoveBindingScript(filter, consumer) {
+  const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
+  return `$ns='root/subscription'; $f=${q(filter)}; $c=${q(consumer)}; ` +
+    "$b=@(Get-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding -ErrorAction Stop | Where-Object { ([string]$_.Filter.Name) -eq $f -and ([string]$_.Consumer.Name) -eq $c }); " +
+    "if ($b.Count -eq 0) { Write-Output 'NOBINDING'; exit 3 }; " +
+    "$b | ForEach-Object { Remove-CimInstance -InputObject $_ -ErrorAction Stop; Write-Output ('REMOVED ' + $f + ' -> ' + $c) }";
+}
 
 /** Where the undo record for a non-file removal is written. Shares the
  *  quarantine directory with exsiem-files.js so there is one place to look. */
@@ -306,6 +323,28 @@ function removePersistence(params, deps) {
         return done(`removed the ${rec.surface} value ${value} from ${key}`, { key, value, backupPath: backup, commands, reversible: `reg add "${key}" /v "${value}" /t REG_SZ /d <the command in ${backup}>` });
       }
 
+      case "remove-cim-binding": {
+        // The record id is wmi-subscription|<filter name>|<consumer name>. Only
+        // the binding goes: the __EventFilter and the consumer stay in place for
+        // investigation, inert without a binding, and the monitor reports the
+        // consumer as staged from the next scan.
+        const parts = rec.id.split("|");
+        const filter = parts[1] || "";
+        const consumer = parts.slice(2).join("|");
+        if (!filter || !consumer) return fail("could not work out the filter and consumer names from the record");
+        if (!WMI_NAME_RE.test(filter) || !WMI_NAME_RE.test(consumer)) {
+          return fail(`the WMI filter or consumer name carries characters this action does not pass to PowerShell (${filter} -> ${consumer}); remove the binding by hand with Remove-CimInstance`);
+        }
+        const backup = writeBackup(fs, path, installDir, `wmi-subscription-${safeName(filter + "-" + consumer)}`,
+          JSON.stringify({ filter, consumer, command: rec.command, surface: rec.surface, id: rec.id, capturedAt: new Date().toISOString() }, null, 2));
+        const r = exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", wmiRemoveBindingScript(filter, consumer)]);
+        commands.push(`powershell -NoProfile -NonInteractive -Command <Remove-CimInstance the __FilterToConsumerBinding ${filter} -> ${consumer}>`);
+        if (r.code === 3) return fail(`no __FilterToConsumerBinding joins filter ${filter} to consumer ${consumer} any more — nothing was changed`, { commands });
+        if (r.code !== 0) return fail(`Remove-CimInstance failed (exit ${r.code}): ${r.stdout}`, { commands });
+        return done(`removed the WMI binding ${filter} -> ${consumer}; the filter and consumer were left in place, inert without a binding, and the consumer is reported as staged from the next scan`,
+          { filter, consumer, backupPath: backup, commands, reversible: `New-CimInstance -Namespace root/subscription -ClassName __FilterToConsumerBinding -Property @{ Filter = <the __EventFilter named ${filter}>; Consumer = <the consumer named ${consumer}> } — both objects are still present` });
+      }
+
       default:
         return fail(`no removal is implemented for ${plan.how}`);
     }
@@ -403,6 +442,8 @@ module.exports = {
   cronFileHasUserColumn,
   REMOVABLE_SURFACES,
   REFUSED_SURFACES,
+  WMI_NAME_RE,
+  wmiRemoveBindingScript,
   PROTECTED_UNIT_PATTERNS,
   VENDOR_UNIT_DIRS,
 };

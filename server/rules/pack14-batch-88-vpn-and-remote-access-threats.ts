@@ -2390,6 +2390,53 @@ export const RULES_PACK14: SeedRule[] = [
   // Windows host loads unsigned images all day. A rule that fires on all of
   // them is a firehose wearing a detection's name, and the analyst learns to
   // close the whole category — which costs more than the gap did.
+  //
+  // THE SAME TEST, APPLIED TO THE INJECTION AND FILELESS CHECKS. rootcheck's
+  // ld-preload, fileless and ptrace findings (LD_PRELOAD in ld.so.preload, a
+  // profile, a unit or a live process; a memfd or deleted executable; a
+  // tracer that is not a debugger) carry T1574.006 / T1620 / T1055 / T1055.008
+  // at warn or error, under the promoted "rootcheck" category — so they alert
+  // already, with the technique on the alert, and a rule here would be a
+  // second alert for one finding. Likewise a new WMI event subscription from
+  // the persistence monitor (T1546.003, category "persistence"). The two
+  // below are the two new signals that do NOT promote: a posture finding the
+  // agent deliberately ships at info with no technique, and a Windows event
+  // channel record, whose "endpoint" category reaches a rule and nothing else.
+  {
+    name: "Linux Yama ptrace Restrictions Disabled",
+    description: "The endpoint agent's rootcheck read kernel.yama.ptrace_scope as 0. With Yama off, any process may attach to any other process of the same user — the precondition for scraping credentials out of a browser, an SSH agent or a database client, and for the injection the ptrace check looks for. Debian and many container base images ship 0; Ubuntu ships 1. The agent reports the finding once and remembers it until the value changes, so this is a posture alert, not a stream. Set kernel.yama.ptrace_scope = 1 in sysctl.",
+    ruleType: "pattern_match",
+    conditions: [
+      // The agent's own sentence, and only the value 0: the scan summary that
+      // counts "ptrace-scope 1" and a future reading of 1 must not fire it.
+      { field: "message", operator: "regex", value: "(?i)Rootcheck: kernel\\.yama\\.ptrace_scope is 0\\b" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "low",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Endpoint Allows Unrestricted ptrace (Yama Scope 0)",
+    mitreTactics: ["TA0004", "TA0005"],
+    mitreTechniqueIds: ["T1055.008"],
+  },
+  {
+    name: "PowerShell In-Memory Script Block Spanning Multiple Parts",
+    description: "A PowerShell script block with no script file behind it — pasted, remoted, decoded from -EncodedCommand or pulled off the network into Invoke-Expression — and large enough that Windows split it across several 4104 records. The endpoint agent reassembles the parts into one event (or ships each part with its position when a block straddles a poll), and this rule keys on that SHAPE rather than on any keyword: stagers and loaders are big and fileless, while an interactive command is one part and a module import carries its .psm1 path. Tuning: automation that pushes large in-memory scripts (Ansible win_shell, some RMM agents) matches too; exclude those hosts by computer.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Two shapes the agent emits: the whole block reassembled, or one part
+      // of a block of two or more. A 1/1 block — every interactive command —
+      // is excluded by the part count, and a block with a path by the origin.
+      { field: "message", operator: "regex", value: "(?i)PowerShell script block \\S+ (?:reassembled from \\d+ parts|part \\d+/(?:[2-9]|\\d{2,})) in-memory \\(no script file\\)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Execution",
+    alertTitle: "Large Fileless PowerShell Script Block Executed",
+    mitreTactics: ["TA0002", "TA0005"],
+    mitreTechniqueIds: ["T1059.001", "T1620"],
+  },
   {
     name: "ExSIEM Agent Configuration Modified On The Endpoint",
     description: "The agent detected its own agent-config.json changing on disk outside a server-pushed update. Editing the config locally is the quiet way to blind an endpoint: the service keeps running and keeps reporting healthy, while whichever modules the attacker disabled stop seeing anything. Nothing about the agent's health signal reveals it, which is why the agent watches its own config.",
