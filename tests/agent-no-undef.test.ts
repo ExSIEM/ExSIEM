@@ -75,7 +75,12 @@ for (const r of results) {
 ok(findings.length === 0,
   `no agent file references an undefined identifier${findings.length ? ` — ${findings.length} finding(s):\n      ${findings.join("\n      ")}` : ""}`);
 
-const agentJs = results.find((r) => r.filePath.endsWith("/agent/exsiem-agent.js"));
+// ESLint reports the path as the platform spells it — backslashes on the
+// Windows lane — so the file is found with the separators normalised.
+const isAgentJs = (filePath: string) => filePath.replace(/\\/g, "/").endsWith("/agent/exsiem-agent.js");
+ok(isAgentJs("D:\\a\\ExSIEM-fixed\\agent\\exsiem-agent.js") && isAgentJs("/home/x/agent/exsiem-agent.js"),
+  "the core is found by its path on Windows and on Linux");
+const agentJs = results.find((r) => isAgentJs(r.filePath));
 ok(!!agentJs && agentJs.messages.every((m) => !/execFileSync/.test(m.message)),
   "exsiem-agent.js: execFileSync is defined where the watchdog and the uninstall path call it");
 
