@@ -31,7 +31,7 @@
 import { createServer } from "http";
 import { execFileSync, spawn } from "child_process";
 import { createHash } from "crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { createRequire } from "module";
@@ -45,6 +45,7 @@ import { agentSigningPublicKeyBase64 } from "../server/agentSigning";
 import { AGENT_VERSION, NODE_DIST_VERSION, installerFilename } from "../server/agentInstaller";
 import { AGENT_INSTALLER_OPTIONS, WINDOWS_INSTALLER_VARIANTS, capabilityOsFor } from "../shared/agentInstallers";
 import { capabilitiesForOs } from "../shared/agentCapabilities";
+import { IS_WIN, icaclsEntries, onlySystemAndAdministrators, powershell } from "./_platform";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -304,6 +305,47 @@ console.log("\n5. the executable this server builds actually runs, installs, and
   ok(tooling.ok, `this checkout can build the executable — ${tooling.reason ?? "postject, esbuild and agent/ all present"}`);
 
   const work = mkdtempSync(join(tmpdir(), "exsiem-sea-gate-"));
+
+  // ── Windows: the production pipeline, on the platform it is for ──────────
+  // On Linux this section drives buildSeaExecutable with this machine's own
+  // `node` and RUNS the result. On the windows lane of platform-gates.yml the
+  // same code runs on Windows, and two things change:
+  //
+  //  1. The BASE is the runner's own node.exe with its Authenticode signature
+  //     stripped — exactly what buildWindowsExe does to the nodejs.org
+  //     download — so the strip runs against a real signed PE, not the
+  //     synthetic one section 3 builds.
+  //  2. npm leaves node_modules/esbuild/bin/esbuild as esbuild's JavaScript
+  //     wrapper on Windows (esbuild swaps the native binary in only on other
+  //     platforms), and buildSeaExecutable spawns that path directly, which
+  //     Windows cannot execute. The platform's own esbuild.exe is put beside
+  //     it for this run so the pipeline can be driven at all. That is a limit
+  //     of server/agentExe.ts on a Windows-hosted ExSIEM server, stated here
+  //     rather than hidden; the server is deployed on Linux, where the wrapper
+  //     is already the native binary.
+  let base = process.execPath;
+  const esbuildBin = req.resolve("esbuild/bin/esbuild");
+  const esbuildShim = `${esbuildBin}.exe`;
+  let shimCreated = false;
+  if (IS_WIN) {
+    const original = readFileSync(process.execPath);
+    const stripped = stripAuthenticode(original);
+    ok(stripped.length < original.length,
+      `the runner's node.exe carried an Authenticode certificate table and it was removed (${original.length} -> ${stripped.length} bytes)`);
+    base = join(work, "node-base.exe");
+    writeFileSync(base, stripped);
+
+    if (!existsSync(esbuildShim)) {
+      const native = [
+        (() => { try { return req.resolve(`@esbuild/win32-${process.arch}/esbuild.exe`); } catch { return null; } })(),
+        join(dirname(esbuildBin), "..", "..", "@esbuild", `win32-${process.arch}`, "esbuild.exe"),
+      ].find((p) => p && existsSync(p));
+      ok(!!native, `npm ci brought the platform's esbuild binary (@esbuild/win32-${process.arch}) — the builder cannot run esbuild's JS wrapper on Windows`);
+      if (native) { copyFileSync(native, esbuildShim); shimCreated = true; }
+      console.log("  note: Windows — esbuild/bin/esbuild is the JS wrapper here; esbuild.exe placed beside it for this run (see the comment above)");
+    }
+  }
+
   try {
     // This machine's own node as BOTH base and builder: same version by
     // construction, which is the invariant buildWindowsExe pins with
@@ -312,17 +354,37 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     // it cannot reach, which is the whole point of this section: "files are on
     // disk" was never the same as "this endpoint can talk to ExSIEM", and the
     // person running the .exe had no way to tell the two apart.
+    //
+    // On Windows the install also REGISTERS AND STARTS the scheduled task, so
+    // a real agent boots as SYSTEM against this stand-in. It gets the answers
+    // a manager gives at boot — register, config, no pending actions, an
+    // empty 200 for the rest — so that what confirmRunning() and --status
+    // read back is the agent staying up, not the agent dying on a 404.
     const seen: string[] = [];
-    let authStatus = 200;
+    const authStatus = 200;
     const srv = createServer((r, res) => {
-      seen.push(`${r.method} ${(r.url ?? "").split("?")[0]} auth=${r.headers.authorization ? "yes" : "no"}`);
-      if ((r.url ?? "").startsWith("/api/health")) {
+      const path = (r.url ?? "").split("?")[0];
+      seen.push(`${r.method} ${path} auth=${r.headers.authorization ? "yes" : "no"}`);
+      if (path.startsWith("/api/health")) {
         res.writeHead(200, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ status: "healthy", version: "2.9999.0" }));
       }
-      if ((r.url ?? "").startsWith("/api/agents/config")) {
+      if (path.startsWith("/api/agents/config")) {
         res.writeHead(authStatus, { "Content-Type": "application/json" });
         return res.end(JSON.stringify(authStatus === 200 ? { config: {} } : { message: "Invalid API key" }));
+      }
+      if (path.startsWith("/api/agents/register")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ agentId: "sea-gate", status: "registered" }));
+      }
+      if (path.startsWith("/api/agents/actions/pending")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ actions: [] }));
+      }
+      if (path.startsWith("/api/agents/")) {
+        r.on("data", () => { /* drain */ });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end("{}");
       }
       res.writeHead(404); res.end("{}");
     });
@@ -331,10 +393,12 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     const siem = `http://127.0.0.1:${siemPort}`;
 
     const baked = bakedConfigFor({ baseUrl: `${siem}/`, apiKey: "exs_gate_notasecret" });
-    const bin = join(work, "exsiem-agent-sea-probe");
+    // Windows resolves a bare name only through .com/.exe, so the file needs
+    // the extension to be spawned at all; the bytes are the same either way.
+    const bin = join(work, IS_WIN ? "exsiem-agent-sea-probe.exe" : "exsiem-agent-sea-probe");
     const t0 = Date.now();
     writeFileSync(bin, buildSeaExecutable({
-      base: process.execPath, builderNode: process.execPath, baked, outName: "probe",
+      base, builderNode: process.execPath, baked, outName: "probe",
     }));
     chmodSync(bin, 0o755);
     const ms = Date.now() - t0;
@@ -351,11 +415,11 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     // than no test: it fails on correct code.
     const runExeRaw = (args: string[], env: NodeJS.ProcessEnv = {}) =>
       new Promise<{ out: string; code: number | null }>((resolve) => {
-        const child = spawn(bin, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+        const child = spawn(bin, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
         let out = "";
         child.stdout.on("data", (d) => { out += d.toString(); });
         child.stderr.on("data", (d) => { out += d.toString(); });
-        const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 120_000);
+        const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* already gone */ } }, 120_000);
         child.on("close", (code) => { clearTimeout(t); resolve({ out, code }); });
       });
     const runExe = async (args: string[], env: NodeJS.ProcessEnv = {}) => {
@@ -374,6 +438,7 @@ console.log("\n5. the executable this server builds actually runs, installs, and
 
     // And it INSTALLS itself: copies itself in, writes the config, locks it down.
     const installDir = join(work, "installed");
+    const copied = join(installDir, "ExSIEMAgent.exe");
     const out = await runExe([], { EXSIEM_INSTALL_DIR: installDir });
     ok(/installed to/.test(out), `install mode reports where it landed — got: ${out.trim().split("\n")[0] || "<no output>"}`);
 
@@ -391,15 +456,40 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     ok(seen.some((h) => h.startsWith("GET /api/agents/config") && h.endsWith("auth=yes")),
       "and made an AUTHENTICATED call — a reachability check that skipped auth would pass with a revoked key");
 
+    // ── Windows: the task is real, and Windows itself says so ──────────────
+    // The install registers "ExSIEM Agent" as SYSTEM, starts it and waits for
+    // the instance to be Running before it says DONE. Read that back from the
+    // scheduler rather than from the installer's own report.
+    if (IS_WIN) {
+      ok(/task\s+"ExSIEM Agent" \(SYSTEM, at startup\) — verified present, state \w+/.test(out),
+        `the install registered the scheduled task and read its state back — got: ${out.trim().split("\n").filter((l) => /task/.test(l)).join(" / ") || "<no task line>"}`);
+      ok(/agent\s+RUNNING/.test(out), "…and saw the task's instance running before it said DONE");
+      const task = powershell("$t = Get-ScheduledTask -TaskName 'ExSIEM Agent' -ErrorAction Stop; " +
+        "\"$($t.State)|$($t.Principal.UserId)|$($t.Actions[0].Execute)|$($t.Actions[0].Arguments)\"");
+      ok(task.ok, `Task Scheduler lists "ExSIEM Agent" — ${task.ok ? task.out : task.err || "(no output)"}`);
+      const [state, user, exec, args] = task.out.split("|");
+      ok(/^(Running|Ready)$/.test(state ?? ""), `…in state ${state}`);
+      ok(/SYSTEM/i.test(user ?? ""), `…running as SYSTEM (${user})`);
+      ok((exec ?? "").toLowerCase() === copied.toLowerCase(), `…executing the installed copy (${exec})`);
+      ok(/--run/.test(args ?? ""), `…with --run, the supervised entry point (${args})`);
+    }
+
     const cfgPath = join(installDir, "agent-config.json");
     ok(existsSync(cfgPath), "the install wrote agent-config.json");
     const cfg = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};
     ok(cfg.url === siem, "the config carries the baked server URL, trailing slash removed");
     ok(cfg.apiKey === "exs_gate_notasecret", "and the baked credential — the user types nothing");
     ok(cfg.tlsVerify === false, "with tlsVerify from the URL scheme");
-    ok(existsSync(cfgPath) && (statSync(cfgPath).mode & 0o777) === 0o600,
-      "the file holding a live credential is not world-readable");
-    const copied = join(installDir, "ExSIEMAgent.exe");
+    if (IS_WIN) {
+      // writeConfig() runs icacls: inheritance off, SYSTEM and Administrators
+      // only. Mode bits mean nothing on Windows; the DACL is the protection.
+      const aces = existsSync(cfgPath) ? icaclsEntries(cfgPath) : [];
+      ok(onlySystemAndAdministrators(aces) && !aces.some((a) => /\(I\)/.test(a)),
+        `the file holding a live credential is readable by SYSTEM and Administrators only, inheritance broken (icacls: ${aces.join(" | ") || "nothing"})`);
+    } else {
+      ok(existsSync(cfgPath) && (statSync(cfgPath).mode & 0o777) === 0o600,
+        "the file holding a live credential is not world-readable");
+    }
     ok(existsSync(copied) && statSync(copied).size === statSync(bin).size,
       "the executable copies ITSELF in — one file on the endpoint, no separate Node runtime to fetch");
 
@@ -415,6 +505,10 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     ok(/executable\s+present/.test(st), "…reports the executable is present");
     ok(/config\s+present/.test(st) && st.includes(siem),
       "…reports the config and which server it points at");
+    if (IS_WIN) {
+      ok(/task\s+"ExSIEM Agent" state=\w+ lastRun=.* lastResult=\d+/.test(st),
+        `…reports the task's state and last result from the scheduler — got: ${st.trim().split("\n").filter((l) => /task/.test(l)).join(" / ") || "<no task line>"}`);
+    }
     ok(/Installed\./.test(st), "…and ends with a plain verdict a non-expert can act on");
 
     const logPath = join(installDir, "install.log");
@@ -445,7 +539,10 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     // logs. Checking before any change also means a refusal leaves the endpoint
     // exactly as it was.
     // Kill the stand-in: the baked URL now points at nothing, which is the same
-    // shape as a wrong URL, a firewall, or a server that is down.
+    // shape as a wrong URL, a firewall, or a server that is down. On Windows
+    // the SYSTEM agent the task started may hold a keep-alive connection; drop
+    // it, or close() would wait on it.
+    srv.closeAllConnections();
     await new Promise<void>((r) => srv.close(() => r()));
     {
       const dead = join(work, "dead-install");
@@ -473,9 +570,32 @@ console.log("\n5. the executable this server builds actually runs, installs, and
       "the agent runtime itself is inside the executable");
     ok(bytes.includes(Buffer.from("exs_gate_notasecret")),
       "and so is the credential, compiled in at build time");
+
+    // ── Windows: --uninstall takes the task away again ─────────────────────
+    // The task and the SYSTEM agent it started are real on this runner. The
+    // executable's own --uninstall is what removes them, and the scheduler is
+    // asked afterwards rather than trusted. The process the task started is
+    // stopped explicitly: unregistering a task does not end its running
+    // instance, and a SYSTEM process holding the installed image open is what
+    // would make the cleanup below fail.
+    if (IS_WIN) {
+      const un = await runExeRaw(["--uninstall"], { EXSIEM_INSTALL_DIR: join(work, "forced") });
+      ok(un.code === 0 && /task removed/.test(un.out),
+        `--uninstall removes the scheduled task (exit ${un.code}) — got: ${un.out.trim().split("\n")[0] || "<no output>"}`);
+      const gone = powershell("Get-ScheduledTask -TaskName 'ExSIEM Agent' -ErrorAction Stop | Out-Null; 'present'");
+      ok(!gone.ok, `…and Task Scheduler no longer lists it (${gone.ok ? gone.out : "not found"})`);
+      try { execFileSync("taskkill.exe", ["/F", "/T", "/IM", "ExSIEMAgent.exe"], { stdio: "ignore", windowsHide: true }); }
+      catch { /* no instance was running */ }
+    }
   } finally {
-    try { srv.close(); } catch {}
-    rmSync(work, { recursive: true, force: true });
+    if (shimCreated) { try { rmSync(esbuildShim, { force: true }); } catch { /* leave it; it is harmless */ } }
+    // A just-terminated Windows process can hold its image for a moment.
+    let removed = false;
+    for (let attempt = 0; attempt < 10 && !removed; attempt++) {
+      try { rmSync(work, { recursive: true, force: true }); removed = true; }
+      catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500); }
+    }
+    if (!removed) console.log(`  note: could not remove ${work} — a process is still holding a file in it`);
   }
 }
 

@@ -252,6 +252,18 @@ and `tsx` do not read them.
 
 ## Testing Guidelines
 
+**Platform lanes.** `.github/workflows/platform-gates.yml` runs the DB-free agent
+gates on `windows-latest` and `macos-latest` on every push, pull request and
+manual dispatch, so the branches a Linux run can only simulate — the
+single-executable build and the SYSTEM scheduled task it registers, the icacls
+DACL on the install directory, Windows PowerShell's parser on the generated
+installers, `log show` on the unified log, the launchd plist under plutil — run
+on the platform. A gate marks such a section with `onlyOn()` from
+`tests/_platform.ts`, which prints where it runs everywhere else instead of
+ticking, and `tests/platform-gates-workflow.test.ts` pins the workflow's shape:
+both runners, ci.yml's Node version, `npm ci`, no `DATABASE_URL`, and every
+gate DB-free and also named by ci.yml so its Linux run is unchanged.
+
 ### A gate that greps source must grep CODE
 
 Many gates pin an invariant no runtime test reaches cheaply by searching the

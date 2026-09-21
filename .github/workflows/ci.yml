@@ -129,6 +129,11 @@ jobs:
       # of the three lanes, asking the runner rather than reimplementing it.
       - name: Every test file is run by exactly one lane (a file no lane runs verifies nothing, and nothing says so)
         run: npx tsx tests/every-test-file-runs-somewhere.test.ts
+      # The Windows and macOS lanes (.github/workflows/platform-gates.yml) are
+      # worth exactly what their shape guarantees: both runners, ci.yml's Node,
+      # npm ci, no DATABASE_URL, every gate DB-free and also named here.
+      - name: Platform lanes keep their shape (windows + macos runners, DB-free gates only, no DATABASE_URL, ci.yml's Node)
+        run: npx tsx tests/platform-gates-workflow.test.ts
       # B54-DOC-005: the published OpenAPI spec and Markdown API reference sat
       # fifty releases behind the running build, so the advertised contract
       # named a version nobody was running. Fails on any drift between VERSION,

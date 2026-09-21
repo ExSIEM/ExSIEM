@@ -113,5 +113,56 @@ for (const os of ["linux", "macos", "docker", "debian"] as const) {
     `${os} installer still generates and gained no Windows-only code`);
 }
 
+console.log("\n=== the DACL, applied to a real directory and read back with icacls (Windows lane) ===");
+{
+  // Everything above reads the script. This runs the function the script
+  // defines, exactly as generated, against a directory on a real Windows
+  // filesystem, and asks icacls what it left behind — on the windows lane of
+  // .github/workflows/platform-gates.yml, where icacls exists.
+  const { onlyOn, powershell, icaclsEntries, onlySystemAndAdministrators } = await import("./_platform");
+  if (onlyOn("win32", "Initialize-SecureInstallDir applied to a real directory")) {
+    const { existsSync, rmSync, writeFileSync } = await import("fs");
+    const { tmpdir } = await import("os");
+    const { join } = await import("path");
+
+    // The function as written, brace-balanced out of the generated script.
+    const start = ps1.indexOf("function Initialize-SecureInstallDir");
+    let depth = 0, end = -1;
+    for (let i = ps1.indexOf("{", start); start >= 0 && i < ps1.length; i++) {
+      if (ps1[i] === "{") depth++;
+      else if (ps1[i] === "}" && --depth === 0) { end = i + 1; break; }
+    }
+    const fn = start >= 0 && end > start ? ps1.slice(start, end) : "";
+    ok(fn.length > 0, "the function was extracted from the generated script as written");
+
+    const dir = join(tmpdir(), `exsiem-acl-gate-${process.pid}`);
+    rmSync(dir, { recursive: true, force: true });
+    const first = powershell(`${fn}\nInitialize-SecureInstallDir '${dir}'\n"secured"`);
+    ok(first.ok && /secured/.test(first.out),
+      `Initialize-SecureInstallDir creates and secures a fresh directory — ${first.ok ? "ok" : (first.err || first.out).split("\n")[0]}`);
+    const aces = existsSync(dir) ? icaclsEntries(dir) : [];
+    ok(aces.length === 2, `icacls shows exactly two ACEs (${aces.join(" | ") || "none"})`);
+    ok(onlySystemAndAdministrators(aces), "…SYSTEM and Administrators, nobody else");
+    ok(aces.every((a) => /\(OI\)\(CI\)/.test(a) && /\(F\)$/.test(a)),
+      "…full control, inherited by everything created inside");
+    ok(!aces.some((a) => /\(I\)/.test(a)), "…and none inherited from the drive root: /inheritance:r really cut them");
+
+    const again = powershell(`${fn}\nInitialize-SecureInstallDir '${dir}'\n"again"`);
+    ok(again.ok && /again/.test(again.out),
+      `a re-run over the directory it created is accepted — the elevated operator owns it (${again.ok ? "ok" : (again.err || again.out).split("\n")[0]})`);
+
+    const cfg = join(dir, "agent-config.json");
+    let wrote = false;
+    try { writeFileSync(cfg, "{}"); wrote = true; }
+    catch (e) { ok(false, `this process, an administrator, can write into the secured directory — ${(e as Error).message}`); }
+    if (wrote) {
+      const fileAces = icaclsEntries(cfg);
+      ok(onlySystemAndAdministrators(fileAces),
+        `a config written inside is readable by SYSTEM and Administrators only (${fileAces.join(" | ")})`);
+    }
+    try { rmSync(dir, { recursive: true, force: true }); } catch { console.log(`  note: could not remove ${dir}`); }
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

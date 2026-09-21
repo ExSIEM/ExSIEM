@@ -31,6 +31,7 @@ import { fileURLToPath } from "url";
 import { AGENT_ACTION_TYPES } from "../shared/schema";
 import { validateAction } from "../server/activeResponse";
 import { RUNTIME_JS } from "../server/agentInstaller";
+import { IS_WIN } from "./_platform";
 // The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
 // handlers this file pins can move to a split module without warning.
 import { readRouteSource } from "./_route-source";
@@ -121,6 +122,15 @@ console.log("\n3. the round trip, on a real filesystem");
   const work = mkdtempSync(join(tmpdir(), "exsiem-files-"));
   const install = join(work, "agent");
   mkdirSync(install, { recursive: true });
+  // The real-filesystem calls take THIS platform: the module picks its path
+  // semantics (win32 vs posix) from it, and a Windows path fed through
+  // posix.resolve is not the file on disk. The guardrail lists themselves are
+  // exercised by name in section 2 and by the /usr/bin/ls call below.
+  const fsPlatform = IS_WIN ? "win32" : "linux";
+  // A directory link is a junction on Windows (no privilege needed); a FILE
+  // symlink there needs SeCreateSymbolicLinkPrivilege, which an elevated
+  // process — the windows lane of platform-gates.yml — has.
+  const linkDir = (target: string, at: string) => symlinkSync(target, at, IS_WIN ? "junction" : undefined);
   try {
     const target = join(work, "evil.exe");
     writeFileSync(target, "MZ-pretend-malware");
@@ -144,27 +154,34 @@ console.log("\n3. the round trip, on a real filesystem");
       "a symlink is refused — 'collect /tmp/innocent' pointing at /etc/shadow is what this stops");
 
     // QUARANTINE moves it, reversibly.
-    const q = files.quarantineFile({ path: target, platform: "linux", installDir: install });
+    const q = files.quarantineFile({ path: target, platform: fsPlatform, installDir: install });
     ok(q.ok, `quarantine succeeds — ${q.reason ?? "ok"}`);
     ok(!existsSync(target), "…the file is GONE from where it was");
     ok(existsSync(q.quarantinePath), "…and present in quarantine");
     ok(q.quarantinePath.includes(q.sha256), "…named by its hash, so quarantining the same file twice cannot collide");
-    ok((statSync(q.quarantinePath).mode & 0o777) === 0o600, "…and not readable or executable by ordinary users");
+    if (IS_WIN) {
+      // chmod is a no-op on Windows; the module relies on quarantine/ living
+      // inside the agent's DACL-protected install directory (see writeConfig
+      // in exsiem-agent-sea.js), which this temporary directory is not.
+      console.log("  note: Windows — the quarantined file's mode bits are not asserted; the install-directory DACL is the protection there");
+    } else {
+      ok((statSync(q.quarantinePath).mode & 0o777) === 0o600, "…and not readable or executable by ordinary users");
+    }
     ok(existsSync(`${q.quarantinePath}.json`),
       "a sidecar records where it came from, so a restore works even if the server's row is lost");
 
     // RESTORE puts it back. installDir is what containment is measured against
     // (the copy must be inside <installDir>/quarantine), so it is not optional.
-    const r = files.restoreFile({ quarantinePath: q.quarantinePath, installDir: install, platform: "linux" });
+    const r = files.restoreFile({ quarantinePath: q.quarantinePath, installDir: install, platform: fsPlatform });
     ok(r.ok, `restore succeeds from the sidecar alone — ${r.reason ?? "ok"}`);
     ok(r.restoredTo === target && existsSync(target), "…to exactly where it came from");
     ok(readFileSync(target, "utf8") === "MZ-pretend-malware", "…byte for byte");
     ok(!existsSync(q.quarantinePath), "…and quarantine no longer holds it");
 
     // Restore must never clobber.
-    const q2 = files.quarantineFile({ path: target, platform: "linux", installDir: install });
+    const q2 = files.quarantineFile({ path: target, platform: fsPlatform, installDir: install });
     writeFileSync(target, "something else got written here");
-    const clobber = files.restoreFile({ quarantinePath: q2.quarantinePath, installDir: install, platform: "linux" });
+    const clobber = files.restoreFile({ quarantinePath: q2.quarantinePath, installDir: install, platform: fsPlatform });
     ok(!clobber.ok && /already exists/.test(clobber.reason),
       "restoring over a file that now exists is refused — recovery must not become destruction");
 
@@ -179,10 +196,19 @@ console.log("\n3. the round trip, on a real filesystem");
     // is exactly what happened once, so the destructive call below is made
     // only on a throwaway file inside the temp directory.
     const bindir = join(work, "bindir");
-    symlinkSync("/usr/bin", bindir);
-    const viaLink = files.quarantineAllowed("linux", join(bindir, "ls"), install, { realpathSync });
-    ok(!viaLink.ok && /resolves to \/usr\/bin\/ls/.test(viaLink.reason ?? "") && /inside \/usr\/bin/.test(viaLink.reason ?? ""),
-      `THE DEFECT: a path through a symlinked parent is refused for what it resolves to — ${viaLink.reason}`);
+    if (IS_WIN) {
+      // The same trap in Windows terms: a junction into System32, and a file
+      // named through it. Only a real Windows filesystem can resolve this.
+      linkDir("C:\\Windows\\System32", bindir);
+      const viaLink = files.quarantineAllowed("win32", join(bindir, "cmd.exe"), install, { realpathSync });
+      ok(!viaLink.ok && /resolves to .*\\windows\\system32\\cmd\.exe/i.test(viaLink.reason ?? "") && /inside c:\\windows\\system32/.test(viaLink.reason ?? ""),
+        `THE DEFECT, on Windows: a path through a junction into System32 is refused for what it resolves to — ${viaLink.reason}`);
+    } else {
+      linkDir("/usr/bin", bindir);
+      const viaLink = files.quarantineAllowed("linux", join(bindir, "ls"), install, { realpathSync });
+      ok(!viaLink.ok && /resolves to \/usr\/bin\/ls/.test(viaLink.reason ?? "") && /inside \/usr\/bin/.test(viaLink.reason ?? ""),
+        `THE DEFECT: a path through a symlinked parent is refused for what it resolves to — ${viaLink.reason}`);
+    }
 
     // The agent's own directory reached through a different spelling: the
     // install dir is a symlink, the file is named by its real path. This IS a
@@ -190,9 +216,9 @@ console.log("\n3. the round trip, on a real filesystem");
     // check — on a throwaway file, where a broken module moves nothing that
     // matters.
     const agentLink = join(work, "agent-link");
-    symlinkSync(install, agentLink);
+    linkDir(install, agentLink);
     writeFileSync(join(install, "self.js"), "module.exports = 1");
-    const self = files.quarantineFile({ path: join(install, "self.js"), platform: "linux", installDir: agentLink });
+    const self = files.quarantineFile({ path: join(install, "self.js"), platform: fsPlatform, installDir: agentLink });
     ok(!self.ok && /keep reporting/.test(self.reason ?? ""), `quarantineFile resolves through the real fs: the agent's own directory is refused whichever spelling names it — ${self.reason}`);
     ok(existsSync(join(install, "self.js")), "…and the agent file is untouched");
   } finally { rmSync(work, { recursive: true, force: true }); }

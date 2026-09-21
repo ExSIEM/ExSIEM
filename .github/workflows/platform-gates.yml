@@ -1,0 +1,275 @@
+# Platform gates: the agent's Windows and macOS behaviour, exercised ON Windows
+# and macOS.
+#
+# ci.yml runs every gate on ubuntu-latest, so each agent round has ended with
+# "not exercised here: Windows itself, macOS itself" — the single-executable
+# build and the SYSTEM scheduled task it registers, the icacls DACL on the
+# install directory, the generated PowerShell under Windows PowerShell's own
+# parser, the unified-log collector's `log show` command, the launchd plist.
+# Those gates carry real platform branches that a Linux run can only simulate
+# with injected exec. This workflow runs the DB-free agent gates on GitHub's
+# hosted windows-latest and macos-latest runners, where the branches are real:
+# each gate's platform section (marked with onlyOn() from tests/_platform.ts)
+# runs here and prints where it runs everywhere else.
+#
+# SELECTION. Only gates that need no database: none of them imports server/db
+# or calls requireLiveDb / requireLiveDbConnection (tests/_require-live-db.ts),
+# because these runners have no Postgres — and DATABASE_URL is deliberately
+# absent from the environment, so a gate that did need one fails closed under
+# CI instead of skipping. Every gate named here is also named by ci.yml, so its
+# Linux run is unchanged and the lane accounting in
+# tests/every-test-file-runs-somewhere.test.ts is untouched.
+# tests/platform-gates-workflow.test.ts pins all of the above.
+#
+# NOT HERE, and why:
+#   - agent-msi-bake needs msitools (msibuild/msiinfo), the Linux package
+#     server/agentMsi.ts shells out to. WiX on the Windows image does not
+#     help — the bake is the msitools call — and under CI that gate fails
+#     closed without the tools, by design.
+#   - agent-installer-artifacts unpacks the .deb with `ar`, which the Windows
+#     image lacks; it runs on macOS (BSD ar) below.
+#   - msi-configure asserts POSIX mode 600 on the written config, which
+#     Windows cannot report; it needs an icacls branch before it can run there.
+#   - agent-exe-build on macOS: buildSeaExecutable injects into a PE (the
+#     win-x64 node.exe). A Mach-O base needs the NODE_SEA segment name and an
+#     ad-hoc re-sign the builder does not do, so section 5 has nothing to prove
+#     there. It runs on Windows, where it IS the production pipeline.
+#   - agent-signing-ed25519 is platform-neutral and slow (a minute of server
+#     routes); its Linux run is the one that matters.
+name: Platform gates
+
+on:
+  # Every branch, not only main: a lane that can only be watched after a merge
+  # is a lane nobody watches before one.
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Same policy as ci.yml: a branch cancels its own superseded run; main never
+# cancels, and its group carries the SHA so two main runs never share one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'shared' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# The gates' environment, minus DATABASE_URL on purpose (see the header).
+env:
+  FIELD_ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000000'
+  SESSION_SECRET: test-session-secret-at-least-32-chars-long
+  EXSIEM_OFFLINE: 'true'
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    # npm ci on the Windows image is the slow part (Defender scans every file
+    # it writes); the exe gate then builds and runs a real executable and
+    # waits on the Task Scheduler. Measured nothing yet — first runs say.
+    timeout-minutes: 45
+    defaults:
+      run:
+        # Git Bash, so each step reads like its ci.yml counterpart and
+        # `set -euo pipefail` means what it means there.
+        shell: bash
+    steps:
+      # Git for Windows on the hosted image defaults to core.autocrlf=true,
+      # which checks every text file out with CRLF. The gates read sources and
+      # generate scripts line by line and would be testing a tree no Linux or
+      # macOS checkout has.
+      - name: Check out with the line endings the repository has (no autocrlf)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # ci.yml's pre-flight, the portable half: the marker grep (Git Bash has
+      # grep). The version-surface check follows once Node is set up, in Node,
+      # because the image has `python` but not `python3` on PATH.
+      - name: 'Repo integrity (pre-flight: no conflict markers)'
+        run: |
+          set -euo pipefail
+          if grep -rn --line-number -E '^<{7} ' \
+               --include='*.ts' --include='*.tsx' --include='*.js' --include='*.cjs' \
+               --include='*.mjs' --include='*.json' --include='*.md' --include='*.sh' \
+               --include='*.yml' --include='*.yaml' --include='*.sql' \
+               --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist \
+               --exclude='repo-integrity.test.ts' . ; then
+            echo "::error::unresolved merge conflict markers are committed (see above)"
+            exit 1
+          fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: 'Repo integrity (pre-flight: VERSION, package.json and package-lock.json agree)'
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const v = fs.readFileSync("VERSION", "utf8").trim();
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+            const bad = [["package.json", pkg.version], ["package-lock.json", lock.version], ["package-lock.json packages[\"\"]", lock.packages[""].version]]
+              .filter(([, got]) => got !== v).map(([name]) => name);
+            if (bad.length) { console.error(`VERSION is ${v} but ${bad.join(", ")} disagree`); process.exit(1); }
+            console.log(`VERSION ${v} agrees with package.json and package-lock.json`);
+          '
+      - run: npm ci
+
+      # ── The point of this runner: the Windows branches, on Windows ────────
+      - name: 'Windows executable: built from the runner''s own node.exe (signature stripped), run, installed as a SYSTEM scheduled task, config DACL read back with icacls, uninstalled'
+        run: npx tsx tests/agent-exe-build.test.ts
+      - name: 'Installer generators: the PowerShell installers parse under Windows PowerShell 5.1; the shell installers pass bash -n'
+        run: npx tsx tests/agent-installer.test.ts
+      - name: 'Windows install-directory DACL: Initialize-SecureInstallDir applied to a real directory and read back with icacls'
+        run: npx tsx tests/agent-installer-windows-acl.test.ts
+      - name: 'The agent boots on Windows as a real process (collectors arm against the real OS) and survives a persisted non-list logSources'
+        run: npx tsx tests/agent-review-core-fixes.test.ts
+      - name: 'File actions on a real Windows filesystem: collect, quarantine, restore; a junction into System32 is refused for what it resolves to'
+        run: npx tsx tests/agent-file-actions.test.ts
+      - name: 'Windows Event Log channels: spec whitelist, cursor query, XML parse, seed-at-newest (injected wevtutil; the module loads on Windows)'
+        run: npx tsx tests/agent-winlog-channels.test.ts
+      - name: 'Tamper resistance: the watchdog''s Windows probe and repair (schtasks / --register-task), the uninstall token'
+        run: npx tsx tests/agent-tamper-resistance.test.ts
+      - name: 'Persistence / autoruns monitor: Run keys and scheduled tasks (injected), MITRE technique mapping'
+        run: npx tsx tests/agent-persist.test.ts
+      - name: 'Rootcheck: win32 tasklist diff and platform gating'
+        run: npx tsx tests/agent-rootcheck.test.ts
+      - name: 'OS log collector: Windows is not its platform (exsiem-winlog.js is) — start() declines and executes nothing'
+        run: npx tsx tests/agent-oslog-collection.test.ts
+
+      # ── Platform-neutral agent gates, cheap here and worth a second platform ──
+      - name: 'Host actions (injected fs/exec): service and cron removal, backups'
+        run: npx tsx tests/agent-host-actions.test.ts
+      - name: 'Self-update: staging, swap, rollback of a running executable by rename (Windows semantics, modelled) on real temp files'
+        run: npx tsx tests/agent-selfupdate.test.ts
+      - name: 'A real proxy: absolute-form http and CONNECT tunnels carry a real agent process'
+        run: npx tsx tests/agent-proxy.test.ts
+      - name: 'Support bundle: tar written by hand is readable by the system tar; runCommand is bounded'
+        run: npx tsx tests/agent-bundle.test.ts
+      - name: 'Spool queue on real temp files: ordering, corruption, drop accounting'
+        run: npx tsx tests/agent-queue.test.ts
+      - name: 'Capability catalog agrees with the agent and the installers'
+        run: npx tsx tests/agent-capabilities.test.ts
+      - name: 'Config clamps'
+        run: npx tsx tests/agent-config-clamps.test.ts
+      - name: 'Runtime closure: every module the agent requires is shipped'
+        run: npx tsx tests/agent-runtime-closure.test.ts
+      - name: 'No undefined identifiers in agent/*.js'
+        run: npx tsx tests/agent-no-undef.test.ts
+      - name: 'Connection handling'
+        run: npx tsx tests/agent-connection.test.ts
+      - name: 'Enrollment (MemStorage, no database)'
+        run: npx tsx tests/agent-enrollment.test.ts
+      - name: 'Self-protection'
+        run: npx tsx tests/agent-selfprotect.test.ts
+      - name: 'Installer hardening: Node checksum verification fails closed; bootstrap TLS follows the runtime URL'
+        run: npx tsx tests/agent-installer-linux-hardening.test.ts
+
+      # The exe gate registers a real task and starts a real SYSTEM agent, and
+      # removes both with the executable's own --uninstall. If a gate crashed
+      # before that, say so and clean up; a leftover means a gate's own
+      # cleanup did not run, which is worth a red step of its own.
+      - name: Leave no ExSIEM Agent task or process behind on the runner
+        if: always()
+        env:
+          # Git Bash would rewrite /tn and friends into paths.
+          MSYS_NO_PATHCONV: '1'
+        run: |
+          set -euo pipefail
+          left=0
+          if schtasks /query /tn "ExSIEM Agent" >/dev/null 2>&1; then
+            echo "::warning::the scheduled task 'ExSIEM Agent' was still registered after the gates; removing it"
+            schtasks /delete /tn "ExSIEM Agent" /f
+            left=1
+          fi
+          if tasklist /fi "IMAGENAME eq ExSIEMAgent.exe" | grep -q "ExSIEMAgent.exe"; then
+            echo "::warning::an ExSIEMAgent.exe process was still running after the gates; stopping it"
+            taskkill /f /t /im ExSIEMAgent.exe
+            left=1
+          fi
+          if [ "$left" = 1 ]; then
+            echo "::error::a gate left its Windows install behind — its own uninstall did not run"
+            exit 1
+          fi
+          echo "no ExSIEM Agent task or process left on the runner"
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: 'Repo integrity (pre-flight: no conflict markers)'
+        run: |
+          set -euo pipefail
+          if grep -rn --line-number -E '^<{7} ' \
+               --include='*.ts' --include='*.tsx' --include='*.js' --include='*.cjs' \
+               --include='*.mjs' --include='*.json' --include='*.md' --include='*.sh' \
+               --include='*.yml' --include='*.yaml' --include='*.sql' \
+               --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist \
+               --exclude='repo-integrity.test.ts' . ; then
+            echo "::error::unresolved merge conflict markers are committed (see above)"
+            exit 1
+          fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: 'Repo integrity (pre-flight: VERSION, package.json and package-lock.json agree)'
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const v = fs.readFileSync("VERSION", "utf8").trim();
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+            const bad = [["package.json", pkg.version], ["package-lock.json", lock.version], ["package-lock.json packages[\"\"]", lock.packages[""].version]]
+              .filter(([, got]) => got !== v).map(([name]) => name);
+            if (bad.length) { console.error(`VERSION is ${v} but ${bad.join(", ")} disagree`); process.exit(1); }
+            console.log(`VERSION ${v} agrees with package.json and package-lock.json`);
+          '
+      - run: npm ci
+
+      # ── The point of this runner: the macOS branches, on macOS ────────────
+      - name: 'Unified log: log(1) accepts the command the collector builds, and the collector reads the real log with its real exec'
+        run: npx tsx tests/agent-oslog-collection.test.ts
+      - name: 'Installer generators: the .command parses under /bin/bash 3.2, its launchd plist passes plutil; bash -n on the shell installers'
+        run: npx tsx tests/agent-installer.test.ts
+      - name: 'Installer artifacts: every format generates; the .deb unpacks (BSD ar + tar) and carries every runtime module'
+        run: npx tsx tests/agent-installer-artifacts.test.ts
+      - name: 'File actions on a real (case-insensitive) macOS filesystem: collect, quarantine, restore; a symlinked parent into /usr/bin is refused'
+        run: npx tsx tests/agent-file-actions.test.ts
+      - name: 'The agent boots on macOS as a real process and survives a persisted non-list logSources'
+        run: npx tsx tests/agent-review-core-fixes.test.ts
+      - name: 'Persistence / autoruns monitor: LaunchAgents and LaunchDaemons plists (injected), MITRE technique mapping'
+        run: npx tsx tests/agent-persist.test.ts
+      - name: 'Rootcheck: darwin is SUID-only, and a world-writable /tmp without sticky is not flagged there'
+        run: npx tsx tests/agent-rootcheck.test.ts
+      - name: 'Tamper resistance: probe, repair and the uninstall token'
+        run: npx tsx tests/agent-tamper-resistance.test.ts
+
+      # ── Platform-neutral agent gates, cheap here and worth a second platform ──
+      - name: 'Host actions (injected fs/exec): service and cron removal, backups'
+        run: npx tsx tests/agent-host-actions.test.ts
+      - name: 'Self-update: staging, swap, rollback on real temp files'
+        run: npx tsx tests/agent-selfupdate.test.ts
+      - name: 'A real proxy: absolute-form http and CONNECT tunnels carry a real agent process'
+        run: npx tsx tests/agent-proxy.test.ts
+      - name: 'Support bundle: tar written by hand is readable by bsdtar; runCommand is bounded and a hang is killed'
+        run: npx tsx tests/agent-bundle.test.ts
+      - name: 'Spool queue on real temp files: ordering, corruption, drop accounting'
+        run: npx tsx tests/agent-queue.test.ts
+      - name: 'Capability catalog agrees with the agent and the installers'
+        run: npx tsx tests/agent-capabilities.test.ts
+      - name: 'Config clamps'
+        run: npx tsx tests/agent-config-clamps.test.ts
+      - name: 'Runtime closure: every module the agent requires is shipped'
+        run: npx tsx tests/agent-runtime-closure.test.ts
+      - name: 'No undefined identifiers in agent/*.js'
+        run: npx tsx tests/agent-no-undef.test.ts
+      - name: 'Connection handling'
+        run: npx tsx tests/agent-connection.test.ts
+      - name: 'Enrollment (MemStorage, no database)'
+        run: npx tsx tests/agent-enrollment.test.ts
+      - name: 'Self-protection'
+        run: npx tsx tests/agent-selfprotect.test.ts
+      - name: 'Installer hardening: Node checksum verification fails closed; bootstrap TLS follows the runtime URL'
+        run: npx tsx tests/agent-installer-linux-hardening.test.ts

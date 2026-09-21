@@ -116,8 +116,68 @@ async function main() {
     const f = join(tmp, `${os}.sh`);
     writeFileSync(f, generateInstaller(os, opts as any, runtimeFiles as any).body);
     const r = spawnSync("bash", ["-n", f], { encoding: "utf8" });
-    if (r.status !== 0) process.stdout.write(`     bash -n: ${r.stderr}\n`);
+    if (r.status !== 0) process.stdout.write(`     bash -n: ${r.error?.message ?? r.stderr}\n`);
     assert(r.status === 0, `${os}: generated script passes bash -n`);
+  }
+  {
+    const v = spawnSync("bash", ["--version"], { encoding: "utf8" });
+    console.log(`     (bash -n ran under: ${(v.stdout ?? "").split("\n")[0] || v.error?.message || "bash not found"})`);
+  }
+
+  // ── The same scripts, on the platform that will run them ────────────────
+  // `bash -n` above is whichever bash is on PATH. What the scripts will
+  // actually meet is macOS's own /bin/bash 3.2 (a .command double-clicked in
+  // Finder) and Windows PowerShell 5.1 (Server 2016 through 2025 ship it; the
+  // array-literal parse error this file guards against was a 5.1 one). Each
+  // is asked directly, on the lane of platform-gates.yml that has it.
+  const { onlyOn, powershell } = await import("./_platform");
+  if (onlyOn("darwin", "the macOS .command parses under /bin/bash 3.2, and its launchd plist under plutil")) {
+    const macVersion = spawnSync("/bin/bash", ["--version"], { encoding: "utf8" }).stdout ?? "";
+    assert(/version 3\.2/.test(macVersion), `macos: /bin/bash is the 3.2 Apple ships (${macVersion.split("\n")[0]})`);
+    const f = join(tmp, "macos.sh");
+    const r = spawnSync("/bin/bash", ["-n", f], { encoding: "utf8" });
+    if (r.status !== 0) process.stdout.write(`     /bin/bash -n: ${r.stderr}\n`);
+    assert(r.status === 0, "macos: the generated .command passes /bin/bash 3.2's own syntax check");
+
+    // The launchd plist is written by a heredoc inside the script. Take it as
+    // written, fill the two shell variables the way the script would, and ask
+    // Apple's own tool whether launchd would accept it.
+    const script = generateInstaller("macos", opts as any, runtimeFiles as any).body.toString("utf8");
+    const heredoc = /cat > "\$PLIST" <<EOF\n([\s\S]*?)\nEOF\n/.exec(script);
+    assert(!!heredoc, "macos: the launchd plist heredoc was located in the generated script");
+    if (heredoc) {
+      const plist = heredoc[1].replace(/\$NODE_BIN/g, "/usr/local/bin/node").replace(/\$INSTALL_DIR/g, "/opt/exsiem-agent");
+      const p = join(tmp, "com.exsiem.agent.plist");
+      writeFileSync(p, plist);
+      const lint = spawnSync("plutil", ["-lint", p], { encoding: "utf8" });
+      assert(lint.status === 0, `macos: plutil -lint accepts the plist (${(lint.stdout + lint.stderr).trim()})`);
+      const asJson = spawnSync("plutil", ["-convert", "json", "-o", "-", p], { encoding: "utf8" });
+      let parsed: any = null;
+      try { parsed = JSON.parse(asJson.stdout); } catch { /* asserted below */ }
+      assert(parsed?.Label === "com.exsiem.agent", "macos: …with the label launchctl will list it under");
+      assert(Array.isArray(parsed?.ProgramArguments) && parsed.ProgramArguments[1] === "/opt/exsiem-agent/exsiem-agent.js",
+        "macos: …running the agent entry point from the install directory");
+      assert(parsed?.WorkingDirectory === "/opt/exsiem-agent", "macos: …with the install directory as its working directory");
+      assert(parsed?.RunAtLoad === true && parsed?.KeepAlive === true, "macos: …started at load and kept alive, so a crash restarts it");
+    }
+  }
+  if (onlyOn("win32", "the generated PowerShell installers parse under Windows PowerShell 5.1")) {
+    const variants = [
+      { label: "per-agent", o: opts },
+      { label: "bootstrap", o: { agentName: "fleet", bootstrap: true, baseUrl: opts.baseUrl } },
+    ];
+    for (const v of variants) {
+      const f = join(tmp, `${v.label}.ps1`);
+      writeFileSync(f, generateInstaller("windows-ps1", v.o as any, runtimeFiles as any).body);
+      const r = powershell(
+        "$tokens = $null; $errors = $null; " +
+        `$null = [System.Management.Automation.Language.Parser]::ParseFile('${f.replace(/'/g, "''")}', [ref]$tokens, [ref]$errors); ` +
+        "if ($errors.Count -gt 0) { $errors | ForEach-Object { \"line $($_.Extent.StartLineNumber): $($_.Message)\" }; exit 1 }; " +
+        "\"parsed by PowerShell $($PSVersionTable.PSVersion)\"",
+      );
+      assert(r.ok && /^parsed by PowerShell 5\.1/.test(r.out),
+        `windows-ps1 (${v.label}): Windows PowerShell 5.1's parser reports no errors — ${r.ok ? r.out : (r.err || r.out).split("\n").slice(0, 3).join(" / ")}`);
+    }
   }
   rmSync(tmp, { recursive: true, force: true });
 
