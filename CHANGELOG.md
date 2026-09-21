@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1341.0] - 2026-09-21
+
+### Fixed
+- **The release's CI proof now waits, like its platform proof does.** 2.1340.0 made the Windows and macOS lanes a release prerequisite (audit M-11) by adding `Platform gates` to `release.yml`'s `workflow_run` trigger. That means a release run starts when **either** lane finishes, and the platform lanes are usually the quicker of the two. The new platform proof was written as a bounded poll for exactly that race; the CI proof, which predates the change and had only ever been reached after CI itself completed, was still a single question asked once. So the first automatic release after 2.1340.0 started when the platform lanes finished, asked whether a successful push-triggered CI run existed for that commit, found CI still in flight, and failed. Both proofs are now the same shape: poll on a bounded deadline, break on the first success, fail immediately on a run that concluded unsuccessfully, and distinguish that from one still running.
+- **The role ladder left `server/rbac.ts`, so the ingest hot path stopped importing the database.** `rbac.ts` imports `./db` at the top of the file, and ES module imports are hoisted — so importing *anything* from it, including its five-element privilege ordering and the pure comparison over it, evaluates `server/db.ts`, which throws when `DATABASE_URL` is unset. The new SSE role-loss check imported that comparison into `server/liveLogBus.ts`, whose own header says it is on the ingest hot path and must not pull the storage layer in. Two database-free CI steps then died on the runner with a stack trace instead of an assertion. Nothing caught it before it shipped: every gate passes locally because a developer shell exports `DATABASE_URL`, and the typecheck passes because this is a runtime throw. The ladder now lives in `server/lib/roleRank.ts`, which imports nothing; `rbac.ts` re-exports all three symbols so every caller is unchanged.
+
+### Gates
+- `tests/db-free-ci-steps-stay-db-free.test.ts` (new, 8) imports each module that must stay off the storage layer in its own subprocess with `DATABASE_URL` unset, and carries `server/rbac.ts` as a positive control that **must** throw — so "everything is clean" cannot be the answer a broken harness gives. Shown red by restoring the import that caused the outage.
+- `release-gates-are-prerequisites` 25 → 28 requires the CI proof to poll, to tell "still running" from "concluded unsuccessfully", and to bound its wait. `release-workflow-provenance` and `release-upload-authority` each pinned the single-query spelling of "succeeded"; they now accept either spelling and still refuse a proof that accepts any run, verified by weakening the filter and watching each go red.
+
+### Said plainly
+- Both defects were introduced by 2.1340.0 and found by shipping it, not by a test. The first version of the database-free gate walked every step's import closure statically and reported 113 offenders, of which the first three checked were all false; it was replaced with the narrower question it can answer exactly rather than shipped half-built.
+
 ## [2.1340.0] - 2026-09-21
 
 ### Release authority: the two workflows that could rewrite a published release
