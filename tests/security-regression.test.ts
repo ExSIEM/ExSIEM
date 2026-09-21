@@ -23380,7 +23380,105 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
-// ── 907. The inventory cap fits a real host, and a truncated list says so ────
+// ── 907. A blocklist of bad neighbourhoods, and a rule that missed the copy ──
+//
+// `Malicious Browser Extension Installed` required the extension's update URL
+// to be a raw IP or to end in `.top`, `.xyz`, `.ru`, `.tk`, `.cc`, `.su`,
+// `.pw` or `.gq`. An attacker on a `.com` was invisible — measured: a side-load
+// key pointing at `https://cdn.evil.example/crx` raised nothing anywhere in the
+// library, this rule included.
+{
+  const compile907 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `907: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `907: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const ext = compile907("server/rules/pack07-mobile-security-advanced.ts", "Malicious Browser Extension Installed");
+  const usb = compile907("server/rules/pack12-insider-threat-advanced.ts", "USB Mass Storage Device Data Transfer");
+
+  const OFFICIAL = "svchost.exe Registry value set target=HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\ExtensionInstallForcelist\\1 details=ggjhpefgjjfobnfoldnjipclpcfbgbhl;https://edge.microsoft.com/extensionwebstorebase/v1/crx";
+  for (const [line, want, why] of [
+    ["reg.exe Registry value set target=HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\ExtensionInstallForcelist\\1 details=abcdefghijklmnopabcdefghijklmnop;https://evil.example/updates.xml", true,
+      "an extension forced onto the browser by policy, updating from somebody's own server — and on a `.com`-shaped domain the old blocklist allowed"],
+    ["setup.exe Registry value set target=HKLM\\SOFTWARE\\Wow6432Node\\Google\\Chrome\\Extensions\\hlkenndednhfkekhgcdicdfddnkalmdm\\update_url details=https://cdn.evil.example/crx", true,
+      "…and the side-load key, whose whole purpose is to install from outside the store"],
+    ["setup.exe Registry value set target=HKLM\\\\SOFTWARE\\\\Wow6432Node\\\\Google\\\\Chrome\\\\Extensions\\\\hlkenndednhfkekhgcdicdfddnkalmdm\\\\update_url details=https://cdn.evil.example/crx", true,
+      "…and the same key once a JSON record has escaped its backslashes a second time, which it missed until measured"],
+    ["chrome.exe --load-extension=C:\\Users\\Public\\ext", true, "…and an unpacked extension loaded straight off disk"],
+    [OFFICIAL, false,
+      "an enterprise deploying an extension from Microsoft's OWN store, which is how it is supposed to be done"],
+    ["svchost.exe Registry value set target=HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\ExtensionInstallForcelist\\2 details=cjpalhdlnbpafiamejdnhcphjbkeiagm;https://clients2.google.com/service/update2/crx", false,
+      "…and the same from Google's own CRX service"],
+    ["chrome.exe --profile-directory=Default", false, "an ordinary browser launch"],
+  ] as Array<[string, boolean, string]>) {
+    ok(ext.fires(line) === want, `907: the extension rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(ext.pos.every((r) => r.test(OFFICIAL)) && ext.neg.some((r) => r.test(OFFICIAL)),
+    "907: …and the official-store deployment passes every positive, so the vendor-host negation is what holds it");
+  {
+    const body = ext.pos.map((r) => r.source).join("\n");
+    ok(!/\\btop\|/.test(body) && !/\\bxyz/.test(body) && !/\\bgq/.test(body),
+      "907: …and no TLD blocklist has crept back in, because an attacker on a `.com` is the case it missed");
+  }
+
+  for (const [line, want, why] of [
+    ["endpoint-dlp: file copy to removable media: source=C:\\Finance\\payroll-2026.xlsx destination=E:\\payroll-2026.xlsx user=CORP\\jdoe size=2411520", true,
+      "a finance spreadsheet copied onto a USB stick, as an endpoint DLP records it"],
+    ["MDE: FileCopiedToRemovableMedia FileName=customers.csv DeviceId=USBSTOR\\Disk&Ven_SanDisk", true,
+      "…and Defender's own event name for it"],
+    ["[EventID 6416] New external device recognized by system — user=jdoe | device=USBSTOR\\Disk&Ven_SanDisk", false,
+      "the stick being PLUGGED IN — `USB Mass Storage Device Connected` owns that, and no file has moved yet"],
+    ["sd 6:0:0:0: [sdb] Attached SCSI removable disk", false, "…and the Linux kernel seeing the same arrival"],
+    ["backup: 412 files copied to /mnt/backup by svc_backup", false, "an ordinary backup to a network path"],
+  ] as Array<[string, boolean, string]>) {
+    ok(usb.fires(line) === want, `907: the USB transfer rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  {
+    const rules = stripComments(readRuleSource());
+    const at = rules.indexOf('name: "USB Mass Storage Device Data Transfer"');
+    const logic = rules.slice(at, rules.indexOf("timeWindowMinutes", at));
+    ok(/groupBy: "user"/.test(logic),
+      "907: …and it counts per PERSON, having had no groupBy at all — a hundred copies anywhere in the company was one transfer");
+    // A groupBy is only worth having if the field RESOLVES on the records the
+    // rule matches: four rules in this library have counted into one empty
+    // bucket because their key was a name nothing set. So the gate reads the
+    // groupBy out of the rule and resolves THAT field on the two DLP spellings,
+    // rather than pinning the literal string — swapping it for a name a DLP
+    // record does not carry turns this red.
+    const key = /groupBy: "([a-z_]+)"/.exec(logic)?.[1] ?? "";
+    for (const line of [
+      "<13>Oct 05 09:12:00 WS02 endpoint-dlp: file copy to removable media: source=C:\\Finance\\payroll-2026.xlsx destination=E:\\payroll-2026.xlsx user=CORP\\jdoe size=2411520",
+      "<13>Oct 05 09:13:00 WS02 MDE: FileCopiedToRemovableMedia FileName=customers.csv DeviceId=USBSTOR\\Disk&Ven_SanDisk UserName=CORP\\jdoe",
+    ]) {
+      let v: string;
+      try {
+        const p = parseLogLine(line) as Record<string, unknown> | null;
+        v = String((p?.[key] ?? (p?.fields as Record<string, unknown> | undefined)?.[key] ?? "") as string);
+      } catch { v = ""; }
+      ok(v !== "", `907: …and "${key}" resolves on the record it counts, so the bucket names somebody  [${JSON.stringify(v)}]`);
+    }
+    ok(!rules.includes('name: "Browser Extension Persistence Installation"'),
+      "907: the prose extension rule is withdrawn from the packs");
+    ok(/"Browser Extension Persistence Installation":\s*null/.test(read("server/outOfBoxRules.ts")),
+      "907: …and declared in RETIRED_RULE_NAMES");
+  }
+
+  {
+    const m = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(m !== null && Number(m[1]) <= 332,
+      `907: the prose-chain baseline came down with this batch  [${m?.[1] ?? "absent"}]`);
+  }
+}
+
+// ── 908. The inventory cap fits a real host, and a truncated list says so ────
 // POST /api/agents/inventory kept the first 2,000 packages of a report and
 // dropped the rest silently. An Ubuntu desktop carries more than that, so its
 // tail was never assessed against OSV while the host read as fully covered.
@@ -23388,14 +23486,14 @@ function goCaseWords(src: string, probe: string): string[] {
   const routes = readRouteSource();
   const cap = /const INVENTORY_PACKAGE_CAP = (\d+);/.exec(routes);
   ok(cap !== null && Number(cap[1]) >= 6000,
-    "907: the inventory package cap is at least 6,000 — above any real host's dpkg count");
+    "908: the inventory package cap is at least 6,000 — above any real host's dpkg count");
   ok(/packages: packageList\.slice\(0, INVENTORY_PACKAGE_CAP\)/.test(routes),
-    "907: the recorded package list is cut at the named cap, not a literal");
+    "908: the recorded package list is cut at the named cap, not a literal");
   ok(/packageList\.length > INVENTORY_PACKAGE_CAP \? \{ packagesTruncated: packageList\.length \}/.test(routes),
-    "907: a report that overflows the cap is recorded as truncated, with the count it had");
+    "908: a report that overflows the cap is recorded as truncated, with the count it had");
 }
 
-// ── 908. What the server tells an agent to do is signed with a key the agent can check ─
+// ── 909. What the server tells an agent to do is signed with a key the agent can check ─
 // Manifests and actions carried only an HMAC whose key the agent does not hold
 // (it can be verified by the server alone) or a pre-shared token that sat on
 // every endpoint (anyone holding it could sign for the fleet). The Ed25519 key
@@ -23407,25 +23505,25 @@ function goCaseWords(src: string, probe: string): string[] {
   // reads the code alone, so the statement cannot satisfy it.
   const signing = read("server/agentSigning.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
   ok(!/effectiveManifestVerifyToken|AGENT_MANIFEST_SIGNING_KEY|from "\.\/activeResponse"/.test(signing),
-    "908: the Ed25519 seed is not derived from the manifest token that endpoints hold");
+    "909: the Ed25519 seed is not derived from the manifest token that endpoints hold");
   ok(/hkdfSync\("sha256", secret, "", AGENT_SIGNING_KEY_INFO, 32\)/.test(signing),
-    "908: the seed is HKDF over the master secret under the agent-signing label");
+    "909: the seed is HKDF over the master secret under the agent-signing label");
   const core = read("agent/exsiem-agent.js");
   const remoteKeys = core.slice(core.indexOf("const REMOTE_CONFIG_KEYS"), core.indexOf("];", core.indexOf("const REMOTE_CONFIG_KEYS")))
     .replace(/\/\/[^\n]*/g, "");
   ok(remoteKeys.length > 0 && /"enableAutoUpgrade"/.test(remoteKeys) && !/serverSigningKey/.test(remoteKeys),
-    "908: serverSigningKey is not a remote-pushable config key");
+    "909: serverSigningKey is not a remote-pushable config key");
   ok(/remote\.serverSigningKey !== undefined/.test(core) && /event: "remote-signing-key"/.test(core),
-    "908: a config push that carries serverSigningKey is reported as tamper, not applied");
+    "909: a config push that carries serverSigningKey is reported as tamper, not applied");
   const tick = core.indexOf("const sigVerdict = checkActionSignature(action);");
   ok(tick > 0 && tick < core.indexOf("} else if (!permitted) {", tick),
-    "908: the action signature is checked before the permission check");
+    "909: the action signature is checked before the permission check");
   const selfupdate = read("agent/exsiem-selfupdate.js");
   ok(/verifyManifestEd25519\(manifest, pinned\)/.test(selfupdate) && /reason: "bad-signature"/.test(selfupdate),
-    "908: with a key pinned, a manifest that does not verify under it is refused as bad-signature");
+    "909: with a key pinned, a manifest that does not verify under it is refused as bad-signature");
   const routes = readRouteSource();
   ok(/sigEd25519: computeActionSigEd25519\(/.test(routes) && /registerAgentSigningRoutes\(app, authenticateAgent, agentLimiter\)/.test(routes),
-    "908: pending actions carry the Ed25519 signature and the public key route is registered");
+    "909: pending actions carry the Ed25519 signature and the public key route is registered");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

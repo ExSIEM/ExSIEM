@@ -18,10 +18,13 @@
  *     printing its findings. A file not in the baseline has a baseline of 0.
  *   • Total below the baseline → a notice to run `npm run lint:baseline`, so
  *     the ratchet tightens to what you fixed. Not a failure.
- *   • `--write` refuses to record a HIGHER total than the committed one. The
- *     baseline goes down when someone fixes something; it does not go up to
- *     make a red run green. (`--allow-increase` exists for adding a rule or a
- *     directory to scope, and says so on the run that uses it.)
+ *   • `--write` refuses to record a HIGHER count for the total, for any rule
+ *     or for any file — the same three things the check reads. The baseline
+ *     goes down when someone fixes something; it does not go up to make a red
+ *     run green, and a fall in the total does not buy one file a higher cap.
+ *     (`--allow-increase` exists for a new rule, a new directory in scope, or
+ *     findings that MOVED when code was split out of one file into another,
+ *     and says on the run which entries it let rise.)
  *
  *   node tools/lint-ratchet.mjs                 # npm run lint:ratchet
  *   node tools/lint-ratchet.mjs --write         # npm run lint:baseline
@@ -347,15 +350,46 @@ const secs = ((Date.now() - t0) / 1000).toFixed(1);
 console.log(`[lint-ratchet] ${results.length} files, ${actual.total} finding(s) in ${Object.keys(actual.byFile).length} file(s), ${secs}s`);
 
 if (write) {
-  if (baseline && actual.total > baseline.total && !allowIncrease) {
-    console.error(`\n✗ Refusing to write a baseline of ${actual.total}: the committed one is ${baseline.total}.`);
-    console.error("  The baseline records what has been FIXED; it does not go up to make a red run green.");
-    console.error("  Fix the new findings (npm run lint shows the ones in files you touched), or — only when the");
-    console.error("  increase is a new rule or a new directory brought into scope — rerun with --allow-increase.");
+  // --write may record only what a CHECK run would accept, and the check below
+  // fails on any RULE and any FILE above its baseline — the total is a notice,
+  // never the verdict. This guard used to compare the total alone, which let
+  // the strict half of the contract be written away: a change that adds
+  // findings to one file and fixes more elsewhere LOWERS the total, so
+  // `npm run lint:baseline` recorded it without a word and that file's cap
+  // stayed higher for good. It happened. 2009b3a8 wrote first-time caps of 3,
+  // 5 and 1 for three new route modules while the total fell 1430 → 1412;
+  // three more route-split commits did the same with the total unchanged; and
+  // f9ff57c6 raised prefer-const 64 → 65 while the total fell by 4. Every one
+  // of those is a run the check path calls red.
+  const risen = (kind, now, before) => Object.entries(now)
+    .map(([name, n]) => ({ kind, name, n, base: before[name] ?? 0 }))
+    .filter((r) => r.n > r.base);
+  const raised = baseline
+    ? [...risen("rule", actual.byRule, baseline.byRule), ...risen("file", actual.byFile, baseline.byFile)]
+    : [];
+  const totalRose = Boolean(baseline) && actual.total > baseline.total;
+  if ((totalRose || raised.length) && !allowIncrease) {
+    console.error("\n✗ Refusing to write this baseline — it raises a cap rather than lowering one:");
+    if (totalRose) console.error(`    total: ${actual.total} > ${baseline.total}  (+${actual.total - baseline.total})`);
+    for (const r of raised.slice(0, 25)) console.error(`    ${r.kind} ${r.name}: ${r.n} > ${r.base}  (+${r.n - r.base})`);
+    if (raised.length > 25) console.error(`    … and ${raised.length - 25} more`);
+    console.error("\n  The baseline records what has been FIXED; it does not go up to make a red run green,");
+    console.error("  and that holds per rule and per file, not only for the sum: a total that fell does not buy");
+    console.error("  one file a higher cap, and `npm run lint:ratchet` fails on the entries above regardless.");
+    console.error("  Fix the new findings (npm run lint shows the ones in files you touched), or — when the rise");
+    console.error("  is real and intended: a new rule, a new directory brought into scope, or findings that MOVED");
+    console.error("  to a file that had none because code was split out of another — rerun with --allow-increase");
+    console.error("  and say which of those it is in the commit message.");
     process.exit(1);
   }
-  if (baseline && actual.total > baseline.total) {
-    console.log(`\n⚠ --allow-increase: baseline rises ${baseline.total} → ${actual.total}. Say why in the commit.`);
+  if (totalRose || raised.length) {
+    const said = [];
+    if (totalRose) said.push(`total ${baseline.total} → ${actual.total}`);
+    if (raised.length) {
+      const shown = raised.slice(0, 3).map((r) => `${r.name} ${r.base}→${r.n}`).join(", ");
+      said.push(`${raised.length} ${raised.length === 1 ? "entry" : "entries"} raised (${shown}${raised.length > 3 ? ", …" : ""})`);
+    }
+    console.log(`\n⚠ --allow-increase: ${said.join("; ")}. Say why in the commit.`);
   }
   writeFileSync(BASELINE, JSON.stringify(actual, null, 2) + "\n");
   console.log(`\n✅ wrote ${rel(BASELINE)}: total ${actual.total}, ${Object.keys(actual.byRule).length} rule(s), ${Object.keys(actual.byFile).length} file(s)`);

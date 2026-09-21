@@ -34,6 +34,7 @@
  * template it fires on is a concrete tuning task, not a vague "too noisy" feeling.
  *
  *   DATABASE_URL=…  npx tsx tools/bench-false-positives.ts [eventsPerTemplate]
+ *   DATABASE_URL=…  npx tsx tools/bench-false-positives.ts --update-baseline
  *
  * #StumpIndustriesLLC;)
  */
@@ -47,7 +48,25 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(48).to
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = randomBytes(32).toString("hex");
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 
-const PER_TEMPLATE = parseInt(process.argv[2] ?? "100", 10);
+// events-per-template is POSITIONAL and this tool also takes a flag, so it must
+// not be read off argv[2] by position: `parseInt("--update-baseline", 10)` is
+// NaN, `i < NaN` is false on the first test, and the run measures nothing while
+// still printing a 0.00% false-positive rate and writing it out. That is not
+// hypothetical — it is how 925e5f45 replaced a baseline of 5,900 clean events
+// with `"cleanEvents": 0`, and every gate run since has compared against a
+// measurement that never happened. Take the first argument that is not a flag,
+// and refuse anything that is not a usable count instead of running empty.
+const positional = process.argv.slice(2).filter((a) => !a.startsWith("-"));
+if (positional.length > 1) {
+  console.error(`✗ at most one argument (events per template); got: ${positional.join(" ")}`);
+  process.exit(2);
+}
+const PER_TEMPLATE = positional.length ? Number(positional[0]) : 100;
+if (!Number.isInteger(PER_TEMPLATE) || PER_TEMPLATE < 1) {
+  console.error(`✗ events per template must be a positive integer; got "${positional[0]}".`);
+  console.error("  Flags go anywhere on the line; the count is the only positional argument.");
+  process.exit(2);
+}
 const UPDATE = process.argv.includes("--update-baseline");
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BASELINE_PATH = join(__dirname, "..", "tests", "fixtures", "false-positive-baseline.json");
@@ -260,19 +279,42 @@ async function main(): Promise<void> {
     : null;
 
   if (UPDATE) {
+    // A run that saw no clean events reports 0.00% by definition (`fpRate` is
+    // guarded against dividing by zero), so without this the tool cheerfully
+    // records a perfect score it never measured. See the argument parsing at
+    // the top for how that happened.
+    if (cleanEvents === 0) {
+      console.log("\n  ❌ REFUSING to write a baseline from a run that measured ZERO clean events.");
+      console.log("     0.00% here is the empty-corpus answer, not a result: with no events there is");
+      console.log("     nothing for a rule to fire on. Check that tests/fixtures/benign-corpus.ts loaded");
+      console.log("     and that the events-per-template argument is a positive number.");
+      process.exit(1);
+    }
+    if (prev && typeof prev.falsePositiveRatePct === "number" && fpRate > prev.falsePositiveRatePct + 0.01) {
+      console.log(`\n  ⚠ the noise cap LOOSENS: ${prev.falsePositiveRatePct}% → ${fpRate.toFixed(2)}%.`);
+      console.log("     --update-baseline is for an alert that is genuinely wanted. Name it in the commit.");
+    }
     writeFileSync(BASELINE_PATH, JSON.stringify({
       falsePositiveRatePct: Number(fpRate.toFixed(2)),
       cleanEvents, cleanFpEvents,
       noisyRules: [...ruleHits.keys()].sort(),
     }, null, 2) + "\n");
-    console.log(`  baseline updated → FP rate ${fpRate.toFixed(2)}%, ${ruleHits.size} noisy rule(s)\n`);
+    console.log(`  baseline updated → FP rate ${fpRate.toFixed(2)}% over ${cleanEvents.toLocaleString()} clean event(s), ${ruleHits.size} noisy rule(s)\n`);
     process.exit(0);
   }
 
   // Ratchet: noise must never grow. Compared on the RATE (corpus-size independent)
   // with a small tolerance so an added benign template cannot trip it spuriously.
   if (prev && typeof prev.falsePositiveRatePct === "number") {
-    console.log(`  baseline FP rate: ${prev.falsePositiveRatePct}%   current: ${fpRate.toFixed(2)}%`);
+    // Comparing against a baseline built from nothing proves nothing, and the
+    // comparison below would pass forever: 0.00% is under any recorded rate.
+    if (!prev.cleanEvents) {
+      console.log(`\n  ❌ the committed baseline records cleanEvents: ${prev.cleanEvents ?? "(absent)"} — it measured`);
+      console.log("     no traffic, so nothing about the current run can be above or below it.");
+      console.log("     Rebuild it against the corpus: npx tsx tools/bench-false-positives.ts --update-baseline");
+      process.exit(1);
+    }
+    console.log(`  baseline FP rate: ${prev.falsePositiveRatePct}% over ${Number(prev.cleanEvents).toLocaleString()} clean event(s)   current: ${fpRate.toFixed(2)}% over ${cleanEvents.toLocaleString()}`);
     if (fpRate > prev.falsePositiveRatePct + 0.01) {
       console.log(`\n  ❌ FALSE POSITIVES INCREASED — a rule change made the library noisier on`);
       console.log("     traffic containing no attack. Tune the rule, or if the new alert is");

@@ -10,21 +10,220 @@
  * the parser corpus (logParsers.ts plus server/parsers/*.ts), so their pins
  * follow the code here.
  */
-import { NormalizedLog, _ng3Json, _restorePrimitiveCoercion, _str, normalizeLevel, safeIp, safePort, safeProto, safeUser } from "./common";
-import { parseAIControlPlaneJson, parseAzureLog, parseCloudTrail, parseCloudflare, parseContainerLog, parseEDRJson, parseGCPAuditLog, parseMCPJson, parseMcAfeeJSON, parseSuricataEVE } from "./pack01-cef";
-import { parseAWSWAF, parseAkamai, parseAzureADSignIn, parseCarbonBlack, parseDuo, parseESET, parseElasticsearchAudit, parseGoogleWorkspace, parseGuardDuty, parseImperva, parseMessageTrace, parseMimecast, parseMongoDB, parseOffice365, parseOkta, parseOneLogin, parseProofpoint, parseSentinelOne, parseSophosCentral, parseTrendMicro, parseUniFi, parseZscaler } from "./pack02-sonicwall";
-import { parseHashiCorpHclogJson, parseTraefik, parseVaultAudit } from "./pack03-apache-tomcat";
-import { parseAkamaiEtpJson } from "./pack07-aws-bedrock-azure-openai-google-vertex-ai-hu";
-import { parseAgariExtJson, parseAkamaiJson, parseAnomaliExtJson, parseAnsibleTowerExtJson, parseAppViewXJsonB144, parseArubaClearPassExtJson, parseAuthentic8Json, parseAwarenessTechJson, parseAwsCdkJson, parseAzureCdnJson, parseBarracudaEmailExtJson, parseBeyondTrustPsmJson, parseBigIdJson, parseBitSightJson, parseBradfordNacJson, parseBroadcomDlpJson, parseCalypsoAiJson, parseCarbonBlackExtJson, parseCatoJsonB143, parseCentrifyJson, parseCertManagerJsonB144, parseCheckovB166Json, parseCiscoEmailExtJson, parseCiscoIseExtJson, parseCloudFrontJsonB161, parseContrastSecJson, parseCorelight2Json, parseCrossplaneB189Json, parseCybehavenJson, parseCyberArkPsmJson, parseCybereasonExtJson, parseCyborgSecurityJson, parseCywareB173Json, parseD3SecurityB171Json, parseDataDomeJsonB141, parseDatadogAsmJson, parseDigiCertJsonB144, parseDigitalGuardianJsonB142, parseDtexJson, parseEclecticIqJson, parseEricomJson, parseExtraHopExtJson, parseFalcosidekickJson, parseFastlyWafJson, parseForcepointDlpJson, parseForescoutExtJson, parseFortisdwanJson, parseGarrisonJson, parseGigamonJson, parseHiddenLayerJson, parseHumanSecurityJson, parseImpervaCdnJson, parseIngenicoJson, parseJscramblerJson, parseKicsJson, parseKountJson, parseKubeArmorExtJson, parseMandiantAdvJson, parseMcAfeeDlpExtJson, parseMenloJson, parseMimecastExtJson, parseMitreNavJson, parseModelScanJson, parseMorphisecExtJson, parseNcrJson, parseNetflowB169Json, parseNetskopesDlpJson, parseNightfallJsonB142, parseObserveItJson, parsePanoraysJson, parsePerimeterXJson, parsePrismaSdwanJson, parseProofpointTapExtJson, parseProtectAiJson, parsePulsePolicyJson, parsePulumiJson, parseReaQtaExtJson, parseRecordedFutureExtJson, parseRfHuntJson, parseRiskReconB192Json, parseRiskifiedJson, parseRobustIntelJson, parseScrutinizerJson, parseSectigoJsonB144, parseSecurityScorecardB192Json, parseShuffleJson, parseSignalSciJson, parseSnykIacJson, parseSqreenJson, parseSquareJson, parseSshBastionJson, parseSwimlaneSyslogJson, parseSymantecDlpExtJson, parseSymantecRbiJson, parseSysdigSecureB167Json, parseTaniumExtJson, parseTeramindJson, parseTerraformCloudJson, parseTerrascanB166Json, parseTetragonB167Json, parseTfsecB166Json, parseThreatQExtJson, parseTinesExtJson, parseToastPosJson, parseTorqExtJson, parseTqHuntJson, parseTraceeB167Json, parseUpGuardJson, parseVeloCloudJson, parseVenafiJsonB144, parseVeriatoJson, parseVerifoneJson, parseViptelaJson, parseWallixSessionJson, parseZscalerDlpJson } from "./pack08-stellar-cyber-hunters-ai-code42-incydr-threa";
-import { parseA10NetworksJson, parseAbbJson, parseAcronisB197Json, parseActimizeJsonB149, parseActiveMqJson, parseAppDynamicsJson, parseAppMeshJson, parseAquaWaveB196Json, parseAquaWaveJson, parseArgusCyberJson, parseAttackerKbJson, parseAutocryptJson, parseAviNetworksJson, parseAwsIotJson, parseAwsSecLakeJson, parseAzureDevOpsJson, parseAzureFuncJson, parseAzureIotJson, parseAzureSentinelExtJson, parseBeyondCorpJson, parseBigIdExtJson, parseBigQueryExtJson, parseBioCatchJson, parseBitbucketJsonB157, parseBitdefenderExtB195Json, parseBlueCatJson, parseBoschVideoJson, parseBottomlineJson, parseC2ASecurityJson, parseCaAcf2Json, parseCernerJson, parseCfAccessJson, parseCfGamingJson, parseCfWorkersJson, parseCiscoIosXrJson, parseCitrixAdcJson, parseCofenseB155Json, parseCohesityExtJson, parseConsulConnectJsonB159, parseDatabricksExtJson, parseDatadogApmJson, parseDeepInstinctExtB195Json, parseDellPowerStoreJson, parseDeltaControlsJson, parseDepTrackJson, parseDruvaJson, parseDynatraceExtJson, parseEfficientIpJson, parseElasticApmJson, parseElasticSecExtJson, parseEmersonDeltaVJson, parseEntrustPqcJson, parseEnvoyJson, parseEpicEhrJson, parseEpssJson, parseEricssonOssJson, parseExterroJson, parseF5BigIpExtJson, parseFastlyComputeJson, parseFeaturespaceJsonB149, parseFossaJson, parseGameLiftJson, parseGameShieldJson, parseGcpChronicleJson, parseGcpFuncJson, parseGeGridJson, parseGeProficyJson, parseGenetecJson, parseGerritJson, parseGithubAdvSecJson, parseGitlabSastJson, parseGoogleSecOpsJson, parseGridinSoftJson, parseGuardKnoxJson, parseGuardiumExtJson, parseHoneywellBmsJson, parseHoneywellEnergyJson, parseHoneywellExperionJson, parseHpeNimbleJson, parseHuaweiU2000Json, parseIbmQuantumSafeJson, parseIbmSpectrumJson, parseIllumioJson, parseImpervaDamJson, parseImprivataJson, parseInTotoJsonB156, parseInfobloxExtJson, parseInfosecIqJson, parseInmarsatJson, parseIridiumJson, parseIstioJsonB159, parseJohnsonCtrlJson, parseJunosExtJson, parseKafkaJson, parseKmsPqcJson, parseKnowBe4JsonB155, parseKubeBenchB194Json, parseKubeHunterB194Json, parseKyvernoB194Json, parseLaceworkB196Json, parseLaceworkExtJson, parseLambdaJson, parseLenelJson, parseLinkerdJsonB159, parseMalwarebytesExtB195Json, parseMcAfeeDamB181Json, parseMeditechJson, parseMenAndMiceJson, parseMilestoneXprotectJson, parseMimecastAwareJson, parseMinervaLabsJson, parseNatsJson, parseNetAppOntapExtJson, parseNetskopeB148Json, parseNewRelicExtJson, parseNiceActimizeJson, parseNokiaNetActJson, parseNuanceJson, parseNuixJson, parseNvdFeedJson, parseOneTrustExtJson, parseOpaGatekeeperJson, parseOracleAuditVaultJson, parseOrcaB196Json, parseOrcaExtJson, parseOsiSoftPiJson, parsePalantirJson, parsePaloPqcJson, parsePolarisJson, parsePrismaComputeJson, parsePrismaExtJson, parsePrivitarJson, parseProofpointSaJson, parsePulsarJson, parsePureStorageJson, parseRabbitMqJson, parseRacfExtJson, parseRadwareJson, parseRedshiftExtJson, parseRelativityJson, parseRubrikExtJson, parseSchneiderBmsJson, parseSchneiderElecJson, parseSecuritiAiJson, parseSiemensDesigoJson, parseSiemensEnergyJson, parseSigstoreJson, parseSlsaJson, parseSnowflakeExtJson, parseSoftwareHouseJson, parseStarlinkJson, parseSteamGuardJson, parseSysdigB196Json, parseThalesPqcJson, parseTopSecretJson, parseTrustArcJson, parseTrustwaveDbJson, parseUmbrellaExtJson, parseUpstreamJson, parseVanguardJson, parseVeeamExtJson, parseVeritasEdiscJson, parseVulnDbJson, parseVulnersJson, parseWizExtJson, parseYokogawaJson, parseZSecureJson, parseZlTechJson, parseZosJson, parseZscalerZpaJson } from "./pack09-batch-194-json-parsers-kube-bench-kube-hunte";
-import { parseATTUSMJson, parseAWSCognitoJson, parseAWSEKSJson, parseAWSElastiCacheJson, parseAWSGlueJson, parseAWSKinesisJson, parseAWSLambdaJson, parseAWSRDSJson, parseAWSRedshiftJson, parseAWSSNSJson, parseAWSSQSJson, parseAbnormalSecurityJson, parseActimizeJson, parseAgariEmailJson, parseAlertLogicJson, parseAmbassadorJson, parseAnchoreJsonB146, parseApigeeJson, parseAquaSecurityJsonB146, parseArcherGRCJson, parseArconJson, parseArconPAMJson, parseArea1EmailJson, parseAristaEOSJson, parseArmisPlatformJson, parseArubaClpJson, parseAsanaJson, parseAsteriskJson, parseAttivoJson, parseAwakeSecurityJson, parseAxoniusJson, parseAzureContainerRegistryJson, parseAzureEventHubJson, parseAzureMonitorJson, parseAzureStorageJson, parseBetterStackJson, parseBlackBerryUEMJson, parseCentreonJson, parseCequenceJson, parseCheckmarxSastJson, parseChefAuditJson, parseCiscoCrossworkJson, parseCiscoNexusJson, parseCiscoSecureEndpointJson, parseCiscoThousandEyesJson, parseCiscoWLCJson, parseCiscoWlcExtJson, parseClairJson, parseClarotyPlatformJson, parseCohesityB139Json, parseCommvaultExtJson, parseConsulAuditJson, parseConsulConnectJson, parseCounterCraftJson, parseCriblJsonB147, parseCyberXJson, parseCyberarkPtaJson, parseCylanceOPTICSJson, parseCymmetriaJson, parseD3SOARJson, parseDataDomeJson, parseDevoJson, parseDockerScoutJson, parseDragosPlatformJson, parseDuoSecurityJson, parseExabeamJson, parseExtremeNetworksJson, parseFalcoExtJson, parseFeaturespaceJson, parseFluentdJsonB147, parseFortiApJson, parseFortiSIEMJson, parseFreeRADIUSJson, parseFreeSWITCHJson, parseFreshdeskJson, parseGCPCloudSQLJson, parseGCPDataflowJson, parseGCPIAMJson, parseGCPPubSubJson, parseGCPSpannerJson, parseGatewatcherJson, parseGitGuardianJson, parseGlooGatewayJson, parseGravwellJson, parseGraylogExtJson, parseHPEArubaJson, parseHaloITSMJson, parseHarfangLabJson, parseHubspotJson, parseHyperDXJson, parseIBMVerifyJson, parseIcingaJson, parseIllusiveJson, parseIndegyJson, parseIntercomJson, parseIronscalesJson, parseIvantiITSMJson, parseIvantiMobileIronJson, parseJamfProJson, parseJiraServiceManagementJson, parseJumioJson, parseJuniperEXJson, parseJuniperMistExtJson, parseKamailioJson, parseKubeArmorJson, parseKumaJson, parseLastlineJson, parseLogPointJson, parseLogSentinelJson, parseLogicGateJson, parseLogicMonitorJson, parseLogstashJsonB147, parseMSDefenderCloudAppsJson, parseManageEngineServiceDeskJson, parseMatrix42Json, parseMattermostJson, parseMcAfeeMVISIONCloudJson, parseMedigateHealthJson, parseMedigateJson, parseMetricStreamJson, parseMicrosoftIntuneJson, parseMicrosoftNPSJson, parseMicrosoftTeamsJson, parseNGINXPlusAPIJson, parseNetCrunchJson, parseNetskopeSSEJson, parseNonameJson, parseNotaryJson, parseNotionJson, parseNozomiNetworksJson, parseObserviumJson, parseOneTrustJson, parseOpManagerJson, parseOpenObserveJson, parseOpenSSFScorecardJson, parseOpenVASJson, parseOrdrJson, parsePacketFenceJson, parsePacketbeatJson, parsePrismaAccessJson, parsePuppetAuditJson, parseQualysVMDRJson, parseRSAAuthManagerJson, parseRancherJson, parseRapid7InsightVMJson, parseRiverbedJson, parseRubrikJson, parseRuckusExtJson, parseRuckusSmartZoneJson, parseSAPSolutionManagerJson, parseSalesforceServiceCloudJson, parseSaltSecurityJson, parseSecurityOnionJson, parseSemgrepB138Json, parseSenhaseguaJson, parseSenhaseguraJson, parseServiceNowGRCJson, parseSevOneJson, parseShuffleSOARJson, parseSigNozJson, parseSnykContainerJson, parseSnykSastJson, parseStamusNetworksJson, parseStellarCyberJson, parseSumsubJson, parseSwimLaneJson, parseSymantecCloudSOCJson, parseSysAidJson, parseSysdigB146Json, parseTenableSCJson, parseTraceableJson, parseTrapXJson, parseTrelloJson, parseTwilioJson, parseVMwareNSXJson, parseVMwareWorkspaceONEJson, parseVadeSecureJson, parseVaultExtJson, parseVectorJson, parseVeeamJson, parseVeracodeJson, parseVonageJson, parseWallixJson, parseWhatsUpGoldJson, parseZarfJson, parseZendeskJson, parseZertoB139Json, parseZingboxJson, parseZscalerZIAJson } from "./pack10-batch-147-json-parsers-logstash-fluentd-vect";
-import { parseAWSAPIGatewayJson, parseAWSBedrockJson, parseAirflowJson, parseAkamaiETPJson, parseAkamaiKonaJson, parseApacheCamelJson, parseApacheDruidJson, parseApachePulsarJson, parseApigeeGatewayJson, parseAppgateJson, parseArgoCDJson, parseArgoRolloutsJson, parseAvananJson, parseAzureAPIManagementJson, parseAzureOpenAIJson, parseBarracudaESSJson, parseBarracudaWAFJson, parseBetterUptimeJson, parseBitbucketAuditJson, parseBrakemanFlatJson, parseBroadcomEmailJson, parseCamundaBPMJson, parseChainguardEnforceJson, parseChecklyJson, parseChromeReportingJson, parseCiliumJson, parseCiscoSecureEmailJson, parseClickHouseJson, parseCloudCustodianJson, parseCockroachDBJson, parseCodeQLJson, parseCohereJson, parseCohesityAlertJson, parseCommvaultEventJson, parseConductorJson, parseCosignJson, parseCrossplaneJson, parseCymulateJson, parseCywareJson, parseD3SecurityJson, parseDTEXJson, parseDagsterJson, parseDataSunriseJson, parseDebeziumJson, parseDenyAllWAFJson, parseDigitalGuardianJson, parseDmarcReportJson, parseF5SilverlineJson, parseFalcoSyslogJson, parseFastlyNGWAFJson, parseFleetDMJson, parseFluxCDJson, parseFortiWebJson, parseFugueCloudJson, parseGHASJson, parseGenetecAccessJson, parseGigamonThreatInsightJson, parseGitLabAuditJson, parseGosecJson, parseGurucuLJson, parseHarnessCICDJson, parseHorusecJson, parseHubbleJson, parseHuggingFaceJson, parseImpervaCloudWAFJson, parseImpervaSecureSphereJson, parseInTotoJson, parseInstanaJson, parseIntuneJson, parseJamfWebhookJson, parseKafkaConnectJson, parseKandjiJson, parseKeycloakEventJson, parseKubeflowPipelinesJson, parseLangSmithJson, parseLumuNetworksJson, parseMLflowJson, parseMaaS360Json, parseMcAfeeDamJson, parseMeilisearchJson, parseMenloSecurityJson, parseMilvusJson, parseMimecastTTPJson, parseMobileIronJson, parseMuleSoftGatewayJson, parseNATSServerJson, parseNightfallJson, parseNutanixAuditJson, parseObserveITJson, parseOnvifCameraJson, parseOpenAIAPIJson, parseOpenShiftJson, parseOracleAVDFJson, parseOtIdsJson, parsePenteraJson, parsePerconaAuditJson, parsePerimeter81Json, parsePgBouncerJson, parsePineconeJson, parsePingdomJson, parsePixieJson, parsePowerScaleJson, parsePrefectJson, parseProxySQLJson, parsePuppetEnterpriseJson, parseQNAPJson, parseQdrantJson, parseRSAArcherJson, parseRadwareAppWallJson, parseRandoriJson, parseReblazeJson, parseRedpandaJson, parseRekorJson, parseRiskReconJson, parseRobustaJson, parseRspamdJson, parseRubrikEventJson, parseSaltStackJson, parseScyllaDBJson, parseSecurityScorecardJson, parseServiceNowAuditJson, parseSolarWindsDAMJson, parseSpinnakerJson, parseStyradasJson, parseSucuriWAFJson, parseSyftJson, parseSymantecDLPJson, parseSynologyJson, parseSysdigEnterpriseJson, parseTektonJson, parseTemporalJson, parseTessianJson, parseTiDBJson, parseTykGatewayJson, parseTypesenseJson, parseUptimeRobotJson, parseVersaNetworksJson, parseVertexAIJson, parseWeaviateJson, parseWorkdayJson, parseWorkspaceONEJson, parseXMCyberJson, parseZapJson, parseZeebeJson, parseZoomWebhookJson } from "./pack11-batch-105-json-parsers";
-import { parseAWSIAMJson, parseAWSS3Json, parseAnyRunJson, parseApacheNiFiJson, parseAquaSecurityJson, parseArcserveJson, parseArcticWolfJson, parseAzureBlobJson, parseAzureNSGFlowJson, parseBackupExecJson, parseBitbucketJson, parseBlueVoyantJson, parseCheckPointVPNJson, parseCiscoASAJson, parseCiscoAnyConnectJson, parseCiscoIOSJson, parseCitrixGatewayJson, parseClarotyJson, parseCode42IncydrJson, parseCommvaultJson, parseConfluenceJson, parseConnectWiseSIEMJson, parseContainerdJson, parseCortexXSOARJson, parseCowrieJson, parseCuckooJson, parseCyberArkEPMJson, parseDatabricksJson, parseDeepwatchJson, parseDellEMCPowerScaleJson, parseDragosJson, parseDruvaInSyncJson, parseEgnyteJson, parseExpelJson, parseFluentBitJson, parseFluentdJson, parseForeScoutJson, parseFortiClientVPNJson, parseFortiGateJson, parseGCPVPCFlowJson, parseGlastopfJson, parseHuntersJson, parseHybridAnalysisJson, parseIBMQRadarJson, parseIstioJson, parseKubeAuditJson, parseKubeHunterJson, parseKubeScoreJson, parseKyvernoJson, parseLinkerdJson, parseLogstashJson, parseMSDefenderXDRJson, parseNetAppONTAPJson, parseOpenCanaryJson, parsePagerDutyJson, parseRSANetWitnessJson, parseRedCanaryJson, parseRedshiftJson, parseSecuronixJson, parseSentinelOneJson, parseServiceNowJson, parseShodanAlertJson, parseSpireJson, parseSplunkESJson, parseTPotJson, parseTelegrafJson, parseTenableOTJson, parseTheHiveJson, parseThreatConnectJson, parseTrellixJson, parseVMwarevSphereJson, parseVectorPipelineJson, parseVeritasNetBackupJson, parseZeekJson, parseZeroTierJson, parseZertoJson, parseZoomJson } from "./pack12-batch-80-json-parsers";
-import { parseAWSIAMAccessAnalyzerJson, parseAWSSecurityLakeJson, parseAbsoluteSecurityJson, parseAppViewXJson, parseArubaClearPassJson, parseAzureFirewallJson, parseCarbonBlackAppControlJson, parseCertManagerJson, parseCheckPointInfinityJson, parseCiscoDuoJson, parseCiscoStealthwatchJson, parseCiscoThreatGridJson, parseCoralogixJson, parseDatadogSecurityJson, parseDelineaJson, parseDigiCertJson, parseDynatraceSecurityJson, parseElasticSecurityJson, parseEntrustHSMJson, parseEsetEndpointJson, parseF5BIGIPJson, parseFalcoRuntimeJson, parseFortiNACJson, parseGoogleCloudIDSJson, parseGraylogJson, parseHashiCorpVaultJson, parseIBMXForceExchangeJson, parseImpervaJson, parseIvantiEPMMJson, parseJFrogXrayJson, parseJamfJson, parseJuniperSRXJson, parseKnowBe4Json, parseLaceworkJson, parseLogRhythmJson, parseMDIJson, parseMSDefenderForCloudJson, parseMSEntraIDJson, parseMSIntuneJson, parseMSSentinelJson, parseMicrosoftDefenderIoTJson, parseMicrosoftGraphSecurityJson, parseNewRelicSecurityJson, parseOWASPZAPJson, parseOktaWorkforceJson, parseOneIdentityJson, parsePaloAltoPanoramaJson, parsePrismaCloudJson, parseQualysCSAMJson, parseRapid7InsightIDRJson, parseSailPointIIQJson, parseSailPointINowJson, parseSectigoJson, parseSentinelOneRangerJson, parseSnykOSSJson, parseSonatypeNexusJson, parseSophosInterceptXJson, parseSplunkNotableJson, parseTaniumThreatJson, parseTenableIOJson, parseVenafiJson, parseWizJson, parseZscalerInternetAccessJson } from "./pack14-more-endpoint-email-security";
-import { parseAWSCloudWatchAlarmJson, parseAWSDetectiveJson, parseAWSDevOpsGuru, parseAWSIdentityCenterJson, parseAWSOrganizationsJson, parseAWSRoute53ResolverJson, parseAWSSSMJson, parseAWSSecretsManagerJson, parseAWSShieldJson, parseAcronisJson, parseAnchoreJson, parseArkimeMolochJson, parseAuditbeatJson, parseAvastAVGJson, parseAzureADPIMJson, parseAzureADRiskEventJson, parseAzureAKSAuditJson, parseAzureAppServiceJson, parseAzureConditionalAccessJson, parseAzureSQLAuditJson, parseBMCHelixJson, parseBanditJson, parseBigPandaJson, parseBrakemanJson, parseCarbonBlackEDRJson, parseCheckmarxJson, parseCheckovJson, parseChefInSpecJson, parseContrastSecurity, parseCortexXDREnrichedJson, parseCrowdStrikeDeviceControlJson, parseCrowdStrikeLogscaleJson, parseCrowdStrikeOverWatchJson, parseCrowdStrikeRTRJson, parseDattoJson, parseDynatrace, parseExchangeOnlineJson, parseFortifySSC, parseFreshserviceJson, parseGCPArtifactRegistryJson, parseGCPBeyondCorpJson, parseGCPBigQueryJson, parseGCPCloudBuildJson, parseGCPCloudRunJson, parseGitGuardian, parseGitHubAdvancedSecurity, parseGitLabSecurityJson, parseGoSecJson, parseGoogleWorkspaceAdminJson, parseGoogleWorkspaceLoginJson, parseGoogleWorkspaceTokenJson, parseGrafanaOnCallJson, parseGrype, parseHarborRegistry, parseInvictiJson, parseJFrogArtifactoryJson, parseJiraWebhook, parseKICSJson, parseKubeBench, parseKubeauditJson, parseKubescape, parseMSDefenderEndpointRich, parseMSTeamsJson, parseMaaS360, parseMend, parseNetScoutArborJson, parseNeuVectorJson, parseNexpose, parseNmapJson, parseNtopngJson, parseNucleiJson, parseOpenSCAPJson, parseOpenSearchSecurityJson, parseOpsGenieJson, parseProwlerJson, parseScoutSuite, parseSemgrepJson, parseSentinelOneDeepVizJson, parseSignalSciencesJson, parseSkyhighSecurityJson, parseSonarQube, parseSonatypeLifecycleJson, parseStackRoxACS, parseSysmonJson, parseTailscaleJson, parseTerrascan, parseTetragonJson, parseTfsecJson, parseThalesCipherTrustJson, parseTraceeJson, parseTrellixATDJson, parseTrellixDLPJson, parseTrivyJson, parseTruffleHogJson, parseTwingateJson, parseVeracode, parseVictorOpsJson, parseWallarmJson, parseWebrootJson, parseWindowsKerberosJson, parseWindowsLogonJson, parseWindowsPowerShellJson, parseWindowsProcessCreateJson, parseWindowsWMIPersistenceJson } from "./pack15-batch-46-json-parsers-google-workspace-audit";
-import { parseAWSConfigJson, parseAWSInspectorJson, parseAWSMacieJson, parseAWSNetworkFirewallJson, parseAWSSecurityHubFinding, parseAbuseIPDB, parseAlgoSec, parseAlienVaultOTX, parseAnomaliJson, parseArmisJson, parseAsimilyJson, parseAttackIQJson, parseAzureADJson, parseAzureDefenderCloud, parseAzureFrontDoorJson, parseAzureKeyVaultJson, parseAzureLogicApps, parseBeyondTrustJson, parseBitsightJson, parseBlackpointCyberJson, parseBugBounty, parseCensysHost, parseCheckPointCloudGuard, parseCheckPointHarmonyJson, parseCiscoFMCJson, parseCiscoMerakiJson, parseCiscoTalos, parseCloudFrontJson, parseCloudflareLogpush, parseCofenseJson, parseCohesityJson, parseContainerScan, parseCortexXDRJson, parseCrowdStrikeFalconJson, parseCrowdStrikeIdentityJson, parseCrowdStrikeSpotlightJson, parseCybersixgillJson, parseCynet360Json, parseDigitalOcean, parseEOPAlert, parseElasticAgentWindowsEvent, parseEmailThreat, parseEntraIDProtection, parseFireMon, parseFlashpointJson, parseFortinacJson, parseGCPAuditJson, parseGCPCloudArmorJson, parseGCPCloudRun, parseGCPSCCFinding, parseGCPSecurityCommandCenter, parseGrafanaLokiJson, parseGreyNoise, parseGuardDutyJson, parseHarfanglabJson, parseIBMCloudJson, parseIBMGuardiumJson, parseIBMResilientJson, parseIaCScan, parseInsightVM, parseKasperskyJson, parseLinode, parseLookout, parseM365DefenderIncident, parseMCASAlert, parseMSDefenderEndpoint, parseMSSQLExtEventsJson, parseMandiantJson, parseMicrosoftPurview, parseMicrosoftSentinelSecurityEvent, parseMongoDBAtlasJson, parseMorphisecJson, parseMySQLAuditJson, parseNXLogWindowsEvent, parseNagiosJson, parseNessusScanJson, parseNetwrixJson, parseOCIAuditJson, parseOneLoginJson, parseOpenCTI, parseOpenStackKeystoneJson, parseOpenTelemetryJson, parseOrcaSecurityJson, parsePhishTank, parsePingIdentityJson, parsePostgreSQLAuditJson, parsePowerPlatformAudit, parseProofpointTAPJson, parseProxmoxJson, parsePulsedive, parseQualysJson, parseRecordedFuture, parseRunZeroJson, parseSafeBreachJson, parseSaviyntJson, parseSekoiaIOJson, parseSemgrep, parseSharePointAudit, parseShodanHost, parseSiemplifyJson, parseSilverfortJson, parseSophosInterceptX, parseStamusNetworks, parseSublimeSecurityJson, parseSumoInfra, parseTencentCloudJson, parseThreatQJson, parseTorqJson, parseTrellixEDR, parseTrellixHelixJson, parseTrellixNXJson, parseVMwarevCenter, parseVaronisJson, parseVelociraptorFlowJson, parseVelociraptorJson, parseVirusTotal, parseWildFireJson, parseWindowsDefenderJson, parseWindowsGPOEvent, parseWindowsRDPEvent, parseWindowsScheduledTaskEvent, parseWindowsSecurityAuditJson, parseWindowsServiceEvent, parseWinlogbeat, parseZabbixJson, parseZeroFoxJson, parseZscalerZIA } from "./pack16-batch-33-json-parsers-email-security-pam-ide";
-import { parseAWSSecurityHub, parseAqua, parseArgoCD, parseAuth0TenantLog, parseAzureDevOps, parseAzureFirewall, parseAzureSentinel, parseBitdefender, parseBoxEvents, parseCarbonBlackCloud, parseCiscoAMP, parseCiscoUmbrella, parseClaroty, parseCloudWatchJson, parseCorelight, parseCortexXDR, parseCyberArkJson, parseCybereason, parseCylance, parseDarktrace, parseDeception, parseDeepInstinct, parseDefenderIdentity, parseDragos, parseExabeam, parseExtraHop, parseExtraHopJson, parseFalcoJson, parseGCPSCC, parseGELF, parseGitHubActions, parseGitHubAudit, parseGitLabAudit, parseHuntress, parseIllumio, parseInsightIDR, parseInsightIDRAlert, parseJamf, parseJumpCloud, parseK8sAudit, parseKongGateway, parseLacework, parseLastPassReport, parseMISP, parseMSDefenderXDR, parseMalwarebytes, parseMicrosoftIntune, parseNessusScan, parseNetskope, parseNozomi, parseOPAGatekeeper, parseOnePasswordEvent, parseOrca, parseOsqueryJson, parsePantherSIEM, parsePingFederate, parsePingOneAudit, parsePrismaCloud, parseQRadar, parseQRadarJson, parseQualys, parseRapid7, parseSailPoint, parseSalesforce, parseSecureworks, parseSecuronix, parseSlackAudit, parseSnowflake, parseSnyk, parseSnykIssue, parseSophosXGJson, parseStamus, parseStrongDM, parseSumoCSE, parseSumoLogic, parseSysdig, parseSysdigSecure, parseTanium, parseTeleportJson, parseTenable, parseTerraformCloud, parseThreatLocker, parseTrendMicroXDR, parseTwistlock, parseVectra, parseVectraJson, parseWithSecure, parseWiz, parseXSOARJson, parseZscalerZPA } from "./pack17-batch-15-json-parsers";
-import { _GENERIC_JSON_KEYS, _buildGenericJsonResult, _houseCategory, parseAbnormalSecurity, parseAppDynamics, parseArea1, parseAtlassian, parseAuth0Log, parseBarracudaWebGateway, parseCaddyAccess, parseCatoJson, parseChronicle, parseCiscoSecureX, parseCiscoWebexJson, parseCloudflareAccessAudit, parseCloudflareGatewayDns, parseCloudflareGatewayHttp, parseCribl, parseDatadog, parseDockerEngineEvent, parseDropbox, parseElasticECS, parseElasticSecurity, parseFireEyeHX, parseForescoutJson, parseGlobalProtectJson, parseGoogleDrive, parseHumio, parseJuniperMistJson, parseMSTeams, parseMimecastJson, parseModSecurityAudit, parseNetflowJson, parseNewRelic, parseNutanixJson, parseObsidian, parseOktaV2, parsePagerDuty, parsePingOneJson, parseProofpointTAP, parseRubrik, parseServiceNow, parseSnort3Alert, parseSplunkHEC, parseSwimlaneSoar, parseTenableCloud, parseThousandEyes, parseTines, parseWorkday } from "./pack18-pingone";
+import {
+  NormalizedLog, _ng3Json, _restorePrimitiveCoercion, _str, normalizeLevel, safeIp, safePort, safeProto, safeUser,
+} from "./common";
+import {
+  jsonFallbackFields,
+} from "./jsonFallbackFields";
+import {
+  parseAIControlPlaneJson, parseAzureLog, parseCloudTrail, parseCloudflare, parseContainerLog, parseEDRJson, parseGCPAuditLog, parseMCPJson,
+  parseMcAfeeJSON, parseSuricataEVE,
+} from "./pack01-cef";
+import {
+  parseAWSWAF, parseAkamai, parseAzureADSignIn, parseCarbonBlack, parseDuo, parseESET, parseElasticsearchAudit, parseGoogleWorkspace, parseGuardDuty,
+  parseImperva, parseMessageTrace, parseMimecast, parseMongoDB, parseOffice365, parseOkta, parseOneLogin, parseProofpoint, parseSentinelOne,
+  parseSophosCentral, parseTrendMicro, parseUniFi, parseZscaler,
+} from "./pack02-sonicwall";
+import {
+  parseHashiCorpHclogJson, parseTraefik, parseVaultAudit,
+} from "./pack03-apache-tomcat";
+import {
+  parseAkamaiEtpJson,
+} from "./pack07-aws-bedrock-azure-openai-google-vertex-ai-hu";
+import {
+  parseAgariExtJson, parseAkamaiJson, parseAnomaliExtJson, parseAnsibleTowerExtJson, parseAppViewXJsonB144, parseArubaClearPassExtJson,
+  parseAuthentic8Json, parseAwarenessTechJson, parseAwsCdkJson, parseAzureCdnJson, parseBarracudaEmailExtJson, parseBeyondTrustPsmJson,
+  parseBigIdJson, parseBitSightJson, parseBradfordNacJson, parseBroadcomDlpJson, parseCalypsoAiJson, parseCarbonBlackExtJson, parseCatoJsonB143,
+  parseCentrifyJson, parseCertManagerJsonB144, parseCheckovB166Json, parseCiscoEmailExtJson, parseCiscoIseExtJson, parseCloudFrontJsonB161,
+  parseContrastSecJson, parseCorelight2Json, parseCrossplaneB189Json, parseCybehavenJson, parseCyberArkPsmJson, parseCybereasonExtJson,
+  parseCyborgSecurityJson, parseCywareB173Json, parseD3SecurityB171Json, parseDataDomeJsonB141, parseDatadogAsmJson, parseDigiCertJsonB144,
+  parseDigitalGuardianJsonB142, parseDtexJson, parseEclecticIqJson, parseEricomJson, parseExtraHopExtJson, parseFalcosidekickJson,
+  parseFastlyWafJson, parseForcepointDlpJson, parseForescoutExtJson, parseFortisdwanJson, parseGarrisonJson, parseGigamonJson, parseHiddenLayerJson,
+  parseHumanSecurityJson, parseImpervaCdnJson, parseIngenicoJson, parseJscramblerJson, parseKicsJson, parseKountJson, parseKubeArmorExtJson,
+  parseMandiantAdvJson, parseMcAfeeDlpExtJson, parseMenloJson, parseMimecastExtJson, parseMitreNavJson, parseModelScanJson, parseMorphisecExtJson,
+  parseNcrJson, parseNetflowB169Json, parseNetskopesDlpJson, parseNightfallJsonB142, parseObserveItJson, parsePanoraysJson, parsePerimeterXJson,
+  parsePrismaSdwanJson, parseProofpointTapExtJson, parseProtectAiJson, parsePulsePolicyJson, parsePulumiJson, parseReaQtaExtJson,
+  parseRecordedFutureExtJson, parseRfHuntJson, parseRiskReconB192Json, parseRiskifiedJson, parseRobustIntelJson, parseScrutinizerJson,
+  parseSectigoJsonB144, parseSecurityScorecardB192Json, parseShuffleJson, parseSignalSciJson, parseSnykIacJson, parseSqreenJson, parseSquareJson,
+  parseSshBastionJson, parseSwimlaneSyslogJson, parseSymantecDlpExtJson, parseSymantecRbiJson, parseSysdigSecureB167Json, parseTaniumExtJson,
+  parseTeramindJson, parseTerraformCloudJson, parseTerrascanB166Json, parseTetragonB167Json, parseTfsecB166Json, parseThreatQExtJson,
+  parseTinesExtJson, parseToastPosJson, parseTorqExtJson, parseTqHuntJson, parseTraceeB167Json, parseUpGuardJson, parseVeloCloudJson,
+  parseVenafiJsonB144, parseVeriatoJson, parseVerifoneJson, parseViptelaJson, parseWallixSessionJson, parseZscalerDlpJson,
+} from "./pack08-stellar-cyber-hunters-ai-code42-incydr-threa";
+import {
+  parseA10NetworksJson, parseAbbJson, parseAcronisB197Json, parseActimizeJsonB149, parseActiveMqJson, parseAppDynamicsJson, parseAppMeshJson,
+  parseAquaWaveB196Json, parseAquaWaveJson, parseArgusCyberJson, parseAttackerKbJson, parseAutocryptJson, parseAviNetworksJson, parseAwsIotJson,
+  parseAwsSecLakeJson, parseAzureDevOpsJson, parseAzureFuncJson, parseAzureIotJson, parseAzureSentinelExtJson, parseBeyondCorpJson,
+  parseBigIdExtJson, parseBigQueryExtJson, parseBioCatchJson, parseBitbucketJsonB157, parseBitdefenderExtB195Json, parseBlueCatJson,
+  parseBoschVideoJson, parseBottomlineJson, parseC2ASecurityJson, parseCaAcf2Json, parseCernerJson, parseCfAccessJson, parseCfGamingJson,
+  parseCfWorkersJson, parseCiscoIosXrJson, parseCitrixAdcJson, parseCofenseB155Json, parseCohesityExtJson, parseConsulConnectJsonB159,
+  parseDatabricksExtJson, parseDatadogApmJson, parseDeepInstinctExtB195Json, parseDellPowerStoreJson, parseDeltaControlsJson, parseDepTrackJson,
+  parseDruvaJson, parseDynatraceExtJson, parseEfficientIpJson, parseElasticApmJson, parseElasticSecExtJson, parseEmersonDeltaVJson,
+  parseEntrustPqcJson, parseEnvoyJson, parseEpicEhrJson, parseEpssJson, parseEricssonOssJson, parseExterroJson, parseF5BigIpExtJson,
+  parseFastlyComputeJson, parseFeaturespaceJsonB149, parseFossaJson, parseGameLiftJson, parseGameShieldJson, parseGcpChronicleJson, parseGcpFuncJson,
+  parseGeGridJson, parseGeProficyJson, parseGenetecJson, parseGerritJson, parseGithubAdvSecJson, parseGitlabSastJson, parseGoogleSecOpsJson,
+  parseGridinSoftJson, parseGuardKnoxJson, parseGuardiumExtJson, parseHoneywellBmsJson, parseHoneywellEnergyJson, parseHoneywellExperionJson,
+  parseHpeNimbleJson, parseHuaweiU2000Json, parseIbmQuantumSafeJson, parseIbmSpectrumJson, parseIllumioJson, parseImpervaDamJson, parseImprivataJson,
+  parseInTotoJsonB156, parseInfobloxExtJson, parseInfosecIqJson, parseInmarsatJson, parseIridiumJson, parseIstioJsonB159, parseJohnsonCtrlJson,
+  parseJunosExtJson, parseKafkaJson, parseKmsPqcJson, parseKnowBe4JsonB155, parseKubeBenchB194Json, parseKubeHunterB194Json, parseKyvernoB194Json,
+  parseLaceworkB196Json, parseLaceworkExtJson, parseLambdaJson, parseLenelJson, parseLinkerdJsonB159, parseMalwarebytesExtB195Json,
+  parseMcAfeeDamB181Json, parseMeditechJson, parseMenAndMiceJson, parseMilestoneXprotectJson, parseMimecastAwareJson, parseMinervaLabsJson,
+  parseNatsJson, parseNetAppOntapExtJson, parseNetskopeB148Json, parseNewRelicExtJson, parseNiceActimizeJson, parseNokiaNetActJson, parseNuanceJson,
+  parseNuixJson, parseNvdFeedJson, parseOneTrustExtJson, parseOpaGatekeeperJson, parseOracleAuditVaultJson, parseOrcaB196Json, parseOrcaExtJson,
+  parseOsiSoftPiJson, parsePalantirJson, parsePaloPqcJson, parsePolarisJson, parsePrismaComputeJson, parsePrismaExtJson, parsePrivitarJson,
+  parseProofpointSaJson, parsePulsarJson, parsePureStorageJson, parseRabbitMqJson, parseRacfExtJson, parseRadwareJson, parseRedshiftExtJson,
+  parseRelativityJson, parseRubrikExtJson, parseSchneiderBmsJson, parseSchneiderElecJson, parseSecuritiAiJson, parseSiemensDesigoJson,
+  parseSiemensEnergyJson, parseSigstoreJson, parseSlsaJson, parseSnowflakeExtJson, parseSoftwareHouseJson, parseStarlinkJson, parseSteamGuardJson,
+  parseSysdigB196Json, parseThalesPqcJson, parseTopSecretJson, parseTrustArcJson, parseTrustwaveDbJson, parseUmbrellaExtJson, parseUpstreamJson,
+  parseVanguardJson, parseVeeamExtJson, parseVeritasEdiscJson, parseVulnDbJson, parseVulnersJson, parseWizExtJson, parseYokogawaJson,
+  parseZSecureJson, parseZlTechJson, parseZosJson, parseZscalerZpaJson,
+} from "./pack09-batch-194-json-parsers-kube-bench-kube-hunte";
+import {
+  parseATTUSMJson, parseAWSCognitoJson, parseAWSEKSJson, parseAWSElastiCacheJson, parseAWSGlueJson, parseAWSKinesisJson, parseAWSLambdaJson,
+  parseAWSRDSJson, parseAWSRedshiftJson, parseAWSSNSJson, parseAWSSQSJson, parseAbnormalSecurityJson, parseActimizeJson, parseAgariEmailJson,
+  parseAlertLogicJson, parseAmbassadorJson, parseAnchoreJsonB146, parseApigeeJson, parseAquaSecurityJsonB146, parseArcherGRCJson, parseArconJson,
+  parseArconPAMJson, parseArea1EmailJson, parseAristaEOSJson, parseArmisPlatformJson, parseArubaClpJson, parseAsanaJson, parseAsteriskJson,
+  parseAttivoJson, parseAwakeSecurityJson, parseAxoniusJson, parseAzureContainerRegistryJson, parseAzureEventHubJson, parseAzureMonitorJson,
+  parseAzureStorageJson, parseBetterStackJson, parseBlackBerryUEMJson, parseCentreonJson, parseCequenceJson, parseCheckmarxSastJson,
+  parseChefAuditJson, parseCiscoCrossworkJson, parseCiscoNexusJson, parseCiscoSecureEndpointJson, parseCiscoThousandEyesJson, parseCiscoWLCJson,
+  parseCiscoWlcExtJson, parseClairJson, parseClarotyPlatformJson, parseCohesityB139Json, parseCommvaultExtJson, parseConsulAuditJson,
+  parseConsulConnectJson, parseCounterCraftJson, parseCriblJsonB147, parseCyberXJson, parseCyberarkPtaJson, parseCylanceOPTICSJson,
+  parseCymmetriaJson, parseD3SOARJson, parseDataDomeJson, parseDevoJson, parseDockerScoutJson, parseDragosPlatformJson, parseDuoSecurityJson,
+  parseExabeamJson, parseExtremeNetworksJson, parseFalcoExtJson, parseFeaturespaceJson, parseFluentdJsonB147, parseFortiApJson, parseFortiSIEMJson,
+  parseFreeRADIUSJson, parseFreeSWITCHJson, parseFreshdeskJson, parseGCPCloudSQLJson, parseGCPDataflowJson, parseGCPIAMJson, parseGCPPubSubJson,
+  parseGCPSpannerJson, parseGatewatcherJson, parseGitGuardianJson, parseGlooGatewayJson, parseGravwellJson, parseGraylogExtJson, parseHPEArubaJson,
+  parseHaloITSMJson, parseHarfangLabJson, parseHubspotJson, parseHyperDXJson, parseIBMVerifyJson, parseIcingaJson, parseIllusiveJson,
+  parseIndegyJson, parseIntercomJson, parseIronscalesJson, parseIvantiITSMJson, parseIvantiMobileIronJson, parseJamfProJson,
+  parseJiraServiceManagementJson, parseJumioJson, parseJuniperEXJson, parseJuniperMistExtJson, parseKamailioJson, parseKubeArmorJson, parseKumaJson,
+  parseLastlineJson, parseLogPointJson, parseLogSentinelJson, parseLogicGateJson, parseLogicMonitorJson, parseLogstashJsonB147,
+  parseMSDefenderCloudAppsJson, parseManageEngineServiceDeskJson, parseMatrix42Json, parseMattermostJson, parseMcAfeeMVISIONCloudJson,
+  parseMedigateHealthJson, parseMedigateJson, parseMetricStreamJson, parseMicrosoftIntuneJson, parseMicrosoftNPSJson, parseMicrosoftTeamsJson,
+  parseNGINXPlusAPIJson, parseNetCrunchJson, parseNetskopeSSEJson, parseNonameJson, parseNotaryJson, parseNotionJson, parseNozomiNetworksJson,
+  parseObserviumJson, parseOneTrustJson, parseOpManagerJson, parseOpenObserveJson, parseOpenSSFScorecardJson, parseOpenVASJson, parseOrdrJson,
+  parsePacketFenceJson, parsePacketbeatJson, parsePrismaAccessJson, parsePuppetAuditJson, parseQualysVMDRJson, parseRSAAuthManagerJson,
+  parseRancherJson, parseRapid7InsightVMJson, parseRiverbedJson, parseRubrikJson, parseRuckusExtJson, parseRuckusSmartZoneJson,
+  parseSAPSolutionManagerJson, parseSalesforceServiceCloudJson, parseSaltSecurityJson, parseSecurityOnionJson, parseSemgrepB138Json,
+  parseSenhaseguaJson, parseSenhaseguraJson, parseServiceNowGRCJson, parseSevOneJson, parseShuffleSOARJson, parseSigNozJson, parseSnykContainerJson,
+  parseSnykSastJson, parseStamusNetworksJson, parseStellarCyberJson, parseSumsubJson, parseSwimLaneJson, parseSymantecCloudSOCJson, parseSysAidJson,
+  parseSysdigB146Json, parseTenableSCJson, parseTraceableJson, parseTrapXJson, parseTrelloJson, parseTwilioJson, parseVMwareNSXJson,
+  parseVMwareWorkspaceONEJson, parseVadeSecureJson, parseVaultExtJson, parseVectorJson, parseVeeamJson, parseVeracodeJson, parseVonageJson,
+  parseWallixJson, parseWhatsUpGoldJson, parseZarfJson, parseZendeskJson, parseZertoB139Json, parseZingboxJson, parseZscalerZIAJson,
+} from "./pack10-batch-147-json-parsers-logstash-fluentd-vect";
+import {
+  parseAWSAPIGatewayJson, parseAWSBedrockJson, parseAirflowJson, parseAkamaiETPJson, parseAkamaiKonaJson, parseApacheCamelJson, parseApacheDruidJson,
+  parseApachePulsarJson, parseApigeeGatewayJson, parseAppgateJson, parseArgoCDJson, parseArgoRolloutsJson, parseAvananJson,
+  parseAzureAPIManagementJson, parseAzureOpenAIJson, parseBarracudaESSJson, parseBarracudaWAFJson, parseBetterUptimeJson, parseBitbucketAuditJson,
+  parseBrakemanFlatJson, parseBroadcomEmailJson, parseCamundaBPMJson, parseChainguardEnforceJson, parseChecklyJson, parseChromeReportingJson,
+  parseCiliumJson, parseCiscoSecureEmailJson, parseClickHouseJson, parseCloudCustodianJson, parseCockroachDBJson, parseCodeQLJson, parseCohereJson,
+  parseCohesityAlertJson, parseCommvaultEventJson, parseConductorJson, parseCosignJson, parseCrossplaneJson, parseCymulateJson, parseCywareJson,
+  parseD3SecurityJson, parseDTEXJson, parseDagsterJson, parseDataSunriseJson, parseDebeziumJson, parseDenyAllWAFJson, parseDigitalGuardianJson,
+  parseDmarcReportJson, parseF5SilverlineJson, parseFalcoSyslogJson, parseFastlyNGWAFJson, parseFleetDMJson, parseFluxCDJson, parseFortiWebJson,
+  parseFugueCloudJson, parseGHASJson, parseGenetecAccessJson, parseGigamonThreatInsightJson, parseGitLabAuditJson, parseGosecJson, parseGurucuLJson,
+  parseHarnessCICDJson, parseHorusecJson, parseHubbleJson, parseHuggingFaceJson, parseImpervaCloudWAFJson, parseImpervaSecureSphereJson,
+  parseInTotoJson, parseInstanaJson, parseIntuneJson, parseJamfWebhookJson, parseKafkaConnectJson, parseKandjiJson, parseKeycloakEventJson,
+  parseKubeflowPipelinesJson, parseLangSmithJson, parseLumuNetworksJson, parseMLflowJson, parseMaaS360Json, parseMcAfeeDamJson, parseMeilisearchJson,
+  parseMenloSecurityJson, parseMilvusJson, parseMimecastTTPJson, parseMobileIronJson, parseMuleSoftGatewayJson, parseNATSServerJson,
+  parseNightfallJson, parseNutanixAuditJson, parseObserveITJson, parseOnvifCameraJson, parseOpenAIAPIJson, parseOpenShiftJson, parseOracleAVDFJson,
+  parseOtIdsJson, parsePenteraJson, parsePerconaAuditJson, parsePerimeter81Json, parsePgBouncerJson, parsePineconeJson, parsePingdomJson,
+  parsePixieJson, parsePowerScaleJson, parsePrefectJson, parseProxySQLJson, parsePuppetEnterpriseJson, parseQNAPJson, parseQdrantJson,
+  parseRSAArcherJson, parseRadwareAppWallJson, parseRandoriJson, parseReblazeJson, parseRedpandaJson, parseRekorJson, parseRiskReconJson,
+  parseRobustaJson, parseRspamdJson, parseRubrikEventJson, parseSaltStackJson, parseScyllaDBJson, parseSecurityScorecardJson,
+  parseServiceNowAuditJson, parseSolarWindsDAMJson, parseSpinnakerJson, parseStyradasJson, parseSucuriWAFJson, parseSyftJson, parseSymantecDLPJson,
+  parseSynologyJson, parseSysdigEnterpriseJson, parseTektonJson, parseTemporalJson, parseTessianJson, parseTiDBJson, parseTykGatewayJson,
+  parseTypesenseJson, parseUptimeRobotJson, parseVersaNetworksJson, parseVertexAIJson, parseWeaviateJson, parseWorkdayJson, parseWorkspaceONEJson,
+  parseXMCyberJson, parseZapJson, parseZeebeJson, parseZoomWebhookJson,
+} from "./pack11-batch-105-json-parsers";
+import {
+  parseAWSIAMJson, parseAWSS3Json, parseAnyRunJson, parseApacheNiFiJson, parseAquaSecurityJson, parseArcserveJson, parseArcticWolfJson,
+  parseAzureBlobJson, parseAzureNSGFlowJson, parseBackupExecJson, parseBitbucketJson, parseBlueVoyantJson, parseCheckPointVPNJson, parseCiscoASAJson,
+  parseCiscoAnyConnectJson, parseCiscoIOSJson, parseCitrixGatewayJson, parseClarotyJson, parseCode42IncydrJson, parseCommvaultJson,
+  parseConfluenceJson, parseConnectWiseSIEMJson, parseContainerdJson, parseCortexXSOARJson, parseCowrieJson, parseCuckooJson, parseCyberArkEPMJson,
+  parseDatabricksJson, parseDeepwatchJson, parseDellEMCPowerScaleJson, parseDragosJson, parseDruvaInSyncJson, parseEgnyteJson, parseExpelJson,
+  parseFluentBitJson, parseFluentdJson, parseForeScoutJson, parseFortiClientVPNJson, parseFortiGateJson, parseGCPVPCFlowJson, parseGlastopfJson,
+  parseHuntersJson, parseHybridAnalysisJson, parseIBMQRadarJson, parseIstioJson, parseKubeAuditJson, parseKubeHunterJson, parseKubeScoreJson,
+  parseKyvernoJson, parseLinkerdJson, parseLogstashJson, parseMSDefenderXDRJson, parseNetAppONTAPJson, parseOpenCanaryJson, parsePagerDutyJson,
+  parseRSANetWitnessJson, parseRedCanaryJson, parseRedshiftJson, parseSecuronixJson, parseSentinelOneJson, parseServiceNowJson, parseShodanAlertJson,
+  parseSpireJson, parseSplunkESJson, parseTPotJson, parseTelegrafJson, parseTenableOTJson, parseTheHiveJson, parseThreatConnectJson,
+  parseTrellixJson, parseVMwarevSphereJson, parseVectorPipelineJson, parseVeritasNetBackupJson, parseZeekJson, parseZeroTierJson, parseZertoJson,
+  parseZoomJson,
+} from "./pack12-batch-80-json-parsers";
+import {
+  parseAWSIAMAccessAnalyzerJson, parseAWSSecurityLakeJson, parseAbsoluteSecurityJson, parseAppViewXJson, parseArubaClearPassJson,
+  parseAzureFirewallJson, parseCarbonBlackAppControlJson, parseCertManagerJson, parseCheckPointInfinityJson, parseCiscoDuoJson,
+  parseCiscoStealthwatchJson, parseCiscoThreatGridJson, parseCoralogixJson, parseDatadogSecurityJson, parseDelineaJson, parseDigiCertJson,
+  parseDynatraceSecurityJson, parseElasticSecurityJson, parseEntrustHSMJson, parseEsetEndpointJson, parseF5BIGIPJson, parseFalcoRuntimeJson,
+  parseFortiNACJson, parseGoogleCloudIDSJson, parseGraylogJson, parseHashiCorpVaultJson, parseIBMXForceExchangeJson, parseImpervaJson,
+  parseIvantiEPMMJson, parseJFrogXrayJson, parseJamfJson, parseJuniperSRXJson, parseKnowBe4Json, parseLaceworkJson, parseLogRhythmJson, parseMDIJson,
+  parseMSDefenderForCloudJson, parseMSEntraIDJson, parseMSIntuneJson, parseMSSentinelJson, parseMicrosoftDefenderIoTJson,
+  parseMicrosoftGraphSecurityJson, parseNewRelicSecurityJson, parseOWASPZAPJson, parseOktaWorkforceJson, parseOneIdentityJson,
+  parsePaloAltoPanoramaJson, parsePrismaCloudJson, parseQualysCSAMJson, parseRapid7InsightIDRJson, parseSailPointIIQJson, parseSailPointINowJson,
+  parseSectigoJson, parseSentinelOneRangerJson, parseSnykOSSJson, parseSonatypeNexusJson, parseSophosInterceptXJson, parseSplunkNotableJson,
+  parseTaniumThreatJson, parseTenableIOJson, parseVenafiJson, parseWizJson, parseZscalerInternetAccessJson,
+} from "./pack14-more-endpoint-email-security";
+import {
+  parseAWSCloudWatchAlarmJson, parseAWSDetectiveJson, parseAWSDevOpsGuru, parseAWSIdentityCenterJson, parseAWSOrganizationsJson,
+  parseAWSRoute53ResolverJson, parseAWSSSMJson, parseAWSSecretsManagerJson, parseAWSShieldJson, parseAcronisJson, parseAnchoreJson,
+  parseArkimeMolochJson, parseAuditbeatJson, parseAvastAVGJson, parseAzureADPIMJson, parseAzureADRiskEventJson, parseAzureAKSAuditJson,
+  parseAzureAppServiceJson, parseAzureConditionalAccessJson, parseAzureSQLAuditJson, parseBMCHelixJson, parseBanditJson, parseBigPandaJson,
+  parseBrakemanJson, parseCarbonBlackEDRJson, parseCheckmarxJson, parseCheckovJson, parseChefInSpecJson, parseContrastSecurity,
+  parseCortexXDREnrichedJson, parseCrowdStrikeDeviceControlJson, parseCrowdStrikeLogscaleJson, parseCrowdStrikeOverWatchJson,
+  parseCrowdStrikeRTRJson, parseDattoJson, parseDynatrace, parseExchangeOnlineJson, parseFortifySSC, parseFreshserviceJson,
+  parseGCPArtifactRegistryJson, parseGCPBeyondCorpJson, parseGCPBigQueryJson, parseGCPCloudBuildJson, parseGCPCloudRunJson, parseGitGuardian,
+  parseGitHubAdvancedSecurity, parseGitLabSecurityJson, parseGoSecJson, parseGoogleWorkspaceAdminJson, parseGoogleWorkspaceLoginJson,
+  parseGoogleWorkspaceTokenJson, parseGrafanaOnCallJson, parseGrype, parseHarborRegistry, parseInvictiJson, parseJFrogArtifactoryJson,
+  parseJiraWebhook, parseKICSJson, parseKubeBench, parseKubeauditJson, parseKubescape, parseMSDefenderEndpointRich, parseMSTeamsJson, parseMaaS360,
+  parseMend, parseNetScoutArborJson, parseNeuVectorJson, parseNexpose, parseNmapJson, parseNtopngJson, parseNucleiJson, parseOpenSCAPJson,
+  parseOpenSearchSecurityJson, parseOpsGenieJson, parseProwlerJson, parseScoutSuite, parseSemgrepJson, parseSentinelOneDeepVizJson,
+  parseSignalSciencesJson, parseSkyhighSecurityJson, parseSonarQube, parseSonatypeLifecycleJson, parseStackRoxACS, parseSysmonJson,
+  parseTailscaleJson, parseTerrascan, parseTetragonJson, parseTfsecJson, parseThalesCipherTrustJson, parseTraceeJson, parseTrellixATDJson,
+  parseTrellixDLPJson, parseTrivyJson, parseTruffleHogJson, parseTwingateJson, parseVeracode, parseVictorOpsJson, parseWallarmJson, parseWebrootJson,
+  parseWindowsKerberosJson, parseWindowsLogonJson, parseWindowsPowerShellJson, parseWindowsProcessCreateJson, parseWindowsWMIPersistenceJson,
+} from "./pack15-batch-46-json-parsers-google-workspace-audit";
+import {
+  parseAWSConfigJson, parseAWSInspectorJson, parseAWSMacieJson, parseAWSNetworkFirewallJson, parseAWSSecurityHubFinding, parseAbuseIPDB,
+  parseAlgoSec, parseAlienVaultOTX, parseAnomaliJson, parseArmisJson, parseAsimilyJson, parseAttackIQJson, parseAzureADJson, parseAzureDefenderCloud,
+  parseAzureFrontDoorJson, parseAzureKeyVaultJson, parseAzureLogicApps, parseBeyondTrustJson, parseBitsightJson, parseBlackpointCyberJson,
+  parseBugBounty, parseCensysHost, parseCheckPointCloudGuard, parseCheckPointHarmonyJson, parseCiscoFMCJson, parseCiscoMerakiJson, parseCiscoTalos,
+  parseCloudFrontJson, parseCloudflareLogpush, parseCofenseJson, parseCohesityJson, parseContainerScan, parseCortexXDRJson,
+  parseCrowdStrikeFalconJson, parseCrowdStrikeIdentityJson, parseCrowdStrikeSpotlightJson, parseCybersixgillJson, parseCynet360Json,
+  parseDigitalOcean, parseEOPAlert, parseElasticAgentWindowsEvent, parseEmailThreat, parseEntraIDProtection, parseFireMon, parseFlashpointJson,
+  parseFortinacJson, parseGCPAuditJson, parseGCPCloudArmorJson, parseGCPCloudRun, parseGCPSCCFinding, parseGCPSecurityCommandCenter,
+  parseGrafanaLokiJson, parseGreyNoise, parseGuardDutyJson, parseHarfanglabJson, parseIBMCloudJson, parseIBMGuardiumJson, parseIBMResilientJson,
+  parseIaCScan, parseInsightVM, parseKasperskyJson, parseLinode, parseLookout, parseM365DefenderIncident, parseMCASAlert, parseMSDefenderEndpoint,
+  parseMSSQLExtEventsJson, parseMandiantJson, parseMicrosoftPurview, parseMicrosoftSentinelSecurityEvent, parseMongoDBAtlasJson, parseMorphisecJson,
+  parseMySQLAuditJson, parseNXLogWindowsEvent, parseNagiosJson, parseNessusScanJson, parseNetwrixJson, parseOCIAuditJson, parseOneLoginJson,
+  parseOpenCTI, parseOpenStackKeystoneJson, parseOpenTelemetryJson, parseOrcaSecurityJson, parsePhishTank, parsePingIdentityJson,
+  parsePostgreSQLAuditJson, parsePowerPlatformAudit, parseProofpointTAPJson, parseProxmoxJson, parsePulsedive, parseQualysJson, parseRecordedFuture,
+  parseRunZeroJson, parseSafeBreachJson, parseSaviyntJson, parseSekoiaIOJson, parseSemgrep, parseSharePointAudit, parseShodanHost,
+  parseSiemplifyJson, parseSilverfortJson, parseSophosInterceptX, parseStamusNetworks, parseSublimeSecurityJson, parseSumoInfra,
+  parseTencentCloudJson, parseThreatQJson, parseTorqJson, parseTrellixEDR, parseTrellixHelixJson, parseTrellixNXJson, parseVMwarevCenter,
+  parseVaronisJson, parseVelociraptorFlowJson, parseVelociraptorJson, parseVirusTotal, parseWildFireJson, parseWindowsDefenderJson,
+  parseWindowsGPOEvent, parseWindowsRDPEvent, parseWindowsScheduledTaskEvent, parseWindowsSecurityAuditJson, parseWindowsServiceEvent,
+  parseWinlogbeat, parseZabbixJson, parseZeroFoxJson, parseZscalerZIA,
+} from "./pack16-batch-33-json-parsers-email-security-pam-ide";
+import {
+  parseAWSSecurityHub, parseAqua, parseArgoCD, parseAuth0TenantLog, parseAzureDevOps, parseAzureFirewall, parseAzureSentinel, parseBitdefender,
+  parseBoxEvents, parseCarbonBlackCloud, parseCiscoAMP, parseCiscoUmbrella, parseClaroty, parseCloudWatchJson, parseCorelight, parseCortexXDR,
+  parseCyberArkJson, parseCybereason, parseCylance, parseDarktrace, parseDeception, parseDeepInstinct, parseDefenderIdentity, parseDragos,
+  parseExabeam, parseExtraHop, parseExtraHopJson, parseFalcoJson, parseGCPSCC, parseGELF, parseGitHubActions, parseGitHubAudit, parseGitLabAudit,
+  parseHuntress, parseIllumio, parseInsightIDR, parseInsightIDRAlert, parseJamf, parseJumpCloud, parseK8sAudit, parseKongGateway, parseLacework,
+  parseLastPassReport, parseMISP, parseMSDefenderXDR, parseMalwarebytes, parseMicrosoftIntune, parseNessusScan, parseNetskope, parseNozomi,
+  parseOPAGatekeeper, parseOnePasswordEvent, parseOrca, parseOsqueryJson, parsePantherSIEM, parsePingFederate, parsePingOneAudit, parsePrismaCloud,
+  parseQRadar, parseQRadarJson, parseQualys, parseRapid7, parseSailPoint, parseSalesforce, parseSecureworks, parseSecuronix, parseSlackAudit,
+  parseSnowflake, parseSnyk, parseSnykIssue, parseSophosXGJson, parseStamus, parseStrongDM, parseSumoCSE, parseSumoLogic, parseSysdig,
+  parseSysdigSecure, parseTanium, parseTeleportJson, parseTenable, parseTerraformCloud, parseThreatLocker, parseTrendMicroXDR, parseTwistlock,
+  parseVectra, parseVectraJson, parseWithSecure, parseWiz, parseXSOARJson, parseZscalerZPA,
+} from "./pack17-batch-15-json-parsers";
+import {
+  _GENERIC_JSON_KEYS, _buildGenericJsonResult, _houseCategory, parseAbnormalSecurity, parseAppDynamics, parseArea1, parseAtlassian, parseAuth0Log,
+  parseBarracudaWebGateway, parseCaddyAccess, parseCatoJson, parseChronicle, parseCiscoSecureX, parseCiscoWebexJson, parseCloudflareAccessAudit,
+  parseCloudflareGatewayDns, parseCloudflareGatewayHttp, parseCribl, parseDatadog, parseDockerEngineEvent, parseDropbox, parseElasticECS,
+  parseElasticSecurity, parseFireEyeHX, parseForescoutJson, parseGlobalProtectJson, parseGoogleDrive, parseHumio, parseJuniperMistJson, parseMSTeams,
+  parseMimecastJson, parseModSecurityAudit, parseNetflowJson, parseNewRelic, parseNutanixJson, parseObsidian, parseOktaV2, parsePagerDuty,
+  parsePingOneJson, parseProofpointTAP, parseRubrik, parseServiceNow, parseSnort3Alert, parseSplunkHEC, parseSwimlaneSoar, parseTenableCloud,
+  parseThousandEyes, parseTines, parseWorkday,
+} from "./pack18-pingone";
 
 export function parseJSON(line: string): NormalizedLog | null {
   const NG = _ng3Json(line);
@@ -3580,87 +3779,10 @@ export function parseJSON(line: string): NormalizedLog | null {
       }
       return new Date();
     })();
-    // Common nested IP paths used by MongoDB (attr.client = "ip:port"),
-    // Kibana / ECS (client.ip), Okta-style (client.ipAddress, actor.ipAddress),
-    // GCP (requestMetadata.callerIp), Suricata/EVE (data.srcip).
-    const _nestedSrcIp = (() => {
-      const cand =
-        obj?.attr?.client ?? obj?.attr?.remote ?? obj?.attr?.from
-        ?? obj?.client?.ip ?? obj?.client?.ipAddress ?? obj?.client?.address
-        ?? obj?.client?.ip_address ?? obj?.actor?.ip_address
-        ?? obj?.actor?.ipAddress ?? obj?.actor?.ip
-        ?? obj?.requestMetadata?.callerIp
-        ?? obj?.data?.srcip ?? obj?.data?.src_ip ?? obj?.data?.client_ip
-        ?? obj?.http?.remote_ip ?? obj?.connection?.remote_ip
-        ?? obj?.network?.client?.ip
-        ?? obj?.req?.remoteAddress ?? obj?.req?.ip ?? obj?.req?.connection?.remoteAddress
-        ?? obj?.request?.remote_address ?? obj?.request?.clientIp ?? obj?.request?.remote_ip
-        ?? obj?.httpRequest?.remoteIp ?? obj?.httpRequest?.clientIp
-        ?? (typeof obj?.user === "object" ? (obj.user.ip_address ?? obj.user.ip) : undefined)
-        ?? obj?.Properties?.ClientIP ?? obj?.properties?.clientIP ?? obj?.properties?.clientIp
-        ?? obj?.properties?.callerIpAddress ?? obj?.properties?.sourceIPAddress
-        ?? obj?.request?.headers?.["x-forwarded-for"] ?? obj?.request?.headers?.["X-Forwarded-For"]
-        ?? (Array.isArray(obj?.request?.clientIPs) ? obj.request.clientIPs[0] : undefined)
-        ?? (Array.isArray(obj?.clientIps) ? obj.clientIps[0] : undefined)
-        ?? (Array.isArray(obj?.sourceIPs) ? obj.sourceIPs[0] : undefined)
-        ?? obj?.source?.ip ?? obj?.source?.address
-        ?? obj?.client?.address
-        ?? obj?.attributes?.ip ?? obj?.attributes?.clientIp ?? obj?.attributes?.client_ip
-        ?? obj?.details?.ip ?? obj?.details?.ipAddress ?? obj?.details?.ip_address ?? obj?.details?.clientIp
-        ?? (Array.isArray(obj?.asset?.ipv4) ? obj.asset.ipv4[0] : obj?.asset?.ipv4)
-        ?? obj?.asset?.ip ?? obj?.asset?.ip_address
-        ?? obj?.detail?.sourceIPAddress ?? obj?.detail?.clientIp ?? obj?.detail?.callerIp
-        ?? obj?.data?.clientIp ?? obj?.data?.callerIp ?? obj?.data?.client_ip
-        ?? obj?.context?.ip ?? obj?.context?.clientIp ?? obj?.context?.client_ip
-        ?? (Array.isArray(obj?.records) ? (obj.records[0]?.properties?.clientIp ?? obj.records[0]?.properties?.callerIpAddress ?? obj.records[0]?.callerIpAddress) : undefined);
-      if (typeof cand !== "string") return undefined;
-      // x-forwarded-for can be 'origin, proxy1, proxy2' — take the first.
-      const first = cand.split(",")[0].trim();
-      // strip ":port" suffix MongoDB uses ("192.168.1.100:54321")
-      return first.replace(/:\d+$/, "");
-    })();
-    const _nestedDstIp = (() => {
-      const cand = obj?.server?.ip ?? obj?.destination?.ip ?? obj?.data?.dest_ip ?? obj?.data?.destip;
-      if (typeof cand !== "string") return undefined;
-      return cand.replace(/:\d+$/, "");
-    })();
-    const _nestedUser = obj?.user?.name ?? obj?.actor?.name ?? obj?.actor?.alternateId ?? obj?.attr?.principalName ?? obj?.attr?.user;
-    // Casing and spelling variants of keys this fallback ALREADY claims to read.
-    // A Citrix ShareFile audit row carries `UserEmail` and `IpAddress` in plain
-    // sight, and both were dropped — `ipAddress` was on the list, `IpAddress`
-    // was not, so an anonymous external download of a forecast workbook landed
-    // with no actor and no address. Products that reach this fallback are by
-    // definition the ones with no parser of their own, so the actor is either
-    // read here or lost. Only unambiguous actor spellings are added: an email,
-    // a UPN, and a bare string `actor` all name the principal who acted. IDs
-    // and account/tenant keys are deliberately left out — a wrong user is worse
-    // than an empty one, because an empty field cannot be counted while a
-    // fabricated one is treated as a real principal.
-    // These lists grew one spelling at a time, so they accept a key in one case
-    // convention and drop its sibling: `source_ip` was read and `sourceIp` — the
-    // canonical name — was not; `client_ip`, `ClientIP` and `clientIP` were read
-    // and `clientIp` was not; `remoteIp` was read and `remote_ip` was not. A
-    // JSON product with no dedicated parser therefore lost its peer address,
-    // which is what IP-keyed thresholds, geo enrichment and threat-intel
-    // matching all run on. Measured over 34 real-world spellings: 9 kept, 25
-    // lost.
-    //
-    // Only SIBLINGS of spellings already accepted are added, which makes the
-    // existing policy consistent rather than widening it. Deliberately still
-    // absent, under the rule the comment below states: `addr` and `address`
-    // (could be a MAC, an email or a street), `peerAddress`, `userIp`,
-    // `loginIp`, `deviceIp` (no evidence any product sends them), and `hostIp`
-    // — which names the ASSET, not the peer, and filing it here would be the
-    // same asset-versus-peer confusion the hostname work already had to undo.
-    const _caseSrcIp = _str(obj.IpAddress) || _str(obj.IPAddress) || _str(obj.ip_address)
-      || _str(obj.IP) || _str(obj.SourceIPAddress) || _str(obj.RemoteIp) || _str(obj.remoteIp)
-      || _str(obj.sourceIp) || _str(obj.srcIp) || _str(obj.clientIp) || _str(obj.remote_ip)
-      || _str(obj.caller_ip) || _str(obj.remoteAddress) || _str(obj.remote_address);
-    const _caseUser = _str(obj.User) || _str(obj.userEmail) || _str(obj.UserEmail) || _str(obj.user_email)
-      || _str(obj.userPrincipalName) || _str(obj.UserPrincipalName)
-      || _str(obj.user_principal_name) || _str(obj.upn) || _str(obj.UPN)
-      || (typeof obj?.actor === "string" ? obj.actor : undefined);
-    const _nestedAction = obj?.event?.action ?? obj?.event?.outcome ?? obj?.action;
+    // The nested and case-variant reads live in a bounded module — see
+    // server/parsers/jsonFallbackFields.ts for what may be added to them.
+    const { srcIp: _nestedSrcIp, dstIp: _nestedDstIp, user: _nestedUser,
+            caseSrcIp: _caseSrcIp, caseUser: _caseUser, action: _nestedAction } = jsonFallbackFields(obj);
     return {
       timestamp: _ts,
       source: _str(obj.source) || _str(obj.hostname) || _str(obj.host) || _str(obj.service) || "json",

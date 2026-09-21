@@ -1940,8 +1940,10 @@ jobs:
   # test that is written and never wired still executes here on every push.
   # Wire a file by name in a job above and it leaves this set. Serial, on the
   # same Postgres setup as db-simulation, with the runner's tenant purge naming
-  # any file that leaks one. The ClickHouse suites skip themselves (no
-  # CLICKHOUSE_URL). The set is run against a database that a real boot has
+  # any file that leaks one. The ClickHouse suites are no longer here: they used
+  # to skip themselves for want of a CLICKHOUSE_URL, which read as a pass, so
+  # they are named by clickhouse-schema instead and run against its real
+  # engine. The set is run against a database that a real boot has
   # shaped once (tools/boot-once.mjs): nine of the files assume what every
   # operator's database has — the `default` tenant, its out-of-box rules,
   # the boot-created tables — and the lane's first run on a bare schema
@@ -3031,7 +3033,7 @@ jobs:
   # failing to apply on the pinned 24.3 image (TTL/SummingMergeTree syntax).
   clickhouse-schema:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Pull ClickHouse image (with retries — Docker Hub flakes on runners)
@@ -3108,6 +3110,45 @@ jobs:
             echo "$tables" | grep -qw "$t" || { echo "::error::missing table/view: $t"; exit 1; }
           done
           echo "All 6 ClickHouse objects present"
+      # ── The two suites that read and write this tier ────────────────────────
+      # They were written against a real engine and then never ran. Both are
+      # gated on CLICKHOUSE_URL, and the only lane that selected them
+      # (unwired-gates) sets none — the comment on that job said so in as many
+      # words. A skip exits 0, the lane counted it as a pass, and 34 assertions
+      # over the at-scale event store have been green since the day they were
+      # written without executing once: ISO-Z round-trips, search push-down,
+      # tenant isolation on read AND on mutation, the pivot projection, the
+      # retention delete's cutoff, and the historical reparse's dry-run,
+      # in-place-by-id, no-downgrade and tenant-scope contracts.
+      #
+      # This job already has what they need: a real ClickHouse 24.3 running the
+      # repo's own config.d/users.d with clickhouse/001_init.sql applied twice.
+      # Neither suite touches Postgres — DATABASE_URL only has to be SET,
+      # because server/db.ts refuses to import without one. Naming them here
+      # also takes them out of the unwired lane, so they run exactly once, and
+      # their guards now FAIL in CI when CLICKHOUSE_URL is missing rather than
+      # skipping, so this wiring cannot quietly go away again.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: The ClickHouse tier answers for real (round-trip, push-down, tenant isolation, projections, retention)
+        env:
+          CLICKHOUSE_URL: http://127.0.0.1:8123
+          CLICKHOUSE_USER: exsiem
+          CLICKHOUSE_PASSWORD: ci_test_pw
+          CLICKHOUSE_DB: exsiem
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/clickhouse-live.test.ts
+      - name: Historical reparse over the ClickHouse tier (dry-run default, in-place by id, no downgrade, tenant-scoped)
+        env:
+          CLICKHOUSE_URL: http://127.0.0.1:8123
+          CLICKHOUSE_USER: exsiem
+          CLICKHOUSE_PASSWORD: ci_test_pw
+          CLICKHOUSE_DB: exsiem
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/reparse-clickhouse.test.ts
 
   # ── Browser crash + perf sweep (manual: workflow_dispatch) ─────────────────
   # Heavy headless-Chromium sweep of every route for white-screen render

@@ -1,10 +1,12 @@
 /**
  * Live ClickHouse tier tests — run against a REAL ClickHouse endpoint.
  *
- * Gated on CLICKHOUSE_URL: without it this suite prints SKIP and exits 0, so
- * the plain CI lane is unaffected. To run locally without a clickhouse-server
- * binary use the embedded-engine dev server (real ClickHouse compiled as a
- * library, real MergeTree on disk):
+ * Gated on CLICKHOUSE_URL. In CI that variable is set by the clickhouse-schema
+ * job, which runs a real ClickHouse 24.3 with the repo's own config.d and
+ * users.d and clickhouse/001_init.sql applied, and a run there without it
+ * fails rather than skipping — see the guard below for why that matters. To
+ * run locally without a clickhouse-server binary use the embedded-engine dev
+ * server (real ClickHouse compiled as a library, real MergeTree on disk):
  *
  *   pip install chdb && python3 tools/ch-dev-server.py &
  *   CLICKHOUSE_URL=http://127.0.0.1:8123 npx tsx tests/clickhouse-live.test.ts
@@ -18,7 +20,22 @@
 
 const CH_URL = process.env.CLICKHOUSE_URL;
 if (!CH_URL) {
-  console.log("SKIP: CLICKHOUSE_URL not set — ClickHouse live suite not run");
+  // A skip that exits 0 reads as a pass, and that is how this suite stayed
+  // green for months without executing: the only lane that selected it
+  // (unwired-gates) sets no CLICKHOUSE_URL, and ci.yml said so in a comment —
+  // "The ClickHouse suites skip themselves". 19 assertions over the at-scale
+  // event store, reported green, never run. It is now named by the
+  // clickhouse-schema job, which has a real ClickHouse 24.3 with the repo's
+  // own configs and schema. If that wiring is ever dropped, CI fails here
+  // instead of the lane going quietly green; locally a skip is still a skip,
+  // and `npm run ch:dev` (chdb, no Docker) gives you an engine to run against.
+  const inCi = process.env.CI === "true" || process.env.GITHUB_ACTIONS === "true";
+  if (inCi) {
+    console.error("NOT VERIFIED: CLICKHOUSE_URL is not set in CI — the ClickHouse live suite did not run.");
+    console.error("  Point it at the job's ClickHouse, or take this suite out of CI deliberately.");
+    process.exit(1);
+  }
+  console.log("SKIP: CLICKHOUSE_URL not set — the ClickHouse live suite not run (npm run ch:dev starts one)");
   process.exit(0);
 }
 

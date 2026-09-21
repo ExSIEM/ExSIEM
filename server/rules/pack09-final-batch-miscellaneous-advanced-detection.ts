@@ -796,21 +796,24 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1547.001"],
   },
-  {
-    name: "Browser Extension Persistence Installation",
-    description: "Detects forced installation of browser extensions via enterprise policy for persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(browser.*extension.*forced.*install.*persist|Chrome.*extension.*force.*install.*GPO|browser.*addon.*enterprise.*force.*persist|browser.*plugin.*policy.*install.*malicious|forced.*extension.*corp.*browser)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Persistence",
-    alertTitle: "Browser Extension Forced Installation via Policy",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1176"],
-  },
+  // WITHDRAWN: "Browser Extension Persistence Installation". Five prose chains
+  // needing the log to name the product AND the mechanism AND the intent —
+  // `browser.*extension.*forced.*install.*persist`,
+  // `Chrome.*extension.*force.*install.*GPO`,
+  // `browser.*plugin.*policy.*install.*malicious`. What Windows writes is a
+  // registry value:
+  //
+  //   TargetObject: HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist\1
+  //   Details: abcdefghijklmnopabcdefghijklmnop;https://evil.example/updates.xml
+  //
+  // Measured: that line and the `Extensions\<id>\update_url` side-load key both
+  // raised NOTHING anywhere in the library, this rule included. Its claim is
+  // the forcelist, and it could not read one.
+  //
+  // `Malicious Browser Extension Installed` owns the technique now and reads
+  // both registry forms — with the update URL compared against the browser
+  // vendor's own CRX host rather than a list of suspicious TLDs, so an attacker
+  // on a `.com` is no longer invisible.
 
   // ── MITRE ATT&CK - Privilege Escalation Extended (TA0004) ─────────────────
   {

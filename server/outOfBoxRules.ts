@@ -136,6 +136,14 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1335.0 ─────────────────────────────────────────────────────────────
+  // "Browser Extension Persistence Installation" — WITHDRAWN. Its five branches
+  // wanted the log to name the product, the mechanism and the intent at once;
+  // Windows writes a registry value. Measured against the two real forms — the
+  // `ExtensionInstallForcelist` policy write and the `Extensions\<id>\update_url`
+  // side-load key — it fired on neither, and nor did anything else in the
+  // library. `Malicious Browser Extension Installed` reads both now.
+  "Browser Extension Persistence Installation": null,
   // ── 2.1325.0 ─────────────────────────────────────────────────────────────
   // "User Accessing Unusual Number of Distinct Resources" — WITHDRAWN because
   // it could not count and did not discriminate. Its uniqueField resolved to ""

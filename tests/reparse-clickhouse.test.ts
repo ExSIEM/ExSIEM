@@ -3,11 +3,31 @@
  *
  * Same safety contract as the PG path — dry-run default, in-place by id, no
  * downgrade, tenant-scoped — proven against a real ClickHouse engine (embedded
- * 25.x via tools/ch-dev-server.py). Self-skips without CLICKHOUSE_URL.
+ * 25.x via tools/ch-dev-server.py locally, the clickhouse-schema job's real
+ * 24.3 server in CI). Without CLICKHOUSE_URL it skips locally and FAILS in CI,
+ * so the wiring cannot quietly disappear again — see the guard below.
  */
 
 const CH_URL = process.env.CLICKHOUSE_URL;
-if (!CH_URL) { console.log("SKIP: CLICKHOUSE_URL not set — CH reparse suite not run"); process.exit(0); }
+if (!CH_URL) {
+  // A skip that exits 0 reads as a pass, and that is how this suite stayed
+  // green for months without executing: the only lane that selected it
+  // (unwired-gates) sets no CLICKHOUSE_URL, and ci.yml said so in a comment —
+  // "The ClickHouse suites skip themselves". 15 assertions over the at-scale
+  // event store, reported green, never run. It is now named by the
+  // clickhouse-schema job, which has a real ClickHouse 24.3 with the repo's
+  // own configs and schema. If that wiring is ever dropped, CI fails here
+  // instead of the lane going quietly green; locally a skip is still a skip,
+  // and `npm run ch:dev` (chdb, no Docker) gives you an engine to run against.
+  const inCi = process.env.CI === "true" || process.env.GITHUB_ACTIONS === "true";
+  if (inCi) {
+    console.error("NOT VERIFIED: CLICKHOUSE_URL is not set in CI — the ClickHouse reparse suite did not run.");
+    console.error("  Point it at the job's ClickHouse, or take this suite out of CI deliberately.");
+    process.exit(1);
+  }
+  console.log("SKIP: CLICKHOUSE_URL not set — the ClickHouse reparse suite not run (npm run ch:dev starts one)");
+  process.exit(0);
+}
 
 import { clickhouse } from "../server/clickhouseClient";
 import { reparseClickHouse } from "../server/reparseEngine";

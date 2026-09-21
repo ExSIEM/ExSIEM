@@ -3,6 +3,83 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1335.0] - 2026-09-21
+
+### Fixed
+
+- **A blocklist of bad neighbourhoods decided whether an extension was malicious.**
+  `Malicious Browser Extension Installed` required the extension's update URL to be a
+  raw IP address or to end in `.top`, `.xyz`, `.ru`, `.tk`, `.cc`, `.su`, `.pw` or
+  `.gq`. An attacker hosting a CRX on a `.com` passed it, and that is the ordinary
+  case: measured against the whole library, a side-load key pointing at
+  `https://cdn.evil.example/crx` raised nothing anywhere.
+
+  The record carries the discriminating fact without any guess about neighbourhoods.
+  An extension installed the supported way updates from the **browser vendor's own
+  CRX host** — `clients2.google.com/service/update2/crx`,
+  `edge.microsoft.com/extensionwebstorebase` — and one installed any other way does
+  not. The rule now reads the persistence itself (the `ExtensionInstallForcelist`
+  policy write, the `Extensions\<id>\update_url` side-load key, `--load-extension`
+  off disk) and excludes those two services, so an enterprise deploying an extension
+  from the Chrome or Edge store stays quiet while the same write pointing anywhere
+  else fires.
+
+  The side-load key still missed after the rewrite until the path accepted **both
+  backslash spellings**: a record that arrives as JSON has its backslashes escaped
+  once more by the time a rule sees the message, and a path written for one spelling
+  misses the other. That was found by measurement, not by reading the pattern.
+
+- **`Browser Extension Persistence Installation` is withdrawn.** Five prose chains —
+  `browser.*extension.*forced.*install.*persist`,
+  `Chrome.*extension.*force.*install.*GPO`,
+  `browser.*plugin.*policy.*install.*malicious` — needing the log to name the
+  product, the mechanism and the intent at once. What Windows writes is a registry
+  value that names none of them, and the rule fired on neither of the two real forms.
+  It is declared in `RETIRED_RULE_NAMES` so existing rows are withdrawn rather than
+  orphaned; `Malicious Browser Extension Installed` owns T1176 now.
+
+- **`USB Mass Storage Device Data Transfer` could not see a file move.** Six prose
+  chains — `USB.*drive.*data.*exfil`, `external.*USB.*file.*copy.*anomaly`,
+  `USB.*storage.*DLP.*alert` — against a DLP agent that writes a source path, a
+  destination path and a size. A real endpoint-DLP copy to removable media instead
+  raised *High Volume File Download Before Resignation*, a rule about a departing
+  employee, through its `file…copy` branch, because nothing else in the library would
+  take it. It reads the copy now, in the spellings products use, including Defender's
+  `FileCopiedToRemovableMedia`.
+
+  The device merely **arriving** is deliberately not in it: `USB Mass Storage Device
+  Connected` owns the 6416 and the kernel's `Attached SCSI removable disk`, and at
+  that moment no file has moved.
+
+- **…and it had no `groupBy` at all**, so its threshold of 100 counted every file copy
+  in the company into one bucket: a hundred copies across a hundred machines was one
+  transfer, and one person moving a hundred files onto a stick — the claim the rule's
+  title makes — was indistinguishable from it. It counts per user.
+
+### Verification
+
+Gate 907 pins each claim, and six mutations were shown red and restored: dropping the
+vendor-host negation (the official-store deployments fire), reinstating a TLD
+blocklist (the `.com` forcelist goes quiet), dropping the `\\{1,2}` path widening (the
+JSON spelling of the side-load key misses), dropping the USB `groupBy` (it stops
+counting per person), un-declaring the withdrawal, and putting the withdrawn rule
+back.
+
+A seventh mutation covers the new resolution check: the groupBy is read out of the
+rule and resolved on the two DLP spellings, so swapping `user` for a field a DLP
+record does not carry (`process_name`) reports `""` and turns the gate red. `user`
+resolves to `CORP\jdoe` on both.
+
+Measured on this build: efficacy **1367/1367**; false positives **0.00%** over 89,400
+clean events, from a run that reseeded rather than reading a stale database;
+threshold-bench false positives **0** with its positive control firing; multiplicity
+**1.38** at coverage **1236**; PROVEN **747**, UNTESTED **577**; prose chains **334 →
+332**; pivot leads unchanged at **3**. `rules:verify`, `rules:collide`,
+`rules:deadbranch`, `rules:healthy`, `rules:promises` and `rules:evidence` are clean.
+The security-regression gate is at 12,081 assertions.
+
+Not exercised here: Docker, a live ClickHouse and any real provider key.
+
 ## [2.1334.0] - 2026-09-21
 
 ### Fixed

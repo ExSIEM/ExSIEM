@@ -23,9 +23,11 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of 2.1325.0. Two left the class — RDP session hijacking and the
-// exposed RDP port — and one more prose rule was withdrawn outright.
-const BASELINE = 334;
+// The count as of this batch. Two left the class — the malicious browser
+// extension install and the USB mass-storage transfer, both rewritten onto
+// evidence — and "Browser Extension Persistence Installation", a third prose
+// rule, was withdrawn outright rather than rewritten.
+const BASELINE = 332;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

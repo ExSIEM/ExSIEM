@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1334.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,341 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1335.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,340 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,888 log parsers · 1,341 detection rules mapped to MITRE ATT&CK
-(1,268 out-of-box · 42 cloud · 31 AI/MCP), of which **1,326 are enabled on a fresh
+**In the box:** 3,888 log parsers · 1,340 detection rules mapped to MITRE ATT&CK
+(1,267 out-of-box · 42 cloud · 31 AI/MCP), of which **1,325 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -243,7 +243,9 @@ and the data volume are what you must decide) · **[Development setup](#developm
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1334.0)** — **Every column of the JSON fallback had the same ragged key list.** Last release fixed the addresses; the addresses were not special. `user_name` and `UserName` were read and `userName` was not, `action` was read and `Action` was not, `MachineName` was read and `machineName` was not — five columns went from 21 spellings read out of 70 to 43. Case and separator siblings only, and what stays refused is pinned: `status` is not a spelling of `action`, `subject` is not a user, and bare `Host` is the HTTP header naming the destination rather than the machine that wrote the line.
+> **Latest (2.1335.0)** — **a blocklist of bad neighbourhoods, and a rule that missed the copy.** `Malicious Browser Extension Installed` required the extension's update URL to be a raw IP address or to end in `.top`, `.xyz`, `.ru`, `.tk`, `.cc`, `.su`, `.pw` or `.gq` — somebody's list of suspicious places. **An attacker on a `.com` was invisible**, and it was measured: a side-load key pointing at `https://cdn.evil.example/crx` raised NOTHING anywhere in the library. The record carries the discriminating fact without any guess about neighbourhoods — **an extension installed the supported way updates from the browser vendor's own CRX host**, and one installed any other way does not. So the rule reads the persistence itself (the `ExtensionInstallForcelist` policy write, the `Extensions\<id>\update_url` side-load key, `--load-extension` off disk) and excludes the two official update services, so an enterprise deploying from the Chrome or Edge store stays quiet. The side-load key still missed after the rewrite until the path accepted **both backslash spellings** — a record that arrives as JSON has its backslashes escaped once more by the time a rule sees the message. **`Browser Extension Persistence Installation` is withdrawn** in the same commit: five prose chains wanting the log to name the product, the mechanism and the intent at once, against a registry value that names none of them; it fired on neither real form. **And `USB Mass Storage Device Data Transfer` could not see a file move.** Six prose chains — `USB.*drive.*data.*exfil`, `USB.*storage.*DLP.*alert` — against a DLP agent that writes a source path, a destination path and a size. A real endpoint-DLP copy to removable media instead raised *High Volume File Download Before Resignation*, a rule about a departing employee, because nothing else would take it. It reads the copy now, and the device merely ARRIVING is deliberately left to `USB Mass Storage Device Connected` — at that moment no file has moved. **It also had no `groupBy` at all**, so a hundred copies anywhere in the company inside half an hour counted as one transfer; per user, the alert names somebody. Efficacy **1367/1367**, false positives **0.00%** over 89,400 clean events, threshold-bench FPs **0**, multiplicity **1.38** at coverage **1236**. PROVEN **747**, UNTESTED **577**. Prose chains **334 → 332**. New gate 907; seven mutations shown red and restored. See [CHANGELOG.md](CHANGELOG.md).
+
+> **2.1334.0** — **Every column of the JSON fallback had the same ragged key list.** Last release fixed the addresses; the addresses were not special. `user_name` and `UserName` were read and `userName` was not, `action` was read and `Action` was not, `MachineName` was read and `machineName` was not — five columns went from 21 spellings read out of 70 to 43. Case and separator siblings only, and what stays refused is pinned: `status` is not a spelling of `action`, `subject` is not a user, and bare `Host` is the HTTP header naming the destination rather than the machine that wrote the line.
 
 > **2.1333.0** — **The JSON fallback read `source_ip` but not `sourceIp`.** Its key lists had grown one spelling at a time and gone ragged in both directions, with the schema's own canonical name among the casualties — so any JSON product without a dedicated parser reached storage with no peer address at all, which is what IP-keyed thresholds, geo enrichment and threat-intel matching all run on. Measured across 34 real-world spellings: 9 were read, 25 were dropped; now 16 are read. Only siblings of already-accepted keys were added, and what stays refused is pinned so the policy cannot be loosened to make a sweep pass.
 
@@ -7183,7 +7185,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,268 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,267 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -7610,7 +7612,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,268 out-of-box correlation rules, 3,888 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,267 out-of-box correlation rules, 3,888 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -7796,7 +7798,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,268 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,267 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

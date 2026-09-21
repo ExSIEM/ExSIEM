@@ -35,6 +35,8 @@
  * asserting "duplicate".
  *
  *   DATABASE_URL=…  npx tsx tools/bench-alert-multiplicity.ts [--json]
+ *   DATABASE_URL=…  npx tsx tools/bench-alert-multiplicity.ts --update-baseline
+ *                                        [--allow-coverage-drop]  # and say why
  *
  * #StumpIndustriesLLC;)
  */
@@ -50,6 +52,7 @@ process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 
 const JSON_OUT = process.argv.includes("--json");
 const UPDATE = process.argv.includes("--update-baseline");
+const ALLOW_COVERAGE_DROP = process.argv.includes("--allow-coverage-drop");
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BASELINE_PATH = join(__dirname, "..", "tests", "fixtures", "alert-multiplicity-baseline.json");
 const TENANT = process.env.BENCH_TENANT ?? "default";
@@ -206,13 +209,40 @@ async function main(): Promise<void> {
     ? JSON.parse(readFileSync(BASELINE_PATH, "utf8"))
     : null;
   if (UPDATE || !baseline) {
+    // Two numbers are pinned here and the check below treats them differently:
+    // a rise in the mean is arguable (the extra alert may be genuinely
+    // different evidence, which is what --update-baseline is FOR), while a drop
+    // in `detected` is the one thing it says cannot be bought — "multiplicity
+    // must come down by removing DUPLICATE alerts, never by detecting less".
+    // The write path used to record either without a word, so one
+    // --update-baseline could retire the coverage floor for good. Now it says
+    // what it loosens, and refuses the coverage drop outright.
+    if (baseline) {
+      const dMean = Number((report.meanAlertsPerEvent - baseline.meanAlertsPerEvent).toFixed(4));
+      const dDetected = report.detected - baseline.detected;
+      if (dDetected < 0 && !ALLOW_COVERAGE_DROP) {
+        console.log(`\n  ❌ REFUSING to record a LOWER coverage floor: detected ${baseline.detected} → ${report.detected} (${dDetected}).`);
+        console.log("     --update-baseline accepts an honest rise in multiplicity, not a fall in what the");
+        console.log("     library detects — that is the drop this bench exists to make unbuyable. Find the");
+        console.log("     lost detections first. If the SCENARIO SET itself shrank, re-run with");
+        console.log("     --allow-coverage-drop and say which scenarios went and why in the commit.");
+        process.exit(1);
+      }
+      if (dDetected < 0) {
+        console.log(`\n  ⚠ --allow-coverage-drop: the coverage floor LOWERS ${baseline.detected} → ${report.detected} (${dDetected}). Say why in the commit.`);
+      }
+      if (dMean > 0.005) {
+        console.log(`\n  ⚠ the multiplicity cap LOOSENS: mean ${baseline.meanAlertsPerEvent} → ${report.meanAlertsPerEvent} (+${dMean}).`);
+        console.log("     Name the extra alert in the commit and say why it is different evidence.");
+      }
+    }
     writeFileSync(BASELINE_PATH, JSON.stringify({
       meanAlertsPerEvent: report.meanAlertsPerEvent,
       maxAlertsOnOneEvent: report.maxAlertsOnOneEvent,
       detected: report.detected,
       alertsTotal: report.alertsTotal,
     }, null, 2) + "\n");
-    console.log(`\n  baseline ${baseline ? "UPDATED" : "written"}: mean ${report.meanAlertsPerEvent}, worst ${report.maxAlertsOnOneEvent}`);
+    console.log(`\n  baseline ${baseline ? "UPDATED" : "written"}: mean ${report.meanAlertsPerEvent}, worst ${report.maxAlertsOnOneEvent}, detected ${report.detected}`);
     return;
   }
   const worseMean = report.meanAlertsPerEvent > baseline.meanAlertsPerEvent + 0.005;
