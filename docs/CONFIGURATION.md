@@ -1643,7 +1643,7 @@ report's *Coverage and method* section names the gap.
 
 | Operating system | OS packages | How |
 |---|---|---|
-| Ubuntu, Debian, Alpine | assessed | OSV, keyed by release (`Ubuntu:22.04`, `Debian:12`, `Alpine:v3.18`). |
+| Ubuntu, Debian, Alpine | assessed | OSV, keyed by source package and release (`Ubuntu:22.04`, `Debian:12`, `Alpine:v3.18`). |
 | Rocky Linux, AlmaLinux | assessed | OSV, keyed by major release. |
 | openSUSE, SUSE | assessed | OSV. |
 | Red Hat Enterprise Linux | assessed | OSV carries Red Hat's own advisories, keyed by package NVR (no release suffix). |

@@ -37,7 +37,15 @@ const DEFAULT_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0";
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const FAILURE_TTL_MS = 30 * 60 * 1000;
 const MAX_PRODUCTS_PER_SCAN = 120;
-const MAX_CVES_PER_PRODUCT = 200;
+// NVD pages its answers. One request used to ask for 200 CVEs and never turn
+// the page, and NVD lists a product's CVEs oldest first — so for anything with
+// more than 200 (Chrome has several thousand, Firefox and Java likewise) the
+// matcher only ever saw the CVEs from the product's first years, whose affected
+// ranges no current install falls in. The products the map exists for came back
+// clean. A product is now read page by page at NVD's maximum page size, up to a
+// ceiling that covers the largest product in the map several times over.
+const NVD_PAGE_SIZE = 2000;
+const NVD_MAX_PAGES = 5;
 
 export function nvdBaseUrl(): string {
   return (process.env.NVD_API_BASE_URL || DEFAULT_BASE).replace(/\/+$/, "");
@@ -346,25 +354,46 @@ export async function fetchProduct(
   if (cached && t - cached.at < (cached.ok ? CACHE_TTL_MS : FAILURE_TTL_MS)) return cached.ok ? cached.doc : null;
 
   // NVD publishes a rate limit and enforces it with 403s. Spacing requests is
-  // cheaper than being blocked for the rest of the scan.
-  const gap = nvdMinRequestGapMs();
-  const since = t - lastRequestAt;
-  if (lastRequestAt > 0 && since < gap) await sleep(gap - since);
-  lastRequestAt = now();
+  // cheaper than being blocked for the rest of the scan — every page counts.
+  const throttle = async () => {
+    const gap = nvdMinRequestGapMs();
+    const since = now() - lastRequestAt;
+    if (lastRequestAt > 0 && since < gap) await sleep(gap - since);
+    lastRequestAt = now();
+  };
 
-  const url = `${nvdBaseUrl()}?virtualMatchString=${encodeURIComponent(`cpe:2.3:a:${product.vendor}:${product.product}`)}&resultsPerPage=${MAX_CVES_PER_PRODUCT}`;
   const headers: Record<string, string> = { Accept: "application/json" };
   const apiKey = nvdApiKey();
   if (apiKey) headers.apiKey = apiKey;
+  const match = encodeURIComponent(`cpe:2.3:a:${product.vendor}:${product.product}`);
+  const vulnerabilities: any[] = [];
+  let startIndex = 0;
+  let total: number | null = null;
   try {
-    const res = await fetchFn(url, { headers });
-    if (!res.ok) {
-      nvdLog[res.status === 403 || res.status === 429 ? "warn" : "info"](
-        `NVD ${key}: HTTP ${res.status}${res.status === 403 || res.status === 429 ? " — rate limited; set NVD_API_KEY to raise the limit" : ""}`);
-      productCache.set(key, { at: t, ok: false, doc: null });
-      return null;
+    for (let page = 0; page < NVD_MAX_PAGES; page++) {
+      await throttle();
+      const url = `${nvdBaseUrl()}?virtualMatchString=${match}&resultsPerPage=${NVD_PAGE_SIZE}&startIndex=${startIndex}`;
+      const res = await fetchFn(url, { headers });
+      if (!res.ok) {
+        nvdLog[res.status === 403 || res.status === 429 ? "warn" : "info"](
+          `NVD ${key}: HTTP ${res.status}${res.status === 403 || res.status === 429 ? " — rate limited; set NVD_API_KEY to raise the limit" : ""}${page > 0 ? ` on page ${page + 1}` : ""}`);
+        productCache.set(key, { at: t, ok: false, doc: null });
+        return null;
+      }
+      const doc = await res.json();
+      const got = Array.isArray(doc?.vulnerabilities) ? doc.vulnerabilities : [];
+      vulnerabilities.push(...got);
+      const reported = Number(doc?.totalResults);
+      total = Number.isFinite(reported) ? reported : null;
+      startIndex += got.length;
+      // A document that does not say how many there are, or that has been read
+      // to its end, is complete. An empty page ends the walk whatever it says.
+      if (total === null || got.length === 0 || startIndex >= total) break;
+      if (page === NVD_MAX_PAGES - 1) {
+        nvdLog.warn(`NVD ${key}: ${total} CVEs on record, read the first ${startIndex} (${NVD_MAX_PAGES} pages of ${NVD_PAGE_SIZE}); the newest may be missing`);
+      }
     }
-    const doc = await res.json();
+    const doc = { totalResults: total ?? vulnerabilities.length, vulnerabilities };
     productCache.set(key, { at: t, ok: true, doc });
     return doc;
   } catch (e: any) {

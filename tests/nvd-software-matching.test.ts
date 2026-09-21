@@ -301,6 +301,45 @@ async function main() {
     clearNvdCache();
   }
 
+  section("5b. NVD is read page by page, so a product's newest CVEs are seen");
+  {
+    // NVD lists a product's CVEs oldest first and pages them. A fetch that took
+    // one page of 200 and stopped saw only Chrome's first years, whose ranges no
+    // current install falls in, and the products the map exists for came back clean.
+    clearNvdCache();
+    const urls: string[] = [];
+    const pageA = nvdDoc([{ id: "CVE-2009-0001", score: 5.0, endEx: "4.0" }]);     // the product's first years
+    const pageB = nvdDoc([{ id: "CVE-2026-0001", score: 9.8, endEx: "130.0" }]);   // now
+    const paged: NvdFetchLike = async (url) => {
+      urls.push(url);
+      const start = Number(new URL(url).searchParams.get("startIndex") ?? "0");
+      const page = start === 0 ? pageA : pageB;
+      return { ok: true, status: 200, json: async () => ({ ...page, totalResults: 2, resultsPerPage: 1, startIndex: start }) } as any;
+    };
+    const r = await matchInstalledSoftware([{ name: "Google Chrome", version: "118.0.5993.88" }], paged, { now: () => 5_000_000, sleep: async () => {} });
+    eq(urls.length, 2, "a product with more CVEs than one page holds is asked for the next page");
+    ok(/startIndex=0/.test(urls[0]) && /startIndex=1/.test(urls[1] ?? ""), `…by startIndex: ${urls.map((u) => new URL(u).searchParams.get("startIndex")).join(", ")}`);
+    ok(urls.every((u) => /resultsPerPage=2000/.test(u)), "…at NVD's maximum page size, so the walk is short");
+    eq(r.matches.length, 1, "the CVE on the second page is matched");
+    eq(r.matches[0]?.cveId, "CVE-2026-0001", "…and it is the current one, not the 2009 entry the first page holds");
+    eq(r.incomplete, false, "a fully paged product is complete");
+
+    clearNvdCache();
+    const single: string[] = [];
+    await matchInstalledSoftware([{ name: "Google Chrome", version: "1.0" }],
+      async (u) => { single.push(u); return { ok: true, status: 200, json: async () => nvdDoc([]) } as any; }, { now: () => 6_000_000, sleep: async () => {} });
+    eq(single.length, 1, "a document that fits in one page makes one request");
+
+    clearNvdCache();
+    const flaky: NvdFetchLike = async (url) => {
+      const start = Number(new URL(url).searchParams.get("startIndex") ?? "0");
+      if (start > 0) return { ok: false, status: 503, json: async () => ({}) } as any;
+      return { ok: true, status: 200, json: async () => ({ ...pageA, totalResults: 2 }) } as any;
+    };
+    const f = await matchInstalledSoftware([{ name: "Google Chrome", version: "1.0" }], flaky, { now: () => 7_000_000, sleep: async () => {} });
+    eq(f.incomplete, true, "a page that could not be read makes the scan incomplete — half a product is not cached as the whole, and nothing is resolved off it");
+  }
+
   section("6. wiring: both scan paths, the agent's macOS inventory, docs and CI");
   {
     const routes = readRouteSource();

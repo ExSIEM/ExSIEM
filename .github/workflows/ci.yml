@@ -803,6 +803,8 @@ jobs:
         run: npx tsx tests/nvd-software-matching.test.ts
       - name: Dependency + Windows-update scanning (SCA lockfiles, ecosystem grouping)
         run: npx tsx tests/dep-scan.test.ts
+      - name: Agent package inventory (dpkg source packages and status, rpm epoch, apk, CRLF-safe Get-Package)
+        run: npx tsx tests/agent-package-inventory.test.ts
       - name: Microsoft parsers
         run: npx tsx tests/microsoft-parsers.test.ts
       - name: EDR collectors (mock)

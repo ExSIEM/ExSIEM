@@ -7484,10 +7484,21 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         .slice(0, 5000)
         .map((d: any) => ({ name: String(d.name).slice(0, 300), version: String(d.version).slice(0, 100), ecosystem: String(d.ecosystem).slice(0, 40) }));
 
+      // An Ubuntu desktop routinely carries more than 2,000 dpkg packages, and
+      // the old cap of 2,000 dropped the tail without a word while the host
+      // read as fully assessed. 6,000 covers any real host well inside the
+      // agent routes' 10 MB body limit; a list that still overflows it is
+      // recorded as truncated so nobody reads the inventory as complete.
+      const INVENTORY_PACKAGE_CAP = 6000;
+      const packageList = Array.isArray(packages) ? packages : [];
+      if (packageList.length > INVENTORY_PACKAGE_CAP) {
+        routeLog.warn(`Inventory from agent ${agent.id}: ${packageList.length} packages, recording the first ${INVENTORY_PACKAGE_CAP}`);
+      }
       const metadata = {
         source: "exsiem-agent",
         agentId: agent.id,
-        packages: Array.isArray(packages) ? packages.slice(0, 2000) : [],
+        packages: packageList.slice(0, INVENTORY_PACKAGE_CAP),
+        ...(packageList.length > INVENTORY_PACKAGE_CAP ? { packagesTruncated: packageList.length } : {}),
         ports: Array.isArray(ports) ? ports.slice(0, 500) : [],
         users: Array.isArray(users) ? users.slice(0, 500) : [],
         patches: patches && typeof patches === "object" ? patches : {},

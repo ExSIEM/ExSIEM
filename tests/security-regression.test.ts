@@ -23380,6 +23380,21 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 907. The inventory cap fits a real host, and a truncated list says so ────
+// POST /api/agents/inventory kept the first 2,000 packages of a report and
+// dropped the rest silently. An Ubuntu desktop carries more than that, so its
+// tail was never assessed against OSV while the host read as fully covered.
+{
+  const routes = readRouteSource();
+  const cap = /const INVENTORY_PACKAGE_CAP = (\d+);/.exec(routes);
+  ok(cap !== null && Number(cap[1]) >= 6000,
+    "907: the inventory package cap is at least 6,000 — above any real host's dpkg count");
+  ok(/packages: packageList\.slice\(0, INVENTORY_PACKAGE_CAP\)/.test(routes),
+    "907: the recorded package list is cut at the named cap, not a literal");
+  ok(/packageList\.length > INVENTORY_PACKAGE_CAP \? \{ packagesTruncated: packageList\.length \}/.test(routes),
+    "907: a report that overflows the cap is recorded as truncated, with the count it had");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

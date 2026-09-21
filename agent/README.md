@@ -15,9 +15,9 @@ Lightweight Node.js agent (v1.29.7) for shipping logs, system metrics, and secur
 - **FIM who-data (Linux)** — optional auditd-based attribution: FIM change events carry *who* made the change (user, auid, pid, exe, comm, syscall) when auditd is available
 - **Windows Registry FIM** — poll-based value diffing of the classic persistence keys (Run/RunOnce, Services, Image File Execution Options, Winlogon), reported as registry-kind file-integrity events
 - **Configuration Assessment (SCA)** — runs small JSON policy checks (file/process/command-based) against the host and reports pass/fail per check
-- **Asset Inventory** — installed packages, listening ports, local users, pending OS updates, and firewall status, on a slow interval; feeds the SIEM's network asset inventory
+- **Asset Inventory** — installed packages (dpkg, rpm and Alpine apk; each with the source package it was built from and, on rpm, its epoch — the form OSV's advisories are keyed on), listening ports, local users, pending OS updates, and firewall status, on a slow interval; feeds the SIEM's network asset inventory and its vulnerability matching
 - **Application-Dependency Scanning (SCA)** — walks deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and reports pinned `{name, version, ecosystem}` for OSV CVE matching. Lockfiles only — no code execution, no installs, no network. **Off by default.**
-- **Windows Missing-Update Inventory** — installed hotfix KBs plus, best-effort, pending Windows updates from the Windows Update Agent, surfaced as "missing security updates" (patch inventory, honestly *not* Windows-OS CVE matching)
+- **Windows Missing-Update Inventory** — installed hotfix KBs plus, best-effort, pending Windows updates from the Windows Update Agent. The server records each missing update as a finding (source `windows-update`) and maps its KB to the CVEs it fixes, with CVSS scores, through Microsoft's monthly MSRC security-release feed; installed Windows and macOS software is matched against NVD by CPE through a curated product map (source `nvd`). The agent itself does no CVE matching, and the Windows OS is never matched against OSV, which has no Windows ecosystem
 - **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, and unowned files
 - **On-Endpoint Threat Scanning** — when FIM flags a file as added/modified, scans it against server-distributed known-bad hash lists (MD5/SHA-1/SHA-256) and a built-in **YARA-subset** engine (no external `yara` binary). Matches raise a higher-severity `threat-scan`/`malware` event. **Off by default.** See the dedicated section below for the rule schema and honest limits
 - **Edge Log Pipeline (filter / sample / redact / enrich)** — an ordered, server-distributable rule set that runs **at the edge, inside `enqueue()`, BEFORE events are shipped**, so a noisy host stops flooding the SIEM (cost + bandwidth + storage): **drop** low-value noise, **sample** high-volume sources (deterministic hash-based, reproducible), **redact** secrets/PII (built-in email/ipv4/credit-card/jwt/aws-key/`password=…` sets + custom regex), and **enrich** with static tags/fields. **Off by default (pure passthrough — zero behavior change).** The agent's *own* operational/health events always bypass. **Fail-open**: a bad rule can never lose data. See the dedicated section below for the rule schema, examples, and honest limits
@@ -878,26 +878,40 @@ Honest limits — read before enabling:
   result is flagged. A malformed or oversized lockfile is skipped with a
   warning — the collector never throws into the ingest path.
 
-### Windows: missing security updates (not CVE matching)
+### Windows: missing security updates (KB → CVE through MSRC)
 
-OSV has **no Windows-OS ecosystem**, so ExSIEM does **not** claim CVE coverage
-for the Windows OS itself. Instead the agent's Windows patch collector reports:
+OSV has **no Windows-OS ecosystem**, so Windows OS packages are never matched
+against OSV. What IS matched, server-side:
 
-- installed hotfix KBs (`Get-HotFix`) and the OS build,
-- and, best-effort, the list of **pending (missing) updates** via the Windows
-  Update Agent COM API (`Microsoft.Update.Session`).
-
-The server surfaces each named pending update as a finding with source
-`windows-update` — clearly labelled **"Missing security updates"** in the UI,
-distinct from OSV CVE findings. Severity comes from the update's `MsrcSeverity`
-when present, else `unknown`; no CVSS is fabricated. This is an inventory of
-missing patches, **not** CVE-to-package matching.
+- **Linux OS packages** against OSV.dev by source package and release (Ubuntu,
+  Debian, Alpine, Rocky Linux, AlmaLinux, openSUSE/SUSE, Red Hat Enterprise
+  Linux) — source `osv`.
+- **Application dependencies** from lockfiles against OSV.dev by ecosystem —
+  source `osv-dep`.
+- **Windows missing updates** — the agent reports installed hotfix KBs
+  (`Get-HotFix`), the OS build and, best-effort, the pending (missing) updates
+  from the Windows Update Agent COM API (`Microsoft.Update.Session`). The
+  server records each as a finding (source `windows-update`, "Missing security
+  updates" in the UI) and maps its KB to the CVE identifiers it fixes and the
+  highest CVSS base score among them from Microsoft's monthly security-release
+  documents (MSRC CVRF, the last `MSRC_LOOKBACK_MONTHS` months, default 6).
+  Severity is the update's `MsrcSeverity` when present, else MSRC's rating for
+  its CVEs, else the CVSS score, else `unknown`. A KB older than the window, or
+  recorded under `EXSIEM_OFFLINE=true` or while the feed was unreachable, keeps
+  the KB and label alone — no CVSS is fabricated, and a later lookup only ever
+  adds.
+- **Installed software on Windows and macOS** (`Get-Package`,
+  `system_profiler`) against NVD by CPE through a curated name → CPE map
+  (`NVD_MATCHING_ENABLED`, `NVD_API_KEY`); software not in the map is counted
+  and reported, never guessed at — source `nvd`.
 
 Honest limits: the pending-update query kicks off an online scan that is slow
 and can be unavailable (WSUS policy, no network, hardened/older builds). When
 it can't run, the agent reports `pendingAvailable: false` and the server emits
 **no** missing-update findings and resolves none — a scan that didn't run is
-never treated as a clean bill of health.
+never treated as a clean bill of health. A missing cumulative update carries
+the CVEs first fixed in that month's update; CVEs from earlier cumulative
+updates the host also lacks are not attached to it.
 
 ### Rootkit & anomaly checks (rootcheck)
 
