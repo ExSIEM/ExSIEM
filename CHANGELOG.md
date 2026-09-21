@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1337.0] - 2026-09-21
+
+### Fixed
+- **The two generic fallback lanes disagreed about the same logical key.** There are two — one for JSON, one for text `key=value` — and a record's user, address, port or protocol depended on which *encoding* the vendor happened to ship. The KV lane read `caller_ip`, `ip_address`, `ip_proto` and `ipproto` and the JSON lane did not; the JSON lane read `remote_ip` and `destinationPort` and the KV lane did not; and inside the KV lane itself `destport` and `dst_port` were read while `dest_port` was not.
+- Both lanes now read the same set. The gate asserts **agreement** between them rather than maintaining two lists, which earned its keep immediately by catching `ip_proto`/`ipproto` missing from the JSON lane — a pair the fix had overlooked.
+- Still refused by **both** lanes, and now asserted rather than assumed: `login`, `userid`, `user_id` and `subject`. An id is not a principal, and a subject may be an email's subject line.
+
+### Notes
+- **A correction to the previous release.** The JSON lane was given a refusal list that included `account` and `principal`, on the grounds that an account may name a tenant and that neither had "an accepted sibling to be consistent with". The second half was factually wrong — the KV lane has always read `account`, `accountname` and `principal` into that same column, so the refusal created the very cross-lane disagreement this release fixes. The first half is not borne out either: every real corpus line using those keys carries a person or a service account (`pfischer`, `svc_sql`, `root`, `jsmith`, `jdoe@EXAMPLE.COM`), never a tenant. Those three refusal assertions have been removed from the gate and the lanes aligned to the one that had the precedent.
+- Blast radius over the corpus: **0**.
+- Shown to fail three ways — the JSON lane losing `account`/`principal` again (3 failures), the KV lane losing its new address siblings (2), and `login` accepted in one lane only (2, caught by both the refusal section and the agreement section).
+
 ## [2.1336.0] - 2026-09-21
 
 ### Agents: Ed25519 signing of manifests and actions
