@@ -1760,6 +1760,7 @@ install_timescaledb() {
 
 # ── Database Node: dedicated PostgreSQL setup ──────────────────────────────────
 setup_database_node() {
+    local _alter_err=""
     print_step "Database Node — PostgreSQL setup"
 
     # See setup_database: run from / so `sudo -u postgres` doesn't log
@@ -1808,7 +1809,9 @@ setup_database_node() {
 
     if [[ "$_db_exists" == true ]]; then
         print_status "Database '${DB_NAME}' already exists — preserving all data, updating credentials only"
-        sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+        # Keep stderr: when this fails the smoke test below is the symptom and
+        # this line is the cause, and `2>/dev/null` threw it away.
+        _alter_err=$(sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>&1 >/dev/null) || true
     else
         # Fresh install — terminate any live connections, clean up partial state
         sudo -u postgres psql -c \
@@ -1831,7 +1834,9 @@ ALTER USER ${DB_USER} CREATEDB;
 -- access. Ignored on a managed instance that forbids it — sealing still works.
 GRANT pg_read_all_stats TO ${DB_USER};
 SQL
-        sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+        # Keep stderr: when the credential smoke test fails, THIS is the cause,
+        # and `2>/dev/null` threw it away.
+        _alter_err=$(sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>&1 >/dev/null) || true
     fi
 
     # PostgreSQL 15+ schema grant (idempotent — both paths)
@@ -2059,6 +2064,7 @@ create_system_user() {
 
 # ── Database ───────────────────────────────────────────────────────────────────
 setup_database() {
+    local _alter_err=""
     print_step "Database"
 
     # Run from a world-readable CWD: `sudo -u postgres psql` inherits the
@@ -2095,7 +2101,9 @@ setup_database() {
     if [[ "$_db_exists" == true ]]; then
         # ── Reinstall: data-safe path ──────────────────────────────────────
         print_status "Database '${DB_NAME}' already exists — preserving all data, updating credentials only"
-        sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+        # Keep stderr: when the credential smoke test fails, THIS is the cause,
+        # and `2>/dev/null` threw it away.
+        _alter_err=$(sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>&1 >/dev/null) || true
         # PostgreSQL 15+ schema grant (idempotent)
         local pg_ver
         pg_ver=$(sudo -u postgres psql -tAc "SHOW server_version_num;" 2>/dev/null || echo 0)
@@ -2129,7 +2137,9 @@ ALTER USER ${DB_USER} CREATEDB;
 GRANT pg_read_all_stats TO ${DB_USER};
 SQL
         # Always sync the password — handles the case where CREATE USER was skipped above
-        sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+        # Keep stderr: when the credential smoke test fails, THIS is the cause,
+        # and `2>/dev/null` threw it away.
+        _alter_err=$(sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>&1 >/dev/null) || true
 
         # PostgreSQL 15+ needs explicit schema grant
         local pg_ver
@@ -2187,8 +2197,33 @@ SQL
             -c "SELECT 1;" -tAq 2>/dev/null | grep -q 1; then
             print_success "Database credential smoke test passed after privilege repair"
         else
-            print_error "Cannot connect to database as ${DB_USER}. Check PostgreSQL logs."
-            print_error "Manual fix: sudo -u postgres psql -c \"ALTER USER ${DB_USER} WITH PASSWORD 'newpassword';\""
+            # FATAL, and it did not used to be. print_error only prints; the
+            # install carried on from here and wrote a .env holding a password
+            # this database rejects, then pushed schema (which could not
+            # connect), built, and restarted the service. The result is a SIEM
+            # that boots and cannot reach its own database, with the real cause
+            # hundreds of lines up the scroll — the same shape as the apt-index
+            # failure that reported "System up to date".
+            #
+            # The reinstall path is where this bites: the password is ROTATED on
+            # every run (`ALTER USER … WITH PASSWORD`), so a box that was working
+            # five minutes ago is now broken by its own upgrade.
+            #
+            # Stopping here leaves the install recoverable: the database still
+            # holds its data and its old password, and the previous .env is in
+            # the .env.bak.* beside it.
+            print_error "Cannot connect to database as ${DB_USER} with the password this run generated."
+            print_error "  The installer rotates this password on every run, so the database and the"
+            print_error "  new .env have diverged. Nothing further has been written — your data and"
+            print_error "  the previous .env (${INSTALL_DIR}/.env.bak.*) are untouched."
+            if [[ -n "${_alter_err:-}" ]]; then
+                print_error "  PostgreSQL said, when the password was set:"
+                printf '%s\n' "$_alter_err" | sed 's/^/      /' >&2
+            fi
+            print_error "  Set it by hand and re-run:"
+            print_error "    sudo -u postgres psql -c \"ALTER USER ${DB_USER} WITH PASSWORD 'newpassword';\""
+            print_error "    sudo sed -i 's|^DATABASE_URL=.*|DATABASE_URL=postgresql://${DB_USER}:newpassword@${DB_HOST}:${DB_PORT}/${DB_NAME}|' ${INSTALL_DIR}/.env"
+            exit 1
         fi
     fi
 

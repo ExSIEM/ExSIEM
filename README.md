@@ -6311,6 +6311,20 @@ Or update from the UI: **Settings → System → Check for Updates**.
 sudo bash install.sh
 ```
 
+> **What a re-run keeps, and what it does not.** `.env` is regenerated from the
+> template. Carried across: `SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`,
+> `EXSIEM_INSTALL_ID`, `EXSIEM_COLD_MASTER_KEY`, `CLUSTER_KEY`,
+> `PUBLIC_BASE_URL`, `HOST` and `TRUSTED_PROXY_HOPS`. **Anything else you added
+> by hand — SMTP credentials, Slack webhooks, AI provider keys, a custom
+> `BACKUP_DIR` — is not.** The old file is copied to `.env.bak.<timestamp>`
+> beside it first; diff the two afterwards and put your own settings back.
+>
+> The database keeps its data, but the app user's **password is rotated on every
+> run**. If the rotation does not take, the installer now **stops at the
+> credential smoke test** rather than writing a `.env` the database rejects —
+> it used to print the error and carry on, producing a SIEM that boots and
+> cannot reach its own database, with the cause hundreds of lines up the scroll.
+
 > **A local source tree always wins.** That is deliberate — it is what lets an
 > air-gapped or private-repo install work with no network — but it means running
 > `install.sh` out of an **old download** reinstalls that old code, and GitHub is
