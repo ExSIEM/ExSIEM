@@ -35,6 +35,24 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 
+/**
+ * The filenames in a `--list`, and nothing else.
+ *
+ * `endsWith(".test.ts")` also matched the runner's own prose — "… excluded
+ * from this SHARED run: alerts-offense.test.ts, …" ends in .test.ts too — so
+ * an unwired selection read one entry longer than it was. And a piped stdout
+ * can arrive short (see tools/run-tests.cjs), which would read as a smaller
+ * lane rather than as the truncation it is, so the count the runner announces
+ * before the names has to match what came back.
+ */
+function namesFrom(listed: string, mode: string): string[] {
+  const names = listed.split("\n").map((l) => l.trim()).filter((l) => /^[A-Za-z0-9._-]+\.test\.ts$/.test(l));
+  const announced = new RegExp(`^\\[run-tests\\] ${mode}: (\\d+) test file\\(s\\)`, "m").exec(listed);
+  ok(announced !== null, `${mode} --list announces how many it selected`);
+  if (announced) ok(Number(announced[1]) === names.length, `…and all ${announced[1]} name(s) arrived (read ${names.length})`);
+  return names;
+}
+
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string): void {
   if (cond) { passed++; console.log(`  ✓ ${msg}`); }
@@ -162,7 +180,7 @@ console.log("\n=== the runner refuses the unsafe invocation ===");
 
   const listed = execFileSync("node", [join(ROOT, "tools", "run-tests.cjs"), "--destructive", "--list"],
     { env, encoding: "utf8", timeout: 60_000 });
-  const selected = listed.split("\n").map((l) => l.trim()).filter((l) => l.endsWith(".test.ts")).sort();
+  const selected = namesFrom(listed, "--destructive").sort();
   ok(JSON.stringify(selected) === JSON.stringify(destructiveFiles),
     `the runner selects exactly the files that call the guard (${selected.length} vs ${destructiveFiles.length})`);
 }
@@ -177,7 +195,7 @@ console.log("\n=== the shared lanes do not sweep a destructive file up ===");
   const env = { ...process.env, DATABASE_URL: process.env.DATABASE_URL ?? "postgresql://x:x@127.0.0.1:1/x" };
   const listed = execFileSync("node", [join(ROOT, "tools", "run-tests.cjs"), "--unwired", "--list"],
     { env: env as any, encoding: "utf8", timeout: 60_000 });
-  const unwiredSet = listed.split("\n").map((l) => l.trim()).filter((l) => l.endsWith(".test.ts"));
+  const unwiredSet = namesFrom(listed, "--unwired");
   const swept = unwiredSet.filter((f) => destructiveFiles.includes(f));
   ok(swept.length === 0,
     swept.length === 0

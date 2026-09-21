@@ -115,6 +115,44 @@
  */
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
+
+// ── Output that survives process.exit() ─────────────────────────────────────
+// This runner's stdout is READ BY MACHINES: the `unwired-gates` and
+// `destructive-gates` steps in ci.yml take `--list` as their lane definition,
+// and tests/every-test-file-runs-somewhere.test.ts parses all three lists to
+// prove no test file runs nowhere. Whenever stdout is a pipe — any of those —
+// Node buffers it ASYNCHRONOUSLY, and `process.exit()` discards whatever libuv
+// has not yet handed to the kernel.
+//
+// Measured on this host: 20,000 lines written through console.log and an
+// immediate process.exit(0), piped to `wc -l` → 2,834 lines arrived. It is
+// usually invisible for a short list because it fits the pipe buffer in one
+// go, which is exactly what makes it dangerous: `--unwired --list` wrote 215
+// filenames on a loaded machine and 171 arrived, so the lane-coverage gate
+// read the missing 44 as test files that run nowhere. The header line said 215
+// the whole time. A gate cannot be built on output that silently shortens.
+//
+// fs.writeSync goes at the descriptor and blocks until the bytes are gone, so
+// an exit on the next line cannot outrun them, and nothing can be reordered
+// against a queue that no longer exists. EAGAIN means the pipe is momentarily
+// full (libuv may leave a pipe non-blocking), not an error.
+function writeAll(fd, text) {
+  const buf = Buffer.from(String(text), "utf8");
+  for (let off = 0; off < buf.length; ) {
+    try { off += fs.writeSync(fd, buf, off, buf.length - off); }
+    catch (e) {
+      if (e.code === "EAGAIN") continue;
+      if (e.code === "EPIPE") return;   // the reader went away; nothing to do
+      throw e;
+    }
+  }
+}
+/** console.log, minus the buffering. Every line this tool prints goes here. */
+const say = (line) => writeAll(1, `${line}\n`);
+/** console.error, minus the buffering. */
+const sayErr = (line) => writeAll(2, `${line}\n`);
+/** Print a machine-read selection and stop. The bytes are out before the exit. */
+const listAndExit = (files) => { if (files.length) say(files.join("\n")); process.exit(0); };
 const path = require("node:path");
 
 const USAGE = `Usage:
@@ -172,21 +210,21 @@ const destructive = has("--destructive");
 // with `tenants` holding 2 of its 12 columns and every later file failing on a
 // missing column. The only safe way to run them is one private clone each.
 if (destructive && !isolate && !has("--list")) {
-  console.error("[run-tests] --destructive needs --isolate: these files DROP and replace core tables, so they may only run against a private clone.");
-  console.error("[run-tests] (--destructive --list prints the set without running anything.)");
+  sayErr("[run-tests] --destructive needs --isolate: these files DROP and replace core tables, so they may only run against a private clone.");
+  sayErr("[run-tests] (--destructive --list prints the set without running anything.)");
   process.exit(1);
 }
 
 if (keepFailed && !isolate) {
-  console.error("[run-tests] --keep-failed only means something with --isolate: without it there is no clone to keep.");
+  sayErr("[run-tests] --keep-failed only means something with --isolate: without it there is no clone to keep.");
   process.exit(1);
 }
 // --db-free selects the files that never mention a database, so it is the one
 // mode that legitimately runs with no DATABASE_URL (npm run coverage uses it).
 // --list prints a selection and runs nothing, so it needs no database either.
 if (!process.env.DATABASE_URL && !dbFree && !has("--list")) {
-  console.error("[run-tests] DATABASE_URL is not set — most tests need a live Postgres. Aborting.");
-  console.error("[run-tests] (--db-free runs only the files that never mention one; --list prints a selection without running it.)");
+  sayErr("[run-tests] DATABASE_URL is not set — most tests need a live Postgres. Aborting.");
+  sayErr("[run-tests] (--db-free runs only the files that never mention one; --list prints a selection without running it.)");
   process.exit(1);
 }
 if (!process.env.SESSION_SECRET) {
@@ -206,7 +244,7 @@ if (explicitFiles) {
   const wanted = explicitFiles.split(",").map((s) => path.basename(s.trim())).filter(Boolean);
   const missing = wanted.filter((f) => !fs.existsSync(path.join(TESTS_DIR, f)));
   if (missing.length) {
-    console.error(`[run-tests] --files names test(s) that do not exist under tests/: ${missing.join(", ")}`);
+    sayErr(`[run-tests] --files names test(s) that do not exist under tests/: ${missing.join(", ")}`);
     process.exit(1);
   }
   files = wanted;
@@ -218,8 +256,8 @@ if (dbFree) {
     const src = fs.readFileSync(path.join(TESTS_DIR, f), "utf8");
     return !DB_MARKERS.some((m) => src.includes(m));
   });
-  console.log(`[run-tests] --db-free: ${files.length} test file(s) mention neither ${DB_MARKERS.join(" nor ")}`);
-  if (has("--list")) { for (const f of files) console.log(f); process.exit(0); }
+  say(`[run-tests] --db-free: ${files.length} test file(s) mention neither ${DB_MARKERS.join(" nor ")}`);
+  if (has("--list")) listAndExit(files);
 }
 
 // The destructive set is read from the tests themselves — a file is destructive
@@ -256,16 +294,16 @@ if (!isolate && !destructive && !explicitFiles) {
   const swept = files.filter(isDestructive);
   if (swept.length) {
     files = files.filter((f) => !isDestructive(f));
-    console.log(`[run-tests] ${swept.length} destructive file(s) excluded from this SHARED run — run them with --destructive --isolate: ${swept.join(", ")}`);
+    say(`[run-tests] ${swept.length} destructive file(s) excluded from this SHARED run — run them with --destructive --isolate: ${swept.join(", ")}`);
   }
 }
 
 if (destructive) {
   files = files.filter(isDestructive);
-  console.log(`[run-tests] --destructive: ${files.length} test file(s) call ${DESTRUCTIVE_MARKER}()`);
-  if (has("--list")) { for (const f of files) console.log(f); process.exit(0); }
+  say(`[run-tests] --destructive: ${files.length} test file(s) call ${DESTRUCTIVE_MARKER}()`);
+  if (has("--list")) listAndExit(files);
   if (files.length === 0) {
-    console.error(`[run-tests] no test file calls ${DESTRUCTIVE_MARKER}() — the lane has nothing to run, which is not a pass.`);
+    sayErr(`[run-tests] no test file calls ${DESTRUCTIVE_MARKER}() — the lane has nothing to run, which is not a pass.`);
     process.exit(1);
   }
 }
@@ -288,13 +326,13 @@ if (unwired) {
     `(?:^|[^A-Za-z0-9_.-])${f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_.-])`,
   ).test(referenced);
   files = files.filter((f) => !namedInCi(f));
-  console.log(`[run-tests] --unwired: ${files.length} test file(s) that no workflow step or package.json script names by file`);
-  if (has("--list")) { for (const f of files) console.log(f); process.exit(0); }
-  if (files.length === 0) { console.log("[run-tests] every test file is wired by name — nothing to run here."); process.exit(0); }
+  say(`[run-tests] --unwired: ${files.length} test file(s) that no workflow step or package.json script names by file`);
+  if (has("--list")) listAndExit(files);
+  if (files.length === 0) { say("[run-tests] every test file is wired by name — nothing to run here."); process.exit(0); }
 }
 
 if (files.length === 0) {
-  console.error(`[run-tests] no test files matched${filter ? ` --filter ${filter}` : ""}.`);
+  sayErr(`[run-tests] no test files matched${filter ? ` --filter ${filter}` : ""}.`);
   process.exit(1);
 }
 
@@ -329,15 +367,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const templateDb = isolate ? dbNameOf(process.env.DATABASE_URL) : null;
 
 if (jobs > 1 && !isolate) {
-  console.log(`[run-tests] WARNING: --jobs ${jobs} runs tests concurrently against a SHARED database.`);
-  console.log("[run-tests] Tests that do destructive DDL will corrupt each other. Failures may be cross-talk, not real defects.");
-  console.log("[run-tests] Add --isolate to give every file a private clone of the database — that is the safe parallel mode.");
+  say(`[run-tests] WARNING: --jobs ${jobs} runs tests concurrently against a SHARED database.`);
+  say("[run-tests] Tests that do destructive DDL will corrupt each other. Failures may be cross-talk, not real defects.");
+  say("[run-tests] Add --isolate to give every file a private clone of the database — that is the safe parallel mode.");
 }
 if (isolate) {
-  console.log(`[run-tests] --isolate: each file runs in a private CREATE DATABASE … TEMPLATE clone of "${templateDb}"` +
+  say(`[run-tests] --isolate: each file runs in a private CREATE DATABASE … TEMPLATE clone of "${templateDb}"` +
     `${jobs > 1 ? ` — --jobs ${jobs} is safe here, the clones cannot cross-talk` : ""}.`);
 }
-console.log(`[run-tests] running ${files.length} test file(s), jobs=${jobs}\n`);
+say(`[run-tests] running ${files.length} test file(s), jobs=${jobs}\n`);
 
 // Every statement on the maintenance connection goes through one queue. pg's
 // Client accepts overlapping query() calls but has deprecated doing so (gone
@@ -362,7 +400,7 @@ function serialized(fn) {
 }
 
 async function abortIsolate(lines) {
-  for (const l of lines) console.error(`[run-tests] ${l}`);
+  for (const l of lines) sayErr(`[run-tests] ${l}`);
   await dropAllLiveClones();
   process.exit(1);
 }
@@ -429,7 +467,7 @@ async function createClone(file, idx) {
     try {
       const { rows } = await adminQuery("SELECT 1 FROM pg_database WHERE datname = $1", [db]);
       if (rows.length) {
-        console.log(`[run-tests] --isolate: ${db} already exists (an aborted run or --keep-failed left it) — dropping it before cloning.`);
+        say(`[run-tests] --isolate: ${db} already exists (an aborted run or --keep-failed left it) — dropping it before cloning.`);
         await dropDatabase(db);
       }
       let others = await otherSessions(templateDb);
@@ -475,7 +513,7 @@ async function dropAllLiveClones() {
   if (!admin) return;
   for (const db of [...liveClones.keys()]) {
     try { await dropDatabase(db); }
-    catch (e) { console.error(`[run-tests] --isolate: could not drop ${db} (${e?.message ?? e}) — drop it by hand.`); }
+    catch (e) { sayErr(`[run-tests] --isolate: could not drop ${db} (${e?.message ?? e}) — drop it by hand.`); }
   }
 }
 
@@ -525,7 +563,7 @@ async function openTenantClient() {
     await c.connect();
     return c;
   } catch (e) {
-    console.log(`[run-tests] tenant leak tracking unavailable (${e?.message ?? e}) — continuing without it.`);
+    say(`[run-tests] tenant leak tracking unavailable (${e?.message ?? e}) — continuing without it.`);
     return null;
   }
 }
@@ -592,7 +630,7 @@ async function collectLeaks(file, before) {
   if (noPurge) return;
   for (const id of created) {
     try { await purgeTenant(id); }
-    catch (e) { console.log(`[run-tests] could not purge ${id} (${e?.message ?? e})`); }
+    catch (e) { say(`[run-tests] could not purge ${id} (${e?.message ?? e})`); }
   }
 }
 
@@ -635,7 +673,7 @@ function runOne(file, clone) {
       const ms = Date.now() - t0;
       const okRun = code === 0 && !timedOut;
       results.push({ file, code, ms, out });
-      console.log(`${okRun ? "PASS" : "FAIL"}  ${file}  (${(ms / 1000).toFixed(1)}s)${okRun ? "" : timedOut ? "  TIMEOUT" : `  exit=${code}`}${clone ? `  [${clone.db}]` : ""}`);
+      say(`${okRun ? "PASS" : "FAIL"}  ${file}  (${(ms / 1000).toFixed(1)}s)${okRun ? "" : timedOut ? "  TIMEOUT" : `  exit=${code}`}${clone ? `  [${clone.db}]` : ""}`);
       resolve(okRun);
     };
     child.on("close", (code) => finish(code));
@@ -670,7 +708,7 @@ async function runIsolated(file, idx) {
     liveClones.delete(clone.db);
   } else {
     try { dropMs = await dropDatabase(clone.db); }
-    catch (e) { console.log(`[run-tests] --isolate: could not drop ${clone.db} (${e?.message ?? e}) — drop it by hand.`); }
+    catch (e) { say(`[run-tests] --isolate: could not drop ${clone.db} (${e?.message ?? e}) — drop it by hand.`); }
   }
   cloneStats.push({ file, createMs: clone.createMs, dropMs });
   return okRun;
@@ -679,7 +717,7 @@ async function runIsolated(file, idx) {
 // Ctrl-C mid-run must not leave clones (or their backends) behind.
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, async () => {
-    console.error(`\n[run-tests] ${sig}: stopping ${runningChildren.size} running file(s)${liveClones.size ? ` and dropping ${liveClones.size} clone(s)` : ""}.`);
+    sayErr(`\n[run-tests] ${sig}: stopping ${runningChildren.size} running file(s)${liveClones.size ? ` and dropping ${liveClones.size} clone(s)` : ""}.`);
     for (const child of runningChildren) {
       try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
     }
@@ -718,21 +756,21 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
 
   if (tenantClient || isolate) {
     if (leaks.length === 0) {
-      console.log("\n[run-tests] no test left a tenant behind.");
+      say("\n[run-tests] no test left a tenant behind.");
     } else {
       const total = leaks.reduce((n, l) => n + l.tenants.length, 0);
       const fate = isolate
         ? " — dropped with their clones (attribution exact: each clone was private to its file)"
         : noPurge ? " (--no-purge: NOT removed)" : " — purged";
-      console.log(`\n[run-tests] ${total} tenant(s) left behind by ${leaks.length} file(s)${fate}:`);
+      say(`\n[run-tests] ${total} tenant(s) left behind by ${leaks.length} file(s)${fate}:`);
       for (const l of leaks) {
-        console.log(`  ${l.file}: ${l.tenants.slice(0, 6).join(", ")}${l.tenants.length > 6 ? ` … +${l.tenants.length - 6}` : ""}`);
+        say(`  ${l.file}: ${l.tenants.slice(0, 6).join(", ")}${l.tenants.length > 6 ? ` … +${l.tenants.length - 6}` : ""}`);
       }
-      console.log("\n  These files should remove what they create — the runner cleaning up after");
-      console.log("  them keeps the database honest but hides the omission from the test itself:");
-      console.log("      import { purgeTenant, tenantResidue } from \"./_tenant-cleanup\";");
-      console.log("      await purgeTenant(client, TENANT);");
-      console.log("      ok((await tenantResidue(client, TENANT)).total === 0, \"no residue\");");
+      say("\n  These files should remove what they create — the runner cleaning up after");
+      say("  them keeps the database honest but hides the omission from the test itself:");
+      say("      import { purgeTenant, tenantResidue } from \"./_tenant-cleanup\";");
+      say("      await purgeTenant(client, TENANT);");
+      say("      ok((await tenantResidue(client, TENANT)).total === 0, \"no residue\");");
     }
     if (tenantClient) { try { await tenantClient.end(); } catch { /* closing is best effort */ } }
   }
@@ -743,15 +781,15 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
     const sum = (a) => a.reduce((n, x) => n + x, 0);
     const avg = (a) => (a.length ? Math.round(sum(a) / a.length) : 0);
     const max = (a) => (a.length ? Math.max(...a) : 0);
-    console.log(`\n[run-tests] --isolate: ${cloneStats.length} clone(s) of "${templateDb}" — ` +
+    say(`\n[run-tests] --isolate: ${cloneStats.length} clone(s) of "${templateDb}" — ` +
       `create avg ${avg(creates)} ms (max ${max(creates)}), drop avg ${avg(drops)} ms (max ${max(drops)}); ` +
       `${((sum(creates) + sum(drops)) / 1000).toFixed(1)} s of clone create/drop in total.`);
     if (keptClones.length) {
-      console.log(`[run-tests] --keep-failed: ${keptClones.length} clone(s) kept for debugging — drop them yourself when done:`);
+      say(`[run-tests] --keep-failed: ${keptClones.length} clone(s) kept for debugging — drop them yourself when done:`);
       for (const k of keptClones) {
-        console.log(`  ${k.file}  →  ${k.db}`);
-        console.log(`      DATABASE_URL='${maskedUrl(k.url)}' npx tsx tests/${k.file}`);
-        console.log(`      DROP DATABASE ${qi(k.db)}${serverVersionNum >= 130000 ? " WITH (FORCE)" : ""};`);
+        say(`  ${k.file}  →  ${k.db}`);
+        say(`      DATABASE_URL='${maskedUrl(k.url)}' npx tsx tests/${k.file}`);
+        say(`      DROP DATABASE ${qi(k.db)}${serverVersionNum >= 130000 ? " WITH (FORCE)" : ""};`);
       }
     }
     await dropAllLiveClones();
@@ -760,19 +798,19 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
 
   const failures = results.filter((r) => r.code !== 0);
   const secs = ((Date.now() - started) / 1000).toFixed(1);
-  console.log(`\n${"=".repeat(60)}`);
-  console.log(`  ${results.length - failures.length} passed, ${failures.length} failed  (${secs}s)`);
-  console.log(`${"=".repeat(60)}`);
+  say(`\n${"=".repeat(60)}`);
+  say(`  ${results.length - failures.length} passed, ${failures.length} failed  (${secs}s)`);
+  say(`${"=".repeat(60)}`);
 
   if (failures.length) {
-    console.log("\nFailing files:");
-    for (const f of failures) console.log(`  - ${f.file} (exit ${f.code})`);
+    say("\nFailing files:");
+    for (const f of failures) say(`  - ${f.file} (exit ${f.code})`);
     // Every failure's tail, not just the first: the unwired-gates lane's first
     // CI run listed ten failing files and showed the output of one, so the
     // other nine had to be reproduced locally to be read at all.
     for (const f of failures) {
-      console.log(`\n--- ${f.file} (exit ${f.code}) — last ${TAIL_CHARS} chars ---`);
-      console.log(f.out.slice(-TAIL_CHARS));
+      say(`\n--- ${f.file} (exit ${f.code}) — last ${TAIL_CHARS} chars ---`);
+      say(f.out.slice(-TAIL_CHARS));
     }
     process.exit(1);
   }

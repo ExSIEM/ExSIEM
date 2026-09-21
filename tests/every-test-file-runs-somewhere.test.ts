@@ -23,6 +23,15 @@
  * This file does the accounting from ground truth — it ASKS the runner what
  * each mode selects rather than reimplementing the selectors — and requires
  * every test file to land in exactly one lane.
+ *
+ * It also checks that each list ARRIVED WHOLE. The runner prints a count
+ * before the names, and the two must agree. They did not once: on a loaded
+ * machine `--unwired --list` wrote 215 filenames through console.log and
+ * exited, 171 reached this process, and the accounting below reported the
+ * missing 44 as test files that run nowhere — a confident, precise, wrong
+ * answer. (Node buffers a piped stdout asynchronously and process.exit()
+ * drops what has not been flushed; run-tests.cjs now writes synchronously.)
+ * A short read is no longer indistinguishable from an unrun test.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -48,11 +57,27 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Named as its own path, not as the tail of a longer filename. */
 const namedInCi = (f: string) => new RegExp(`(?:^|[^A-Za-z0-9_.-])${esc(f)}(?![A-Za-z0-9_.-])`).test(ciText);
 
+/**
+ * Ask the runner what a mode selects. The runner announces the size of the
+ * selection before listing it, so a truncated pipe is caught here instead of
+ * being read as a smaller lane — see the note at the top of this file.
+ */
 function listMode(...args: string[]): string[] {
   const out = execFileSync("node", [join(ROOT, "tools/run-tests.cjs"), ...args, "--list"],
-    { cwd: ROOT, encoding: "utf8", timeout: 300_000,
+    { cwd: ROOT, encoding: "utf8", timeout: 300_000, maxBuffer: 64 * 1024 * 1024,
       env: { ...process.env, DATABASE_URL: process.env.DATABASE_URL || "postgres://x:x@127.0.0.1:1/x" } });
-  return out.split("\n").map((l) => l.trim()).filter((l) => l.endsWith(".test.ts"));
+  // A BARE filename on its own line. `endsWith(".test.ts")` also swallowed the
+  // runner's own prose — "…excluded from this SHARED run: a.test.ts, b.test.ts"
+  // ends in .test.ts too — so the selection read one entry longer than the
+  // runner said it was, which is the first thing the count check below caught.
+  const files = out.split("\n").map((l) => l.trim()).filter((l) => /^[A-Za-z0-9._-]+\.test\.ts$/.test(l));
+  const announced = /^\[run-tests\] --[a-z-]+: (\d+) test file\(s\)/m.exec(out);
+  ok(announced !== null, `${args.join(" ")} --list announces how many it selected`);
+  if (announced) {
+    ok(Number(announced[1]) === files.length,
+      `…and all ${announced[1]} name(s) arrived (read ${files.length})`);
+  }
+  return files;
 }
 
 console.log("\n=== the three lanes, as the runner itself reports them ===");
