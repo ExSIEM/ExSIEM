@@ -3238,6 +3238,29 @@ init_database() {
     # --force auto-approves sequence/table drop-recreate statements that drizzle-kit
     # flags as destructive when pushing to a partially-initialized or re-used database.
     # Use || to capture exit code — "cmd; rc=$?" silently drops rc under set -e.
+    # AND IT GOES THROUGH tools/db-push.cjs, NOT drizzle-kit DIRECTLY.
+    #
+    # This step used to run `npx drizzle-kit push --force` itself, while
+    # exsiem-update ran `npm run db:migrate` — two tools for one job, and the
+    # difference is not cosmetic. `push` DROPS every index shared/schema.ts does
+    # not declare: the ~125 created by migrations/*.sql and the 92 that
+    # server/dbOptimize.ts builds at boot. db-push.cjs snapshots the index
+    # catalogue first and re-creates whatever the push removed; drizzle-kit on
+    # its own does not, and the SQL-migration ledger then SKIPS re-creating the
+    # migration indexes because it records them as already applied. Measured on
+    # a sandbox cluster: run 2 removed 42 migration indexes, 13 of them for good
+    # (idx_alerts_unstitched, idx_agents_api_key, idx_security_logs_dest_ip, …).
+    #
+    # A SIEM that has lost idx_security_logs_dest_ip does not report an error.
+    # It sequentially scans a table that, on a real install, holds ninety
+    # million rows — and nothing anywhere says why searches stopped returning.
+    #
+    # db-push.cjs also refuses to push at all when it cannot read the index
+    # catalogue (nothing to restore from), fingerprints its inputs so an upgrade
+    # that changes no schema skips the drop/rebuild entirely, bootstraps the
+    # extensions, and applies the supplemental SQL migrations. Every one of
+    # those is something this path silently did without.
+    #
     # THE BUDGET IS NOT 30-60 SECONDS, AND SAYING SO COST AN UPGRADE.
     #
     # drizzle-kit push first INTROSPECTS: it reads every table, column, index,
@@ -3267,10 +3290,10 @@ init_database() {
         PATH="$INSTALL_DIR/node_modules/.bin:$PATH" \
         PGPASSFILE="$pgpass_file" \
         DATABASE_URL="$db_url" \
-        timeout "$_dk_timeout" npx drizzle-kit push --force >/tmp/drizzle-push.log 2>&1 || _dk_rc=$?
+        timeout "$_dk_timeout" node "$INSTALL_DIR/tools/db-push.cjs" --force >/tmp/drizzle-push.log 2>&1 || _dk_rc=$?
     cat /tmp/drizzle-push.log
     if [[ $_dk_rc -ne 0 ]]; then
-        print_error "drizzle-kit push failed (exit $_dk_rc)$( [[ $_dk_rc -eq 124 ]] && echo " — TIMED OUT after ${_dk_timeout}s" )"
+        print_error "schema push (tools/db-push.cjs) failed (exit $_dk_rc)$( [[ $_dk_rc -eq 124 ]] && echo " — TIMED OUT after ${_dk_timeout}s" )"
         print_error "  DATABASE_URL : ${_redacted_url}"
         print_error "  resolved DB  : host=${DB_HOST} port=${DB_PORT} db=${DB_NAME} user=${DB_USER}"
         print_error "  pg_isready   : $(pg_isready -h "${DB_HOST}" -p "${DB_PORT}" 2>&1)"

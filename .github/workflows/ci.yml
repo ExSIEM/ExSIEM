@@ -255,6 +255,8 @@ jobs:
         run: npx tsx tests/install-agent-artifact-steps-report-truthfully.test.ts
       - name: The schema step's time budget fits a populated database and says so when it does not
         run: npx tsx tests/schema-push-timeout-is-a-budget.test.ts
+      - name: The installer's schema step goes through db-push.cjs, so indexes it drops come back
+        run: npx tsx tests/install-schema-step-preserves-indexes.test.ts
       - name: The server binds HOST and refuses a non-IP value (M-02)
         run: npx tsx tests/server-bind-host.test.ts
       - name: Compose keeps backups and the ingest spool on volumes, and Caddy trusts one hop (M-01, M-08, M-09)
