@@ -48,6 +48,20 @@ function fakeReq(host: string, headers: Record<string, string> = {}) {
 const answers = async () => ({ ok: true, status: 200, detail: "HTTP 200" });
 const silent = async () => ({ ok: false, detail: "ECONNREFUSED" });
 const NEVER = { total: 0, lastSeen: null };
+/**
+ * A single-homed host, passed to every check below that is not ABOUT being
+ * multi-homed.
+ *
+ * Without it these tests inherit whatever addresses the machine running them
+ * happens to hold, and the multi-network finding turns `worst` to "warn" on a
+ * developer's laptop with Docker or Wi-Fi up while passing on a single-NIC CI
+ * runner. That is a gate that fails for a reason having nothing to do with the
+ * code — and a gate that cries wolf gets deleted. A test states the host it is
+ * describing.
+ */
+const SINGLE_HOMED = [
+  { address: "192.168.1.133", iface: "eth0", originClass: "private-lan" as const, rank: 1, netmask: "255.255.255.0" },
+];
 const find = (r: any, id: string) => r.findings.find((f: any) => f.id === id);
 
 const savedBase = process.env.PUBLIC_BASE_URL;
@@ -55,7 +69,7 @@ process.env.PUBLIC_BASE_URL = "https://siem.example.com";
 
 console.log("\n=== a socket that does not answer is a failure, and says what to do ===");
 {
-  const r = await checkReachability(fakeReq("siem.example.com"), NEVER, { probe: silent });
+  const r = await checkReachability(fakeReq("siem.example.com"), NEVER, { probe: silent, own: SINGLE_HOMED });
   const bound = find(r, "bound");
   ok(bound?.state === "fail", "a refused connection to our own advertised address fails the check");
   ok(/ECONNREFUSED/.test(bound?.evidence ?? ""), "…and the evidence is the actual error, not a paraphrase");
@@ -66,7 +80,7 @@ console.log("\n=== a socket that does not answer is a failure, and says what to 
 
 console.log("\n=== a socket that answers proves the bind, and says so — and no more ===");
 {
-  const r = await checkReachability(fakeReq("siem.example.com"), NEVER, { probe: answers });
+  const r = await checkReachability(fakeReq("siem.example.com"), NEVER, { probe: answers, own: SINGLE_HOMED });
   const bound = find(r, "bound");
   ok(bound?.state === "ok", "a reachable own-address probe passes");
   ok(/does NOT prove/i.test(bound?.evidence ?? ""),
@@ -77,7 +91,7 @@ console.log("\n=== a socket that answers proves the bind, and says so — and no
 
 console.log("\n=== with nothing having arrived, the verdict is 'unknown', not 'ok' ===");
 {
-  const r = await checkReachability(fakeReq("siem.example.com"), NEVER, { probe: answers });
+  const r = await checkReachability(fakeReq("siem.example.com"), NEVER, { probe: answers, own: SINGLE_HOMED });
   const agents = find(r, "agents");
   ok(agents?.state === "unknown",
     "a green self-probe and zero agents is UNKNOWN — the probe never left this machine");
@@ -87,7 +101,7 @@ console.log("\n=== with nothing having arrived, the verdict is 'unknown', not 'o
 
 console.log("\n=== registered agents that never arrived are a failure, not a blank ===");
 {
-  const r = await checkReachability(fakeReq("siem.example.com"), { total: 12, lastSeen: null }, { probe: answers });
+  const r = await checkReachability(fakeReq("siem.example.com"), { total: 12, lastSeen: null }, { probe: answers, own: SINGLE_HOMED });
   const agents = find(r, "agents");
   ok(agents?.state === "fail", "twelve agents and no heartbeat at all is a failure");
   ok(/12/.test(agents?.summary ?? ""), "…and the count is in the summary, because scale is the point");
@@ -96,7 +110,7 @@ console.log("\n=== registered agents that never arrived are a failure, not a bla
 console.log("\n=== a recent check-in is the only 'ok' that came from off this machine ===");
 {
   const fresh = await checkReachability(
-    fakeReq("siem.example.com"), { total: 3, lastSeen: new Date(Date.now() - 60_000) }, { probe: answers });
+    fakeReq("siem.example.com"), { total: 3, lastSeen: new Date(Date.now() - 60_000) }, { probe: answers, own: SINGLE_HOMED });
   const a = find(fresh, "agents");
   ok(a?.state === "ok", "a heartbeat a minute ago passes");
   ok(/OFF this machine/i.test(a?.evidence ?? ""),
@@ -104,7 +118,7 @@ console.log("\n=== a recent check-in is the only 'ok' that came from off this ma
   ok(fresh.worst === "ok", "with the address, the bind and an arrival all good, the verdict is ok");
 
   const stale = await checkReachability(
-    fakeReq("siem.example.com"), { total: 3, lastSeen: new Date(Date.now() - 6 * 3_600_000) }, { probe: answers });
+    fakeReq("siem.example.com"), { total: 3, lastSeen: new Date(Date.now() - 6 * 3_600_000) }, { probe: answers, own: SINGLE_HOMED });
   ok(find(stale, "agents")?.state === "warn", "six hours of silence is a warning");
   ok(/hour/.test(find(stale, "agents")?.summary ?? ""), "…that says how long");
 }
@@ -112,7 +126,7 @@ console.log("\n=== a recent check-in is the only 'ok' that came from off this ma
 console.log("\n=== the address finding tracks the resolver's own verdict ===");
 {
   process.env.PUBLIC_BASE_URL = "http://127.0.0.1:5000";
-  const r = await checkReachability(fakeReq("127.0.0.1:5000"), NEVER, { probe: answers });
+  const r = await checkReachability(fakeReq("127.0.0.1:5000"), NEVER, { probe: answers, own: SINGLE_HOMED });
   const addr = find(r, "address");
   ok(addr?.state === "fail", "an advertised loopback address fails, even though it answers locally");
   ok(/this machine/i.test(addr?.summary ?? ""), "…and says what it actually means to an endpoint");
@@ -122,7 +136,7 @@ console.log("\n=== the address finding tracks the resolver's own verdict ===");
     "a successful probe of a loopback address does not rescue the verdict");
 
   process.env.PUBLIC_BASE_URL = "http://siem.example.com";
-  const plain = await checkReachability(fakeReq("siem.example.com"), NEVER, { probe: answers });
+  const plain = await checkReachability(fakeReq("siem.example.com"), NEVER, { probe: answers, own: SINGLE_HOMED });
   ok(find(plain, "address")?.state === "warn", "a plain-HTTP address is a warning, not a pass");
 
   process.env.PUBLIC_BASE_URL = "https://siem.example.com";
