@@ -30,7 +30,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "http";
 import { spawn } from "child_process";
 import { createRequire } from "module";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "fs";
+import { mkdtempSync, writeFileSync, readFileSync } from "fs";
+import { removeDirWhenFree, waitForExit } from "./_platform";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -323,11 +324,17 @@ section("boot: a persisted overlay with a bad list and a pushed budget, and the 
     if (exited !== null || hits.some((h) => h === "POST /api/agents/logs")) break;
     await new Promise((r) => setTimeout(r, 200));
   }
+  // The verdict is the state BEFORE the kill: the kill's own exit event must
+  // not read as the agent dying on its own.
+  const exitedOnItsOwn = exited;
   if (child.exitCode === null) child.kill("SIGKILL");
+  await waitForExit(child);
   await new Promise<void>((r) => server.close(() => r()));
-  rmSync(dir, { recursive: true, force: true });
+  // Windows releases the directory's handles only after the process is gone;
+  // rmSync straight after kill() was EBUSY on the Windows lane.
+  await removeDirWhenFree(dir);
 
-  ok(exited === null, `the agent is still running after startup (exit ${exited}); stderr: ${stderr.replace(/\s+/g, " ").slice(0, 200) || "(empty)"}`);
+  ok(exitedOnItsOwn === null, `the agent is still running after startup (exit ${exitedOnItsOwn}); stderr: ${stderr.replace(/\s+/g, " ").slice(0, 200) || "(empty)"}`);
   ok(!/is not iterable/.test(stderr + stdout), "no 'is not iterable' — a persisted logSources of {} used to throw out of main() on every boot");
   ok(/Ignoring non-list value\(s\) for list setting\(s\): logSources/.test(stderr), "…the agent said (on stderr) which setting it ignored");
   ok(/Log files: none/.test(stdout), "…and the banner read it as an empty list");

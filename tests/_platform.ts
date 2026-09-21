@@ -13,6 +13,7 @@
  * this repository has shipped before.
  */
 import { execFileSync } from "node:child_process";
+import { rmSync } from "node:fs";
 
 export const IS_WIN = process.platform === "win32";
 export const IS_MAC = process.platform === "darwin";
@@ -79,4 +80,33 @@ export function onlySystemAndAdministrators(entries: string[]): boolean {
   return entries.length > 0
     && entries.every((e) => /SYSTEM|S-1-5-18|Administrators|S-1-5-32-544/i.test(e))
     && !entries.some((e) => /Users|Everyone|Authenticated|INTERACTIVE|S-1-1-0|S-1-5-11|S-1-5-32-545/i.test(e));
+}
+
+/**
+ * Remove a directory a child process just used, waiting out the handles
+ * Windows releases only after the process is gone: rmSync straight after
+ * kill() failed EBUSY on the Windows lane. Retries on the transient codes and
+ * rethrows anything else; the last failure is rethrown too, so a directory
+ * that never frees is a loud test failure, not a leak.
+ */
+export async function removeDirWhenFree(dir: string, attempts = 25, delayMs = 200): Promise<void> {
+  let last: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try { rmSync(dir, { recursive: true, force: true }); return; } catch (e) {
+      const code = (e as { code?: string }).code;
+      if (code !== "EBUSY" && code !== "EPERM" && code !== "ENOTEMPTY") throw e;
+      last = e;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+  throw last;
+}
+
+/** Resolve once the child has exited (or at once when it already has), bounded. */
+export function waitForExit(child: { exitCode: number | null; once: (ev: "exit", fn: () => void) => unknown }, timeoutMs = 10_000): Promise<void> {
+  if (child.exitCode !== null) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, timeoutMs);
+    child.once("exit", () => { clearTimeout(t); resolve(); });
+  });
 }
