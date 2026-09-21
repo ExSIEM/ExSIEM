@@ -166,8 +166,14 @@ const PREDICATES: Array<{ name: string; any: RegExp[]; jobIf?: RegExp[] }> = [
     any: [/actions\/workflows\/(\$wf|ci\.yml)\/runs\?head_sha=/],
   },
   {
-    name: "…keyed on status=success and event=push, not merely 'a run exists'",
-    any: [/status=success&event=push/],
+    // Either the query says success, or the payload is filtered on it — the
+    // second form is what release.yml needs to tell "still running" from
+    // "failed" (2.1341.0). What is refused is a proof that accepts any run.
+    name: "…keyed on a SUCCESSFUL push-triggered run, not merely 'a run exists'",
+    // The success filter has to belong to THIS query. A plain proximity window
+    // was satisfied by the platform-lane poll further down the same step, so
+    // the payload form is tempered: it may not cross another `gh api` call.
+    any: [/status=success&event=push/, /(?:\$wf|ci\.yml)\/runs\?(?:(?!gh api)[\s\S])*?conclusion == "success"/],
   },
   {
     name: "a successful run of the platform lanes for that commit (M-11)",

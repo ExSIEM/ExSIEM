@@ -104,7 +104,7 @@ jobs:
     environment: release
     # Long enough to WAIT for the slower platform lane (see the proof step
     # below), not just to publish.
-    timeout-minutes: 45
+    timeout-minutes: 75
     outputs:
       # Consumed by the asset jobs below, which must attach to the tag this job
       # actually created rather than re-deriving it.
@@ -131,17 +131,44 @@ jobs:
         run: |
           set -eu
           # Asked of the API on BOTH paths, deliberately. On workflow_run the job
-          # condition already saw conclusion == success; on dispatch nothing has,
-          # and "the commit is on main" is a different claim. head_sha is an
-          # exact match, not a branch, so the run must be for this commit; and
-          # event=push excludes a pull_request run over the same tree, which
-          # runs with a fork's permissions and is not the gate main is held to.
-          count="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&status=success&event=push&per_page=1" --jq '.total_count')"
-          echo "Successful push-triggered CI runs for $SHA: ${count:-0}"
-          if [ "${count:-0}" -lt 1 ]; then
-            echo "::error::no successful push-triggered CI run exists for $SHA — a release must come from a commit that passed CI on main"
-            exit 1
-          fi
+          # condition already saw conclusion == success — but of WHICHEVER lane
+          # finished first, which since 2.1339.0 M-11 may be `Platform gates`
+          # rather than `CI`; on dispatch nothing has seen anything, and "the
+          # commit is on main" is a different claim. head_sha is an exact match,
+          # not a branch, so the run must be for this commit; and event=push
+          # excludes a pull_request run over the same tree, which runs with a
+          # fork's permissions and is not the gate main is held to.
+          #
+          # WAITING, not a bare check — the same reasoning as the platform step
+          # below, and for the same reason. Adding `Platform gates` to this
+          # workflow's trigger list means a release run starts when EITHER lane
+          # finishes, and the platform lanes are usually the quicker of the two.
+          # A bare check therefore failed the first automatic release after that
+          # change, proving CI green for a commit whose CI was still running. A
+          # gate that fails for a reason of its own is one people learn to
+          # dispatch past, so this waits for the answer instead of guessing it.
+          deadline=$(( $(date +%s) + 30 * 60 ))
+          while :; do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&per_page=20" --jq '[.workflow_runs[] | {status: .status, conclusion: .conclusion}]')"
+            total="$(printf '%s' "$runs" | jq 'length')"
+            good="$(printf '%s' "$runs" | jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length')"
+            bad="$(printf '%s' "$runs" | jq '[.[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "cancelled")] | length')"
+            inflight="$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')"
+            echo "CI for $SHA: ${total} run(s) — ${good} successful, ${bad} failed, ${inflight} in flight"
+            if [ "$good" -ge 1 ]; then
+              echo "A push-triggered CI run succeeded for $SHA"
+              break
+            fi
+            if [ "$bad" -ge 1 ]; then
+              echo "::error::a push-triggered CI run for $SHA concluded unsuccessfully — a release must come from a commit that passed CI on main"
+              exit 1
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::no successful push-triggered CI run for $SHA after 30 minutes (${total} run(s) seen, ${inflight} still in flight). Re-dispatch Release once CI is green."
+              exit 1
+            fi
+            sleep 30
+          done
 
       - name: Prove the platform gates passed for that exact commit (waiting for the slower lane)
         env:

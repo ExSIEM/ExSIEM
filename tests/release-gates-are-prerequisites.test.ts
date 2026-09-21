@@ -120,6 +120,21 @@ console.log("\n══ waiting, not racing: the property that makes the requireme
   const steps: Step[] = relDoc?.jobs?.release?.steps ?? [];
   const wait = steps.find((s) => /platform-gates\.yml/.test(s.run ?? ""));
   ok(!!wait, "release.yml has a step that queries the platform lanes");
+
+// The CI proof must wait for the same reason the platform proof does. Adding
+// `Platform gates` to the workflow_run trigger means a release run starts when
+// EITHER lane finishes, and the platform lanes are usually quicker — so a bare
+// check proved "CI is green" for a commit whose CI was still running, and
+// failed the first automatic release after the M-11 change. Both proofs poll.
+{
+  const ciProof = /Prove a push-triggered CI run succeeded[\s\S]*?(?=\n      - name: )/.exec(relSrc)?.[0] ?? "";
+  ok(/while :; do/.test(ciProof),
+    "release.yml: the CI proof POLLS — either lane can start the run, so it must wait for CI's answer rather than assume CI is the lane that finished");
+  ok(/select\(\.status != "completed"\)/.test(ciProof),
+    "…distinguishing 'still running' from 'concluded unsuccessfully', so a slow lane is not reported as a failed one");
+  ok(/date \+%s.*deadline|deadline=/.test(ciProof),
+    "…with a bounded wait, so a stuck lane fails the release instead of holding a runner");
+}
   const run = String(wait?.run ?? "");
   ok(/while :|until |for .* in .*seq/.test(run),
     "…and polls rather than asking once — release.yml starts the moment one lane completes, and a bare check would fail on that race every time");

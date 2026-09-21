@@ -87,9 +87,18 @@ console.log("\n── (b) dispatch is admitted only from main, and only for a co
   ok(!!proof, "a step asks the Actions API for CI runs of the candidate commit");
   const p = run(proof);
   ok(/head_sha=\$SHA/.test(p), "…keyed on the exact commit (head_sha=), not a branch");
-  ok(/status=success/.test(p), "…that concluded successfully");
+  // "Succeeded" may be asked of the API (status=success) or of the payload
+  // (a jq select on conclusion). The second form is what lets the step tell a
+  // run still in flight from one that failed, which it must do since 2.1341.0:
+  // `Platform gates` is in the trigger list, so a release run can start while
+  // CI is still running and a single question answered "no successful run"
+  // for a commit whose CI simply had not finished. What must NOT be true is
+  // that any run counts — that is the property, and either spelling keeps it.
+  ok(/status=success/.test(p) || /conclusion == "success"/.test(p),
+    "…that concluded successfully, asked of the query or of the payload");
   ok(/event=push/.test(p), "…and were push-triggered, so a pull_request run over the same tree cannot stand in");
-  ok(/-lt 1/.test(p) && /exit 1/.test(p), "…and fails the job when there is none");
+  ok((/-lt 1/.test(p) || /-ge 1/.test(p)) && /exit 1/.test(p),
+    "…and fails the job rather than proceeding when there is none");
   ok(!!proof && !proof.if, "…on both trigger paths — no `if:` narrows it to one");
   const checkout = steps.find((s) => /^actions\/checkout@/.test(String(s?.uses ?? "")));
   ok(!!checkout && !!proof && at(sha) < at(proof) && at(proof) < at(checkout),
