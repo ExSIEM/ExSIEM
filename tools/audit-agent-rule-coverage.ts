@@ -229,12 +229,32 @@ export function categoriesOf(src: string): string[] {
  * response body.
  *
  * exsiem-otlp answers 401/405/413 with `res.end(JSON.stringify({ message: … }))`.
- * Those eight strings are what the receiver says to a caller, not telemetry, and
- * the tool reported every one of them as "agent telemetry no rule reacts to".
+ * Those strings are what the receiver says to a caller, not telemetry, and the
+ * tool reported every one of them as "agent telemetry no rule reacts to".
+ *
+ * WHY THIS IS NOT A FIXED LOOKBACK ANY MORE. It used to require `message:` to be
+ * the FIRST key after the opening brace, within 90 characters. That held only
+ * while every such body was a one-liner. The retryable OTLP refusal added in
+ * 2.1341.0 puts `code: 14` first, with a comment, and spreads the object over
+ * six lines — so the window saw an ordinary object literal, the tool filed the
+ * refusal text as agent telemetry, and CI went red on main for a response body
+ * that is no more telemetry than the other eight.
+ *
+ * So: look back far enough to clear a multi-line body, find the nearest
+ * response-writing call, and ask whether we are still INSIDE the object it
+ * opened — an unbalanced `{` between that call and this key. A `message:` in an
+ * object that has already been closed is a different object, and an event.
  */
 function isEnqueuedEvent(src: string, at: number): boolean {
-  const before = src.slice(Math.max(0, at - 90), at);
-  return !/(JSON\.stringify|res\.end|writeHead|\.json)\s*\(\s*\{?\s*$/.test(before);
+  const WINDOW = 600;
+  const before = src.slice(Math.max(0, at - WINDOW), at);
+  const calls = [...before.matchAll(/(?:JSON\.stringify|res\.end|writeHead|\.json)\s*\(/g)];
+  if (calls.length === 0) return true;                       // no response call in reach
+  const from = calls[calls.length - 1].index! + calls[calls.length - 1][0].length;
+  const tail = before.slice(from);
+  let depth = 0;
+  for (const c of tail) { if (c === "{") depth++; else if (c === "}") depth--; }
+  return depth <= 0;                                         // still open → a response body
 }
 
 /**
