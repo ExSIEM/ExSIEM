@@ -3,6 +3,60 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1334.0] - 2026-09-21
+
+### Fixed
+- **Every column of the generic JSON fallback had the same ragged key list.** The address lists fixed last release were not special — every list grew one spelling at a time and went ragged the same way. `user_name` and `UserName` were read and **`userName`** was not; `upn` was read and `UPN` was not; `action` was read and `Action` was not; `protocol` was read and `Protocol` was not; `MachineName` was read and `machineName` was not; and `port` accepted three spellings out of nine.
+
+| column | read before | read now |
+|---|---|---|
+| user | 11 of 23 | 15 |
+| action | 2 of 13 | 4 |
+| protocol | 2 of 8 | 4 |
+| hostname | 3 of 17 | 11 |
+| port | 3 of 9 | 9 |
+
+- Case and separator siblings of already-accepted keys only, which makes the existing policy consistent rather than widening it.
+
+### Notes
+- **What was deliberately not added, and is now pinned so a later sweep cannot quietly accept it:** `status`, `result`, `outcome`, `verdict` and `disposition` are not spellings of `action` — they are different fields with their own vocabularies, and an HTTP `status` of 403 read as a verdict would invent one. `account` may name a tenant rather than a person, `subject` may be an email's subject line, and `login` and `principal` have no accepted sibling to be consistent with.
+- Bare **`Host`** is refused even though lowercase `host` is already read here. In a JSON web log `Host` is the HTTP Host header, which names the *destination* the client asked for, not the machine that wrote the line — the exact confusion the asset-column work had to undo for WatchGuard, squid and postfix. The lowercase key already carries that exposure; widening it to a second spelling would double it for nothing.
+- Blast radius over the corpus: **0**.
+- Shown to fail three ways — the user siblings removed (2 failures), `status` accepted as an action (1), and bare `Host` accepted into hostname (1). The last two are *over*-widening, which is what the refusal section exists for: making the gate pass can never become a reason to relax the policy.
+- The gate is renamed `a-field-survives-its-own-spelling`, since it is no longer only about addresses.
+
+## [2.1333.0] - 2026-09-20
+
+### Fixed
+- **The generic JSON fallback read `source_ip` but not `sourceIp`.** Its key lists grew one spelling at a time and went ragged in both directions, with the schema's own canonical name among the casualties: `source_ip`, `SourceIP` and `sourceIPAddress` were read and **`sourceIp`** was not; `client_ip`, `ClientIP` and `clientIP` were read and `clientIp` was not; `remoteIp` was read and `remote_ip` was not; `remote_addr` was read and `remoteAddress` was not. Nested, `client.ip` and `client.ipAddress` were read and `client.ip_address` was not.
+- Any JSON product with no dedicated parser therefore reached storage with **no peer address at all** — which is what IP-keyed thresholds, geo enrichment, threat-intel matching and UEBA entity resolution all run on. Measured over 34 real-world spellings: **9 kept, 25 lost; now 16 kept.** The destination list was ragged the same way and got the same treatment.
+- `remoteAddress` is what MongoDB Atlas's admin API sends; `client.ip_address` is what 1Password's Events API sends.
+
+### Notes
+- Only **siblings of spellings already accepted** were added, which makes the existing policy consistent rather than widening it — the policy being the one already written above that code: a wrong value is worse than an empty one, because an empty field cannot be counted while a fabricated one is treated as real.
+- Still refused, and now pinned: `addr` and `address` (could be a MAC, an email or a street), `peerAddress`, `userIp`, `loginIp`, `deviceIp`, and `hostIp` — which names the *asset* rather than the peer. Accepting any of them turns the new gate red, so passing it can never become a reason to loosen the rule.
+- Blast radius over the corpus: **0**. No existing record uses these spellings, so the whole gain is for products the corpus does not yet carry.
+- **Two parsers that were not broken**, checked and recorded rather than changed: `1password` and `mongodb-atlas-json` looked unreachable under a first set of probe lines, and both were errors in the probe — 1Password events do carry `category`, and the MongoDB parser targets the database *audit* log (`atype`/`param`), not the Atlas admin-API event shape. Both parse their real formats correctly; corpus fixtures were added for them instead, which also removes two entries from the uncovered-parser list.
+
+## [2.1332.0] - 2026-09-20
+
+### Fixed
+- **strongSwan's dispatch required an outcome word that excluded both records an IPsec log exists for.** The gate demanded `established|failed|deleting|rekeying` *on top of* the charon marker. `authentication of 'CN=alice' with RSA signature successful` — who got in — contains none of them. `received AUTHENTICATION_FAILED notify error` — who was refused — contains none of them either, because `\bfailed\b` **cannot match inside `AUTHENTICATION_FAILED`**: `_` is a word character, so there is no boundary before `FAILED`. A gate that named `failed` still missed every IKE authentication failure. `IKE_SA … deleted` (not `deleting`) and the EAP identity lines went the same way — all to generic syslog, with no vpn category, no user and no action. The marker is now the whole gate, with `charon` required as the syslog *tag* rather than as bare prose.
+- **OpenVPN's gate named `TLS Auth Error` but not `TLS Error:`** — a different message, and the one an OpenVPN server writes most when a client cannot get in. `TLS Error: TLS handshake failed` and `TLS Error: TLS key negotiation failed to occur within 60 seconds` both reached `raw`.
+- `parseOpenVPN`'s own comment has always claimed it matches "the user/ip:port prefix that openvpn-server stamps each line with". Nothing implemented it. That prefix carries the **username** on every per-client line, so inactivity timeouts, restarts and route pushes were anonymous. `_OPENVPN_CLIENT_PREFIX` now implements it, fully specified — ctime stamp with year, slash-joined name, dotted quad with port — so it cannot claim a URL, a path or a CIDR block. The gate asserts five negatives for exactly that.
+- Of 15 real lines across the two VPN products, **8 reached no vendor parser**. Blast radius over the whole corpus after widening both gates: **0 records changed**, so nothing was taken from another parser.
+
+### Added
+- **Three products whose real lines reached no parser at all:** vsftpd, Unbound and chronyd. 3,885 → 3,888 parser identities.
+- vsftpd parses `[pid N] [user] FAIL LOGIN: Client "ip"` — the line a password spray writes once per attempt — plus successful logins and file transfers, which are filed as `file` rather than `authentication`.
+- Unbound's query log records who asked for what, with the trailing dot stripped from the query name so an indicator joins across sources.
+- chronyd reports a clock step at `warn`: every correlation window, certificate validity check and log ordering depends on the clock, and a step backwards is one of the ways an intruder hides. Ordinary source selection stays `info`.
+- A bare vsftpd `CONNECT` is given **no action**. It states that a control channel opened and nothing else; inventing a verdict there is the class the observer-parsers gate forbids.
+
+### Notes
+- **A trap caught before shipping.** The dispatch prefilter `NG.has(...)` is a *necessary* condition, so a literal absent from real lines makes a parser unreachable while looking entirely correct — and vsftpd never writes the word "vsftpd" in its own log. Keyed on `[pid` instead. The new gate also checks that every prefilter pair in the dispatcher agrees with the literal it claims to stand for; that check cannot catch this particular trap, since a self-consistent hash for an absent literal still passes it, which is why the behavioural assertions are the ones that do.
+- Shown to fail three ways: strongSwan's outcome vocabulary restored (5 failures), OpenVPN's two new arms removed (3), and the vsftpd prefilter re-armed with the product's name (the parser goes unreachable and the behavioural section catches it).
+
 ## [2.1331.0] - 2026-09-20
 
 ### Security — the endpoint agent and its server contract, reviewed against their callers

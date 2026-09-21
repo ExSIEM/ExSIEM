@@ -1,9 +1,8 @@
 # Parser identities with NO corpus line exercising them.
-# 1286 of 3888 as of the last run of tests/parser-universe.test.ts.
+# 1285 of 3888 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
-1password
 arcsight-cef
 azure-ad-json
 beyondtrust-pm
