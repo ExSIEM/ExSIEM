@@ -240,6 +240,7 @@ import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KIN
 import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken, quarantineRecordFromResult, canonicalRestoreParams, computeActionSigEd25519 } from './activeResponse';
 import { agentSigningKeyDescriptor } from './agentSigning';
 import { registerAgentSigningRoutes } from './routes/agentSigning';
+import { registerAgentInstallerCapabilitiesRoute } from './routes/agentInstallerCapabilities';
 import { rolloutTick, haltRollout } from './agentRollout';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
@@ -6610,39 +6611,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // it can say "you will get the PowerShell script, here is why" up front,
   // instead of the operator discovering it from the downloaded filename.
   // Literal path, registered before /api/agents/:id like /config and /enroll.
-  app.get("/api/agents/installer-capabilities", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
-    res.setHeader("Cache-Control", "no-store");
-    // The address that will be baked in, resolved exactly as the download
-    // routes resolve it, so the dialog can SHOW it before anyone runs the file
-    // on an endpoint. Silence here is what let http://127.0.0.1:5000 reach a
-    // fleet: the operator had no way to see the value until an agent failed.
-    let serverAddress: (Omit<ResolvedInstallerBaseUrl, "candidates"> & { candidates: ResolvedInstallerBaseUrl["candidates"] }) | { error: string; guidance: string[]; candidates: ResolvedInstallerBaseUrl["candidates"] };
-    try {
-      serverAddress = await resolveInstallerBaseUrl(req);
-    } catch (e: any) {
-      if (!(e instanceof InstallerBaseUrlError)) {
-        routeLog.error(`installer address resolution failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
-        return res.status(500).json({ error: "Failed to resolve the installer address" });
-      }
-      serverAddress = { error: e.message, guidance: e.guidance, candidates: e.candidates };
-    }
-    // windowsExe is the one the page leads with, so report it first. It needs
-    // only what ships with ExSIEM plus the official node.exe (public,
-    // checksum-verified, cached after the first build) — no release asset, no
-    // msitools, no Windows machine.
-    try {
-      const { exeToolingAvailable } = await import("./agentExe");
-      const exe = exeToolingAvailable();
-      res.json({
-        windowsExe: { available: exe.ok, ...(exe.reason ? { reason: exe.reason } : {}) },
-        windowsMsi: windowsMsiCapability(),
-        serverAddress,
-      });
-    } catch (e: any) {
-      routeLog.error(`installer capabilities failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
-      res.status(500).json({ error: "Failed to determine installer capabilities" });
-    }
-  });
+  registerAgentInstallerCapabilitiesRoute(app);
 
   app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res, next) => {
     try {

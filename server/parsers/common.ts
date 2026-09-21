@@ -2971,3 +2971,45 @@ export function parseCsvLine(line: string): string[] {
   fields.push(current.trim());
   return fields;
 }
+
+// ── Dispatch prefilter (perf) ────────────────────────────────────────────────
+// The dispatch below is a linear chain of ~2,741 vendor parser sites. Before
+// this, a line matching no vendor executed EVERY gate — ~5,500 regex tests,
+// measured at 1.36ms/line (736 lines/sec) for structured-but-unmatched input.
+//
+// Each site requires at least one distinctive literal (a vendor token like
+// "nsx", "harfanglab", or a JSON key like "stackrox_event"). NG holds every
+// 3-gram of the lowercased line as a packed int; a site whose literals have no
+// 3-gram present cannot possibly match, so its gate is skipped with one Set
+// lookup instead of two regexes.
+//
+// SOUNDNESS: the prefilter is a NECESSARY condition, never a sufficient one —
+// the original gate still runs on every candidate that passes. If literal L
+// (length >= 3) occurs in the line then L's first 3-gram is in NG, so a real
+// match can never be filtered out. Char codes are masked to 8 bits, which can
+// only add false positives (extra gates run), never false negatives.
+export function _ng3(s: string): Set<number> {
+  const n = s.length; const set = new Set<number>();
+  if (n < 3) return set;
+  let a = s.charCodeAt(0) & 255, b = s.charCodeAt(1) & 255;
+  for (let i = 2; i < n; i++) {
+    const c = s.charCodeAt(i) & 255;
+    set.add((a << 16) | (b << 8) | c);
+    a = b; b = c;
+  }
+  return set;
+}
+
+// The JSON lane is the one place where the prefilter and the real gate look at
+// DIFFERENT text: the gates inspect the PARSED object, while this index is built
+// from the RAW line. A key written with a \u escape ("event\u004Eame") is
+// therefore present to the gate but absent from the index — the only way a
+// prefilter could skip a parser that would have matched. When the line carries
+// any \u escape the index answers "maybe" to everything and the full chain runs.
+//
+// The vendor text chain needs no such guard: there the real gates match the same
+// raw text the index is built from, so they fail on an escaped form too.
+export const _NG_ANY: { has(k: number): boolean } = { has: () => true };
+export function _ng3Json(line: string): { has(k: number): boolean } {
+  return line.includes("\\u") ? _NG_ANY : _ng3(line.toLowerCase());
+}
