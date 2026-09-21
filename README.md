@@ -6216,7 +6216,7 @@ sudo bash install.sh [OPTIONS]
 | `--manager-port <port>` | `5000` | Manager node port (for `ingest` mode) |
 | `--node-name <name>` | `ingest-<hostname>` | Ingest node name shown in cluster view |
 | `--cluster-key <key>` | — | Shared cluster secret from manager's `.env` (required for `ingest` mode) |
-| `--tls-self-signed` | `false` | Generate a 10-year self-signed cert + key into `/etc/exsiem/tls/` and serve HTTPS from the first boot (the recommended default; the interactive prompt's option 1). Replace it later from **System Health → TLS Certificate**. Agents refuse it until pinned (`SERVER_FINGERPRINT=<sha256>`, printed in the summary) or trusted. |
+| `--tls-self-signed` | `false` | Generate a 10-year self-signed cert + key into `/etc/exsiem/tls/` and serve HTTPS from the first boot (the recommended default; the interactive prompt's option 1). It names **every** address and hostname this box answers on — so administering it from another computer, by IP or by name, raises no certificate-name error and an agent pointed at any of them still verifies. Replace it later from **System Health → TLS Certificate**. Agents refuse it until pinned (`SERVER_FINGERPRINT=<sha256>`, printed in the summary) or trusted. |
 | `--tls-cert <path>` | — | PEM-encoded X.509 server cert (full chain). Enables HTTPS on port 443 via nginx. |
 | `--tls-key <path>` | — | PEM-encoded private key paired with `--tls-cert`. |
 | `--allow-plaintext` | `false` | **Lab only.** Serve plain HTTP: logins, session cookies, API keys and every log record cross the network unencrypted. Every address the installer prints is labelled `PLAINTEXT — lab only`, and `ufw` opens only port 80. |

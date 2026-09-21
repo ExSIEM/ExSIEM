@@ -1154,7 +1154,23 @@ first boot, replace it from *System Health → TLS Certificate*), `--tls-cert`
 + `--tls-key` (your own PEM pair), or `--allow-plaintext` (lab only — logins,
 session cookies, API keys and every log record cross the network in clear).
 With none of the three the installer asks on a terminal and refuses everywhere
-else, including under `--yes`. Either TLS choice writes `COOKIE_SECURE=true`;
+else, including under `--yes`.
+
+The generated certificate names **every** address and hostname this host answers
+on: `--tls-server-name` when you gave one, the FQDN, the short hostname, every
+global IPv4 on the box, `localhost` and `127.0.0.1`. It used to name only the
+address `ip route get` returns — the one the kernel leaves the network from —
+which is every address on a single-NIC host and half of them on a host with
+wired and Wi-Fi both up. The omitted half fails in the two places it is most
+expensive: a browser opened there reports `ERR_CERT_COMMON_NAME_INVALID`, which
+some browsers will not let you click through and which reads, correctly, as
+interception; and an agent pointed there fails TLS verification **hard**, with
+no logs arriving and a certificate field as the cause. Neither is fixable
+without re-minting, and re-minting cuts off every agent that pinned the old
+fingerprint — so a certificate too narrow at install time bills you months
+later. A pair from an earlier run is reused while it has more than 30 days
+left, for that same reason; delete `/etc/exsiem/tls/selfsigned.{crt,key}` and
+re-run to widen an existing one, then re-pin the agents. Either TLS choice writes `COOKIE_SECURE=true`;
 a standalone install also binds the app to loopback (`HOST=127.0.0.1`) so the
 nginx it configured is the port's only client, and `ufw` opens `Nginx Full`
 (80 + 443) with TLS but only `Nginx HTTP` (80) for plaintext — recorded in

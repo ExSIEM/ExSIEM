@@ -1048,6 +1048,72 @@ _prompt_transport_policy() {
 # .env is written. A pair from an earlier run is REUSED while it has more than
 # 30 days left: agents pin this certificate's fingerprint, and re-minting on
 # every re-run would silently cut off every pinned agent.
+# Every global IPv4 this host holds, the one it routes out through first.
+#
+# `ip route get` answers with ONE address — the source the kernel picks to leave
+# the network. That is the right address to lead with and the wrong set to stop
+# at: see _self_signed_san.
+_host_global_ipv4s() {
+    local primary=""
+    # `|| true`, and it is not decoration. install.sh runs under `set -e`, the
+    # generated helpers under `set -euo pipefail`: on a host with no default
+    # route `ip route get` exits non-zero, the pipeline inherits it under
+    # pipefail, and an assignment whose command substitution fails ABORTS the
+    # shell. This function is called from a process substitution, so the abort
+    # is silent — it killed the subshell before the interface list below ran and
+    # produced a certificate with no IP addresses in it at all. Caught by
+    # tests/self-signed-cert-covers-every-address.test.ts, not by reading it.
+    primary=$(ip route get 8.8.8.8 2>/dev/null | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}') || true
+    [[ -n "$primary" ]] && printf '%s\n' "$primary"
+    if command -v ip >/dev/null 2>&1; then
+        # scope global excludes 169.254.x (scope link) — an address DHCP failure
+        # hands out and takes back is not something to put in a 10-year cert.
+        ip -4 -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]}'
+    else
+        hostname -I 2>/dev/null | tr ' ' '\n'
+    fi
+}
+
+# The subjectAltName list for the self-signed certificate: every name and every
+# address this box can be administered at.
+#
+# WHAT WENT WRONG. It carried exactly one IP — `ip route get 8.8.8.8` — the
+# address the host leaves the network from. On a machine with one NIC that is
+# every address it has. On a machine with two it is half of them, and the half
+# it leaves out is not a cosmetic omission:
+#
+#   • a browser opened at the other address reports ERR_CERT_COMMON_NAME_INVALID,
+#     which no click-through fixes on some browsers and which reads, correctly,
+#     as "someone is intercepting this";
+#   • an agent pointed at the other address fails TLS verification HARD, because
+#     `tlsVerify` is derived from the https:// scheme in force. Not a warning.
+#     No logs reach the SIEM, and the cause is a certificate field.
+#
+# Both are unfixable without re-minting, and re-minting cuts off every agent
+# that pinned the old fingerprint — so the cost of getting this wrong is paid
+# much later, by someone who has forgotten this ran.
+#
+# Bridge and overlay addresses (docker0, virbr0) are included rather than
+# filtered. They genuinely are this host, a SAN entry for one grants nothing a
+# local process could not already do, and guessing which interface an
+# administrator will use is the mistake above in a different costume.
+_self_signed_san() {
+    local fqdn short san="" n addr
+    local -a names=()
+    fqdn=$(hostname -f 2>/dev/null || true); short=$(hostname -s 2>/dev/null || true)
+    [[ -n "$TLS_SERVER_NAME" && "$TLS_SERVER_NAME" != "_" ]] && names+=("DNS:${TLS_SERVER_NAME}")
+    [[ -n "$fqdn" && "$fqdn" == *.* ]] && names+=("DNS:${fqdn}")
+    [[ -n "$short" ]] && names+=("DNS:${short}")
+    while read -r addr; do
+        [[ -n "$addr" ]] && names+=("IP:${addr}")
+    done < <(_host_global_ipv4s)
+    names+=("DNS:localhost" "IP:127.0.0.1")
+    for n in "${names[@]}"; do   # de-duplicate (the routed address repeats, and TLS_SERVER_NAME may equal the FQDN)
+        [[ ",${san}," == *",${n},"* ]] || san="${san:+${san},}${n}"
+    done
+    printf '%s' "$san"
+}
+
 setup_self_signed_tls() {
     [[ "$TRANSPORT_MODE" == "self-signed" ]] || return 0
     print_step "Self-signed TLS certificate"
@@ -1058,20 +1124,9 @@ setup_self_signed_tls() {
     if [[ -f "$crt" && -f "$key" ]] && openssl x509 -in "$crt" -noout -checkend 2592000 >/dev/null 2>&1; then
         print_status "Reusing the self-signed certificate from a previous run ($crt) — pinned agents keep working"
     else
-        local fqdn short ip cn san=""
-        local -a names=()
+        local fqdn short cn san
         fqdn=$(hostname -f 2>/dev/null || true); short=$(hostname -s 2>/dev/null || true)
-        ip=$(ip route get 8.8.8.8 2>/dev/null | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}')
-        [[ -z "$ip" ]] && ip=$(hostname -I 2>/dev/null | awk '{print $1}')
-        [[ -n "$TLS_SERVER_NAME" && "$TLS_SERVER_NAME" != "_" ]] && names+=("DNS:${TLS_SERVER_NAME}")
-        [[ -n "$fqdn" && "$fqdn" == *.* ]] && names+=("DNS:${fqdn}")
-        [[ -n "$short" ]] && names+=("DNS:${short}")
-        [[ -n "$ip" ]] && names+=("IP:${ip}")
-        names+=("DNS:localhost" "IP:127.0.0.1")
-        local n
-        for n in "${names[@]}"; do   # de-duplicate (TLS_SERVER_NAME may equal the FQDN)
-            [[ ",${san}," == *",${n},"* ]] || san="${san:+${san},}${n}"
-        done
+        san=$(_self_signed_san)
         cn="$TLS_SERVER_NAME"; [[ -z "$cn" || "$cn" == "_" ]] && cn="${fqdn:-${short:-exsiem}}"
         print_status "Minting a 10-year self-signed certificate (CN=${cn}; SAN: ${san})"
         # umask 077 at the top of this script means the key is never world-readable, even briefly.
