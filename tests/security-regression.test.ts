@@ -23458,7 +23458,10 @@ function goCaseWords(src: string, probe: string): string[] {
       "<13>Oct 05 09:12:00 WS02 endpoint-dlp: file copy to removable media: source=C:\\Finance\\payroll-2026.xlsx destination=E:\\payroll-2026.xlsx user=CORP\\jdoe size=2411520",
       "<13>Oct 05 09:13:00 WS02 MDE: FileCopiedToRemovableMedia FileName=customers.csv DeviceId=USBSTOR\\Disk&Ven_SanDisk UserName=CORP\\jdoe",
     ]) {
-      let v = "";
+      // Declared without an initialiser on purpose: every path below assigns
+      // it, so seeding it with "" is a value no read can ever see, and
+      // no-useless-assignment says so.
+      let v: string;
       try {
         const p = parseLogLine(line) as Record<string, unknown> | null;
         v = String((p?.[key] ?? (p?.fields as Record<string, unknown> | undefined)?.[key] ?? "") as string);
