@@ -56,6 +56,27 @@ console.log("\n1. the probe distinguishes 'removed' from 'I could not tell'");
     "'not-found' is removal that CANNOT be repaired from here — the unit file is gone and inventing one would be worse than saying so");
   ok(lin("").present === true && lin("").canRepair === false,
     "silence from systemd is an unknown, not a missing unit");
+
+  // `systemctl is-enabled` exits NON-ZERO for disabled / masked / not-found, with
+  // the state on stdout — so an exec built on execFileSync THROWS for exactly the
+  // states the watchdog exists to catch. The error carries the answer in
+  // e.stdout; the probe must read it there, not file it as "unknown".
+  const thrown = (stdout: string) => wd.checkService({
+    platform: "linux",
+    exec: () => { throw Object.assign(new Error("Command failed: systemctl is-enabled exsiem-agent"), { status: 1, stdout, stderr: "" }); },
+  });
+  ok(!thrown("disabled\n").present && thrown("disabled\n").canRepair && /DISABLED/.test(thrown("disabled\n").detail),
+    "'disabled' delivered as a non-zero exit (the real systemctl behaviour, and the attacker's `systemctl disable`) is removal, and repairable");
+  ok(!thrown("masked\n").present && !thrown("masked\n").canRepair, "'masked' on a non-zero exit is removal that cannot be repaired from here");
+  ok(!thrown("not-found\n").present && !thrown("not-found\n").canRepair, "'not-found' on a non-zero exit likewise");
+  ok(thrown("").present === true && thrown("").canRepair === false && /could not determine/.test(thrown("").detail),
+    "a non-zero exit that said NOTHING is still an unknown — taking no action");
+  const bufOut = wd.checkService({ platform: "linux", exec: () => { throw Object.assign(new Error("x"), { stdout: Buffer.from("disabled\n") }); } });
+  ok(!bufOut.present && bufOut.canRepair, "…and a Buffer stdout (no encoding option) is read the same way");
+  ok(lin("wibble\n").present === true && lin("wibble\n").canRepair === false,
+    "a word systemctl never prints is an unknown, not a removal — a watchdog that repairs on a word it does not recognise is the failure the header warns about");
+  ok(lin("indirect\n").present && lin("alias\n").present && lin("generated\n").present,
+    "the other states systemctl(1) documents for an existing unit read as present");
 }
 
 // ───────────────────────── 2. repair re-runs the installer, never a copy of it
@@ -98,6 +119,28 @@ console.log("\n3. it is silent when healthy and explicit when it is not");
     emit: (e: any) => events.push(e),
   });
   ok(broken.repaired, "a disabled unit is repaired");
+
+  // The same removal as systemctl really reports it: exit 1, "disabled" on
+  // stdout, so the injected execFileSync throws. Before the probe read
+  // e.stdout this was {canRepair:false, "could not determine service state"} —
+  // no repair, no tamper event, for the one case the module header names.
+  {
+    const evs: any[] = [];
+    const calls: string[][] = [];
+    const tick = wd.watchdogTick({
+      platform: "linux",
+      exec: (c: string, a: string[]) => {
+        calls.push([c, ...a]);
+        if (a[0] === "is-enabled") throw Object.assign(new Error("Command failed: systemctl is-enabled exsiem-agent"), { status: 1, stdout: "disabled\n", stderr: "" });
+        return "";
+      },
+      emit: (e: any) => evs.push(e),
+    });
+    ok(tick.ok === false && tick.repaired === true, "`systemctl disable exsiem-agent` (non-zero exit, state on stdout) is repaired");
+    ok(calls.some((c) => c.join(" ") === "systemctl enable --now exsiem-agent"), "…by re-enabling the unit");
+    ok(evs.length === 1 && evs[0].category === "agent-tamper" && evs[0].source === "agent-tamper" && /DISABLED/.test(evs[0].message),
+      "…and reported as a tamper event naming the state");
+  }
   ok(events.length === 1 && events[0].level === "error" && events[0].category === "agent-tamper",
     "…and reported as a high-severity tamper event even though it was fixed — the removal still happened");
   ok(/REMOVED/.test(events[0].message) && /restored it/.test(events[0].message),

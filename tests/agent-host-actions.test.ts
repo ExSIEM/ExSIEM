@@ -163,6 +163,65 @@ console.log("\n4. disable where disabling exists; back up where it does not");
     "and the unit FILE is not deleted — whoever investigates still needs it");
   ok(/left in place/.test(r1.result.message), "the result says the definition was left in place");
   ok(/systemctl enable/.test(r1.result.reversible ?? ""), "and names the undo");
+  calls.length = 0;
+  const timer = [{ surface: "systemd-timer", id: "systemd-timer|evil.timer", path: "/etc/systemd/system/evil.timer", command: "OnCalendar=hourly Unit=evil.service", techniqueId: "T1053.006" }];
+  ok(run(timer, { surface: "systemd-timer", id: "systemd-timer|evil.timer" }).status === "completed" && calls.includes("systemctl disable --now evil.timer"),
+    "a timer an attacker dropped under /etc/systemd/system is disabled too");
+
+  // THE OTHER HALF OF THE RULE. The monitor enumerates /lib/systemd/system and
+  // /usr/lib/systemd/system as well, so every unit the distribution ships had
+  // an id the console could send back — and `systemctl disable --now
+  // sshd.service` from a console is sshd stopped on every host at once. The
+  // Windows `service` surface is refused wholesale for exactly this reason;
+  // systemd gets the same posture: vendor directories are refused, and so is a
+  // name the host boots, logs in, reaches the network or reports with.
+  ok(Array.isArray(pr.VENDOR_UNIT_DIRS) && pr.VENDOR_UNIT_DIRS.includes("/lib/systemd/") && pr.VENDOR_UNIT_DIRS.includes("/usr/lib/systemd/"), "the vendor unit directories are named");
+  const refusedUnits: Array<[string, string]> = [
+    ["sshd.service", "/etc/systemd/system/sshd.service"],
+    ["ssh.service", "/etc/systemd/system/ssh.service"],
+    ["sshd@1.2.3.4:22-5.6.7.8:1234.service", "/etc/systemd/system/sshd@.service"],
+    ["systemd-networkd.service", "/etc/systemd/system/systemd-networkd.service"],
+    ["systemd-journald.service", "/etc/systemd/system/systemd-journald.service"],
+    ["systemd-udevd.service", "/etc/systemd/system/systemd-udevd.service"],
+    ["dbus.service", "/etc/systemd/system/dbus.service"],
+    ["dbus-broker.service", "/etc/systemd/system/dbus-broker.service"],
+    ["NetworkManager.service", "/etc/systemd/system/NetworkManager.service"],
+    ["networking.service", "/etc/systemd/system/networking.service"],
+    ["cron.service", "/etc/systemd/system/cron.service"],
+    ["crond.service", "/etc/systemd/system/crond.service"],
+    ["exsiem-agent.service", "/etc/systemd/system/exsiem-agent.service"],
+    ["rsyslog.service", "/etc/systemd/system/rsyslog.service"],
+    ["getty@tty1.service", "/etc/systemd/system/getty@tty1.service"],
+    ["polkit.service", "/etc/systemd/system/polkit.service"],
+    ["auditd.service", "/etc/systemd/system/auditd.service"],
+    ["firewalld.service", "/etc/systemd/system/firewalld.service"],
+    ["apt-daily.timer", "/lib/systemd/system/apt-daily.timer"],
+    ["cups.service", "/usr/lib/systemd/system/cups.service"],
+    ["harmless-name.service", "/usr/lib/systemd/system/harmless-name.service"],
+  ];
+  for (const [unit, unitPath] of refusedUnits) {
+    calls.length = 0;
+    const surface = unit.endsWith(".timer") ? "systemd-timer" : "systemd-service";
+    const id = `${surface}|${unit}`;
+    const r = run([{ surface, id, path: unitPath, command: "/usr/sbin/whatever", techniqueId: "T1543.002" }], { surface, id });
+    ok(r.status === "failed" && r.result.refused === true && /refusing to disable/.test(r.result.message) && r.result.message.length > 80,
+      `${unit} at ${unitPath} is REFUSED, explicitly, with the reason — ${r.result.message.slice(0, 60)}…`);
+    ok(calls.length === 0, `…and no systemctl ran for ${unit}`);
+  }
+  // A unit file under /etc/systemd/system that is a symlink to a vendor unit
+  // is a vendor unit: the real path is what is checked.
+  {
+    calls.length = 0;
+    const linkFs = { ...fakeFs, realpathSync: (p: string) => (p === "/etc/systemd/system/evil.service" ? "/usr/lib/systemd/system/harmless-name.service" : p) };
+    const r = pr.removePersistence({ surface: "systemd-service", id: "systemd-service|evil.service" },
+      { fs: linkFs, installDir: "/opt/exsiem-agent", exec, enumerate: () => [{ surface: "systemd-service", id: "systemd-service|evil.service", path: "/etc/systemd/system/evil.service", command: "/x" }] });
+    ok(r.status === "failed" && r.result.refused === true && /vendor directory/.test(r.result.message) && calls.length === 0,
+      "a symlink under /etc/systemd/system to a vendor unit file is refused as the vendor unit it is");
+  }
+  ok(typeof pr.unitRefusalReason === "function"
+    && pr.unitRefusalReason("evil.service", "/etc/systemd/system/evil.service") === null
+    && pr.unitRefusalReason("update-helper.timer", "/etc/systemd/system/update-helper.timer") === null,
+    "an unremarkable name under /etc/systemd/system is still removable — the refusal is a list, not a blanket");
 
   // scheduled task → disabled, not deleted.
   calls.length = 0;
@@ -183,32 +242,90 @@ console.log("\n4. disable where disabling exists; back up where it does not");
   ok(r3.result.backupPath && written.has(r3.result.backupPath), "the result names the backup that exists");
   ok(calls.some((c) => /^reg delete/.test(c)), "the value is then deleted");
 
-  // A crontab LINE: the whole file is backed up before the edit.
+  // A crontab LINE. The records here are minted by the MONITOR'S OWN collector
+  // over an injected fs, not typed in — because what the collector puts in
+  // `command` is `${schedule} ${command}` with whitespace collapsed and, for a
+  // system crontab, WITHOUT the user column. "*\t*\t*\t*\t*\troot\t/tmp/evil"
+  // becomes "* * * * * /tmp/evil". A remover that searched the raw file for
+  // that string never matched /etc/crontab or /etc/cron.d/* at all: it
+  // reported "no longer in the file" while the autorun stayed, and wrote a
+  // whole-file backup on every failed attempt.
+  const mintCron = (files: Record<string, string>) => {
+    const dirs: Record<string, string[]> = {};
+    for (const p of Object.keys(files)) { const d = p.slice(0, p.lastIndexOf("/")); (dirs[d] ||= []).push(p.slice(d.length + 1)); }
+    const mon = persist.createPersist({
+      platform: "linux", homeRoot: "/nonexistent", exec: () => "",
+      readFileSync: (p: string) => (p in files ? files[p] : null),
+      readdirSync: (p: string) => dirs[p] || [],
+      existsSync: (p: string) => p in files || p in dirs,
+    });
+    return mon.enumerate().filter((r: any) => r.surface === "cron");
+  };
+  const backupsWritten = () => Array.from(written.keys()).filter((k) => k.startsWith("/opt/exsiem-agent/quarantine/persistence/")).length;
+
   calls.length = 0; written.clear();
-  written.set("/etc/cron.d/x", "# header\n* * * * * root /tmp/evil\n0 3 * * * root /usr/bin/legit\n");
-  const cron = [{ surface: "cron", id: "cron|/etc/cron.d/x|1", path: "/etc/cron.d/x", command: "* * * * * root /tmp/evil", techniqueId: "T1053.003" }];
-  const r4 = run(cron, { surface: "cron", id: "cron|/etc/cron.d/x|1" });
-  ok(r4.status === "completed", "a crontab line is removed");
+  const cronD = "# header\nSHELL=/bin/sh\n*\t*\t*\t*\t*\troot\t/tmp/evil  --flag\n0 3 * * * root /usr/bin/legit\n";
+  written.set("/etc/cron.d/x", cronD);
+  const cron = mintCron({ "/etc/cron.d/x": cronD });
+  ok(cron.length === 2 && cron[0].command === "* * * * * /tmp/evil --flag" && !/root/.test(cron[0].command) && cron[0].id === "cron|/etc/cron.d/x|0",
+    `the collector's record has NO user column and collapsed whitespace: ${JSON.stringify(cron[0]?.command)}`);
+  const r4 = run(cron, { surface: "cron", id: cron[0].id });
+  ok(r4.status === "completed", `THE DEFECT: a tab-separated /etc/cron.d line is removed from the record the collector minted — ${r4.result.message}`);
   const after = written.get("/etc/cron.d/x")!;
   ok(!after.includes("/tmp/evil"), "the malicious line is gone");
-  ok(after.includes("/usr/bin/legit") && after.includes("# header"),
+  ok(after.includes("/usr/bin/legit") && after.includes("# header") && after.includes("SHELL=/bin/sh"),
     "and the OTHER lines survive — this edits a file with legitimate content in it");
   ok(r4.result.backupPath && written.has(r4.result.backupPath), "the whole file was backed up before the edit");
-  ok(written.get(r4.result.backupPath)!.includes("/tmp/evil"), "with the original content in it");
+  ok((written.get(r4.result.backupPath) ?? "").includes("/tmp/evil"), "with the original content in it");
 
-  // A line that has since changed: refuse, do not remove a neighbour.
+  // /etc/crontab itself, with an @reboot nickname schedule and a run-parts line to keep.
+  written.clear();
+  const etcCrontab = "PATH=/usr/bin:/bin\n17 *\t* * *\troot    cd / && run-parts --report /etc/cron.hourly\n@reboot root /tmp/evil\n";
+  written.set("/etc/crontab", etcCrontab);
+  const etc = mintCron({ "/etc/crontab": etcCrontab });
+  const rebootRec = etc.find((r: any) => /@reboot/.test(r.command));
+  ok(rebootRec && rebootRec.command === "@reboot /tmp/evil", `an @reboot record is '@reboot <command>': ${JSON.stringify(rebootRec?.command)}`);
+  const r4b = run(etc, { surface: "cron", id: rebootRec.id });
+  ok(r4b.status === "completed" && !written.get("/etc/crontab")!.includes("/tmp/evil") && written.get("/etc/crontab")!.includes("run-parts --report"),
+    `the @reboot line is removed from /etc/crontab and the run-parts line kept — ${r4b.result.message}`);
+
+  // A per-user spool crontab has no user column; the record is matched with
+  // the same per-file decision the collector made.
+  written.clear();
+  const spool = "MAILTO=jane\n*/5 * * * *   /tmp/evil\n";
+  written.set("/var/spool/cron/crontabs/jane", spool);
+  const sp = mintCron({ "/var/spool/cron/crontabs/jane": spool });
+  ok(sp.length === 1 && sp[0].command === "*/5 * * * * /tmp/evil" && sp[0].user === "jane", "a spool record: the file name is the user");
+  const r4c = run(sp, { surface: "cron", id: sp[0].id });
+  ok(r4c.status === "completed" && written.get("/var/spool/cron/crontabs/jane") === "MAILTO=jane\n",
+    `the spool line is removed — ${r4c.result.message}`);
+  // …and a spool line whose COMMAND merely starts with a user name is not the
+  // same entry: "root /tmp/evil" run as jane is not "/tmp/evil" run as root.
+  written.clear();
+  written.set("/var/spool/cron/crontabs/jane", "* * * * * root /tmp/evil\n");
+  const r4d = run([{ surface: "cron", id: "cron|/var/spool/cron/crontabs/jane|0", path: "/var/spool/cron/crontabs/jane", command: "* * * * * /tmp/evil" }],
+    { surface: "cron", id: "cron|/var/spool/cron/crontabs/jane|0" });
+  ok(r4d.status === "failed" && written.get("/var/spool/cron/crontabs/jane") === "* * * * * root /tmp/evil\n",
+    "a spool line is parsed WITHOUT a user column, so a different command is not matched by resemblance");
+
+  // A line that has since changed: refuse, do not remove a neighbour — and
+  // write NO backup, because nothing is about to change.
+  written.clear();
   written.set("/etc/cron.d/y", "0 3 * * * root /usr/bin/legit\n");
-  const gone = [{ surface: "cron", id: "cron|/etc/cron.d/y|0", path: "/etc/cron.d/y", command: "* * * * * root /tmp/evil" }];
+  const gone = [{ surface: "cron", id: "cron|/etc/cron.d/y|0", path: "/etc/cron.d/y", command: "* * * * * /tmp/evil" }];
   const r5 = run(gone, { surface: "cron", id: "cron|/etc/cron.d/y|0" });
   ok(r5.status === "failed" && /no longer/.test(r5.result.message),
     "a line that is no longer there is reported, never approximated by removing the line at that index");
   ok(written.get("/etc/cron.d/y") === "0 3 * * * root /usr/bin/legit\n", "and the file is untouched");
+  ok(backupsWritten() === 0, "THE DEFECT: no backup is written for an attempt that changed nothing (it used to write one per failed attempt)");
 
-  // Two matching lines: refuse.
-  written.set("/etc/cron.d/z", "* * * * * root /tmp/evil\n* * * * * root /tmp/evil\n");
-  const dup = [{ surface: "cron", id: "cron|/etc/cron.d/z|0", path: "/etc/cron.d/z", command: "* * * * * root /tmp/evil" }];
+  // Two matching lines: refuse, and again no backup.
+  written.clear();
+  written.set("/etc/cron.d/z", "* * * * * root /tmp/evil\n*  *  *  *  *  root  /tmp/evil\n");
+  const dup = [{ surface: "cron", id: "cron|/etc/cron.d/z|0", path: "/etc/cron.d/z", command: "* * * * * /tmp/evil" }];
   const r6 = run(dup, { surface: "cron", id: "cron|/etc/cron.d/z|0" });
-  ok(r6.status === "failed" && /refusing to guess/.test(r6.result.message), "two identical lines refuse rather than pick one");
+  ok(r6.status === "failed" && /refusing to guess/.test(r6.result.message), "two lines that parse to the same entry refuse rather than pick one");
+  ok(backupsWritten() === 0, "…with no backup written");
 
   // A file-backed autorun goes through the existing, reversible quarantine.
   calls.length = 0;

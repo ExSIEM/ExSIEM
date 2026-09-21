@@ -115,6 +115,23 @@ function missing(body: any, fields: string[]): string | null {
   return null;
 }
 
+/**
+ * The ONE message every refusal on the signature-authenticated routes returns
+ * to a caller who has not yet proved key possession.
+ *
+ * The service's reasons are precise — "unknown instance", "instance revoked:
+ * …", "identity expired", "request signature does not verify …" — and that
+ * precision is for the AUDIT record and the server log, where an analyst reads
+ * it. On the wire, to a caller who has proved nothing, the same precision is an
+ * oracle: it answers "is this instance id registered, and is it still live"
+ * for any id the caller cares to try, bounded only by a rate limiter keyed on
+ * the very id being guessed. So every such refusal collapses to this string.
+ * An honest agent that is refused asks its operator, who has
+ * GET /status/:instanceId and the audit trail.
+ */
+export const AIS_WIRE_REFUSAL =
+  "refused: the instance, its attestation or its signature did not verify (the reason is in the ExSIEM audit record)";
+
 // ══════════════════════════════════════════════════════════════════════════════
 //  HUMAN-AUTHENTICATED — acts of authority
 // ══════════════════════════════════════════════════════════════════════════════
@@ -152,7 +169,12 @@ router.post("/register", isAuthenticated, requireAnalyst, enforceTenantIsolation
       requestSkewSecs: REQUEST_SKEW_SECS,
       // Told explicitly so the agent does not have to discover its own limits by
       // being denied. A refused capability is already returned with its reason.
-      note: "Re-attest before the token expires. Sign every request over the canonical form: instanceId|action|sha256(params)|timestampMs",
+      note: "Re-attest before the token expires. Sign every request over the canonical form " +
+        "instanceId|action|sha256(canonicalParamsJson)|timestampMs, where canonicalParamsJson is the params as JSON " +
+        "with object keys sorted at every depth, no whitespace, and ECMAScript number formatting " +
+        "(Python: json.dumps(params, sort_keys=True, separators=(',', ':'), ensure_ascii=False)). " +
+        "The pre-canonical sha256(JSON.stringify(params)) form is still accepted during the transition. " +
+        "See docs/AGENT_IDENTITY_SERVICE.md.",
     });
   } catch (e: any) {
     log.error("AIS register failed", { error: e?.message });
@@ -342,6 +364,7 @@ router.get("/pubkey", isAuthenticated, async (_req: Request, res: Response) => {
       attestationTtlSecs: ATTESTATION_TTL_SECS,
       identityTtlSecsDefault: IDENTITY_TTL_SECS,
       requestSkewSecs: REQUEST_SKEW_SECS,
+      paramsHash: "sha256 over the params as JSON with object keys sorted at every depth and no whitespace (docs/AGENT_IDENTITY_SERVICE.md)",
       capabilities: KNOWN_CAPABILITIES,
     });
   } catch (e: any) {
@@ -372,10 +395,18 @@ router.post("/attest", agentLimiter, async (req: Request, res: Response) => {
       String(req.body.tenantId), String(req.body.instanceId), new Date(),
       { timestamp: Number(req.body.timestamp), signatureBase64: String(req.body.signatureBase64) },
     );
-    // 403 not 404: distinguishing "unknown" from "revoked" to an unauthenticated
-    // caller would let one enumerate valid instance ids. The AUDIT record carries
-    // the real reason; the wire response does not.
-    if (!r.ok) return res.status(403).json({ ok: false, error: r.error });
+    // 403 not 404, and ONE body for every refusal. This used to echo the
+    // service's reason verbatim — "unknown instance" / "instance revoked: …" /
+    // "identity expired" / "request signature does not verify …" — under a
+    // comment claiming the opposite, so the route was an oracle for which ids
+    // are registered and live. The audit record (issueAttestation emits every
+    // refusal) and the server log carry the real reason; the wire does not.
+    if (!r.ok) {
+      log.warn("AIS attest refused", {
+        tenantId: String(req.body.tenantId), instanceId: String(req.body.instanceId), reason: r.error,
+      });
+      return res.status(403).json({ ok: false, error: AIS_WIRE_REFUSAL });
+    }
     return res.json(r);
   } catch (e: any) {
     log.error("AIS attest failed", { error: e?.message });
@@ -408,6 +439,21 @@ router.post("/verify", agentLimiter, async (req: Request, res: Response) => {
     // returned "no", and collapsing it into an HTTP error loses the distinction
     // between "denied" and "the check itself broke" — which is exactly the
     // distinction a fail-closed gateway needs.
+    //
+    // But the REASON crosses the wire only once the caller has proved key
+    // possession. Before that point — unknown instance, revoked, expired, bad
+    // or mismatched token, bad or replayed signature — the caller has proved
+    // nothing, and a precise reason would answer "is this id registered, and is
+    // it live" for any id it cares to try. verifyRequest has already audited
+    // the real reason; the wire gets the generic one, and nothing about the
+    // identity (type, owner) rides along with it.
+    if (!result.authenticated) {
+      log.warn("AIS verify refused before authentication", {
+        tenantId: String(req.body.tenantId), instanceId: String(req.body.instanceId),
+        action: String(req.body.action), reason: result.reason,
+      });
+      return res.json({ outcome: "deny", reason: AIS_WIRE_REFUSAL });
+    }
     return res.json(result);
   } catch (e: any) {
     log.error("AIS verify failed", { error: e?.message });
@@ -437,6 +483,16 @@ router.post("/verify-peer", agentLimiter, async (req: Request, res: Response) =>
       peerSignatureBase64: String(req.body.peerSignatureBase64),
       timestamp: Number(req.body.timestamp),
     });
+    // The verifier on this route proves nothing about itself beyond naming a
+    // live instance id, so every refusal is pre-authentication and gets the
+    // generic message; verifyPeer audits the real one.
+    if (!result.ok) {
+      log.warn("AIS verify-peer refused", {
+        tenantId: String(req.body.tenantId), verifierInstanceId: String(req.body.verifierInstanceId),
+        peerInstanceId: String(req.body.peerInstanceId), reason: result.reason,
+      });
+      return res.json({ ok: false, reason: AIS_WIRE_REFUSAL });
+    }
     return res.json(result);
   } catch (e: any) {
     log.error("AIS verify-peer failed", { error: e?.message });

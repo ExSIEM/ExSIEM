@@ -8,6 +8,10 @@
  *
  *   · a signature over different parameters than the ones presented
  *   · a signature captured and re-sent (replay)
+ *   · the same signature re-sent RE-SPELLED — padding stripped, a space inserted,
+ *     junk appended — which decodes to the same bytes and is still a replay
+ *   · a refusal that tells an unauthenticated caller WHICH refusal it was, which
+ *     is an oracle for enumerating live instance ids (asserted on the wire)
  *   · a signature from an agent whose clock is far from the server's
  *   · an attestation minted for a different instance
  *   · an attestation whose capability set no longer matches the grant
@@ -76,6 +80,7 @@ async function main(): Promise<void> {
   }
 
   const AIS = await import("../server/agentIdentityService");
+  const { canonicalizeParams } = await import("../server/activeResponse");
   const { db } = await import("../server/db");
   const { batchLogWriter } = await import("../server/batchLogWriter");
   const { agentIdentities, agentTypeRevocations, agentPrincipalRevocations, tenants } = await import("@shared/schema");
@@ -103,13 +108,34 @@ async function main(): Promise<void> {
     // If the agent SDK and the server canonicalise differently, EVERY signature
     // fails and the whole system is a very elaborate deny-all. Asserted directly
     // rather than inferred from an end-to-end pass, so a divergence names itself.
-    const params = { path: "/etc/hosts", mode: "r" };
+    //
+    // THERE ARE TWO PARAMS FORMS DURING THE TRANSITION. The shipped SDK still
+    // signs sha256(JSON.stringify(params)) in insertion order — the form that
+    // failed an honest agent whenever a JSON round-trip changed the text. The
+    // server's contract is now the canonical form (keys sorted at every depth,
+    // no whitespace); it accepts the legacy form too, and section 4 proves both
+    // paths end to end.
+    const params = { path: "/etc/hosts", mode: "r" };   // deliberately NOT in sorted key order
     const ts = 1_700_000_000_000;
+    const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+    const hasFn = (name: string) => typeof (AIS as any)[name] === "function";
+    ok(sdk.paramsHash(params) === sha(JSON.stringify(params)),
+      "the shipped SDK signs the LEGACY params hash — sha256(JSON.stringify(params)) in insertion order — so the server must keep accepting it");
+    ok(hasFn("legacyParamsHashOf") && AIS.legacyParamsHashOf(params) === sdk.paramsHash(params),
+      "…and the server's legacy hash reproduces it byte for byte");
+    ok(hasFn("canonicalParamsJson")
+      && AIS.canonicalParamsJson({ b: 1, a: { d: [3, { z: 1, y: 2 }], c: "x" }, e: "é" }) === '{"a":{"c":"x","d":[3,{"y":2,"z":1}]},"b":1,"e":"é"}',
+      "the canonical params JSON sorts keys at EVERY depth, keeps array order, carries no whitespace and leaves non-ASCII unescaped");
+    ok(AIS.paramsHashOf(params) === sha('{"mode":"r","path":"/etc/hosts"}'),
+      "…and the params hash is a plain sha256 of that text, so an agent on any JSON library can recompute it");
+    ok(AIS.paramsHashOf({ b: 1, a: 2 }) === AIS.paramsHashOf({ a: 2, b: 1 }),
+      "…so key order on the wire no longer changes the hash");
+    ok(hasFn("canonicalParamsJson") && AIS.canonicalParamsJson(params) === canonicalizeParams(params),
+      "…and for flat params it is byte-identical to the repository's existing canonical form (activeResponse.canonicalizeParams)");
     const serverForm = AIS.canonicalRequest("inst-1", "read_data", AIS.paramsHashOf(params), ts);
-    const agentForm = sdk.canonicalRequest("inst-1", "read_data", sdk.paramsHash(params), ts);
-    ok(serverForm === agentForm, "agent SDK and server produce the identical canonical string");
-    ok(sdk.paramsHash(params) === createHash("sha256").update(JSON.stringify(params), "utf8").digest("hex"),
-      "…and the params hash is a plain sha256 of the serialised params, so a gateway can recompute it");
+    const agentForm = sdk.canonicalRequest("inst-1", "read_data", AIS.paramsHashOf(params), ts);
+    ok(serverForm === agentForm,
+      "given the same hash, agent SDK and server frame the identical canonical request (instanceId|action|hash|timestamp)");
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -238,6 +264,70 @@ async function main(): Promise<void> {
       "the same signature spent twice → the second is denied as a replay");
   }
   {
+    // REPLAY, RE-SPELLED. Node's base64 decoder ignores padding, whitespace and
+    // characters outside the alphabet, so one captured signature has unboundedly
+    // many spellings that decode to the same 64 bytes. Suppression keyed on the
+    // base64 TEXT saw each spelling as new: the single-use guarantee held only
+    // against a replayer who did not know that. It must key on the verified bytes.
+    AIS._resetReplayCache();
+    const signed = sdk.signRequest(keys.privateKey, instanceId, "read_data", { doc: 1 });
+    const send = (sig: string) => AIS.verifyRequest({
+      tenantId: TENANT, instanceId, token, action: "read_data", params: { doc: 1 },
+      requestSignatureBase64: sig, timestamp: signed.timestamp,
+    });
+    ok((await send(signed.signatureBase64)).outcome === "allow", "a captured signature is spent once…");
+    const respellings: Array<[string, string]> = [
+      ["its padding stripped", signed.signatureBase64.replace(/=+$/, "")],
+      ["a space inserted", `${signed.signatureBase64.slice(0, 10)} ${signed.signatureBase64.slice(10)}`],
+      ["junk appended", `${signed.signatureBase64}!!`],
+      ["a newline appended", `${signed.signatureBase64}\n`],
+    ];
+    for (const [how, sig] of respellings) {
+      const r = await send(sig);
+      ok(r.outcome === "deny", `…and re-sent with ${how} it is DENIED, not treated as a new signature (${r.outcome})`);
+    }
+  }
+  {
+    // THE CANONICAL FORM. An agent on any JSON library signs sha256 of the
+    // params with keys sorted at every depth and no whitespace. The params reach
+    // the server in a different key order — as they would from any library that
+    // does not sort on output — and must still verify.
+    AIS._resetReplayCache();
+    const wireParams = { zeta: 1, alpha: { two: 2, one: 1 } };
+    const canonicalText = '{"alpha":{"one":1,"two":2},"zeta":1}';
+    const hash = createHash("sha256").update(canonicalText, "utf8").digest("hex");
+    const ts = Date.now();
+    const sig = edSign(null, Buffer.from(sdk.canonicalRequest(instanceId, "read_data", hash, ts), "utf8"), keys.privateKey).toString("base64");
+    const r = await AIS.verifyRequest({
+      tenantId: TENANT, instanceId, token, action: "read_data", params: wireParams,
+      requestSignatureBase64: sig, timestamp: ts,
+    });
+    ok(r.outcome === "allow" && !/legacy/.test(r.reason),
+      `an agent that signs the documented canonical form verifies regardless of wire key order (${r.outcome}: ${r.reason})`);
+    AIS._resetReplayCache();
+    const swapped = await AIS.verifyRequest({
+      tenantId: TENANT, instanceId, token, action: "read_data", params: { zeta: 2, alpha: { two: 2, one: 1 } },
+      requestSignatureBase64: sig, timestamp: ts,
+    });
+    ok(swapped.outcome === "deny" && /signature does not verify/.test(swapped.reason),
+      "…and the canonical form still binds the arguments: a changed value denies");
+  }
+  {
+    // THE TRANSITION. The shipped SDK signs the legacy insertion-order form; it
+    // must keep working, and the audit must say which form matched so an
+    // operator can find the agents still to migrate.
+    AIS._resetReplayCache();
+    const legacyParams = { zeta: 1, alpha: 2 };   // insertion order ≠ sorted, so the two hashes differ
+    const signed = sdk.signRequest(keys.privateKey, instanceId, "read_data", legacyParams);
+    const r = await AIS.verifyRequest({
+      tenantId: TENANT, instanceId, token, action: "read_data", params: legacyParams,
+      requestSignatureBase64: signed.signatureBase64, timestamp: signed.timestamp,
+    });
+    ok(r.outcome === "allow", "an agent on the shipped SDK (legacy insertion-order hash) still verifies during the transition");
+    ok(/legacy params hash/.test(r.reason), "…and its allow reason names the legacy form, which is how the transition is tracked");
+    ok(r.authenticated === true, "…and the result says the caller proved key possession");
+  }
+  {
     const stale = Date.now() - (AIS.REQUEST_SKEW_SECS + 60) * 1000;
     AIS._resetReplayCache();
     const signed = sdk.signRequest(keys.privateKey, instanceId, "read_data", { doc: 1 }, stale);
@@ -251,11 +341,15 @@ async function main(): Promise<void> {
   {
     const r = await verify("search", {}, { instanceId: "00000000-0000-0000-0000-000000000000" });
     ok(r.outcome === "deny" && /unknown instance/.test(r.reason), "an unregistered instance → deny");
+    ok(r.authenticated === false,
+      "…flagged as an UNAUTHENTICATED denial, so the route keeps its reason off the wire");
   }
   {
     const r = await verify("write_data", { path: "/tmp/x" });
     ok(r.outcome === "deny" && /was not granted/.test(r.reason),
       "an action whose capability was never granted → deny, naming the capability");
+    ok(r.authenticated === true,
+      "…flagged as an AUTHENTICATED denial: the caller proved its key, so the reason may reach it");
   }
 
   // ── Escalation: granted, but consequential ────────────────────────────────
@@ -404,9 +498,32 @@ async function main(): Promise<void> {
     ok((await run(a1)).outcome === "allow" && (await run(a2)).outcome === "allow",
       "two agents owned by the same person both work beforehand");
 
+    // A third agent under a differently-cased, differently-padded spelling of
+    // the same owner, and a fourth already revoked — the count must include the
+    // former and exclude the latter.
+    const kCased = sdk.generateIdentityKeys();
+    await AIS.registerAgent({
+      tenantId: TENANT, agentType: "pr-cased-before", publicKeyBase64: kCased.publicKeyBase64,
+      ownerPrincipal: " Compromised@CORP.com ", requestedCapabilities: ["read_data"],
+    });
+    const kDead = sdk.generateIdentityKeys();
+    const dead = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "pr-dead", publicKeyBase64: kDead.publicKeyBase64,
+      ownerPrincipal: OWNER, requestedCapabilities: ["read_data"],
+    });
+    await AIS.revokeInstance(TENANT, dead.instanceId!, "already contained");
+
     const rev = await AIS.revokePrincipal(TENANT, OWNER, "account compromised", "sec-team@corp.com");
-    ok(rev.ok === true && rev.affectedActive! >= 2,
-      `revoking the PRINCIPAL reports how many live agents it just stopped (${rev.affectedActive})`);
+    ok(rev.ok === true && rev.affectedActive === 3,
+      `revoking the PRINCIPAL reports exactly how many live agents it just stopped — case-folded, active only (${rev.affectedActive})`);
+    {
+      // The count is a database match, not every active row loaded and filtered
+      // in JS. A pin, because efficiency is not observable from the result.
+      const src = readFileSync(new URL("../server/agentIdentityService.ts", import.meta.url), "utf8");
+      const body = src.slice(src.indexOf("export async function revokePrincipal"), src.indexOf("export async function restorePrincipal"));
+      ok(/lower\(/.test(body) && !/\.filter\(/.test(body),
+        "…and the database does the case-fold (lower(owner_principal) = principal) rather than JS filtering a full load");
+    }
 
     const r1 = await run(a1), r2 = await run(a2);
     ok(r1.outcome === "deny" && r2.outcome === "deny" && /owning principal revoked/.test(r1.reason),
@@ -539,6 +656,101 @@ async function main(): Promise<void> {
       "…and the standing grant and policy hash are UNCHANGED — an override authorises one action, not a new permission");
     ok(after?.capabilities.includes("transfer_funds") === false,
       "…so the overridden capability is still not held: the next request for it escalates again");
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  7b. The AIS signing key is derived once, not per call
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log("\n── AIS signing key ──");
+  {
+    // Deriving it on every issue AND every verify put a SHA-256, a PKCS8 parse
+    // and an SPKI derivation on the per-action hot path, for a key that cannot
+    // change while the process lives.
+    for (let i = 0; i < 200; i++) AIS.verifyAttestationToken(token);
+    const n = typeof (AIS as any)._aisKeyDerivations === "function" ? (AIS as any)._aisKeyDerivations() : NaN;
+    ok(n === 1, `after every attestation issued and token verified above (plus 200 more), the AIS key pair was derived exactly once (${n})`);
+    ok(AIS.aisPublicKeyBase64() === AIS.aisPublicKeyBase64(), "…and the published public key is stable");
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  7c. THE WIRE DOES NOT ENUMERATE. The route, not the service: every
+  //      refusal an unauthenticated caller can provoke gets the same body.
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log("\n── The wire does not enumerate ──");
+  {
+    const express = (await import("express")).default;
+    const routes = await import("../server/routes/agentIdentity");
+    const app = express();
+    app.use(express.json());
+    app.use("/api/ais", routes.default);
+    const server = app.listen(0);
+    await new Promise<void>((r) => server.once("listening", () => r()));
+    const BASE = `http://127.0.0.1:${(server.address() as any).port}`;
+    const post = async (path: string, body: any) => {
+      const res = await fetch(`${BASE}${path}`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+      return { status: res.status, text: await res.text() };
+    };
+    const UNKNOWN = "00000000-0000-0000-0000-000000000000";
+    const wrongKey = sdk.generateIdentityKeys();
+    const revKeys = sdk.generateIdentityKeys();
+    const revoked = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "wire-revoked", publicKeyBase64: revKeys.publicKeyBase64,
+      ownerPrincipal: "wire-owner@corp.com", requestedCapabilities: ["read_data"],
+    });
+    await AIS.revokeInstance(TENANT, revoked.instanceId!, "host compromised — wire test");
+    // The service's precise reasons and the identity's attributes — none may
+    // appear on the wire before the caller has proved its key.
+    const leaks = /unknown instance|revoked|expired|registered key|already been used|from server time|policy hash|attestation invalid|not live|@corp\.com/i;
+
+    // /attest: unknown id; live id with the wrong key; revoked id with the RIGHT key.
+    const aU = await post("/api/ais/attest", { tenantId: TENANT, instanceId: UNKNOWN, ...sdk.signAttestChallenge(wrongKey.privateKey, UNKNOWN) });
+    const aL = await post("/api/ais/attest", { tenantId: TENANT, instanceId, ...sdk.signAttestChallenge(wrongKey.privateKey, instanceId) });
+    const aR = await post("/api/ais/attest", { tenantId: TENANT, instanceId: revoked.instanceId, ...sdk.signAttestChallenge(revKeys.privateKey, revoked.instanceId!) });
+    ok(aU.status === 403 && aL.status === 403 && aR.status === 403 && aU.text === aL.text && aL.text === aR.text,
+      "/attest: unknown, live-with-wrong-key and revoked-with-right-key all get the SAME 403 body");
+    ok(!leaks.test(aU.text + aL.text + aR.text), "…which names no reason, owner or state (the audit record has them)");
+    ok(typeof routes.AIS_WIRE_REFUSAL === "string" && aU.text.includes(routes.AIS_WIRE_REFUSAL),
+      "…and it is the one documented generic refusal");
+
+    // /verify: the same three, with a token the caller could not have and a
+    // well-formed signature that does not verify.
+    const bogusSig = Buffer.alloc(64).toString("base64");
+    const vBody = (id: string) => ({
+      tenantId: TENANT, instanceId: id, token: "bogus.token", action: "read_data", params: {},
+      requestSignatureBase64: bogusSig, timestamp: Date.now(),
+    });
+    const vU = await post("/api/ais/verify", vBody(UNKNOWN));
+    const vL = await post("/api/ais/verify", vBody(instanceId));
+    const vR = await post("/api/ais/verify", vBody(revoked.instanceId!));
+    ok(vU.status === 200 && vL.status === 200 && vR.status === 200 && vU.text === vL.text && vL.text === vR.text,
+      "/verify: unknown, live and revoked instance all get the SAME deny body before the caller proves its key");
+    ok(!leaks.test(vU.text + vL.text + vR.text) && !/agentType|principal/.test(vL.text),
+      "…which carries no reason, agent type or owner");
+    // Once the caller HAS proved its key, the verdict's reason is for it.
+    AIS._resetReplayCache();
+    const signed = sdk.signRequest(keys.privateKey, instanceId, "write_data", { path: "/tmp/x" });
+    const vAuth = await post("/api/ais/verify", {
+      tenantId: TENANT, instanceId, token, action: "write_data", params: { path: "/tmp/x" },
+      requestSignatureBase64: signed.signatureBase64, timestamp: signed.timestamp,
+    });
+    ok(vAuth.status === 200 && /was not granted/.test(vAuth.text),
+      "…while an authenticated caller denied on POLICY is still told which capability it lacks");
+
+    // /verify-peer: the caller proves nothing about itself beyond naming a
+    // verifier id, so an unknown verifier and a revoked one must read the same.
+    const nonce = sdk.newNonce();
+    const answer = sdk.signPeerChallenge(peerKeys.privateKey, peerId, nonce);
+    const pBody = (verifier: string) => ({
+      tenantId: TENANT, verifierInstanceId: verifier, peerInstanceId: peerId, peerToken, nonce,
+      peerSignatureBase64: answer.signatureBase64, timestamp: answer.timestamp,
+    });
+    const pU = await post("/api/ais/verify-peer", pBody(UNKNOWN));
+    const pR = await post("/api/ais/verify-peer", pBody(revoked.instanceId!));
+    ok(pU.status === 200 && pU.text === pR.text && !leaks.test(pU.text + pR.text),
+      "/verify-peer: an unknown verifier and a revoked verifier get the SAME refusal body");
+    server.close();
   }
 
   // ══════════════════════════════════════════════════════════════════════════

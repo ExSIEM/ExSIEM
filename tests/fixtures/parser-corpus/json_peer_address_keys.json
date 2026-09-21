@@ -1,0 +1,12 @@
+[
+  { "label": "1password-failed-signin",
+    "line": "{\"uuid\":\"ABC123\",\"session_uuid\":\"S1\",\"timestamp\":\"2026-08-10T14:22:31Z\",\"country\":\"US\",\"category\":\"credentials_failed\",\"type\":\"password_secret_bad\",\"target_user\":{\"uuid\":\"U1\",\"email\":\"alice@acme.com\",\"name\":\"Alice\"},\"client\":{\"app_name\":\"1Password for Mac\",\"ip_address\":\"203.0.113.9\"}}",
+    "wantParser": "1password",
+    "wantSourceIp": "203.0.113.9",
+    "wantFields": { "user": "alice@acme.com", "action": "*" } },
+  { "label": "mongodb-audit-failed-authenticate",
+    "line": "{\"atype\":\"authenticate\",\"ts\":{\"$date\":\"2026-08-10T14:22:31.123Z\"},\"local\":{\"ip\":\"10.0.0.5\",\"port\":27017},\"remote\":{\"ip\":\"203.0.113.9\",\"port\":51234},\"users\":[],\"roles\":[],\"param\":{\"user\":\"alice\",\"db\":\"admin\",\"mechanism\":\"SCRAM-SHA-256\"},\"result\":18}",
+    "wantParser": "mongodb",
+    "wantSourceIp": "203.0.113.9",
+    "wantFields": { "user": "alice", "action": "*" } }
+]

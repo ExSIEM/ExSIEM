@@ -200,9 +200,11 @@ function createSelfUpdate(opts = {}) {
     ensureParent(dst);
     fs.writeFileSync(dst, fs.readFileSync(src));
   }
-  // Files displaced to make room for a running executable. Deleted once the new
-  // version confirms healthy; left alone if it does not, because that is the
-  // copy a rollback restores from.
+  // Files renamed aside to make room at the name of a running executable.
+  // Deleted once the new version confirms healthy, or by the rollback once the
+  // backup is back in place — except the image that is still running, which
+  // Windows will not let go of; that one stays beside the executable as
+  // <name>.old-<timestamp> until the next boot.
   const displaced = [];
 
   function moveInto(src, dst) {
@@ -252,12 +254,29 @@ function createSelfUpdate(opts = {}) {
 
   function rollback(marker) {
     try {
+      // Restore with the SAME rename-based install the swap used. This was a
+      // copy — writeFileSync over the install path — which Windows refuses for
+      // the running ExSIEMAgent.exe, the exact constraint moveInto() exists
+      // for. So the rollback of a failed executable upgrade threw EBUSY/EPERM
+      // here, returned {status:"error"} before the marker was cleared or the
+      // restart requested, and the broken version kept running, re-failing on
+      // every boot with the marker still armed: the one outcome the marker was
+      // written to prevent. Renaming the running image aside is allowed, so the
+      // backup is moved into place the way the upgrade was.
+      displaced.length = 0;
       for (const name of (marker.files || [])) {
         const bak = path.join(backupDir, name);
-        if (fs.existsSync(bak)) copyFile(bak, path.join(installDir, name));
+        if (fs.existsSync(bak)) moveInto(bak, path.join(installDir, name));
       }
       removeMarker();
       cleanupDir(backupDir);
+      // Everything renamed aside — by the swap (the previous image, recorded in
+      // the marker) and by this restore (the failed one) — is stale now. Best
+      // effort: the image still running survives the delete on Windows.
+      for (const aside of [...(marker.displaced || []), ...displaced]) {
+        try { if (fs.existsSync(aside)) fs.rmSync(aside, { force: true }); } catch {}
+      }
+      displaced.length = 0;
       emitEvent(
         `Agent upgrade ROLLED BACK to ${marker.fromVersion} after failed start of ${marker.toVersion}`,
         "error",
@@ -266,6 +285,14 @@ function createSelfUpdate(opts = {}) {
       restart();
       return { status: "rolled-back", failedVersion: marker.toVersion, restoredVersion: marker.fromVersion };
     } catch (err) {
+      // The marker stays armed on purpose: the next boot retries the restore.
+      // Say so, because a silent {status:"error"} here is a host that keeps
+      // booting a broken agent with nothing in the SIEM to explain it.
+      emitEvent(
+        `Agent upgrade rollback to ${marker.fromVersion} FAILED: ${err.message}. The install still holds ${marker.toVersion}; the rollback is retried on the next start.`,
+        "error",
+        { event: "rollback-failed", failedVersion: marker.toVersion, restoredVersion: marker.fromVersion, error: err.message },
+      );
       return { status: "error", error: err.message };
     }
   }

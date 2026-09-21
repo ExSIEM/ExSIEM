@@ -241,7 +241,7 @@ import { computeActionSignature, verifyActionSignature, validateAction, effectiv
 import { rolloutTick, haltRollout } from './agentRollout';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
-import { clientCertFingerprint, evaluateAgentCertPin, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
+import { clientCertFingerprint, evaluateAgentCertPin, describeCertPinVerdict, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
 import { assembleThreatScanBlock, validateThreatRuleDefinition, VALID_SEVERITIES } from './threatScan';
 import { annotateRejectedRules, assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
 import { resolveAgentConfig, effectiveConfigUpdatedAt, isLiveQueryEnabled } from './agentConfig';
@@ -6898,11 +6898,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const presented = clientCertFingerprint(req);
       const verdict = evaluateAgentCertPin(agent as any, presented);
       if (!verdict.ok) {
-        res.status(401).json({
-          message: verdict.reason === 'missing'
-            ? "Client certificate required for this agent (mTLS enrolled)"
-            : "Client certificate fingerprint does not match the pinned certificate",
-        });
+        // The verdict names a SHA-1 fingerprint presented against a SHA-256
+        // pin (nginx's $ssl_client_fingerprint) so the operator can see why
+        // every enrolled agent is refused, instead of a bare "does not match".
+        res.status(401).json({ message: describeCertPinVerdict(verdict) });
         return null;
       }
     }

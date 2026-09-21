@@ -42,20 +42,60 @@ const MAX_COLLECT_BYTES = 64 * 1024 * 1024;
  *
  * Not an anti-malware judgement — a bootability one. Everything here is
  * something the machine needs to start, or something the agent needs to keep
- * reporting after the operation. Prefix-matched case-insensitively on Windows.
+ * reporting after the operation. Prefix-matched case-insensitively on Windows
+ * AND on macOS (whose default filesystem is case-insensitive, so /System and
+ * /system are the same directory; a case-sensitive compare never matched a
+ * real macOS path against this lower-case list). Linux is case-sensitive and
+ * compared as such.
+ *
+ * Linux: /lib64 and /usr/lib64 are where RHEL, Fedora and SUSE keep glibc and
+ * the dynamic loader; /lib32, /libx32, /usr/lib32, /usr/libx32 are Debian's
+ * multilib counterparts; /usr/libexec holds the helpers login and sshd need on
+ * Fedora/RHEL (sshd-session, sudo, polkit) and on Debian 11+.
  */
 const PROTECTED_PREFIXES = {
   win32: [
     "c:\\windows\\system32", "c:\\windows\\syswow64", "c:\\windows\\winsxs",
     "c:\\windows\\boot", "c:\\bootmgr", "c:\\program files\\exsiem agent",
   ],
-  darwin: ["/system", "/usr/lib", "/usr/bin", "/bin", "/sbin", "/opt/exsiem-agent", "/library/launchdaemons"],
-  linux: ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/lib", "/lib64", "/boot", "/etc/systemd", "/opt/exsiem-agent"],
+  darwin: ["/system", "/usr/lib", "/usr/libexec", "/usr/bin", "/usr/sbin", "/bin", "/sbin", "/opt/exsiem-agent", "/library/launchdaemons"],
+  linux: [
+    "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/lib32", "/usr/libx32", "/usr/libexec",
+    "/lib", "/lib64", "/lib32", "/libx32", "/boot", "/etc/systemd", "/opt/exsiem-agent",
+  ],
 };
 
 function normalizeForCompare(platform, p) {
   const s = String(p || "");
-  return platform === "win32" ? s.replace(/\//g, "\\").toLowerCase() : s;
+  if (platform === "win32") return s.replace(/\//g, "\\").toLowerCase();
+  if (platform === "darwin") return s.toLowerCase();
+  return s;
+}
+
+/**
+ * What a path really names, for the protected-prefix check: resolved
+ * lexically (so "/tmp/../usr/bin/ls" is "/usr/bin/ls"), then through the
+ * filesystem — the real path of the deepest ancestor that exists, with the
+ * rest of the path joined back on, so a destination that does not exist yet is
+ * still resolved through any symlinked parent. Returns null when `fs` cannot
+ * resolve (no realpathSync — an injected test fs — or a loop/permission error);
+ * the caller then still has the lexical form to check.
+ */
+function realPathForCheck(P, fs, resolved) {
+  if (!fs || typeof fs.realpathSync !== "function") return null;
+  let head = resolved;
+  const tail = [];
+  for (;;) {
+    let real = null;
+    try { real = String(fs.realpathSync(head)); } catch (e) {
+      if (!e || (e.code !== "ENOENT" && e.code !== "ENOTDIR")) return null;
+    }
+    if (real !== null) return tail.length ? P.join(real, ...tail.reverse()) : real;
+    const parent = P.dirname(head);
+    if (parent === head) return null;
+    tail.push(P.basename(head));
+    head = parent;
+  }
 }
 
 /**
@@ -63,16 +103,39 @@ function normalizeForCompare(platform, p) {
  *
  * `installDir` is the agent's own directory, refused explicitly: an agent that
  * can be told to quarantine itself is a remote-uninstall with no audit trail.
+ *
+ * The path is checked as what it RESOLVES to, not as it was spelled. A '..'
+ * segment is refused outright rather than resolved (the console never has a
+ * reason to send one, and "/tmp/../usr/bin/ls" walked straight past a lexical
+ * prefix check of "/tmp/..."). Both the lexically resolved path and, when
+ * `fs` can provide it, the real path with symlinks followed are checked, so a
+ * symlinked parent ("/tmp/link" -> "/usr/bin") is caught as well.
  */
-function quarantineAllowed(platform, filePath, installDir) {
-  const p = normalizeForCompare(platform, filePath);
-  if (!p) return { ok: false, reason: "no path given" };
+function quarantineAllowed(platform, filePath, installDir, fs) {
+  const raw = String(filePath || "");
+  if (!raw) return { ok: false, reason: "no path given" };
+  if (raw.includes("\0")) return { ok: false, reason: `${filePath} contains a NUL byte` };
+  if (raw.split(/[\\/]+/).includes("..")) {
+    return { ok: false, reason: `${filePath} contains a '..' segment — refusing to guess where it means` };
+  }
+  const P = platform === "win32" ? nodePath.win32 : nodePath.posix;
+  const lexical = P.resolve(raw);
+  const real = realPathForCheck(P, fs, lexical);
 
   const prefixes = (PROTECTED_PREFIXES[platform] || PROTECTED_PREFIXES.linux).slice();
-  if (installDir) prefixes.push(normalizeForCompare(platform, installDir));
-  for (const prefix of prefixes) {
-    if (p === prefix || p.startsWith(prefix.endsWith("/") || prefix.endsWith("\\") ? prefix : prefix + (platform === "win32" ? "\\" : "/"))) {
-      return { ok: false, reason: `${filePath} is inside ${prefix}, which this endpoint needs in order to boot or to keep reporting` };
+  if (installDir) {
+    prefixes.push(normalizeForCompare(platform, installDir));
+    const realInstall = realPathForCheck(P, fs, P.resolve(String(installDir)));
+    if (realInstall) prefixes.push(normalizeForCompare(platform, realInstall));
+  }
+  const candidates = real && real !== lexical ? [lexical, real] : [lexical];
+  for (const candidate of candidates) {
+    const p = normalizeForCompare(platform, candidate);
+    for (const prefix of prefixes) {
+      if (p === prefix || p.startsWith(prefix.endsWith("/") || prefix.endsWith("\\") ? prefix : prefix + (platform === "win32" ? "\\" : "/"))) {
+        const via = candidate === raw ? "" : ` (resolves to ${candidate})`;
+        return { ok: false, reason: `${filePath}${via} is inside ${prefix}, which this endpoint needs in order to boot or to keep reporting` };
+      }
     }
   }
   return { ok: true };
@@ -125,7 +188,7 @@ function quarantineFile(o) {
   const platform = o.platform || process.platform;
   const filePath = String(o.path || "");
 
-  const allowed = quarantineAllowed(platform, filePath, o.installDir);
+  const allowed = quarantineAllowed(platform, filePath, o.installDir, fs);
   if (!allowed.ok) return { ok: false, reason: allowed.reason };
 
   let st;
@@ -220,6 +283,16 @@ function restoreFile(o) {
   try { st = fs.lstatSync(qPath); } catch (e) { return { ok: false, reason: `${qPath} is not in quarantine on this endpoint: ${e.message}` }; }
   if (st.isSymbolicLink()) return { ok: false, reason: `${qPath} is a symlink — this agent files quarantined copies as regular files, so it did not put this there` };
   if (!st.isFile()) return { ok: false, reason: `${qPath} is not a regular file` };
+  // The copy is a regular file, but a symlinked PARENT inside quarantine/
+  // would make a lexically-inside path name a file anywhere. Check what the
+  // path really is, against what the quarantine directory really is.
+  {
+    const realQ = realPathForCheck(P, fs, P.resolve(qPath));
+    const realDir = realPathForCheck(P, fs, P.resolve(installDir));
+    if (realQ && realDir && !insideQuarantineDir(platform, realDir, realQ)) {
+      return { ok: false, reason: `${qPath} resolves to ${realQ}, outside ${P.join(realDir, "quarantine")} — a restore moves files out of quarantine and from nowhere else` };
+    }
+  }
 
   if (!originalPath) {
     // Fall back to the sidecar, which is why it is written. It is held to the
@@ -230,7 +303,7 @@ function restoreFile(o) {
   if (originalPath.includes("\0") || !P.isAbsolute(originalPath) || originalPath.split(/[\\/]+/).includes("..")) {
     return { ok: false, reason: `${originalPath} is not an absolute path free of '..' segments — refusing to guess where it means` };
   }
-  const allowed = quarantineAllowed(platform, originalPath, installDir);
+  const allowed = quarantineAllowed(platform, originalPath, installDir, fs);
   if (!allowed.ok) return { ok: false, reason: `refusing to restore into ${originalPath}: ${allowed.reason}` };
   if (fs.existsSync(originalPath)) {
     return { ok: false, reason: `${originalPath} already exists — refusing to overwrite it with the quarantined copy` };
@@ -248,6 +321,6 @@ function restoreFile(o) {
 }
 
 module.exports = {
-  collectFile, quarantineFile, restoreFile, quarantineAllowed, quarantineDir, insideQuarantineDir,
+  collectFile, quarantineFile, restoreFile, quarantineAllowed, quarantineDir, insideQuarantineDir, realPathForCheck,
   PROTECTED_PREFIXES, MAX_COLLECT_BYTES,
 };

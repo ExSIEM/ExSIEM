@@ -19,10 +19,11 @@
  *   npx tsx tests/agent-proxy.test.ts
  */
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "http";
-import { spawn } from "child_process";
+import { createServer as createHttpsServer, request as httpsRequest } from "https";
+import { execFileSync, spawn } from "child_process";
 import { connect as netConnect, createServer as createTcpServer } from "net";
 import { createRequire } from "module";
-import { copyFileSync, mkdtempSync, rmSync } from "fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -99,6 +100,10 @@ function startProxy(seen: Seen) {
     });
     up.on("error", () => { try { clientSocket.destroy(); } catch {} });
     clientSocket.on("error", () => { try { up.destroy(); } catch {} });
+    // A real proxy closes both ends when either does; without this the client's
+    // side sits half-read after the upstream closes and server.close() waits.
+    up.on("close", () => { try { clientSocket.destroy(); } catch {} });
+    clientSocket.on("close", () => { try { up.destroy(); } catch {} });
   });
   return new Promise<{ port: number; close: () => Promise<void> }>((r) =>
     srv.listen(0, "127.0.0.1", () => r({
@@ -233,6 +238,90 @@ console.log("\n3. https goes through a CONNECT tunnel, and TLS still terminates 
       "with no proxy configured the request options are left exactly as they were");
     target.close();
   } finally { await proxy.close(); }
+}
+
+// ───────────────────────── 4. a proxy that never answers CONNECT
+console.log("\n4. a proxy that accepts the connection and never answers CONNECT cannot hang the agent");
+{
+  // Until the proxy answers CONNECT the request has no socket, and a
+  // ClientRequest's `timeout` is armed on the socket it is eventually handed —
+  // so it covered none of that phase. A proxy that accepted TCP and then said
+  // nothing hung every request behind it forever: no error, no 'timeout', so no
+  // retry, and every heartbeat, flush and action poll behind it stalled with
+  // nothing in the log. This is a REAL reproduction: a TCP listener that
+  // accepts and never writes a byte.
+  const silent = createTcpServer((sock) => { sock.on("error", () => {}); });
+  await new Promise<void>((r) => silent.listen(0, "127.0.0.1", r));
+  const silentPort = (silent.address() as any).port;
+  const hangsUp = createTcpServer((sock) => { sock.on("error", () => {}); sock.end(); });
+  await new Promise<void>((r) => hangsUp.listen(0, "127.0.0.1", r));
+  const hangsUpPort = (hangsUp.address() as any).port;
+
+  type Outcome = { outcome: "response" | "timeout" | "error" | "hang"; ms: number; err?: any };
+  const attempt = (proxyPort: number, timeout: number, budgetMs: number) => new Promise<Outcome>((resolve) => {
+    const opts: any = { hostname: "127.0.0.1", port: 1, path: "/x", method: "GET", headers: {}, timeout, rejectUnauthorized: true };
+    proxyMod.applyProxy(opts, "https://127.0.0.1:1/x", { HTTPS_PROXY: `http://127.0.0.1:${proxyPort}` }, null);
+    const t0 = Date.now();
+    let done = false;
+    const finish = (o: Outcome) => { if (done) return; done = true; clearTimeout(guard); resolve(o); };
+    const req = httpsRequest(opts, () => finish({ outcome: "response", ms: Date.now() - t0 }));
+    const guard = setTimeout(() => { finish({ outcome: "hang", ms: Date.now() - t0 }); req.destroy(); }, budgetMs);
+    req.on("timeout", () => { req.destroy(); finish({ outcome: "timeout", ms: Date.now() - t0 }); });
+    req.on("error", (err) => finish({ outcome: "error", ms: Date.now() - t0, err }));
+    req.end();
+  });
+
+  const r = await attempt(silentPort, 500, 4000);
+  ok(r.outcome === "error", `the request FAILS instead of hanging (${r.outcome} after ${r.ms} ms)`);
+  ok(r.ms >= 400 && r.ms < 3000, `…within the request's own timeout, which the CONNECT phase now honours (${r.ms} ms for timeout: 500)`);
+  ok(/proxy 127\.0\.0\.1:\d+ did not answer CONNECT to 127\.0\.0\.1:1 within 500 ms/.test(r.err?.message ?? "") && r.err?.code === "ETIMEDOUT",
+    `…with an error that names the proxy and the phase, and a code a retry loop recognises (${r.err?.message ?? "none"} / ${r.err?.code})`);
+
+  const r2 = await attempt(hangsUpPort, 5000, 4000);
+  ok(r2.outcome === "error" && r2.ms < 2000 && /closed the connection before answering CONNECT/.test(r2.err?.message ?? ""),
+    `a proxy that hangs up without answering fails at once, not at the deadline (${r2.outcome} after ${r2.ms} ms: ${r2.err?.message ?? "none"})`);
+
+  ok(proxyMod.DEFAULT_CONNECT_TIMEOUT_MS === 10_000,
+    "with no request timeout the CONNECT phase is still bounded (10 s, the agent's request default)");
+
+  silent.close(); hangsUp.close();
+}
+
+// ───────────────────────── 5. …and the bound must not break a proxy that answers
+console.log("\n5. a proxy that does answer still carries the tunnel, with TLS ending at the real server");
+{
+  const seen: Seen = { manager: [], proxyAbsolute: [], connects: [] };
+  const proxy = await startProxy(seen);
+  const dir = mkdtempSync(join(tmpdir(), "exsiem-proxy-tls-"));
+  const pem = ((): { cert: string; key: string } | null => {
+    try {
+      execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"),
+        "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { stdio: "ignore" });
+      return { cert: readFileSync(join(dir, "c.pem"), "utf8"), key: readFileSync(join(dir, "k.pem"), "utf8") };
+    } catch { return null; }
+  })();
+  if (!pem) {
+    console.log("  (openssl not on PATH here — the completed tunnel is not exercised)");
+  } else {
+    const target = createHttpsServer({ cert: pem.cert, key: pem.key }, (_req, res) => { res.writeHead(200); res.end("tunnelled"); });
+    await new Promise<void>((r) => target.listen(0, "127.0.0.1", r));
+    const targetPort = (target.address() as any).port;
+    // The same 500 ms deadline that failed the silent proxy above; the server's
+    // own self-signed cert is the trust anchor, so verification is real.
+    const opts: any = { hostname: "127.0.0.1", port: targetPort, path: "/x", method: "GET", headers: {}, timeout: 500, ca: [pem.cert], rejectUnauthorized: true };
+    proxyMod.applyProxy(opts, `https://127.0.0.1:${targetPort}/x`, { HTTPS_PROXY: `http://127.0.0.1:${proxy.port}` }, null);
+    const body = await new Promise<string>((resolve, reject) => {
+      const req = httpsRequest(opts, (res) => { let b = ""; res.on("data", (c) => { b += c; }); res.on("end", () => resolve(`${res.statusCode} ${b}`)); });
+      req.on("error", reject);
+      req.on("timeout", () => { req.destroy(); reject(new Error("request timeout")); });
+      req.end();
+    }).catch((e) => `error: ${e.message}`);
+    ok(body === "200 tunnelled", `the deadline does not fire on a proxy that answers: the request completed through the tunnel (${body})`);
+    ok(seen.connects.includes(`127.0.0.1:${targetPort}`), `…and the proxy saw the CONNECT to the real server (${seen.connects.join(", ") || "none"})`);
+    await new Promise<void>((r) => target.close(() => r()));
+  }
+  await proxy.close();
+  rmSync(dir, { recursive: true, force: true });
 }
 
 console.log(`\n${failed === 0 ? "✅" : "❌"} agent-proxy: ${passed} passed, ${failed} failed`);

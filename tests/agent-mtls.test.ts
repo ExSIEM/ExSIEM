@@ -21,6 +21,10 @@ function assert(cond: boolean, name: string) {
 function section(n: string) { console.log(`\n── ${n} ──`); }
 
 import { createRequire } from "module";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import { spawnSync } from "child_process";
+import { tmpdir } from "os";
+import { join } from "path";
 const requireCjs = createRequire(import.meta.url);
 
 const FIXTURE_PEM = `-----BEGIN CERTIFICATE-----
@@ -172,6 +176,131 @@ async function main() {
     const m = createMtls({ fs: makeFs(), certPath: CERT, keyPath: KEY });
     const opts = m.getTlsOptions("https://siem.example/x");
     assert(!opts.cert, "not-ready handler → no TLS options even over https");
+  }
+
+  // ── a load failure NEVER replaces the material on disk ─────────────────────
+  // ensureCert() generated whenever loadFromDisk() returned false — for ANY
+  // reason. A transient EACCES on the key, or a certificate Node's parser
+  // rejected while openssl was on hand, was answered by writing a fresh pair
+  // over the old one. The old fingerprint is what the server pinned, so from
+  // then on it refused everything this agent sent — including the enrol call
+  // that could have re-pinned. Real files in a real temp dir. The "openssl" is
+  // a stub that behaves like a PRESENT one: answers `version`, cannot parse
+  // garbage, and on `req` writes a new pair to the real paths as the real tool
+  // would — so an overwrite shows up on disk, where it matters.
+  section("ensureCert — a load failure never replaces the material on disk");
+  {
+    const realFs = requireCjs("fs");
+    const NEW_KEY = "-----BEGIN PRIVATE KEY-----\nREGENERATED\n-----END PRIVATE KEY-----";
+    const tempCase = (label: string) => {
+      const dir = mkdtempSync(join(tmpdir(), `exsiem-mtls-${label}-`));
+      const cert = join(dir, "agent-client-cert.pem");
+      const key = join(dir, "agent-client-key.pem");
+      let reqCalls = 0;
+      const execFileSync = (_bin: string, args: string[]) => {
+        if (args[0] === "version") return Buffer.from("OpenSSL 3.0.0");
+        if (args[0] === "x509") { const e: any = new Error("unable to load certificate"); e.status = 1; throw e; }
+        if (args[0] === "req") {
+          reqCalls++;
+          realFs.writeFileSync(key, NEW_KEY);
+          realFs.writeFileSync(cert, FIXTURE_PEM); // a perfectly good NEW identity — the harm is that it is new
+          return Buffer.from("");
+        }
+        return Buffer.from("");
+      };
+      const logs: string[] = [];
+      return {
+        dir, cert, key, execFileSync, logs,
+        reqCalls: () => reqCalls,
+        log: (line: string) => logs.push(line),
+        read: (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : null),
+        cleanup: () => { try { rmSync(dir, { recursive: true, force: true }); } catch {} },
+      };
+    };
+
+    // (a) the certificate exists but cannot be parsed, openssl present
+    {
+      const c = tempCase("malformed");
+      writeFileSync(c.cert, "not a certificate at all");
+      writeFileSync(c.key, DUMMY_KEY);
+      const m = createMtls({ execFileSync: c.execFileSync, certPath: c.cert, keyPath: c.key, log: c.log });
+      const st = m.ensureCert();
+      assert(st.ready === false && m.getReason() === "compute-failed", `malformed cert → not ready, reason compute-failed (${m.getReason()})`);
+      assert(c.reqCalls() === 0, "openssl req was NOT invoked — a pair that exists is never regenerated");
+      assert(c.read(c.cert) === "not a certificate at all" && c.read(c.key) === DUMMY_KEY, "the files on disk are byte-for-byte what they were");
+      assert(c.logs.some((l) => /untouched/.test(l) && /Bearer-only/.test(l)), "the log line says the files were left alone, and what to do");
+      c.cleanup();
+    }
+    // (b) the certificate exists but cannot be read — a real EISDIR from the real fs
+    {
+      const c = tempCase("unreadable");
+      mkdirSync(c.cert); // a directory where the cert should be: exists, unreadable
+      writeFileSync(c.key, DUMMY_KEY);
+      const m = createMtls({ execFileSync: c.execFileSync, certPath: c.cert, keyPath: c.key, log: c.log });
+      const st = m.ensureCert();
+      assert(st.ready === false && m.getReason() === "read-failed", `unreadable cert → reason read-failed (${m.getReason()})`);
+      assert(c.reqCalls() === 0 && c.read(c.key) === DUMMY_KEY && statSync(c.cert).isDirectory(), "nothing regenerated, nothing overwritten");
+      assert(c.logs.some((l) => /EISDIR/.test(l) && /untouched/.test(l)), "the log line carries the error code");
+      c.cleanup();
+    }
+    // (c) a transient permission error on the key. Tests run as root here,
+    // which ignores mode bits, so EACCES is injected over the real fs.
+    {
+      const c = tempCase("eacces");
+      writeFileSync(c.cert, FIXTURE_PEM);
+      writeFileSync(c.key, DUMMY_KEY);
+      const fs = {
+        ...realFs,
+        readFileSync: (p: any, ...rest: any[]) => {
+          if (p === c.key) { const e: any = new Error("EACCES: permission denied"); e.code = "EACCES"; throw e; }
+          return realFs.readFileSync(p, ...rest);
+        },
+      };
+      const m = createMtls({ fs, execFileSync: c.execFileSync, certPath: c.cert, keyPath: c.key, log: c.log });
+      const st = m.ensureCert();
+      assert(st.ready === false && m.getReason() === "read-failed", `EACCES on the key → read-failed (${m.getReason()})`);
+      assert(c.reqCalls() === 0 && c.read(c.cert) === FIXTURE_PEM && c.read(c.key) === DUMMY_KEY, "…and the pinned identity on disk is untouched");
+      assert(c.logs.some((l) => /EACCES/.test(l)), "…the log names EACCES");
+      c.cleanup();
+    }
+    // (d) half a pair
+    {
+      const c = tempCase("half");
+      writeFileSync(c.key, DUMMY_KEY);
+      const m = createMtls({ execFileSync: c.execFileSync, certPath: c.cert, keyPath: c.key, log: c.log });
+      m.ensureCert();
+      assert(m.getReason() === "incomplete" && c.reqCalls() === 0 && c.read(c.key) === DUMMY_KEY && !existsSync(c.cert),
+        "a lone key is reported as incomplete and left alone, not silently replaced");
+      assert(c.logs.some((l) => /certificate missing/.test(l)), "…and the log says which file is missing");
+      c.cleanup();
+    }
+    // (e) generate() itself refuses
+    {
+      const c = tempCase("refuse");
+      writeFileSync(c.cert, FIXTURE_PEM);
+      writeFileSync(c.key, DUMMY_KEY);
+      const m = createMtls({ execFileSync: c.execFileSync, certPath: c.cert, keyPath: c.key });
+      assert(m.generate() === false && m.getReason() === "exists" && c.reqCalls() === 0 && c.read(c.key) === DUMMY_KEY,
+        "generate() called directly refuses to overwrite an existing pair");
+      c.cleanup();
+    }
+    // (f) both absent → generation still happens, with the REAL openssl when there is one
+    {
+      const c = tempCase("absent");
+      const hasOpenssl = spawnSync("openssl", ["version"], { stdio: "ignore" }).status === 0;
+      if (hasOpenssl) {
+        const m = createMtls({ certPath: c.cert, keyPath: c.key, days: 1, log: c.log });
+        const st = m.ensureCert();
+        assert(st.ready === true && isValidFingerprint(st.fingerprint),
+          `with no files at all the real openssl generates a pair (fingerprint ${String(st.fingerprint).slice(0, 12)}…)`);
+        assert(existsSync(c.cert) && existsSync(c.key), "…written to the configured paths");
+        const again = createMtls({ certPath: c.cert, keyPath: c.key });
+        assert(again.ensureCert().fingerprint === st.fingerprint, "…and a second start loads the same identity rather than making another");
+      } else {
+        console.log("  (openssl not on PATH here — real generation not exercised)");
+      }
+      c.cleanup();
+    }
   }
 
   console.log(`\n═══════════════════════════════════════════════════`);

@@ -117,8 +117,11 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `DECOY_MAX_EVENTS_PER_MIN` | No | `30` | Per-source-IP cap on decoy events per minute (a port sweep can't flood the pipeline); suppressed hits are counted and the count rides the next surfaced event |
 | `ENABLE_WATCHDOG` | No | `true` | Restore the service or scheduled task if it is removed while the agent is running, and report it either way. |
 | `WATCHDOG_INTERVAL_SECS` | No | `300` | How often to check (min 60). |
+| `ENABLE_AI_CLIENT_MONITOR` | No | `false` | Collect metadata about local AI desktop/CLI client activity (session transcripts' tool calls, MCP stdio logs, MCP trust-list changes). Prompt and response text are never collected. |
+| `AI_CLIENT_POLL_SECS` | No | `120` | How often to read the AI clients' local artifacts (min 30). |
+| `AI_CLIENT_CAPTURE_TOOL_INPUT` | No | `false` | Also emit raw tool arguments (still never prompt/response text). Read when the collector is built, so a change needs a restart. |
 | `EXSIEM_UNINSTALL_TOKEN` | No | _(unset)_ | When set, a local `--uninstall` must present it. The console's Uninstall & remove does not need it. |
-| `EXSIEM_PROXY` | No | _(unset)_ | Outbound proxy for everything the agent sends. Unset, it follows `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` like the rest of the box; set, it wins. **Also stored in `agent-config.json` at install time**, because a systemd unit or a scheduled task starts with essentially no environment — an agent that only read the variable at run time would work during the install and never again. https goes through a `CONNECT` tunnel, so TLS still terminates at your server and certificate pinning is unaffected. Credentials may be embedded (`http://user:pass@proxy:8080`) and are never logged. |
+| `EXSIEM_PROXY` | No | _(unset)_ | Outbound proxy for everything the agent sends. Unset, it follows `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` like the rest of the box; set, it wins. **Also stored in `agent-config.json` at install time**, because a systemd unit or a scheduled task starts with essentially no environment — an agent that only read the variable at run time would work during the install and never again. https goes through a `CONNECT` tunnel, so TLS still terminates at your server and certificate pinning is unaffected. Credentials may be embedded (`http://user:pass@proxy:8080`) and are never logged. The `CONNECT` hop is bounded by the request's own timeout (10 s by default): a proxy that accepts the connection but never answers `CONNECT`, or hangs up without answering, fails the request with `proxy <host>:<port> did not answer CONNECT … within N ms` (or `… closed the connection before answering CONNECT`) and the normal retry applies, instead of stalling every heartbeat, flush and action poll behind it forever. |
 | `NO_PROXY` | No | _(unset)_ | Hosts to reach directly. Exact host, `.suffix` or bare suffix, `host:port`, or `*`. A suffix is a suffix, not a substring — `corp.local` does not match `notcorp.local`. |
 | `ENABLE_REMOTE_UPGRADE` | No | `true` | Whether an admin can press **Update agent** in the console and have this agent upgrade itself. Same signed manifest, sha256 and rollback as the timer below — it only skips `enableAutoUpgrade`. Set `false` for a host whose software must change only through your own change process. |
 | `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
@@ -413,6 +416,19 @@ operator-authored `agent-config.json`) so a restart — even offline — starts
 from the last known-good centrally-managed settings instead of reverting to
 local defaults.
 
+Values the collectors capture at construction (credential-guard signatures,
+Windows channels, journald units, the DNS blocklist, miner signatures and CPU
+threshold, prevention mode, the CPU budget, AI-client tool-input capture) are
+re-applied from the persisted push on every restart *before* the collectors
+are built, so a pushed change that needs a restart really does take effect at
+the next one. A pushed list-valued setting that is not a list (for example
+`logSources: {}`) is ignored with a warning instead of stopping the agent. A
+pushed change to `enableWatchdog` / `watchdogIntervalSecs` takes effect live;
+interval values that do not parse fall back to their defaults (watchdog 300 s,
+action poll 30 s, upgrade check 3600 s). The AI-client monitor
+(`enableAiClientMonitor`, `aiClientPollSecs`, `aiClientCaptureToolInput`) is
+pushable like the other collectors.
+
 ### Agent groups (shared config templates)
 
 Rather than configuring every endpoint one at a time, an admin can create an
@@ -460,6 +476,14 @@ Three rules the endpoint enforces itself, because the server cannot:
   `/boot`, `System32`, …) and **anything belonging to the agent** — an agent that
   can be told to quarantine itself is a remote uninstall with no audit trail. The
   server can check a path is well-formed; only the endpoint knows what is on it.
+  The protected-path check is made on what the path **resolves to**, not how it
+  is spelled: a `..` segment is refused outright, symlinked parents are followed
+  (`/tmp/link/ls` where `link → /usr/bin` is `/usr/bin/ls`), and on macOS the
+  comparison is case-insensitive like the filesystem (`/System`,
+  `/Library/LaunchDaemons`). Also protected on Linux: `/lib64`, `/usr/lib64`,
+  `/lib32`, `/libx32`, `/usr/lib32`, `/usr/libx32`, `/usr/libexec`; on macOS
+  `/usr/libexec` and `/usr/sbin`. The same rule governs where `restore_file`
+  may put a file back.
 - **Symlinks are refused.** `collect /tmp/innocent` pointing at `/etc/shadow` is
   the oldest trick there is, and the endpoint is the only place that can see it.
 - **Restore never overwrites.** If something now occupies the original path the
@@ -481,6 +505,14 @@ back, so the cheapest way to blind an endpoint stayed open — one line
 (`schtasks /delete`, `systemctl disable --now`) and the agent keeps running until
 the next reboot, with nothing looking wrong until the endpoint simply never
 returns.
+
+A pushed configuration that turns off a security control (FIM, local
+detection, threat scan, the network/DNS/USB/firewall/kernel monitors,
+credential guard, rootcheck, persistence, process-exec, cryptominer, decoys,
+kernel telemetry, the watchdog itself) is recorded as an `agent-tamper` event
+the edge log pipeline cannot drop. On systemd hosts the watchdog recognises a
+unit that was disabled or masked (`systemctl` reports those with a non-zero
+exit) and re-enables a disabled unit.
 
 **`enableWatchdog`** (env `ENABLE_WATCHDOG`, **on** by default, interval
 `WATCHDOG_INTERVAL_SECS`, min 60s) checks that the service or scheduled task
@@ -623,8 +655,9 @@ it are never loaded. Such an agent asks for `GET /api/agents/version?kind=sea`
 and receives a manifest whose one file is `ExSIEMAgent.exe`; it verifies that
 file's sha256, and because Windows will not overwrite a running image, it renames
 the running one aside before moving the new one into the name the scheduled task
-launches. The displaced copy is what a rollback restores from, and is deleted
-only once the new version has booted healthy. If the server has not built the
+launches. A rollback restores from the `.bak` backup the same way (by rename);
+the displaced copy is deleted once the new version has booted healthy or a
+rollback has put the backup back in place. If the server has not built the
 credential-free executable yet, the manifest lists **no files** and the agent
 says so instead of restarting into the same code and reporting a new version.
 
@@ -686,6 +719,20 @@ target at all, the startup hook **rolls back** from `.bak` and restarts. It neve
 throws — a failed upgrade can't take down the agent. (Honest limit: a crash that
 happens *before* the startup hook runs on every boot isn't self-healed by the
 agent alone; it relies on the service manager + the marker check.)
+
+**Rollback of a running executable.** On Windows the rollback restores
+`ExSIEMAgent.exe` the same way the upgrade installed it: Windows will not let a
+running image be overwritten, so the failed image is renamed aside and the
+backup is renamed into the name the scheduled task launches, and the agent
+restarts into it. (Earlier releases restored with a plain copy, which Windows
+refused for the running executable — the rollback failed with `EBUSY`, the
+marker stayed armed and the broken version kept running, on the one platform
+the single-executable path exists for.) The image that was still running when
+the rollback happened survives beside the executable as
+`ExSIEMAgent.exe.old-<timestamp>`; it is stale and safe to delete. A rollback
+that genuinely cannot restore emits an error-level `rollback-failed` event
+(`source: "agent-upgrade"`) and leaves the marker in place so the next start
+retries.
 
 **systemd vs bare.** Under a service manager (systemd sets `INVOCATION_ID`;
 launchd/Windows SCM via the installer, or `EXSIEM_SERVICE_MANAGED=1`) the agent
@@ -1431,15 +1478,18 @@ is fully testable and backward compatible. It does **not** itself terminate the
 TLS client-certificate handshake. In a real deployment the handshake is done by
 one of:
 
-- **A reverse proxy** (recommended) — e.g. nginx:
-  ```nginx
-  ssl_verify_client on;                 # or optional_no_ca for self-signed clients
-  ssl_client_certificate /etc/nginx/client-ca.pem;
-  proxy_set_header X-SSL-Client-Fingerprint $ssl_client_fingerprint;
-  ```
-  traefik's `passTLSClientCert` is equivalent. The proxy verifies the client
-  cert during *its* TLS handshake and forwards the verified fingerprint in a
-  header the SIEM reads.
+- **A reverse proxy** (recommended) that verifies the client cert during
+  *its* TLS handshake and forwards a **SHA-256** fingerprint in the header the
+  SIEM reads. Pins are SHA-256. nginx's `$ssl_client_fingerprint` is **SHA-1**
+  and nginx has no SHA-256 fingerprint variable, so forwarding
+  `$ssl_client_fingerprint` as the pin header makes the SIEM refuse every
+  enrolled agent (the refusal now says so). Use one of:
+  Caddy, whose `{http.request.tls.client.fingerprint}` placeholder is SHA-256;
+  nginx with njs (`js_set` a SHA-256 over `$ssl_client_raw_cert`, then
+  `proxy_set_header X-SSL-Client-Fingerprint $that;`); or terminate agent mTLS
+  on the app's own TLS listener (next option). In every case the proxy keeps
+  `ssl_verify_client on` (or `optional_no_ca` for self-signed clients) and
+  strips the header from inbound requests.
 - **A Node HTTPS server** started with `{ requestCert: true }`, where
   `req.socket.getPeerCertificate()` exposes the peer cert once the socket is
   `authorized`. The SIEM reads the fingerprint straight from the TLS layer — no
@@ -1499,6 +1549,16 @@ pin yet** (first use) is always permitted.
 - If `ENABLE_MTLS=true` but no cert files exist **and** `openssl` is not
   installed, the agent **logs once and stays Bearer-only** (nothing is pinned;
   authentication is unchanged) — honest degradation, never a hard failure.
+- An existing cert+key pair is **never regenerated**. The agent generates a
+  pair only when *neither* file exists. If the files exist but cannot be read
+  (`EACCES`, a directory in the way) or the certificate cannot be parsed, the
+  agent logs the reason (`read-failed`, `compute-failed`, or `incomplete` when
+  only one of the two files is present), leaves both files untouched and stays
+  Bearer-only — because the fingerprint of the pair on disk is the identity the
+  server pinned, and replacing it would lock the agent out of every request,
+  including the enrol call that could re-pin. To rotate the identity on
+  purpose, delete **both** files and re-pin the new fingerprint (admin API, or
+  `ALLOW_AGENT_SELF_ENROLL=true`).
 
 `enableMtls` is remote-config pushable (a config push can toggle the agent-side
 behavior fleet-wide); the pin itself lives on the agent record and is set only
@@ -1595,8 +1655,8 @@ event per action.
 | `unblock_ip` | `iptables -D INPUT/-D OUTPUT …` | `netsh advfirewall firewall delete rule name="ExSIEM Block <ip>"` |
 | `kill_process` | `kill -9 <pid>` or `pkill -9 -x <name>` | `taskkill /F /PID <pid>` or `taskkill /F /IM <name>` |
 | `disable_user` | `usermod -L <u>` + `usermod --expiredate 1 <u>` | `net user <u> /active:no` |
-| `isolate_host` | snapshot via `iptables-save`, then default-drop policy that permits only the SIEM link, DNS, DHCP, loopback and established connections | `netsh advfirewall export` snapshot, then `blockinbound,blockoutbound` + allow rules for SIEM/DNS/DHCP |
-| `unisolate_host` | `iptables-restore` from the snapshot | `netsh advfirewall import` the snapshot |
+| `isolate_host` | snapshots the current ruleset with `iptables-save` **and** `ip6tables-save`, then a default-drop policy in both families that permits only the SIEM link, DNS, DHCP/DHCPv6, ICMPv6 neighbour discovery, loopback and established connections. A host without `ip6tables` is isolated for IPv4 only and the result says so (`warnings`). Idempotent: an isolate while already isolated re-applies the ruleset and **keeps** the original snapshot. | `netsh advfirewall export` snapshot, then `blockinbound,blockoutbound` + allow rules for SIEM/DNS/DHCP; a repeat keeps the export and re-creates the `ExSIEM Isolate` rules without duplicates |
+| `unisolate_host` | `iptables-restore` / `ip6tables-restore` from the snapshots, which are then removed. Fails explicitly if there is no snapshot (the host is not isolated by this agent). | `netsh advfirewall import` the snapshot, then remove it |
 
 `disable_user` and isolation are **reversible-ish**: `disable_user` locks and
 expires the account (re-enable with `usermod -U` / `net user … /active:yes`);
@@ -1625,6 +1685,20 @@ expired by its TTL — plus a hard set of **guardrails**:
   the restrictive policy explicitly allowlists the SIEM `ip:port`, DNS and DHCP
   so isolation never severs the SIEM link, and the prior policy is snapshotted so
   `unisolate_host` can restore it.
+- **No shell, ever.** Every action runs as an argv array (`execFileSync`); the
+  agent never hands a username, process name or address to `/bin/sh` or
+  `cmd.exe`. Names are limited to `A–Z a–z 0–9 . _ @ -` (plus a trailing `$`
+  for Windows machine accounts): a backslash or any shell metacharacter is
+  refused before anything runs, and the name compared against the
+  protected-account list is byte-for-byte the name `usermod`/`pkill` receive.
+- **`block_ip` of an IPv6 address uses `ip6tables`**; if it is not installed the
+  action fails and names the tool rather than reporting a block that did not
+  happen.
+- **Upgrading from an agent older than this change:** the old `unisolate_host`
+  left `agent-isolation-snapshot.rules` in the agent's working directory. If
+  that file exists on a host that is *not* isolated, delete it once — otherwise
+  the next `isolate_host` treats the host as already isolated and keeps that
+  stale file as its restore target.
 
 Every action is fully wrapped: a failed command reports status `failed` with the
 error (stdout/stderr/exitCode/message), and an executor bug or a thrown `exec`
@@ -1638,6 +1712,21 @@ action requires a free-text **reason** that is stored for audit, viewable in the
 per-agent **History** dialog.
 
 ---
+
+**remove_persistence** takes the `{surface, id}` the agent itself reported and
+acts only on an entry it can still see. For systemd it runs `systemctl disable
+--now` (never deletes the unit file) **and refuses** any unit whose file lives
+under `/lib/systemd`, `/usr/lib/systemd`, `/usr/local/lib/systemd` or
+`/run/systemd` (the distribution's units, not an attacker's — those go under
+`/etc/systemd/system`), and any unit the host boots, logs in, reaches the
+network or reports with (`sshd`, `systemd-*`, `dbus*`, `network*`/NetworkManager,
+`cron*`, `getty@*`, `polkit`, `udev`, rsyslog/journald, auditd, the firewall
+services, display managers, `exsiem*`, …). The refusal is a failed result that
+says why; nothing runs. A crontab entry is matched by re-parsing the file with
+the same parser that produced the record (so `/etc/crontab`, `/etc/cron.d/*`
+and tab-separated lines match), and the whole-file backup under
+`<install dir>/quarantine/persistence/` is written only when exactly one line
+matches.
 
 ### Live Query (osquery-style on-demand interrogation)
 
@@ -1823,6 +1912,12 @@ sudo journalctl -u exsiem-agent -f
 ```
 
 ### Windows
+
+The Security-log logon feed (4624/4625/4634) reads in pages of 500 records
+with a 16 MB buffer; a burst larger than a page drains over the following
+polls, and if the poll fails outright the agent sends an `agent-health` event
+(`Windows Security log poll failed`) and another when it recovers, instead of
+silently stopping.
 
 ```powershell
 # Create agent directory

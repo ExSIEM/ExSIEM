@@ -3,6 +3,327 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1334.0] - 2026-09-21
+
+### Fixed
+- **Every column of the generic JSON fallback had the same ragged key list.** The address lists fixed last release were not special — every list grew one spelling at a time and went ragged the same way. `user_name` and `UserName` were read and **`userName`** was not; `upn` was read and `UPN` was not; `action` was read and `Action` was not; `protocol` was read and `Protocol` was not; `MachineName` was read and `machineName` was not; and `port` accepted three spellings out of nine.
+
+| column | read before | read now |
+|---|---|---|
+| user | 11 of 23 | 15 |
+| action | 2 of 13 | 4 |
+| protocol | 2 of 8 | 4 |
+| hostname | 3 of 17 | 11 |
+| port | 3 of 9 | 9 |
+
+- Case and separator siblings of already-accepted keys only, which makes the existing policy consistent rather than widening it.
+
+### Notes
+- **What was deliberately not added, and is now pinned so a later sweep cannot quietly accept it:** `status`, `result`, `outcome`, `verdict` and `disposition` are not spellings of `action` — they are different fields with their own vocabularies, and an HTTP `status` of 403 read as a verdict would invent one. `account` may name a tenant rather than a person, `subject` may be an email's subject line, and `login` and `principal` have no accepted sibling to be consistent with.
+- Bare **`Host`** is refused even though lowercase `host` is already read here. In a JSON web log `Host` is the HTTP Host header, which names the *destination* the client asked for, not the machine that wrote the line — the exact confusion the asset-column work had to undo for WatchGuard, squid and postfix. The lowercase key already carries that exposure; widening it to a second spelling would double it for nothing.
+- Blast radius over the corpus: **0**.
+- Shown to fail three ways — the user siblings removed (2 failures), `status` accepted as an action (1), and bare `Host` accepted into hostname (1). The last two are *over*-widening, which is what the refusal section exists for: making the gate pass can never become a reason to relax the policy.
+- The gate is renamed `a-field-survives-its-own-spelling`, since it is no longer only about addresses.
+
+## [2.1333.0] - 2026-09-20
+
+### Fixed
+- **The generic JSON fallback read `source_ip` but not `sourceIp`.** Its key lists grew one spelling at a time and went ragged in both directions, with the schema's own canonical name among the casualties: `source_ip`, `SourceIP` and `sourceIPAddress` were read and **`sourceIp`** was not; `client_ip`, `ClientIP` and `clientIP` were read and `clientIp` was not; `remoteIp` was read and `remote_ip` was not; `remote_addr` was read and `remoteAddress` was not. Nested, `client.ip` and `client.ipAddress` were read and `client.ip_address` was not.
+- Any JSON product with no dedicated parser therefore reached storage with **no peer address at all** — which is what IP-keyed thresholds, geo enrichment, threat-intel matching and UEBA entity resolution all run on. Measured over 34 real-world spellings: **9 kept, 25 lost; now 16 kept.** The destination list was ragged the same way and got the same treatment.
+- `remoteAddress` is what MongoDB Atlas's admin API sends; `client.ip_address` is what 1Password's Events API sends.
+
+### Notes
+- Only **siblings of spellings already accepted** were added, which makes the existing policy consistent rather than widening it — the policy being the one already written above that code: a wrong value is worse than an empty one, because an empty field cannot be counted while a fabricated one is treated as real.
+- Still refused, and now pinned: `addr` and `address` (could be a MAC, an email or a street), `peerAddress`, `userIp`, `loginIp`, `deviceIp`, and `hostIp` — which names the *asset* rather than the peer. Accepting any of them turns the new gate red, so passing it can never become a reason to loosen the rule.
+- Blast radius over the corpus: **0**. No existing record uses these spellings, so the whole gain is for products the corpus does not yet carry.
+- **Two parsers that were not broken**, checked and recorded rather than changed: `1password` and `mongodb-atlas-json` looked unreachable under a first set of probe lines, and both were errors in the probe — 1Password events do carry `category`, and the MongoDB parser targets the database *audit* log (`atype`/`param`), not the Atlas admin-API event shape. Both parse their real formats correctly; corpus fixtures were added for them instead, which also removes two entries from the uncovered-parser list.
+
+## [2.1332.0] - 2026-09-20
+
+### Fixed
+- **strongSwan's dispatch required an outcome word that excluded both records an IPsec log exists for.** The gate demanded `established|failed|deleting|rekeying` *on top of* the charon marker. `authentication of 'CN=alice' with RSA signature successful` — who got in — contains none of them. `received AUTHENTICATION_FAILED notify error` — who was refused — contains none of them either, because `\bfailed\b` **cannot match inside `AUTHENTICATION_FAILED`**: `_` is a word character, so there is no boundary before `FAILED`. A gate that named `failed` still missed every IKE authentication failure. `IKE_SA … deleted` (not `deleting`) and the EAP identity lines went the same way — all to generic syslog, with no vpn category, no user and no action. The marker is now the whole gate, with `charon` required as the syslog *tag* rather than as bare prose.
+- **OpenVPN's gate named `TLS Auth Error` but not `TLS Error:`** — a different message, and the one an OpenVPN server writes most when a client cannot get in. `TLS Error: TLS handshake failed` and `TLS Error: TLS key negotiation failed to occur within 60 seconds` both reached `raw`.
+- `parseOpenVPN`'s own comment has always claimed it matches "the user/ip:port prefix that openvpn-server stamps each line with". Nothing implemented it. That prefix carries the **username** on every per-client line, so inactivity timeouts, restarts and route pushes were anonymous. `_OPENVPN_CLIENT_PREFIX` now implements it, fully specified — ctime stamp with year, slash-joined name, dotted quad with port — so it cannot claim a URL, a path or a CIDR block. The gate asserts five negatives for exactly that.
+- Of 15 real lines across the two VPN products, **8 reached no vendor parser**. Blast radius over the whole corpus after widening both gates: **0 records changed**, so nothing was taken from another parser.
+
+### Added
+- **Three products whose real lines reached no parser at all:** vsftpd, Unbound and chronyd. 3,885 → 3,888 parser identities.
+- vsftpd parses `[pid N] [user] FAIL LOGIN: Client "ip"` — the line a password spray writes once per attempt — plus successful logins and file transfers, which are filed as `file` rather than `authentication`.
+- Unbound's query log records who asked for what, with the trailing dot stripped from the query name so an indicator joins across sources.
+- chronyd reports a clock step at `warn`: every correlation window, certificate validity check and log ordering depends on the clock, and a step backwards is one of the ways an intruder hides. Ordinary source selection stays `info`.
+- A bare vsftpd `CONNECT` is given **no action**. It states that a control channel opened and nothing else; inventing a verdict there is the class the observer-parsers gate forbids.
+
+### Notes
+- **A trap caught before shipping.** The dispatch prefilter `NG.has(...)` is a *necessary* condition, so a literal absent from real lines makes a parser unreachable while looking entirely correct — and vsftpd never writes the word "vsftpd" in its own log. Keyed on `[pid` instead. The new gate also checks that every prefilter pair in the dispatcher agrees with the literal it claims to stand for; that check cannot catch this particular trap, since a self-consistent hash for an absent literal still passes it, which is why the behavioural assertions are the ones that do.
+- Shown to fail three ways: strongSwan's outcome vocabulary restored (5 failures), OpenVPN's two new arms removed (3), and the vsftpd prefilter re-armed with the product's name (the parser goes unreachable and the behavioural section catches it).
+
+## [2.1331.0] - 2026-09-20
+
+### Security — the endpoint agent and its server contract, reviewed against their callers
+
+Thirty defects across the agent (28,600 lines of JavaScript that run as root
+on customer hosts) and the server modules that enroll, command, update and
+roll it out, found by three adversarial reviews of the modules against the
+code that calls them, the sites that mint what they check, and the gates
+that hold them. Every fix carries a gate that was shown red on the pre-fix
+file and green after; what could only be modelled (a Windows file lock, a
+live firewall) is said so.
+
+#### The agent's privileged actions
+
+- **Active response ran through a shell, and its name filter let a backslash
+  through.** `/bin/sh` strips backslashes, so a server-supplied `ro\ot`
+  passed the protected-account guard and reached `usermod` as `root`;
+  `no\de` passed the self-process guard and reached `pkill` as `node`. Every
+  action is an argv array now (`execFileSync`, redirects replaced by captured
+  stdout and stdin), the name charset is strict, and the guard compares the
+  exact string the tool receives.
+- **`remove_persistence` could disable sshd, networking or the agent itself.**
+  It ran `systemctl disable --now` for any unit the enumerator listed, and the
+  enumerator lists every vendor unit. Units under the distribution's
+  directories (lexically or through a symlink) and a protected-name list are
+  refused with the reason and nothing executed. The cron remover never matched
+  `/etc/crontab`, `/etc/cron.d` or a tab-separated line (it compared a
+  collapsed record against the raw text) and wrote its whole-file backup
+  before checking; it re-parses with the collector's parser and backs up only
+  on exactly one match.
+- **Quarantine containment checked the path as spelled.** `/tmp/../usr/bin/ls`
+  passed, a symlinked parent walked around the protected prefixes, `lib64`
+  was unprotected, and on macOS the protections never matched because the
+  prefixes were lower-case and the compare was not. `..` is refused, paths
+  are resolved and realpath'd through their deepest existing ancestor, the
+  install dir likewise, `restore_file` re-checks the copy is inside the
+  quarantine dir, and darwin compares case-insensitively.
+- **A second `isolate_host` overwrote the snapshot**, so `unisolate_host`
+  restored isolation; the snapshot is the marker now, a repeat keeps it, and
+  unisolate removes it or fails explicitly when there is none. **Linux
+  isolation and `block_ip` were IPv4-only**: an isolated dual-stack host kept
+  full IPv6. Both families are snapshotted, dropped and restored (neighbour
+  discovery and DHCPv6 allowed), IPv4-only with a warning when `ip6tables` is
+  absent, and an IPv6 block without it fails and names the tool.
+  Gates: `agent-actions` (118), `agent-host-actions` (166),
+  `agent-file-actions` (74), `restore-file-contract` (74).
+
+#### The agent's update, egress and identity
+
+- **Rollback of a failed upgrade copied over the running executable**, which
+  Windows refuses — so on the one platform the single-executable path exists
+  for, the rollback failed with `EBUSY`, the marker stayed armed and the
+  broken version kept running. It restores by rename, the way the upgrade
+  installs; a rollback that still cannot restore emits `rollback-failed`.
+  Modelled with an injected filesystem that locks the running file; a real
+  Windows lock was not available.
+- **A proxy that accepted the connection and never answered `CONNECT` hung
+  every request forever** (reproduced with a real listener: no error, no
+  timeout, no exit). The CONNECT phase carries a deadline and a named error
+  the retry sees; the tunnel's TLS connect also stops printing a deprecation
+  warning for an IP-addressed SIEM.
+- **The mTLS identity regenerated itself on a transient read error**, replacing
+  the pair whose fingerprint the server had pinned and locking the agent out
+  of every request, including the enrol call that could re-pin. A pair is
+  generated only when neither file exists; every other failure is logged with
+  its reason and leaves the files untouched. Reproduced with a real EISDIR, an
+  injected EACCES and a malformed certificate.
+  Gates: `agent-selfupdate` (99), `agent-proxy` (33), `agent-mtls` (37).
+
+#### The agent core, watchdog and Windows log reader
+
+- **The watchdog had been dead on every platform.** `execFileSync` was called
+  in the watchdog and the console uninstall but never imported; under strict
+  mode every tick threw and was swallowed into a stats field, so the
+  on-by-default tamper-resistance feature never checked or repaired the
+  service, and a console uninstall left the Windows task and macOS daemon
+  registered. The import is there, and a new gate runs ESLint's `no-undef`
+  over every agent file — which is how the defect was possible: the agent
+  directory is excluded from the repository's lint configuration entirely.
+- **The systemd watchdog could not see a disabled unit.** `systemctl
+  is-enabled` exits non-zero for disabled, masked and missing units, which
+  the probe read as "unknown" and left alone — the exact case its header
+  names. It reads the state from the probe's output now and re-enables a
+  disabled unit.
+- **The Windows Security-log poll died on the first burst.** It ran with the
+  1 MiB default buffer, so a password spray of a few hundred events failed the
+  query, froze the cursor, and re-failed on every poll until a restart threw
+  the burst away. It reads in pages of 500 with a 16 MiB buffer, keeps the
+  complete blocks of a truncated batch and advances through them, and reports
+  a hard failure as an agent-health event with a recovery event after.
+- **A pushed `logSources` that was not a list crash-looped the agent at boot.**
+  Every list-valued setting is coerced at load with a warning.
+- **Pushed configuration regressed on every restart.** The persisted push was
+  applied after the collectors had been built from the operator file, so
+  Windows channels, journald units, credential and miner signatures, the DNS
+  blocklist, prevention mode and the CPU budget silently reverted at each
+  restart while the console showed them applied; the "requires a restart"
+  messages were false. The overlay is applied before any collector is built.
+- **Realtime FIM armed before the baseline was loaded**, so a change during
+  the startup window was judged against an empty baseline and then
+  overwrote the on-disk one. Baseline first, watch second.
+- **The security-control tamper check named four keys that do not exist**, so
+  a pushed disable of rootcheck, persistence, process-exec or the cryptominer
+  monitor raised no tamper event, and the event it did raise carried a source
+  the edge pipeline could drop. The keys are derived from the real
+  configuration, and the event is one the pipeline cannot drop.
+- **Interval settings could become NaN** (a pushed `"300s"`, `null` or `{}`),
+  which drives `setInterval` at 1 ms — a tick storm of blocking `systemctl`
+  calls for the watchdog; and pushes to the watchdog's own keys were never
+  handled. One clamp serves every interval, and the watchdog is re-armed from
+  a push.
+- **Two Windows log specs on one channel shared one cursor**, so the second
+  silently lost events every poll. Cursors are per spec, with a one-time
+  migration from the old file.
+- **The AI-client collector could never be enabled**: its keys were read but
+  never defined. They are defined, pushable and validated in the config
+  schema, and the gate boots the real agent with them.
+  Gates: `agent-no-undef` (3), `agent-review-core-fixes` (86),
+  `agent-tamper-resistance` (44), `agent-winlog-channels` (135),
+  `agent-config-clamps` (60). Windows, systemd and launchd were intercepted
+  at the exec layer, not run.
+- **The isolation snapshot lived under the process working directory**, so a
+  service started from `/` and an operator running the agent from its
+  install directory disagreed about whether the host was isolated. It lives
+  beside the agent.
+
+#### The server's agent contract
+
+- **Replay suppression in the Agent Identity Service keyed on the base64
+  string.** Node's decoder ignores padding, whitespace and stray characters,
+  so one captured signature re-sent four ways verified four times
+  (reproduced). The key is the verified signature's bytes, and a signature
+  must be exactly 64 bytes of canonical base64.
+- **`/attest` was an instance-id oracle**: it echoed `unknown instance`,
+  `revoked` and `does not verify` verbatim to unauthenticated callers, and
+  `/verify` returned the owner's email on pre-authentication denials. Every
+  refusal a caller has not earned by proving key possession is one generic
+  message; the reason is in the audit record, which now also covers the
+  unknown-instance and liveness refusals it was said to.
+- **The params hash was over the server's re-serialisation**, so an honest
+  agent failed whenever JSON round-tripping changed the text. A documented
+  canonical form (keys sorted at every depth, no whitespace, byte-equal to
+  Python's `sort_keys` form) with a transition: the shipped SDK's legacy form
+  is still accepted and marked in the audit. The Ed25519 key pair is derived
+  once; `revokePrincipal` counts in the database.
+- **A rollout failed a member on a database read error** — with the default
+  threshold of one, a hiccup in a canary wave halted the fleet. A failed read
+  now leaves the member untouched for the tick and is counted.
+- **A cluster update treated every manager row as itself**, running the local
+  update once per row and reporting a second manager updated without ever
+  contacting it. Only the registered node is self; other managers are
+  reported as not contacted, never as success; the update runs once.
+- **The mTLS-behind-nginx instruction was wrong**: it forwarded
+  `$ssl_client_fingerprint`, which is SHA-1, against SHA-256 pins, so a
+  deployment configured as documented refused every enrolled agent. nginx has
+  no SHA-256 fingerprint variable (checked against its source); the
+  instruction names what works, and the refusal now says a SHA-1 fingerprint
+  was presented.
+  Gates: `agent-identity` (89), `ais-http-surface` (10, now in CI),
+  `agent-staged-rollout` (80), `cluster-update-self-node` (29),
+  `agent-mtls-api` (70), `agent-health-api` (50).
+
+### Notes
+
+- Third move under the module-size ratchet: a merge brought 71 upstream lines
+  into `server/logParsers.ts` and the ratchet stopped it, so the generic
+  key=value fallback parser is lifted into `server/parsers/kvGenericFallback.ts`
+  (16,474 → 16,364, baseline tightened).
+- Recorded, not fixed: `dispatchWave` still fails a member on a thrown read at
+  dispatch time (leaving it pending would stall the wave; a retry path is
+  needed); the failed image a Windows rollback leaves as
+  `ExSIEMAgent.exe.old-<timestamp>` is not swept; `/verify-peer`'s verifier
+  never proves itself, so a peer's capabilities are disclosed to anyone
+  holding a fresh challenge answer (a design question, not a regression);
+  the persistence enumerator still lists vendor units the agent now refuses
+  to remove, so a server-side filter would be cleaner.
+- Hosts upgraded from an older agent may carry a stale
+  `agent-isolation-snapshot.rules`; delete it once if the host is not
+  isolated (agent/README.md, Active Response).
+
+## [2.1330.0] - 2026-09-20
+
+### Fixed — the actor was in the record and nothing read it
+
+Five more pivot leads. Four had the same shape: a rule grouping by `user` over
+records that name the person somewhere no field maps.
+
+**In an `actor` object.** Google Workspace, Okta and Dropbox all do this:
+
+```
+{"actor": {"email": "mallory@corp.com"}, "file_id": "1AbCdEf", "visibility": "shared_externally"}
+```
+
+`file_id` resolved through the raw-payload tier; the person who shared the
+document did not. `actor.email`, `actor.alternateId` and `actor.user.email` are
+read now — last in the list, so a record carrying an explicit `user` still
+prefers it and no record changes meaning.
+
+**In the sentence.** Group Policy, vCenter and the backup tools write:
+
+```
+Group Policy Object Default Domain Policy deleted by CORP\lowpriv
+event: Finance-Daily deleted by CORP\lowpriv
+```
+
+Those reach two different parsers, so the fallback went to the post-parse choke
+point every record passes through.
+
+**It had to go there and not in the normaliser**, which was the first attempt
+and resolved nothing: `user` is one of the six fields `resolveEntryField` reads
+from the SQL COLUMN and returns on immediately, so a user that exists only in
+the normalized payload is invisible to every `groupBy` — and the threshold
+recount narrows on that same column, so it would not have found the rows either.
+
+It is narrow on both sides, and those narrowings are the safety argument:
+
+- A **verb of actorship** is required. `delivered by relay@mail.example`,
+  `signed by ca@pki.example` and `generated by scheduler@corp.example` name a
+  mechanism, a route and an issuer, not a person doing something.
+- The principal must carry a **domain separator** (`CORP\user`, `user@corp`).
+  A bare word after "by" is as often a mechanism: `removed by cron`,
+  `deleted by vacuum`.
+
+`tests/the-actor-in-the-sentence.test.ts` drives `parseLogLine` on all of those.
+Admitting benign verbs turns the negatives red; accepting a bare word turns both
+halves red; disabling the fallback turns the positives red.
+
+### Fixed — two rules grouping proxy traffic by what a proxy never sees
+
+`C2 over a Cloud Storage or File-Sync API` grouped by `process_name`. The
+evidence is a proxy log, and a proxy sees a client address and a URL — there is
+no process in the record. `Paste Site Data Upload` grouped by `user`, which a
+proxy writes as `-` unless the deployment authenticates, and these uploads are
+the unauthenticated case.
+
+Both shared one empty bucket across the whole estate: three paste-site uploads
+by three different people counted as one burst. Both group by the client
+address now, which every proxy record carries and a Sysmon network-connect does
+too, so the pivot works for both halves of the evidence.
+
+### Changed — two leads examined and deliberately not fixed
+
+A lead generator that only ever produces edits is not being read.
+
+- `DHCP Starvation Attack` counts distinct `src_mac`, and the two lines it
+  matches are the DHCP server REPORTING the starvation — "812 DISCOVER in 60s
+  from unique MACs" — not the raw DISCOVERs a MAC comes from. Corpus gap.
+- `GDPR Data Subject Request System Access` matches a workflow's own status
+  records ("right to erasure job completed for request SAR-9913"). Those have no
+  operator in them at all; the rule is about a person accessing systems during a
+  request, and the corpus carries the job, not the access.
+
+Both stay on the list.
+
+### Verified
+
+Pivot leads **8 → 3**. Efficacy holds at **1364/1364**. False positives
+**0.00%**. Threshold-bench false positives **0**. Multiplicity **1.38** at
+coverage **1234**. PROVEN **745**, UNTESTED **580** of 1,325.
+Security-regression gate **12,060 passed, 0 failed**. `rules:verify`,
+`repo-integrity`, `parser-universe`, `category-fidelity` and the five
+behavioural parser / fire-path gates all green; tsc clean. Five mutations shown
+red and restored.
+
+Not exercised here: Docker, a live Windows estate, a proxy or a Google
+Workspace tenant.
+
 ## [2.1329.0] - 2026-09-20
 
 ### Security — a correctness review of the audit remediation

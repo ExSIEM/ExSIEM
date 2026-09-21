@@ -19,7 +19,12 @@ const path = require("path");
 const http = require("http");
 const https = require("https");
 const crypto = require("crypto");
-const { execSync, exec } = require("child_process");
+// execFileSync is what removeSelfFromEndpoint() and watchdogRun() use: it was
+// called here for months without being imported, and under "use strict" every
+// call threw ReferenceError — swallowed into stats.lastError, so the on-by-default
+// watchdog never once checked the service. tests/agent-no-undef.test.ts lints
+// for exactly this class of defect.
+const { execSync, exec, execFileSync } = require("child_process");
 const dgram = require("dgram");
 const readline = require("readline");
 const { StringDecoder } = require("string_decoder");
@@ -292,6 +297,17 @@ function loadConfig() {
     // 15s so a config can't hot-spin it.
     enableUsbMonitor: getBool("ENABLE_USB_MONITOR", "enableUsbMonitor", false),
     usbMonPollSecs: Math.max(15, parseInt(get("USB_MON_POLL_SECS", "usbMonPollSecs", "60"), 10) || 60),
+    // AI desktop/CLI client telemetry (exsiem-aiclient.js): the local session
+    // transcripts, MCP stdio logs and MCP trust lists that AI clients write.
+    // syncAiClient()/createAiClientCollector read these three keys, but until
+    // this they were defined NOWHERE — not here, not in a push — so the collector
+    // could never be enabled. OFF BY DEFAULT: reading a user's AI session
+    // directory is an operator's decision. aiClientPollSecs floors at 30s;
+    // aiClientCaptureToolInput opts in to raw tool arguments (prompt/response text
+    // is never collected at any setting — see the module header).
+    enableAiClientMonitor: getBool("ENABLE_AI_CLIENT_MONITOR", "enableAiClientMonitor", false),
+    aiClientPollSecs: Math.max(30, parseInt(get("AI_CLIENT_POLL_SECS", "aiClientPollSecs", "120"), 10) || 120),
+    aiClientCaptureToolInput: getBool("AI_CLIENT_CAPTURE_TOOL_INPUT", "aiClientCaptureToolInput", false),
     // Endpoint deception (exsiem-decoy.js): decoy TCP listeners on ports nothing
     // legitimate serves ("port=persona" list; personas telnet/ssh/http/redis/
     // generic) plus watched canary bait files. Any touch emits a critical
@@ -644,6 +660,7 @@ const REMOTE_CONFIG_KEYS = [
   "enablePersistence", "persistPollSecs",
   "enableIdentity", "identityPollSecs",
   "enableUsbMonitor", "usbMonPollSecs",
+  "enableAiClientMonitor", "aiClientPollSecs", "aiClientCaptureToolInput",
   "enableDecoy", "decoyPorts", "decoyFiles", "decoyMaxEventsPerMin",
   "enableFirewallMonitor", "fwMonPollSecs",
   "enableKernelMonitor", "kernelMonPollSecs",
@@ -711,6 +728,12 @@ const REMOTE_CONFIG_KEYS = [
   "enableMtls",
   "enableCloudMetadata", "cloudMetadataRefreshSecs",
 ];
+// enableAiClientMonitor / aiClientPollSecs / aiClientCaptureToolInput are
+// remote-pushable: they are listed in REMOTE_CONFIG_KEYS above AND in
+// shared/schema.ts updateAgentConfigSchema (strict), which is what
+// tests/security-regression.test.ts holds the two lists to. A pushed change
+// to the capture flag is read when the collector is built, so it needs a
+// restart; the overlay is applied before construction, so the restart honours it.
 
 // Centrally-pushed config is persisted here (separate from the
 // operator-authored agent-config.json) so a restart picks up the latest
@@ -719,26 +742,74 @@ const REMOTE_CONFIG_KEYS = [
 const RUNTIME_CONFIG_PATH = path.join(process.cwd(), "agent-runtime-config.json");
 let lastConfigUpdatedAt = null;
 
+// List-valued config keys, derived from what loadConfig() actually produced
+// rather than spelled out: every pushable key whose operator/default value is
+// an array is a list key. A push or the persisted overlay assigns values
+// VERBATIM (any JSON type), and `for (const p of config.logSources)` on a pushed
+// `{}` / null / number threw "is not iterable" out of main() → exit 1 — and
+// because the overlay is re-applied on every boot, the agent crash-looped under
+// Restart=always until an operator deleted agent-runtime-config.json.
+// safeStringList() guarded fimPaths at its use sites only; this normalises at
+// LOAD time so every reader (startCustomLogWatchers, register()'s .length, the
+// banner's .join) sees an array. Shape only — a non-array becomes []; array
+// contents are left to each consumer, since some lists hold objects (rules).
+const LIST_CONFIG_KEYS = REMOTE_CONFIG_KEYS.filter((k) => Array.isArray(config[k]));
+function coerceListConfig() {
+  const coerced = [];
+  for (const key of LIST_CONFIG_KEYS) {
+    if (!Array.isArray(config[key])) { config[key] = []; coerced.push(key); }
+  }
+  if (coerced.length) console.warn(`[config] Ignoring non-list value(s) for list setting(s): ${coerced.join(", ")}`);
+  return coerced;
+}
+
 function loadRuntimeConfigOverlay() {
   try {
     if (!fs.existsSync(RUNTIME_CONFIG_PATH)) return;
-    const overlay = JSON.parse(fs.readFileSync(RUNTIME_CONFIG_PATH, "utf8").replace(/^﻿/, ""));
+    const overlay = JSON.parse(fs.readFileSync(RUNTIME_CONFIG_PATH, "utf8").replace(/^\uFEFF/, ""));
     for (const key of REMOTE_CONFIG_KEYS) {
       if (overlay.config && overlay.config[key] !== undefined) config[key] = overlay.config[key];
     }
+    coerceListConfig();
     lastConfigUpdatedAt = overlay.configUpdatedAt || null;
   } catch (e) {
     console.warn("[config] Failed to load persisted runtime config:", e.message);
   }
 }
+// Applied HERE, at module level, before a single collector is constructed —
+// not inside main(). Every collector below that captures a config value at
+// construction (credGuard's signatures, winLog's channels, osLog's units,
+// dnsMon's blocklist, cryptoMine's threshold + signatures, preDetect's
+// preventionMode, the CPU budget, the AI-client capture flag) was built from
+// the operator file config first and only then had the overlay applied, so a
+// pushed value silently regressed on every restart and the "requires an agent
+// restart to take effect" messages in pullRemoteConfig were false. Nothing the
+// overlay carries (REMOTE_CONFIG_KEYS only) depends on enrollment or the network.
+loadRuntimeConfigOverlay();
 
 // Security flags a remote disable of is reported as tamper (see pullRemoteConfig).
-const SECURITY_ENABLE_KEYS = new Set([
+//
+// VALIDATED AGAINST THE REAL KEYS. Four names here were once typed from memory
+// (enableRootCheck, enablePersistenceMonitor, enableProcTree, enableCryptoMine)
+// and matched no config key at all, so a pushed disable of rootcheck,
+// persistence, process-exec or the cryptominer monitor emitted no tamper event.
+// A name that is not a pushable boolean setting is now dropped WITH a boot
+// warning, and tests/agent-review-core-fixes.test.ts fails on any such name.
+const SECURITY_CONTROL_KEYS = [
   "enableFim", "enableLocalDetection", "enableThreatScan", "enableNetworkMonitor",
-  "enableCredentialGuard", "enableRootCheck", "enablePersistenceMonitor", "enableDnsMonitor",
-  "enableWhodata", "enableProcTree", "enableCryptoMine", "enableUsbMonitor", "enableFirewallMonitor",
-  "enableDecoy", "enableKernelTelemetry",
-]);
+  "enableCredentialGuard", "enableRootcheck", "enablePersistence", "enableDnsMonitor",
+  "enableWhodata", "enableProcessExec", "enableCryptominerMonitor", "enableUsbMonitor",
+  "enableFirewallMonitor", "enableDecoy", "enableKernelTelemetry", "enableKernelMonitor",
+  "enableWatchdog",
+];
+const SECURITY_ENABLE_KEYS = new Set(
+  SECURITY_CONTROL_KEYS.filter((k) => REMOTE_CONFIG_KEYS.includes(k) && typeof config[k] === "boolean"),
+);
+for (const k of SECURITY_CONTROL_KEYS) {
+  if (!SECURITY_ENABLE_KEYS.has(k)) {
+    console.warn(`[config] SECURITY_CONTROL_KEYS names '${k}', which is not a pushable boolean setting — a remote disable of it would go unreported`);
+  }
+}
 
 function persistRuntimeConfig(configUpdatedAt) {
   try {
@@ -795,6 +866,26 @@ function scaIntervalMs() {
 }
 function inventoryIntervalMs() {
   return Math.max(300, parseInt(config.inventoryIntervalSecs, 10) || 86400) * 1000;
+}
+
+// One clamp for the remaining loops. The watchdog multiplied
+// config.watchdogIntervalSecs straight into setInterval — a pushed "300s" /
+// null / {} → NaN → a ~1 ms tick storm of BLOCKING execFileSync service probes
+// — and the action/upgrade loops wrapped a raw value in Math.max(), which
+// returns NaN for NaN and so protected nothing. Parsed, floored and defaulted
+// here; every caller (startup, push re-arm, banner) goes through these.
+function clampSecs(value, minSecs, defaultSecs) {
+  const n = parseInt(value, 10);
+  return Math.max(minSecs, Number.isFinite(n) && n > 0 ? n : defaultSecs);
+}
+function watchdogIntervalMs() {
+  return clampSecs(config.watchdogIntervalSecs, 60, 300) * 1000;
+}
+function actionPollMs() {
+  return clampSecs(config.actionPollSecs, 10, 30) * 1000;
+}
+function upgradeCheckMs() {
+  return clampSecs(config.upgradeCheckSecs, 300, 3600) * 1000;
 }
 
 // Ports arrive over the same unvalidated remote-push/overlay paths as the
@@ -1439,6 +1530,34 @@ function watchAuthLogs() {
 
 let winEventInterval = null;
 let lastWinEventTime = null;
+// One page of the Security-log query. A 4624 record renders to ~2.5 KB of XML,
+// so 500 of them is ~1.25 MB — MORE than exec()'s 1 MiB default maxBuffer,
+// which is why the poll below sets its own. The cursor advances through a burst
+// larger than a page one page per poll (/rd:false keeps the oldest).
+const WIN_EVENT_PAGE = 500;
+const WIN_EVENT_MAX_BUFFER = 16 * 1024 * 1024;
+let winEventPollFailing = false;
+
+// Pure: the complete `<Event …>…</Event>` blocks in one wevtutil /f:xml batch
+// and the newest UTC SystemTime among them. A batch cut short by the exec
+// buffer ends in a partial block, which is dropped — /rd:false makes the
+// complete ones the OLDEST, so advancing to their newest timestamp is exact and
+// the cut tail is re-read on the next poll instead of the feed freezing.
+// `\b` prevents matching `<EventID>`, `<EventData>`, `<EventRecordID>` (all
+// followed by a word char), so only the real element splits.
+function splitWindowsEventBatch(stdout) {
+  const blocks = String(stdout || "")
+    .split(/(?=<Event\b)/)
+    .filter((b) => b.includes("</Event>"));
+  let maxSystemTime = null;
+  for (const block of blocks) {
+    const tsMatch = block.match(/SystemTime=['"]([^'"]+)['"]/);
+    if (tsMatch && (maxSystemTime === null || tsMatch[1] > maxSystemTime)) {
+      maxSystemTime = tsMatch[1];
+    }
+  }
+  return { blocks, maxSystemTime };
+}
 
 function startWindowsEventWatcher() {
   if (winEventInterval) return;
@@ -1469,33 +1588,53 @@ function startWindowsEventWatcher() {
       //      (skipping or infinitely re-fetching events). The XML
       //      `<TimeCreated SystemTime='…Z'/>` attribute is UTC ISO-8601, so we
       //      can feed it straight back into the `> cursor` filter.
-      const cmd = `wevtutil qe Security "/q:*[System[(EventID=4624 or EventID=4625 or EventID=4634) ${timeFilter}]]" /f:xml /rd:false /c:500 2>nul`;
-      exec(cmd, { encoding: "utf8", timeout: 8000 }, (err, stdout) => {
-        if (err || !stdout) return; // don't advance the cursor on failure
-        // Each record is a self-contained `<Event …>…</Event>` element (no XML
-        // prolog, no wrapping root). Split on the top-level `<Event ` start tag
-        // — `\b` prevents matching `<EventID>`, `<EventData>`, `<EventRecordID>`
-        // (all followed by a word char, no boundary), so only the real element
-        // (followed by a space before `xmlns`) splits.
-        const blocks = stdout
-          .split(/(?=<Event\b)/)
-          .filter((b) => b.includes("</Event>"));
-        // Advance the cursor to the newest event ACTUALLY returned, not to
-        // wall-clock. When the batch is capped (burst > /c), the newest
-        // returned event is older than "now", so the next poll resumes
-        // mid-burst and drains the tail — no silent loss. When it isn't capped,
-        // the newest returned event is the last real event, so we never skip an
-        // event written after it but before the query snapshot.
-        let maxSystemTime = null;
-        for (const block of blocks) {
-          processWindowsEvent(block);
-          const tsMatch = block.match(/SystemTime=['"]([^'"]+)['"]/);
-          if (tsMatch && (maxSystemTime === null || tsMatch[1] > maxSystemTime)) {
-            maxSystemTime = tsMatch[1];
+      const cmd = `wevtutil qe Security "/q:*[System[(EventID=4624 or EventID=4625 or EventID=4634) ${timeFilter}]]" /f:xml /rd:false /c:${WIN_EVENT_PAGE} 2>nul`;
+      // maxBuffer: with the 1 MiB default a page of ~400+ records made exec()
+      // fail, the callback returned without advancing the cursor, and every
+      // later poll re-issued the same growing query — the logon feed was dead
+      // until a restart re-seeded the cursor to "now" and discarded the burst.
+      exec(cmd, { encoding: "utf8", timeout: 8000, maxBuffer: WIN_EVENT_MAX_BUFFER }, (err, stdout) => {
+        // Whatever came back — a full page, or a page truncated by the buffer
+        // or a timeout — the COMPLETE blocks are the oldest events and are safe
+        // to ship and advance past. Each record is a self-contained
+        // `<Event …>…</Event>` element (no XML prolog, no wrapping root).
+        const { blocks, maxSystemTime } = splitWindowsEventBatch(stdout);
+        if (err && blocks.length === 0) {
+          // Hard failure: nothing usable. Keep the cursor (the window is re-read
+          // next poll) but SAY SO, once per failure streak — returning silently
+          // here is exactly how the feed used to die unnoticed.
+          if (!winEventPollFailing) {
+            winEventPollFailing = true;
+            const why = err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+              ? `output exceeded the ${Math.round(WIN_EVENT_MAX_BUFFER / 1024 / 1024)} MB buffer with no complete record`
+              : String(err.message || err).replace(/\s+/g, " ").slice(0, 300);
+            enqueue({
+              message: `Windows Security log poll failed: ${why} — logon events are not being collected; the cursor is held and the poll will retry`,
+              source: "agent-health",
+              level: "warn",
+              category: "agent-health",
+              metadata: { event: "windows-security-poll-failed", code: err.code || null, cursor: lastWinEventTime },
+            });
           }
+          return;
         }
-        // Only advance on a parseable timestamp; otherwise keep the cursor and
-        // re-fetch next poll (bounded duplicates) rather than risk skipping.
+        if (winEventPollFailing) {
+          winEventPollFailing = false;
+          enqueue({
+            message: "Windows Security log poll recovered — logon event collection resumed",
+            source: "agent-health",
+            level: "info",
+            category: "agent-health",
+            metadata: { event: "windows-security-poll-recovered", cursor: lastWinEventTime },
+          });
+        }
+        for (const block of blocks) processWindowsEvent(block);
+        // Advance the cursor to the newest event ACTUALLY returned, not to
+        // wall-clock. When the batch is capped (burst > /c) or truncated, the
+        // newest returned event is older than "now", so the next poll resumes
+        // mid-burst and drains the tail — no silent loss. Only advance on a
+        // parseable timestamp; otherwise keep the cursor and re-fetch next
+        // poll (bounded duplicates) rather than risk skipping.
         if (maxSystemTime) lastWinEventTime = maxSystemTime;
       });
     } catch (err) {
@@ -1792,7 +1931,9 @@ function parseSyslogMessage(raw) {
 
 // ── Custom log file watching ──────────────────────────────────────────────────
 function startCustomLogWatchers() {
-  for (const logPath of config.logSources) {
+  // config.logSources is coerced to an array at load/push time (coerceListConfig);
+  // safeStringList here is the same belt-and-braces fimPaths gets.
+  for (const logPath of safeStringList(config.logSources)) {
     if (typeof logPath !== "string") continue;
     const resolved = path.isAbsolute(logPath) ? logPath : path.join(process.cwd(), logPath);
     if (fs.existsSync(resolved)) {
@@ -2411,13 +2552,19 @@ function aiClientTick() {
   }
 }
 
+let aiClientArmed = false;
 function syncAiClient() {
   try {
     if (config.enableAiClientMonitor) {
       setManagedInterval("aiclient", aiClientTick, aiClientPollMs());
+      if (!aiClientArmed) {
+        aiClientArmed = true;
+        console.log(`[ai-client] Started (poll every ${Math.round(aiClientPollMs() / 1000)}s, ${config.aiClientCaptureToolInput === true ? "tool input captured" : "metadata only"})`);
+      }
     } else if (managedIntervals.has("aiclient")) {
       clearInterval(managedIntervals.get("aiclient"));
       managedIntervals.delete("aiclient");
+      if (aiClientArmed) { aiClientArmed = false; console.log("[ai-client] Stopped"); }
     }
   } catch (err) {
     console.warn("[ai-client] sync failed: " + (err && err.message ? err.message : String(err)));
@@ -4047,7 +4194,11 @@ function makeActionRunner() {
     siemServerIp,
     siemServerPort,
     gatewayIp: defaultGatewayIp,
-    snapshotPath: path.join(process.cwd(), PLATFORM === "win32" ? "agent-isolation-snapshot.wfw" : "agent-isolation-snapshot.rules"),
+    // The snapshot is also the "isolated by this agent" marker, so it lives
+    // beside the agent, not in whatever working directory the service manager
+    // happened to start it from: a unit started from / and a console-run from
+    // the install dir must find the same file.
+    snapshotPath: path.join(INSTALL_DIR, PLATFORM === "win32" ? "agent-isolation-snapshot.wfw" : "agent-isolation-snapshot.rules"),
   });
 }
 
@@ -4499,6 +4650,19 @@ function watchdogRun() {
   }
 }
 
+// Arm, re-arm or disarm the watchdog from the current config — at startup and
+// whenever a push touches enableWatchdog / watchdogIntervalSecs. Both keys were
+// in REMOTE_CONFIG_KEYS with no handler, so a pushed change did nothing until
+// the next restart.
+function syncWatchdog() {
+  if (config.enableWatchdog) {
+    setManagedInterval("watchdog", watchdogRun, watchdogIntervalMs());
+  } else if (managedIntervals.has("watchdog")) {
+    clearInterval(managedIntervals.get("watchdog"));
+    managedIntervals.delete("watchdog");
+  }
+}
+
 // ── Certificate-pinned auth (mTLS) ────────────────────────────────────────────
 // Instantiate the client-cert handler, load or generate the cert, and remember
 // its fingerprint. Best-effort: any failure degrades to Bearer-only.
@@ -4662,12 +4826,17 @@ async function pullRemoteConfig() {
         config[key] = remote[key];
       }
     }
+    coerceListConfig();
     // A pushed change that turns a security control OFF is recorded as tamper:
     // self-protection only watched the operator file, so a remote disable of
     // FIM / local detection / threat scan left no trace at all.
     if (disabledSecurity.length) {
+      // source "agent-tamper" is in the log pipeline's AGENT_OWN_SOURCES, so a
+      // pushed drop rule on this category cannot silence it (it had only the
+      // category, which isAgentOwnEvent() does not recognise).
       enqueue({
         message: `Remote config disabled security control(s): ${disabledSecurity.join(", ")}`,
+        source: "agent-tamper",
         level: "warning",
         category: "agent-tamper",
         metadata: { event: "remote-disable", keys: disabledSecurity, configUpdatedAt: parsed.configUpdatedAt },
@@ -4764,7 +4933,15 @@ async function pullRemoteConfig() {
     // USB monitor: a change to the toggle or poll interval (dis)arms the monitor live.
     if (changedKeys.some((k) => ["enableUsbMonitor", "usbMonPollSecs"].includes(k))) {
       syncUsbMon();
+    }
+    // AI-client telemetry: its own branch (it used to ride on the USB monitor's,
+    // and its keys were defined nowhere). The keys are env/file-only until
+    // updateAgentConfigSchema accepts them — see the note under REMOTE_CONFIG_KEYS.
+    if (changedKeys.some((k) => ["enableAiClientMonitor", "aiClientPollSecs"].includes(k))) {
       syncAiClient();
+    }
+    if (changedKeys.includes("aiClientCaptureToolInput")) {
+      console.log("[ai-client] Tool-input capture changes require an agent restart to take effect.");
     }
     // Decoy traps: a toggle or trap-set change (dis)arms listeners/canaries live.
     if (changedKeys.some((k) => ["enableDecoy", "decoyPorts", "decoyFiles", "decoyMaxEventsPerMin"].includes(k))) {
@@ -4827,7 +5004,7 @@ async function pullRemoteConfig() {
         // The guardrail context is only needed by the containment actions, but
         // resolving it is cheap and the poll may serve both.
         if (config.enableActiveResponse) await resolveActiveResponseContext();
-        setManagedInterval("actions", actionsTick, Math.max(10, config.actionPollSecs) * 1000);
+        setManagedInterval("actions", actionsTick, actionPollMs());
       } else if (managedIntervals.has("actions")) {
         clearInterval(managedIntervals.get("actions"));
         managedIntervals.delete("actions");
@@ -4916,12 +5093,16 @@ async function pullRemoteConfig() {
     // template takes effect without waiting a full interval.
     if (changedKeys.some((k) => ["enableAutoUpgrade", "upgradeCheckSecs"].includes(k))) {
       if (config.enableAutoUpgrade) {
-        setManagedInterval("upgrade", upgradeCheckTick, Math.max(300, config.upgradeCheckSecs) * 1000);
+        setManagedInterval("upgrade", upgradeCheckTick, upgradeCheckMs());
         upgradeCheckTick();
       } else if (managedIntervals.has("upgrade")) {
         clearInterval(managedIntervals.get("upgrade"));
         managedIntervals.delete("upgrade");
       }
+    }
+    // Service watchdog: (dis)arm or re-arm the probe loop live.
+    if (changedKeys.some((k) => ["enableWatchdog", "watchdogIntervalSecs"].includes(k))) {
+      syncWatchdog();
     }
     // Cloud metadata: a change to the toggle or refresh interval (dis)arms the
     // collect loop live. Enabling collects immediately (so the very next event
@@ -5259,9 +5440,10 @@ async function main() {
     }
   }
 
-  // Apply any previously centrally-pushed config before the first banner/run
-  // so a restart doesn't briefly regress to operator-authored defaults.
-  loadRuntimeConfigOverlay();
+  // The persisted runtime overlay (centrally-pushed config) was applied at
+  // module level, before any collector was constructed — see
+  // loadRuntimeConfigOverlay(). Applying it here was too late for every value a
+  // collector captures at construction.
   // Early self-upgrade guard: if a prior upgrade left an in-progress marker,
   // count this boot and roll back from .bak if the new version keeps failing to
   // start (or the running version isn't the upgrade target). Runs regardless of
@@ -5301,9 +5483,17 @@ async function main() {
   syncIdentity();
   syncWinLog();
   syncOsLog();
+  // The FIM baseline is loaded BEFORE realtime watching is armed. Armed first,
+  // a change during the multi-second startup window was processed against an
+  // empty baseline and then saveFimBaseline() overwrote the on-disk baseline
+  // with that one entry — real history lost, and a modification made while the
+  // agent was down masked as 'added'. The first-scan decision is taken here too,
+  // before a realtime event can add an entry and flip the silent first scan loud.
+  loadFimBaseline();
+  const fimFirstScan = Object.keys(fimBaseline).length === 0;
+  syncFimWatch();
   // Scheduling priority is a local decision (it is not remotely pushable): a
   // server that could deprioritise the agent could also delay its own alerts.
-  syncFimWatch();
   const nice = applyNiceness(config.agentNiceness, { log: (m) => console.warn("[budget] " + m) });
   if (nice !== null) console.log(`[budget] process priority lowered to ${nice}`);
   syncUsbMon();
@@ -5339,8 +5529,8 @@ async function main() {
   console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
   console.log(`  DepScan  : ${config.enableDepScan ? `enabled (lockfile SCA${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
-  console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
-  console.log(`  Watchdog : ${config.enableWatchdog ? `ENABLED (re-registers the service if it is removed, every ${config.watchdogIntervalSecs}s)` : "disabled"}${config.uninstallToken ? " · local uninstall requires a token" : ""}`);
+  console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.round(actionPollMs() / 1000)}s — privileged commands)` : "disabled"}`);
+  console.log(`  Watchdog : ${config.enableWatchdog ? `ENABLED (re-registers the service if it is removed, every ${Math.round(watchdogIntervalMs() / 1000)}s)` : "disabled"}${config.uninstallToken ? " · local uninstall requires a token" : ""}`);
   console.log(`  Egress   : ${describeProxy(config.url, proxyEnv(), config.proxyUrl)}`);
   console.log(`  RemoteUpg: ${config.enableRemoteUpgrade ? `ENABLED (an admin can update this ${IS_SEA ? "executable" : "agent"} from the console)` : "disabled"}`);
   console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
@@ -5349,7 +5539,8 @@ async function main() {
   console.log(`  NetMon   : ${config.enableNetworkMonitor ? `enabled (connection monitor + C2 beaconing, every ${Math.round(netMonIntervalMs() / 1000)}s${config.netMonitorIncludeInternal ? ", incl. internal" : ""})` : "disabled"}`);
   console.log(`  Container: ${config.enableContainerMonitor ? `enabled (docker/podman/nerdctl risky-config + lifecycle, every ${Math.round(containerMonIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  LiveQry  : ${config.enableLiveQuery ? `enabled (on-demand READ-ONLY queries, poll every ${Math.round(queryPollIntervalMs() / 1000)}s)` : "disabled"}`);
-  console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.max(300, config.upgradeCheckSecs)}s${config.updateVerifyToken ? ", signature-verified" : config.allowUnsignedUpgrade ? ", UNSIGNED (allowUnsignedUpgrade=true)" : ", NO VERIFY TOKEN — upgrades will be refused"})` : "disabled"}`);
+  console.log(`  AIClient : ${config.enableAiClientMonitor ? `enabled (local AI desktop/CLI client telemetry, poll every ${Math.round(aiClientPollMs() / 1000)}s, ${config.aiClientCaptureToolInput === true ? "tool input captured" : "metadata only"})` : "disabled"}`);
+  console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.round(upgradeCheckMs() / 1000)}s${config.updateVerifyToken ? ", signature-verified" : config.allowUnsignedUpgrade ? ", UNSIGNED (allowUnsignedUpgrade=true)" : ", NO VERIFY TOKEN — upgrades will be refused"})` : "disabled"}`);
   console.log(`  SelfProt : ${config.enableSelfProtection ? `enabled (runtime+config tamper detection + stop/kill recording, every ${Math.round(selfProtectIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  mTLS     : ${config.enableMtls ? (mtls && mtls.isReady() ? `enabled (client cert pinned, fingerprint ${mtls.getFingerprint().slice(0, 16)}…)` : `enabled but cert NOT ready (${(mtls && mtls.getReason && mtls.getReason()) || "unavailable"}) — Bearer-only`) : "disabled"}`);
   console.log(`  CloudMeta: ${config.enableCloudMetadata ? `enabled (IMDS detect + enrich, ${cloudMeta.describe()}; refresh every ${Math.round(cloudMetaRefreshMs() / 1000)}s)` : "disabled"}`);
@@ -5408,12 +5599,12 @@ async function main() {
   startSyslogForwarder();
   startOtlpReceiver();
 
-  // Establish FIM baseline (no events on the very first scan). Whodata
+  // Establish the FIM baseline (no events on the very first scan; the baseline
+  // itself was loaded before realtime watching was armed, above). Whodata
   // rules/tail come up first so changes during the run are attributable;
   // if auditd is missing this logs once and FIM continues without it.
-  loadFimBaseline();
   syncWhodata();
-  await scanFim(Object.keys(fimBaseline).length === 0);
+  await scanFim(fimFirstScan);
   // Registry FIM baseline (win32; first scan of each key is silent)
   await scanRegistry();
 
@@ -5511,13 +5702,11 @@ async function main() {
   // an upgrade-only agent does not need that context and does not pay for it.
   if (config.enableActiveResponse || config.enableRemoteUpgrade) {
     if (config.enableActiveResponse) await resolveActiveResponseContext();
-    setManagedInterval("actions", actionsTick, Math.max(10, config.actionPollSecs) * 1000);
+    setManagedInterval("actions", actionsTick, actionPollMs());
   }
 
   // Service watchdog — on by default; see exsiem-watchdog.js.
-  if (config.enableWatchdog) {
-    setManagedInterval("watchdog", watchdogRun, config.watchdogIntervalSecs * 1000);
-  }
+  syncWatchdog();
 
   // Live query poll loop — only armed when explicitly enabled. READ-ONLY
   // allowlisted collectors only; no privileged context to resolve.
@@ -5528,7 +5717,7 @@ async function main() {
   // Signed self-upgrade check loop — only armed when explicitly enabled. Runs an
   // immediate check at startup so an outdated agent upgrades promptly.
   if (config.enableAutoUpgrade) {
-    setManagedInterval("upgrade", upgradeCheckTick, Math.max(300, config.upgradeCheckSecs) * 1000);
+    setManagedInterval("upgrade", upgradeCheckTick, upgradeCheckMs());
     upgradeCheckTick();
   }
 

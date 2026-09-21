@@ -215,6 +215,46 @@ async function main() {
     assert((await storage2.getPendingAgentActions(r2.id)).length === 0, "policy OFF (default) → no auto-quarantine");
   }
 
+  // ── 7b. One tamper detector for both arms of auto-quarantine ───────────────
+  section("auto-quarantine resolves ONE tamper detector for arm and re-arm");
+  {
+    // Arming (enqueue + latch) and re-arming (clear the latch) ask the same
+    // question of the same detector. The two arms used to each resolve their own
+    // copy of the `opts.hasRecentTamper ?? default` closure — the shape that
+    // drifts: change the default in one arm and the latch never clears, or clears
+    // on a different signal than the one that set it.
+    const { readFileSync } = await import("fs");
+    const src = readFileSync(new URL("../server/agentHealth.ts", import.meta.url), "utf8");
+    assert((src.match(/opts\.hasRecentTamper \?\?/g) ?? []).length === 1,
+      "the detector is resolved exactly once, before the arm/re-arm decision — not once per arm");
+
+    const storage = new MemStorage();
+    await storage.upsertAgentHealthPolicy("t1", { staleAfterSecs: 60, autoQuarantineOnTamper: true });
+    const a = await mkAgent(storage, "t1", "tamper-seam");
+    const now = new Date();
+    await heartbeat(storage, a.id, { health: { cpuPercent: 10, ramPercent: 10, diskPercent: 10 } }, now);
+    let verdict = true;
+    const calls: string[] = [];
+    const hasRecentTamper = (agent: any) => { calls.push(agent.id); return verdict; };
+
+    const s1 = await sweepAgentHealth({ storage: storage as any, now, hasRecentTamper });
+    assert(calls.length === 1 && calls[0] === a.id, "arming asks the injected detector exactly once, for this agent");
+    let row = await storage.getAgentById(a.id);
+    assert(s1.quarantinesEnqueued === 1 && (row.lastHealth as any)?.quarantineEnqueued === true,
+      "detector says tampered → isolate enqueued and latched");
+
+    verdict = false; calls.length = 0;
+    const s2 = await sweepAgentHealth({ storage: storage as any, now: new Date(now.getTime() + 1000), hasRecentTamper });
+    assert(calls.length === 1, "re-arming asks the SAME injected detector, exactly once");
+    row = await storage.getAgentById(a.id);
+    assert(s2.quarantinesEnqueued === 0 && (row.lastHealth as any)?.quarantineEnqueued === undefined,
+      "detector says clean → the latch is cleared and nothing new is enqueued");
+
+    verdict = true;
+    const s3 = await sweepAgentHealth({ storage: storage as any, now: new Date(now.getTime() + 2000), hasRecentTamper });
+    assert(s3.quarantinesEnqueued === 1, "a fresh tamper after the latch cleared re-arms auto-quarantine");
+  }
+
   // ── 8. Tenant isolation in the sweep + RBAC gate ────────────────────────────
   section("sweep tenant scoping + RBAC gate on routes");
   {

@@ -42,10 +42,22 @@
  *   • login-item — macOS login items live in an opaque per-user store with no
  *                 safe scripted removal; osascript deletion here has silently
  *                 removed the wrong item often enough not to be worth it.
+ *   • systemd units the distribution ships, or that the host boots, logs in,
+ *                 talks to the network or reports with. The persistence monitor
+ *                 enumerates /lib/systemd/system and /usr/lib/systemd/system
+ *                 too, so without this a remove_persistence of sshd.service or
+ *                 systemd-networkd.service was `systemctl disable --now` of it,
+ *                 fleet-wide, from one console — the exact thing the Windows
+ *                 `service` refusal above exists to prevent. A unit whose file
+ *                 lives in a vendor directory is refused (an attacker's autorun
+ *                 lives under /etc/systemd/system; a vendor unit an attacker
+ *                 EDITED needs a human at the machine), and so is any unit
+ *                 whose name matches PROTECTED_UNIT_PATTERNS wherever it lives.
  *
- * Zero dependencies (Node core only), and every impurity is injectable so the
- * decision logic is testable without a live OS — the same pattern as
- * exsiem-persist.js and exsiem-files.js.
+ * Zero npm dependencies (Node core plus the sibling exsiem-persist.js, whose
+ * crontab parser minted the record being matched), and every impurity is
+ * injectable so the decision logic is testable without a live OS — the same
+ * pattern as exsiem-persist.js and exsiem-files.js.
  *
  * #StumpIndustriesLLC;)
  */
@@ -55,6 +67,56 @@
 const nodeFs = require("fs");
 const nodePath = require("path");
 const { execFileSync } = require("child_process");
+
+/** Unit files here are the distribution's, not an attacker's. */
+const VENDOR_UNIT_DIRS = ["/lib/systemd/", "/usr/lib/systemd/", "/usr/local/lib/systemd/", "/run/systemd/"];
+
+/**
+ * Units this will not disable by name, wherever the file lives: what the host
+ * boots with, logs in with, reaches the network with, keeps time and logs
+ * with, and the agent itself. Matched case-insensitively against the unit
+ * name without its .service/.timer suffix; an instance (getty@tty1) matches
+ * through its template name.
+ */
+const PROTECTED_UNIT_PATTERNS = [
+  /^sshd?(@|$)/, /^systemd-/, /^dbus/, /^network/, /^networkmanager/, /^wpa_supplicant/, /^dhcpcd/, /^dhclient/,
+  /^cron/, /^anacron/, /^exsiem/, /^rsyslog/, /^syslog/, /^journal/, /^auditd?$/,
+  /^getty(@|$)/, /^serial-getty(@|$)/, /^console-getty/, /^user(@|$)/, /^user-runtime-dir(@|$)/,
+  /^polkit/, /^udev/, /^chronyd?$/, /^ntpd?$/, /^ntpsec/, /^timesyncd/,
+  /^firewalld$/, /^ip6?tables$/, /^nftables$/, /^ufw$/,
+  /^lvm2-/, /^dm-event/, /^multipathd/, /^mdmonitor/,
+  /^sssd/, /^winbind/, /^nslcd/, /^gdm/, /^sddm/, /^lightdm/,
+  /^init$/, /^rescue$/, /^emergency$/,
+];
+
+/**
+ * Why `unit` (with its file at `unitPath`) must not be disabled, or null when
+ * it may be. Pure apart from an optional realpath through `fs`, which catches a
+ * unit file under /etc/systemd/system that is a symlink to a vendor one.
+ */
+function unitRefusalReason(unit, unitPath, fs) {
+  const name = String(unit || "").replace(/\.(service|timer)$/i, "").toLowerCase();
+  if (!name) return "could not work out the unit name from the record";
+  const template = name.replace(/@.*$/, "@");
+  for (const re of PROTECTED_UNIT_PATTERNS) {
+    if (re.test(name) || re.test(template)) {
+      return `${unit} is a unit this host boots, logs in, reaches the network or reports with (matches ${re}) — disabling it from a console stops it on every host at once; stop it with a human at the machine`;
+    }
+  }
+  const candidates = [String(unitPath || "")];
+  if (fs && typeof fs.realpathSync === "function" && unitPath) {
+    try { candidates.push(String(fs.realpathSync(unitPath))); } catch { /* not there, or not resolvable — the lexical path still counts */ }
+  }
+  for (const p of candidates) {
+    const norm = nodePath.posix.normalize(p.replace(/\\/g, "/"));
+    for (const dir of VENDOR_UNIT_DIRS) {
+      if (norm.startsWith(dir)) {
+        return `${unit}'s unit file is ${p}, under the vendor directory ${dir.slice(0, -1)} — that is a unit the distribution ships, not one an attacker planted (those live under /etc/systemd/system); if it was edited, it needs a human at the machine`;
+      }
+    }
+  }
+  return null;
+}
 
 /** Surfaces this module will act on, and how. Anything not named here is
  *  refused with a reason — see the header. */
@@ -167,21 +229,38 @@ function removePersistence(params, deps) {
       }
 
       case "line": {
-        // One line inside a file that has other, legitimate lines in it. Back up
-        // the WHOLE file first: rewriting a crontab is exactly the operation
-        // where "I only removed one line" turns out to be wrong.
+        // One line inside a file that has other, legitimate lines in it.
         const filePath = rec.path;
         const before = fs.readFileSync(filePath, "utf8");
-        const backup = writeBackup(fs, path, installDir, `${rec.surface}-${safeName(filePath)}`, before);
         const lines = before.split(/\r?\n/);
         // The id encodes the line index the collector saw (`cron|<path>|<i>`),
         // but the file may have changed since. Trust the COMMAND text, and only
         // when exactly one line still carries it.
-        const needle = String(rec.command || "").trim();
+        //
+        // The record's command is NOT the raw line: the monitor's parser
+        // collapsed whitespace and, for a system crontab, dropped the user
+        // column ("* * * * *\troot\t/tmp/evil" became "* * * * * /tmp/evil").
+        // So each line is put through the SAME parser, with the same
+        // has-a-user-column decision the collector made for this file, and
+        // compared whole. A raw `includes()` never matched /etc/crontab or
+        // /etc/cron.d/* at all and reported "no longer in the file" while the
+        // autorun was still there.
+        const needle = String(rec.command || "").trim().split(/\s+/).join(" ");
         if (!needle) return fail("the autorun record carries no command text to match, so nothing was removed");
-        const hits = lines.map((l, i) => [l, i]).filter(([l]) => l.includes(needle));
+        const parseLine = deps.parseCrontab || require("./exsiem-persist").parseCrontab;
+        const hasUser = cronFileHasUserColumn(filePath);
+        const hits = [];
+        lines.forEach((l, i) => {
+          const [e] = parseLine(l, { hasUser });
+          if (e && `${e.schedule} ${e.command}` === needle) hits.push([l, i]);
+        });
         if (hits.length === 0) return fail(`the line is no longer in ${filePath} — nothing was changed`);
         if (hits.length > 1) return fail(`${hits.length} lines in ${filePath} carry that command — refusing to guess which one was meant`);
+        // Now, and only now, back up the WHOLE file: rewriting a crontab is
+        // exactly the operation where "I only removed one line" turns out to
+        // be wrong. (Backing up before the match filled the quarantine
+        // directory with a copy per failed attempt.)
+        const backup = writeBackup(fs, path, installDir, `${rec.surface}-${safeName(filePath)}`, before);
         const [, idx] = hits[0];
         lines.splice(idx, 1);
         fs.writeFileSync(filePath, lines.join("\n"), { mode: 0o600 });
@@ -193,6 +272,10 @@ function removePersistence(params, deps) {
         // and `systemctl enable --now <unit>` is the undo.
         const unit = rec.id.split("|").slice(1).join("|");
         if (!unit) return fail("could not work out the unit name from the record");
+        // Not a vendor unit, not one the host cannot boot/log in/report
+        // without — an explicit refusal with the reason, never a quiet no-op.
+        const why = unitRefusalReason(unit, rec.path, fs);
+        if (why) return fail(`refusing to disable ${unit}: ${why}`, { refused: true, unit });
         const r = exec("systemctl", ["disable", "--now", unit]);
         commands.push(`systemctl disable --now ${unit}`);
         if (r.code !== 0) return fail(`systemctl disable failed (exit ${r.code}): ${r.stdout}`, { commands });
@@ -241,6 +324,16 @@ function removePersistence(params, deps) {
 
 function safeName(s) {
   return String(s).replace(/[^A-Za-z0-9._-]+/g, "_").slice(-120);
+}
+
+/**
+ * The same decision exsiem-persist.js's collector makes: /etc/crontab and
+ * /etc/cron.d/* carry a user column between the schedule and the command; a
+ * per-user spool file (/var/spool/cron/...) does not.
+ */
+function cronFileHasUserColumn(filePath) {
+  const p = String(filePath || "");
+  return p === "/etc/crontab" || p.startsWith("/etc/cron.d/");
 }
 
 function writeBackup(fs, path, installDir, name, body) {
@@ -306,6 +399,10 @@ module.exports = {
   restartHost,
   planRemoval,
   persistBackupDir,
+  unitRefusalReason,
+  cronFileHasUserColumn,
   REMOVABLE_SURFACES,
   REFUSED_SURFACES,
+  PROTECTED_UNIT_PATTERNS,
+  VENDOR_UNIT_DIRS,
 };

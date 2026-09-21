@@ -430,5 +430,77 @@ console.log("\n11. the rollout actually runs on this server");
   ok(/reason/.test(create) && /min 3 chars/.test(create), "and it needs a recorded reason, like every other privileged action");
 }
 
+// ───────────────────────── 12. a database hiccup is not a failed member
+console.log("\n12. a read that ERRORS is not a row that is GONE");
+{
+  // The tick's only evidence about a member is what it reads. A query that
+  // REJECTS (dropped connection, statement timeout) says nothing about the row;
+  // the old tick swallowed it into `undefined`, which nextMemberState correctly
+  // reads as "the action row was deleted" — so one hiccup during a canary wave
+  // failed both canaries, tripped the default threshold of 1, halted the fleet
+  // rollout and cancelled its in-flight updates.
+  class FlakyFleet extends Fleet {
+    failActionReads = false;
+    failAgentReads = false;
+    async getAgentActionById(id: string) {
+      if (this.failActionReads) throw new Error("connection terminated unexpectedly");
+      return super.getAgentActionById(id);
+    }
+    async getAgentById(id: string) {
+      if (this.failAgentReads) throw new Error("canceling statement due to statement timeout");
+      return super.getAgentById(id);
+    }
+  }
+  const f = new FlakyFleet();
+  const ids = ["a", "b", "c", "d", "e"];
+  ids.forEach((i) => f.addAgent(i));
+  const r = f.startRollout(ids, { canarySize: 2, waveSize: 3, failureThreshold: 1 });
+  await tick(f);
+  ok(f.statuses(r.id, 0).join() === "dispatched,dispatched", "the canary is out");
+
+  // The database blinks for one tick while both canaries are in flight.
+  f.failActionReads = true;
+  const t1 = new Date(Date.now() + 30_000);
+  const res = await tick(f, t1);
+  ok(f.statuses(r.id, 0).join() === "dispatched,dispatched",
+    "THE POINT: a member whose action row could not be READ stays exactly as it was — a rejected query is not 'the row is gone'");
+  ok(f.rollouts.get(r.id).status === "in_progress", "so one database hiccup does not halt the fleet rollout");
+  ok(Array.from(f.actions.values()).every((a) => a.status === "pending"), "and the in-flight updates are not cancelled");
+  ok(res.memberReadsFailed === 2 && res.membersSettled === 0,
+    "the tick counts the reads it could not make and settles nothing on them");
+  ok(f.statuses(r.id, 1).join() === "pending,pending,pending", "wave 1 is still held — nothing was verified either way");
+
+  // The database comes back; the same rollout carries on as if nothing happened.
+  f.failActionReads = false;
+  f.reportUpgraded("a", t1); f.reportUpgraded("b", t1);
+  const t2 = new Date(t1.getTime() + 60_000);
+  f.checkIn("a", TARGET, t2); f.checkIn("b", TARGET, t2);
+  await tick(f, t2); // dispatched -> upgraded
+  await tick(f, t2); // upgraded -> healthy, wave 1 released
+  ok(f.statuses(r.id, 0).join() === "healthy,healthy" && f.statuses(r.id, 1).join() === "dispatched,dispatched,dispatched",
+    "once the reads work again the rollout proceeds normally");
+
+  // Same for the health read: an UPGRADED member past its grace window whose
+  // agents row could not be read is not "still on an unknown version".
+  const g = new FlakyFleet();
+  ["x", "y"].forEach((i) => g.addAgent(i));
+  const r2 = g.startRollout(["x", "y"], { canarySize: 2, waveSize: 2, healthGraceSecs: 60 });
+  await tick(g);
+  const u1 = new Date(Date.now() + 10_000);
+  g.reportUpgraded("x", u1); g.reportUpgraded("y", u1);
+  await tick(g, u1);
+  ok(g.statuses(r2.id, 0).join() === "upgraded,upgraded", "both canaries reported the upgrade");
+  g.failAgentReads = true;
+  const pastGrace = new Date(u1.getTime() + 120_000);
+  const res2 = await tick(g, pastGrace);
+  ok(g.statuses(r2.id, 0).join() === "upgraded,upgraded" && g.rollouts.get(r2.id).status === "in_progress",
+    "past the grace window, an agents row that could not be READ is not a failed health check");
+  ok(res2.memberReadsFailed === 2, "and those reads are counted too");
+  g.failAgentReads = false;
+  g.checkIn("x", TARGET, pastGrace); g.checkIn("y", TARGET, pastGrace);
+  await tick(g, pastGrace); await tick(g, pastGrace);
+  ok(g.rollouts.get(r2.id).status === "completed", "and it completes once the reads work and the agents have checked in");
+}
+
 console.log(`\n${failed === 0 ? "✅" : "❌"} agent staged rollout: ${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:\n" + fails.map((f) => "  - " + f).join("\n")); process.exit(1); }

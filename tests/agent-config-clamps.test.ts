@@ -70,6 +70,48 @@ console.log("\n=== interval helpers clamp every hostile config shape ===");
   }
 }
 
+console.log("\n=== the remaining loops share one clamp (watchdog, action poll, upgrade check) ===");
+try {
+  // The watchdog multiplied config.watchdogIntervalSecs straight into
+  // setInterval; the action/upgrade loops wrapped a raw value in Math.max(),
+  // which returns NaN for NaN and so protected nothing. All three now go
+  // through clampSecs(value, floor, default).
+  const clampSecs = extractFn("clampSecs");
+  const clamp = (v: any, min: number, def: number) => clampSecs(undefined, v, min, def);
+  const hostile = [NaN, 0, -5, "abc", null, undefined, {}, [], "0", "-1", 1e-9, true, "300s"];
+  ok(hostile.every(v => { const s = clamp(v, 60, 300); return Number.isFinite(s) && s >= 60; }),
+    "clampSecs: every hostile shape yields a finite value ≥ the floor");
+  ok(clamp("abc", 60, 300) === 300 && clamp(null, 10, 30) === 30 && clamp({}, 300, 3600) === 3600, "clampSecs: non-numeric → the default");
+  ok(clamp(5, 60, 300) === 60 && clamp("3600", 60, 300) === 3600, "clampSecs: sub-floor is raised, numeric strings parse");
+  for (const [name, key, min, def] of [
+    ["watchdogIntervalMs", "watchdogIntervalSecs", 60, 300],
+    ["actionPollMs", "actionPollSecs", 10, 30],
+    ["upgradeCheckMs", "upgradeCheckSecs", 300, 3600],
+  ] as const) {
+    // These helpers call clampSecs, so it is injected alongside config.
+    const m = agentSrc.match(new RegExp(`function ${name}\\(\\) \\{([\\s\\S]*?)\\n\\}`));
+    if (!m) throw new Error(`function ${name} not found`);
+    const helper = (v: any) => new Function("config", "clampSecs", m[1])({ [key]: v }, (val: any, lo: number, d: number) => clamp(val, lo, d));
+    ok(hostile.every(v => { const ms = helper(v); return Number.isFinite(ms) && ms >= min * 1000; }),
+      `${name}: every hostile shape yields a finite delay ≥ ${min}s (a pushed '300s' / null / {} was NaN → a 1ms tick storm)`);
+    ok(helper("abc") === def * 1000, `${name}: non-numeric falls back to the shipped default (${def}s)`);
+    ok(helper(1) === min * 1000, `${name}: sub-floor value is raised to the floor`);
+    ok(helper(String(def + 1)) === (def + 1) * 1000, `${name}: numeric strings still parse`);
+  }
+  ok(!/config\.watchdogIntervalSecs \* 1000/.test(agentSrc), "the watchdog no longer multiplies config.watchdogIntervalSecs raw");
+  ok(!/Math\.max\(10, config\.actionPollSecs\)/.test(agentSrc) && !/Math\.max\(300, config\.upgradeCheckSecs\)/.test(agentSrc),
+    "the Math.max(min, raw) forms are gone from the action-poll and upgrade-check call sites and the banner");
+  ok(/setManagedInterval\("watchdog", watchdogRun, watchdogIntervalMs\(\)\)/.test(agentSrc), "the watchdog is armed through watchdogIntervalMs()");
+  ok((agentSrc.match(/setManagedInterval\("actions", actionsTick, actionPollMs\(\)\)/g) || []).length === 2,
+    "both action-poll call sites (startup + config push) use actionPollMs()");
+  ok((agentSrc.match(/setManagedInterval\("upgrade", upgradeCheckTick, upgradeCheckMs\(\)\)/g) || []).length === 2,
+    "both upgrade-check call sites use upgradeCheckMs()");
+  ok(/\["enableWatchdog", "watchdogIntervalSecs"\]\.includes\(k\)\)\) \{\s*syncWatchdog\(\);/.test(agentSrc),
+    "a push touching enableWatchdog / watchdogIntervalSecs re-arms or disarms the watchdog (both were pushable with no handler)");
+} catch (e) {
+  ok(false, `the shared clamp and its helpers exist in the agent source: ${(e as Error).message}`);
+}
+
 console.log("\n=== safePort bounds listener ports ===");
 {
   const fn = extractFn("safePort");

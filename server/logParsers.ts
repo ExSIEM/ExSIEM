@@ -18,11 +18,12 @@
 
 import { foldLogCategory } from "@shared/logCategory";
 import {
-  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _restorePrimitiveCoercion, _parseRfc3164Utc, _str, extractIPs, extractTimestamp, vendorTime,
+  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _restorePrimitiveCoercion, _parseRfc3164Utc, _str, extractIPs, extractTimestamp, vendorTime, _OPENVPN_CLIENT_PREFIX,
   normalizeAction, normalizeLevel, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
   USER_PROSE_STOPWORDS, _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO,
 } from "./parsers/common";
 import { _detectCsvHeader, _parseCsvRowWithHeader } from "./parsers/csvHeaderRows";
+import { _parseKvGenericFallback } from "./parsers/kvGenericFallback";
 import {
   parseAIControlPlaneJson, parseAuditd, parseAuthLog, AUTH_PROGRAM_RE, parseAzureLog, parseCEF, parseCiscoSyslog, parseCloudTrail, parseCloudflare,
   parseContainerLog, parseDHCPLog, parseDNSLog, parseDatabaseLog, parseEDRJson, parseFortinet, parseGCPAuditLog, parseHAProxyLog,
@@ -49,14 +50,14 @@ import {
   parseBlueCoatProxySG, parseBomgar, parseBroadcomPAM, parseCassandra, parseCatoNetworks, parseCentrify, parseCeph, parseCircleCI,
   parseCiscoACI, parseCiscoCatalyst, parseCiscoDNAC, parseCiscoESA, parseCiscoIosXE, parseCiscoNXOS, parseCiscoSDWAN, parseCiscoSNA,
   parseCiscoUmbrellaCSV, parseCiscoWebex, parseCloudWatchText, parseCommvault, parseConsul, parseHashiCorpHclogJson, parseOracleEBSSyslog, parseContainerRuntimeLogfmt, parseCortexAnalytics, parseDB2,
-  parseDatadogAgent, parseDelinea, parseDovecot, parseDuoText, parseElasticsearchLog, parseEnvoy, parseExchange, parseExim,
+  parseChronyd, parseDatadogAgent, parseDelinea, parseDovecot, parseDuoText, parseElasticsearchLog, parseEnvoy, parseExchange, parseExim,
   parseExtremeXOS, parseFMC, parseFTP, parseFalcoText, parseForescout, parseForgeRock, parseGitlabRunner, parseGlobalProtect,
   parseGrafana, parseHPEiLO, parseHadoop, parseInfobloxNIOS, parseInsightConnect, parseIvanti, parseIvantiVPN, parseJBoss,
   parseJFrogXray, parseJenkins, parseJuniperMist, parseJuniperSRX, parseK8sEvent, parseKafka, parseKerberos, parseKeycloak,
   parseLambdaReport, parseLibreNMS, parseLiteSpeedError, parseLogRhythm, parseMacosASL, parseManageEngine, parseMcAfeeWebGateway, parseMikrotik,
   parseNSXT, parseNagios, parseNetBackup, parseNginxIngress, parseNikto, parseNomad, parseNutanix, parseOpenLDAP,
   parseOpenVAS, parseOsqueryText, parsePRTG, parsePacker, parsePaloAltoAuth, parsePanorama, parsePingOne, parsePowerDNS,
-  parseRSASecurID, parseRabbitMQ, parseRedis, parseRuckusBrocade, parseSAP, parseSamba, parseSangfor, parseShibboleth,
+  parseRSASecurID, parseRabbitMQ, parseRedis, parseUnbound, parseVsftpd, parseRuckusBrocade, parseSAP, parseSamba, parseSangfor, parseShibboleth,
   parseSolarWinds, parseSonatypeNexus, parseSpark, parseSplunk, parseSpringBoot, parseTeamCity, parseTeleport, parseTomcat,
   parseTraefik, parseTraefikText, parseTrellixNSP, parseTripwire, parseTrustwave, parseVaultAudit, parseVeeam, parseVenafi,
   parseVersa, parseWALLIX, parseWebLogic, parseWebSphere, parseWildFire, parseWindowsDNSDebug, parseXSOAR, parseZabbix,
@@ -4323,6 +4324,7 @@ function parseJSON(line: string): NormalizedLog | null {
       const cand =
         obj?.attr?.client ?? obj?.attr?.remote ?? obj?.attr?.from
         ?? obj?.client?.ip ?? obj?.client?.ipAddress ?? obj?.client?.address
+        ?? obj?.client?.ip_address ?? obj?.actor?.ip_address
         ?? obj?.actor?.ipAddress ?? obj?.actor?.ip
         ?? obj?.requestMetadata?.callerIp
         ?? obj?.data?.srcip ?? obj?.data?.src_ip ?? obj?.data?.client_ip
@@ -4371,10 +4373,29 @@ function parseJSON(line: string): NormalizedLog | null {
     // and account/tenant keys are deliberately left out — a wrong user is worse
     // than an empty one, because an empty field cannot be counted while a
     // fabricated one is treated as a real principal.
+    // These lists grew one spelling at a time, so they accept a key in one case
+    // convention and drop its sibling: `source_ip` was read and `sourceIp` — the
+    // canonical name — was not; `client_ip`, `ClientIP` and `clientIP` were read
+    // and `clientIp` was not; `remoteIp` was read and `remote_ip` was not. A
+    // JSON product with no dedicated parser therefore lost its peer address,
+    // which is what IP-keyed thresholds, geo enrichment and threat-intel
+    // matching all run on. Measured over 34 real-world spellings: 9 kept, 25
+    // lost.
+    //
+    // Only SIBLINGS of spellings already accepted are added, which makes the
+    // existing policy consistent rather than widening it. Deliberately still
+    // absent, under the rule the comment below states: `addr` and `address`
+    // (could be a MAC, an email or a street), `peerAddress`, `userIp`,
+    // `loginIp`, `deviceIp` (no evidence any product sends them), and `hostIp`
+    // — which names the ASSET, not the peer, and filing it here would be the
+    // same asset-versus-peer confusion the hostname work already had to undo.
     const _caseSrcIp = _str(obj.IpAddress) || _str(obj.IPAddress) || _str(obj.ip_address)
-      || _str(obj.IP) || _str(obj.SourceIPAddress) || _str(obj.RemoteIp) || _str(obj.remoteIp);
+      || _str(obj.IP) || _str(obj.SourceIPAddress) || _str(obj.RemoteIp) || _str(obj.remoteIp)
+      || _str(obj.sourceIp) || _str(obj.srcIp) || _str(obj.clientIp) || _str(obj.remote_ip)
+      || _str(obj.caller_ip) || _str(obj.remoteAddress) || _str(obj.remote_address);
     const _caseUser = _str(obj.User) || _str(obj.userEmail) || _str(obj.UserEmail) || _str(obj.user_email)
-      || _str(obj.userPrincipalName) || _str(obj.UserPrincipalName) || _str(obj.upn)
+      || _str(obj.userPrincipalName) || _str(obj.UserPrincipalName)
+      || _str(obj.user_principal_name) || _str(obj.upn) || _str(obj.UPN)
       || (typeof obj?.actor === "string" ? obj.actor : undefined);
     const _nestedAction = obj?.event?.action ?? obj?.event?.outcome ?? obj?.action;
     return {
@@ -4384,12 +4405,41 @@ function parseJSON(line: string): NormalizedLog | null {
       category: _houseCategory(obj.category) || _houseCategory(obj.type) || _houseCategory(obj.facility) || _houseCategory(obj?.event?.category) || _houseCategory(obj.c) || "application",
       message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
       sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _caseSrcIp || _nestedSrcIp),
-      destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip) || _nestedDstIp),
-      port: safePort(typeof obj.port === "number" ? obj.port : safePort(obj.port ?? obj.dst_port ?? obj.dest_port)),
-      protocol: safeProto(_str(obj.protocol) || _str(obj.proto)),
-      action: _str(obj.action) || _str(obj.event_action) || _str(_nestedAction),
-      user: safeUser(_str(obj.user) || _str(obj.username) || _str(obj.user_name) || _str(obj.UserName) || _str(_nestedUser) || _caseUser),
-      hostname: _str(obj.hostname) || _str(obj.host) || _str(obj.computer) || _str(obj.MachineName),
+      destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip)
+        || _str(obj.destinationIp) || _str(obj.dstIp) || _str(obj.destIp) || _nestedDstIp),
+      // The schema carries ONE port and it is the destination, so every spelling
+      // here is a destination spelling. `dport` is the iptables/CEF short form.
+      port: safePort(typeof obj.port === "number" ? obj.port
+        : safePort(obj.port ?? obj.Port ?? obj.dst_port ?? obj.dest_port ?? obj.destination_port
+          ?? obj.destinationPort ?? obj.DestinationPort ?? obj.dstPort ?? obj.dport)),
+      protocol: safeProto(_str(obj.protocol) || _str(obj.Protocol) || _str(obj.proto) || _str(obj.Proto)),
+      // `Action` and `eventAction` are spellings of `action`. `outcome`,
+      // `result`, `verdict`, `disposition` and `status` are NOT — they are
+      // different fields with their own meanings, and `status` is an HTTP code
+      // as often as it is a verdict, so reading them here would invent one.
+      action: _str(obj.action) || _str(obj.Action) || _str(obj.event_action)
+        || _str(obj.eventAction) || _str(_nestedAction),
+      // `user_name` and `UserName` were read and `userName` was not; `upn` was
+      // read and `UPN` was not. Case and separator siblings only — `account`,
+      // `login`, `subject` and `principal` stay out, for the reason the comment
+      // above gives: `account` may name a tenant, `subject` may be an email's
+      // subject line, and neither has an accepted sibling to be consistent with.
+      user: safeUser(_str(obj.user) || _str(obj.username) || _str(obj.userName) || _str(obj.Username)
+        || _str(obj.user_name) || _str(obj.UserName) || _str(_nestedUser) || _caseUser),
+      // Siblings of what is already read: `hostname` -> Hostname/HostName/
+      // hostName/host_name, `computer` -> Computer/ComputerName/computerName,
+      // `MachineName` -> machineName/machine_name.
+      //
+      // Bare `Host` is deliberately NOT added even though lowercase `host` is
+      // read here. In a JSON web log `Host` is the HTTP Host header, which names
+      // the DESTINATION the client asked for, not the machine that wrote the
+      // line — the exact confusion the asset-column work had to undo for
+      // WatchGuard, squid and postfix. The lowercase key already carries that
+      // exposure; widening it to a second spelling would double it for nothing.
+      hostname: _str(obj.hostname) || _str(obj.Hostname) || _str(obj.HostName) || _str(obj.hostName)
+        || _str(obj.host_name) || _str(obj.host)
+        || _str(obj.computer) || _str(obj.Computer) || _str(obj.ComputerName) || _str(obj.computerName) || _str(obj.computer_name)
+        || _str(obj.MachineName) || _str(obj.machineName) || _str(obj.machine_name),
       rawLine: line,
       parserUsed: "json",
     };
@@ -5199,7 +5249,17 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
       || /\bAUTH-PAM\b/.test(trimmed)
       || /\bTLS Auth Error\b/i.test(trimmed)
       || /\[AF_INET\d?\]/i.test(trimmed)
-      || /Auth Username\/Password verification failed/i.test(trimmed)) {
+      || /Auth Username\/Password verification failed/i.test(trimmed)
+      // `TLS Error: TLS handshake failed` and `TLS Error: TLS key negotiation
+      // failed to occur within 60 seconds` are the two lines an OpenVPN server
+      // writes most when a client cannot get in, and neither carries any token
+      // above — `TLS Auth Error` is a DIFFERENT message. Both reached `raw`.
+      || /\bTLS Error:\s/.test(trimmed)
+      // The comment on parseOpenVPN has always said it matches "the user/ip:port
+      // prefix that openvpn-server stamps each line with". Nothing implemented
+      // it. That prefix is what carries the USERNAME on every per-client line,
+      // so inactivity timeouts, restarts and route pushes were anonymous.
+      || _OPENVPN_CLIENT_PREFIX.test(trimmed)) {
     const parsed = parseOpenVPN(trimmed);
     if (parsed) return _memoHit(parseOpenVPN, parsed);
   }
@@ -5492,6 +5552,29 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6582134)) && /*lit:dovecot*/ /dovecot:/i.test(trimmed)) {
     const parsed = parseDovecot(trimmed);
     if (parsed) return _memoHit(parseDovecot, parsed);
+  }
+
+  // 65b. vsftpd — `[pid N] [user] FAIL LOGIN: Client "ip"`
+  // The prefilter literal has to be one the LINE carries, not the product's
+  // name: vsftpd never writes "vsftpd" in its own log, so keying on it made the
+  // gate unreachable — the prefilter is a NECESSARY condition, so a literal
+  // that is absent silently skips the parser. `[pid` is on every vsftpd line,
+  // CONNECT and OK/FAIL alike.
+  if ((NG.has(5992553)) && /*lit:[pid*/ /\[pid\s+\d+\]/.test(trimmed) && /\b(?:OK|FAIL|CONNECT)\b/.test(trimmed)) {
+    const parsed = parseVsftpd(trimmed);
+    if (parsed) return _memoHit(parseVsftpd, parsed);
+  }
+
+  // 65c. Unbound recursive DNS query log
+  if ((NG.has(7695970)) && /*lit:unbound*/ /\bunbound(?:\[\d+:\d+\])?:?\s+\w+:/.test(trimmed)) {
+    const parsed = parseUnbound(trimmed);
+    if (parsed) return _memoHit(parseUnbound, parsed);
+  }
+
+  // 65d. chronyd time synchronisation
+  if ((NG.has(6514802)) && /*lit:chronyd*/ /\bchronyd(?:\[\d+\])?:/.test(trimmed)) {
+    const parsed = parseChronyd(trimmed);
+    if (parsed) return _memoHit(parseChronyd, parsed);
   }
 
   // 66. Microsoft ADFS
@@ -11262,7 +11345,20 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 338. StrongSwan / charon IPsec syslog
-  if ((NG.has(6514785)||NG.has(7566450)||NG.has(6908773)||NG.has(6514793)) && /*lit:charon,strongswan,ike_sa,child_sa*/ /\b(?:charon|strongswan|IKE_SA|CHILD_SA)\b/i.test(trimmed) && /\b(?:established|failed|deleting|rekeying)\b/i.test(trimmed)) {
+  // The outcome vocabulary that used to be REQUIRED here excluded the two
+  // records an IPsec log exists for. `authentication of 'CN=alice' with RSA
+  // signature successful` says who got in and contains none of those words; and
+  // `received AUTHENTICATION_FAILED notify error` says who was refused, where
+  // `\bfailed\b` cannot match because `_` is a word character, so there is no
+  // boundary before `FAILED`. Both fell through to generic syslog: no vpn
+  // category, no user, no action. `IKE_SA ... deleted` (not `deleting`) and the
+  // EAP identity lines went the same way.
+  //
+  // The marker alone is enough and is now the whole gate — but `charon` is a
+  // common enough word that it is required as the SYSLOG TAG (`charon:` or
+  // `charon[1234]:`), not as bare prose, so a sentence mentioning it cannot
+  // claim the line.
+  if ((NG.has(6514785)||NG.has(7566450)||NG.has(6908773)||NG.has(6514793)) && /*lit:charon,strongswan,ike_sa,child_sa*/ /(?:\bcharon(?:-systemd)?(?:\[\d+\])?:)|\b(?:strongswan|IKE_SA|CHILD_SA)\b/i.test(trimmed)) {
     const parsed = parseStrongSwan(trimmed);
     if (parsed) return _memoHit(parseStrongSwan, parsed);
   }
@@ -13604,117 +13700,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 }
 
-// Generic key=value fallback (dispatch step 30). Many vendor parsers gate on a
-// vendor-specific marker (devname=, ESM-NSM, hostname=fortinet…). If the line
-// is unambiguously key=value-shaped but matches no vendor signature, harvest
-// the IPs / action / msg / port at least so the gate sees the threat text and
-// doesn't drop the line as opaque unknown. Uses the same key-position slicing
-// as parseCEF / parseFortinet so msg= values can span spaces.
-// Gate at 2 pairs (not 3) — short kv lines like `src=… action=deny` are common
-// from minimal firewall logs. Returns null below the pair gate so the affinity
-// memo's miss-fallthrough contract holds. (Underscore-prefixed on purpose: the
-// parser-count consistency test counts `function parse[A-Z]` definitions.)
-function _parseKvGenericFallback(text: string, raw?: string): NormalizedLog | null {
-  if ((text.match(/\b\w+=/g) || []).length < 2) return null;
-  const fields: Record<string, string> = {};
-  // Hyphens are ordinary in vendor kv keys (Proofpoint `hops-ip=`, HAProxy
-  // `client-ip=`). Excluding them meant `hops-ip=203.0.113.45` keyed as plain
-  // `ip` — with the orphaned `hops-` glued onto the PREVIOUS value — so the
-  // first hyphenated key on a line silently claimed a generic slot in the
-  // lookups below (`ip`, `host`, `port`…) and mis-assigned the address.
-  const KEY = /\b(\w[\w.-]*)=/g;
-  const bounds: Array<{ key: string; valStart: number; matchStart: number }> = [];
-  for (const m of text.matchAll(KEY)) {
-    bounds.push({ key: m[1], valStart: m.index! + m[0].length, matchStart: m.index! });
-  }
-  for (let bi = 0; bi < bounds.length; bi++) {
-    const start = bounds[bi].valStart;
-    const end = bi + 1 < bounds.length ? bounds[bi + 1].matchStart : text.length;
-    let v = text.slice(start, end).trim();
-    // Strip surrounding quotes if present
-    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-      v = v.slice(1, -1);
-    }
-    if (v && fields[bounds[bi].key] === undefined) fields[bounds[bi].key] = v;
-  }
-  // Lookups below are spelled with underscores; fold `client-ip` → `client_ip`
-  // so hyphenated and underscored spellings of the same key resolve alike.
-  // The original spelling stays in `fields` for the reconstructed message.
-  const f: Record<string, string> = {};
-  for (const [k, v] of Object.entries(fields)) {
-    const nk = k.toLowerCase().replace(/-/g, "_");
-    if (f[nk] === undefined) f[nk] = v;
-  }
-  const rawSip = f["src"] ?? f["srcip"] ?? f["src_ip"] ?? f["sourceip"]
-            ?? f["client"] ?? f["client_ip"] ?? f["clientip"]
-            ?? f["rhost"] ?? f["remote_addr"] ?? f["remoteaddr"]
-            ?? f["remote"] ?? f["remote_ip"] ?? f["remoteip"]
-            ?? f["peer"] ?? f["peeraddr"] ?? f["addr"]
-            ?? f["hops_ip"]
-            ?? f["ip"]
-            ?? f["host"];
-  // Only treat as a source IP if the value parses as IPv4 or IPv6 —
-  // bare 'addr=0x100' / 'host=server01' shouldn't poison sourceIp.
-  const _isIp = (v: string | undefined): v is string =>
-    typeof v === "string" && (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(v) || /^[0-9a-fA-F:]+:[0-9a-fA-F:]*$/.test(v));
-  // Last resort for the long tail of vendor spellings this fixed list cannot
-  // enumerate: take the first key that NAMES itself a client/source address and
-  // whose value actually parses as one. Name-gated so a `dst_ip=` or a bare
-  // numeric field can never be promoted to sourceIp.
-  const _named = _isIp(rawSip) ? undefined : Object.entries(f).find(
-    ([k, v]) => /(?:^|_)(?:src|source|client|remote|peer|orig|hops)[a-z0-9_]*(?:ip|addr|address)$/.test(k) && _isIp(v),
-  )?.[1];
-  const sip = _isIp(rawSip) ? rawSip : _named;
-  const dip = f["dst"] ?? f["dstip"] ?? f["dst_ip"] ?? f["destinationip"]
-           ?? f["serverip"] ?? f["server_ip"];
-  const port = f["dstport"] ?? f["dst_port"] ?? f["port"];
-  const action = f["action"] ?? f["status"] ?? f["outcome"];
-  // Prefer explicit msg/message/description; otherwise synthesize
-  // something descriptive from the structured fields rather than dumping
-  // the raw line. Helps the scorer see the security signal.
-  // When there is no msg= to lead with, the old synthesis emitted ONLY the
-  // action and the address tuple — a Zscaler block whose `threatname=` carried
-  // "Win32.Trojan.Generic" became the message "Blocked src=… dst=…", with the
-  // malware name nowhere a rule could read it. The tuple stays as the readable
-  // lead; the remaining pairs follow so nothing is discarded.
-  const synthesisedLead = action
-    ? `${action}${sip ? ` src=${sip}` : ""}${dip ? ` dst=${dip}` : ""}${port ? ` port=${port}` : ""}`
-    : "";
-  // This is the LAST parser to see a line, so whatever it drops is dropped for
-  // good. Collapsing the record down to the msg= value alone did exactly that:
-  // a Proofpoint filter log whose `msg=1of1` is an SMTP segment counter became
-  // the message "1of1", while `cmd=data rule=allowed action=continue
-  // module=access` — the only fields a detection rule could match — never
-  // reached the message column. Lead with the explicit description, then carry
-  // the remaining pairs verbatim.
-  const explicit = f["msg"] ?? f["message"] ?? f["description"];
-  const MSG_KEYS = new Set(["msg", "message", "description"]);
-  const rest = Object.keys(fields)
-    .filter((k) => !MSG_KEYS.has(k.toLowerCase()))
-    .map((k) => `${k}=${fields[k]}`)
-    .join(" ");
-  const lead = explicit ?? synthesisedLead;
-  const message = (lead ? (rest ? `${lead} ${rest}` : lead) : text).substring(0, 2000);
-  return {
-    timestamp: new Date(),
-    source: "kv",
-    level: /error|fail|denied|blocked|reject|deny/i.test(action + " " + message) ? "warn" : "info",
-    category: action && /deny|block|reject|drop/i.test(action) ? "firewall" : "general",
-    message,
-    sourceIp: safeIp(sip),
-    destinationIp: safeIp(dip),
-    port: safePort(port),
-    action,
-    user: safeUser(f["user"] ?? f["username"] ?? f["suser"]),
-    rawLine: raw ?? text,
-    parserUsed: "kv-generic",
-  };
-}
-
-// ── Public entry point — applies action normalization across all parsers ──────
-
-/** Parsers that mean "nobody claimed this" — reaching one is a fallthrough, not
- *  a vendor identification. */
 const _GENERIC_PARSER = /^(?:raw|kv-generic|kv|json|unknown|generic|fallback|syslog3164|syslog3164-bsd|syslog5424)$/i;
 /** `<PRI>Mon DD HH:MM:SS host tag[pid]: ` — what rsyslog/syslog-ng puts in front
  *  of a line when a FILE log is forwarded. */
@@ -14080,6 +14065,31 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       try { summarised = _msgOrSummary(JSON.parse(src)); } catch { /* not JSON after all */ }
     }
     result.message = (summarised && summarised.trim()) ? summarised : String(src ?? "").slice(0, 500);
+  }
+  // ── The actor stated in PROSE ───────────────────────────────────────────
+  //
+  // A large family of products names the person in the sentence and in no
+  // field: Group Policy writes `… deleted by CORP\lowpriv`, vCenter writes
+  // `Finance-Daily deleted by CORP\lowpriv`, Veeam and the backup tools do the
+  // same. Those three lines reach three different parsers, so the fix belongs
+  // at this choke point rather than in any one of them.
+  //
+  // It has to run HERE and not in the normaliser, which was the first attempt:
+  // `user` is one of the six fields resolveEntryField reads from the SQL COLUMN
+  // and returns on immediately, so a user that exists only in the normalized
+  // payload is invisible to every groupBy — and the threshold recount narrows
+  // on that same column, so it would not have found the rows either.
+  //
+  // Deliberately narrow on both sides. A VERB of actorship is required, so
+  // `delivered by mail@relay` and `signed by ca.example` are not read as
+  // somebody doing something; and the principal must carry a domain separator
+  // (`CORP\user` or `user@corp`), because a bare word after "by" is as often a
+  // mechanism as a person. It runs only when the parser found no user at all,
+  // so no record changes meaning.
+  if (!result.user) {
+    const byActor = /\b(?:delet|creat|modif|chang|remov|disabl|enabl|stopp|start|initiat|perform|execut|request|revok|grant)\w{0,4}\s+by\s+([A-Za-z0-9._-]{1,64}(?:\\[A-Za-z0-9._-]{1,64}|@[A-Za-z0-9.-]{1,64}))/i
+      .exec(String(result.message ?? "") + "\n" + String(result.rawLine ?? line))?.[1];
+    if (byActor) result.user = byActor;
   }
   // Post-parse IOC sweep so every parser auto-surfaces hashes / URLs / CVEs /
   // emails into a structured field instead of leaving them in `message`.

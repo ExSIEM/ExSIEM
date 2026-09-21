@@ -3,7 +3,7 @@
  *
  * Lets an analyst (or a SOAR playbook) tell this agent to block an IP, kill a
  * process, disable a user, or isolate the host. Zero dependencies, native OS
- * tooling only (iptables/netsh/usermod/kill), so it ships alongside
+ * tooling only (iptables/ip6tables/netsh/usermod/kill), so it ships alongside
  * exsiem-agent.js with nothing extra to install.
  *
  * ── TRUST MODEL (stated honestly) ─────────────────────────────────────────────
@@ -18,6 +18,14 @@
  * well-formed params, and that the action has not expired by its TTL — plus a
  * hard set of execution GUARDRAILS below.
  *
+ * ── NO SHELL, EVER ─────────────────────────────────────────────────────────────
+ * Every command is spawned as an argv array (execFileSync), never as a string
+ * for /bin/sh or cmd.exe to parse. That is what makes the guardrails sound: the
+ * name compared against PROTECTED_USERS is byte-for-byte the name usermod will
+ * receive. An earlier version built shell strings, and a server-supplied
+ * "ro\ot" passed the name regex, passed the protected-name compare, and then
+ * had its backslash stripped by /bin/sh — locking root.
+ *
  * ── GUARDRAILS (refused before any command runs) ──────────────────────────────
  *  - kill_process: never PID 0/1, never a kernel thread, never the agent's own
  *    PID, never the agent's own process by name.
@@ -25,16 +33,24 @@
  *    service account.
  *  - block_ip: never loopback, never the SIEM server IP, never the default
  *    gateway, never one of this host's own addresses (which would cut it off).
+ *    An IPv6 address is blocked through ip6tables; an IPv4 one through iptables.
  *  - isolate_host: refused outright if the SIEM server IP can't be determined
  *    (isolation MUST keep the SIEM link, DNS and DHCP reachable). The restrictive
  *    policy explicitly allowlists SIEM ip:port + DNS + DHCP + established +
  *    loopback, and snapshots the prior policy so unisolate_host can restore it.
+ *    On Linux BOTH families are isolated (iptables and ip6tables); a host
+ *    without ip6tables is isolated for IPv4 only and the result SAYS so.
+ *  - isolate_host is idempotent: the pre-isolation snapshot is the "isolated"
+ *    marker, and an isolate while it exists re-applies the ruleset WITHOUT
+ *    overwriting the snapshot. (Otherwise the second isolate captured the
+ *    isolation ruleset itself, and unisolate then "restored" isolation.)
+ *    unisolate_host removes the snapshot once the ruleset is back.
  *
  * Off by default (config.enableActiveResponse === false) and requires root /
  * Administrator to actually execute the privileged commands.
  *
- * All I/O (exec, clock, host facts) is injectable through createActions() so the
- * guardrails, structural validation and command construction are fully
+ * All I/O (exec, fs, clock, host facts) is injectable through createActions()
+ * so the guardrails, structural validation and command construction are fully
  * unit-testable without touching a live firewall (same pattern as
  * exsiem-rootcheck.js / exsiem-whodata.js).
  *
@@ -46,7 +62,8 @@
 const os = require("os");
 const net = require("net");
 const path = require("path");
-const { execSync } = require("child_process");
+const nodeFs = require("fs");
+const { execFileSync } = require("child_process");
 
 const ACTION_TYPES = [
   "block_ip", "unblock_ip", "kill_process", "disable_user",
@@ -62,6 +79,7 @@ const PROTECTED_USERS = new Set([
 // Firewall rule/name prefixes so our rules are identifiable and cleanly removed.
 const WIN_BLOCK_RULE = (ip) => `ExSIEM Block ${ip}`;
 const WIN_ISOLATE_PREFIX = "ExSIEM Isolate";
+const WIN_ISOLATE_RULES = ["SIEM", "SIEM-in", "DNS", "DHCP"].map((n) => `${WIN_ISOLATE_PREFIX} ${n}`);
 
 // Hard local bound on a server-supplied action TTL — a compromised/hostile
 // server cannot widen the replay window beyond this. Actions are meant to be
@@ -81,20 +99,25 @@ function isLoopbackIp(ip) {
   return /^127\./.test(ip);
 }
 
-// Sane username/process-name charset — no whitespace, no shell metacharacters.
-// These names ARE interpolated into command strings run via a shell
-// (buildLinux/buildWindows → execSync in defaultExec), so this regex is the
-// primary barrier against command injection: it excludes ; | & ` ( ) < > $( )
-// {} space and newline. `$` is NOT allowed mid-string: POSIX shell variable
-// expansion needs only `$NAME` (no parens), so a value like "root$IFS" would
-// pass, expand under /bin/sh to "root" (whitespace) and defeat the PROTECTED_USERS
-// guard, re-introduce word-splitting, and enable argument injection. `$` is
-// permitted ONLY as a single trailing char, for Windows MACHINE$ accounts — a
-// trailing `$` at end-of-word is literal to the shell and cannot expand. A
-// leading `-` is refused so the value can't be parsed as a flag (arg injection).
-const NAME_RE = /^[A-Za-z0-9._\-\\@]+\$?$/;
+// Strict username/process-name charset: letters, digits, `.` `_` `@` `-`, and
+// `$` ONLY as a single trailing char (Windows MACHINE$ accounts). A leading `-`
+// is refused so the value can't be parsed as a flag (arg injection).
+//
+// Names are never handed to a shell (every command is an argv array, see the
+// header), so this is not the injection barrier it once had to be. It is still
+// deliberately narrow because the protected-name guard compares a STRING and
+// the OS resolves a NAME: any character a layer between the two could drop or
+// re-interpret (a backslash under /bin/sh, whitespace, quotes, metacharacters)
+// is a way to make "ro\ot" compare unequal to root and then act on root.
+const NAME_RE = /^[A-Za-z0-9._@-]+\$?$/;
 function isSafeName(n) {
   return typeof n === "string" && n.length > 0 && n.length <= 256 && n[0] !== "-" && NAME_RE.test(n);
+}
+
+/** The IPv6 sibling of an IPv4 snapshot path: x.rules -> x.v6.rules. */
+function ipv6SnapshotPath(p) {
+  const s = String(p || "");
+  return s.endsWith(".rules") ? `${s.slice(0, -".rules".length)}.v6.rules` : `${s}.v6`;
 }
 
 /**
@@ -160,7 +183,8 @@ function validateStructure(action, now) {
 /**
  * @param {{
  *   platform?: string,
- *   exec?: (cmd: string, timeoutMs: number) => {code:number, stdout:string, stderr:string},
+ *   exec?: (file: string, args: string[], opts: {timeoutMs:number, input?:string}) => {code:number, stdout:string, stderr:string, missing?:boolean},
+ *   fs?: object,                  // existsSync/readFileSync/writeFileSync/rmSync (snapshots)
  *   siemServerIp?: string|null,   // resolved SIEM host IP (isolation allowlist)
  *   siemServerPort?: number,
  *   selfPid?: number,             // agent's own PID (kill guardrail)
@@ -176,6 +200,7 @@ function createActions(options = {}) {
   const platform = options.platform || process.platform;
   const execTimeoutMs = options.execTimeoutMs > 0 ? options.execTimeoutMs : 15_000;
   const log = options.log || ((m) => console.warn(m));
+  const fs = options.fs || nodeFs;
   const selfPid = options.selfPid || process.pid;
   const agentUser = (options.agentUser || safeUser()).toLowerCase();
   // Process names that a name-based kill (`pkill -x` / `taskkill /IM`) would
@@ -191,10 +216,17 @@ function createActions(options = {}) {
       .map((s) => String(s).toLowerCase())
   );
   const siemPort = Number(options.siemServerPort) > 0 ? Number(options.siemServerPort) : 443;
+  const siemIp = options.siemServerIp || null;
+  const siemFamily = siemIp ? net.isIP(siemIp) : 0;
   const snapshotPath = options.snapshotPath
     || path.join(process.cwd(), platform === "win32" ? "agent-isolation-snapshot.wfw" : "agent-isolation-snapshot.rules");
+  const snapshotPath6 = ipv6SnapshotPath(snapshotPath);
 
   const exec = options.exec || defaultExec;
+
+  function exists(p) {
+    try { return !!fs.existsSync(p); } catch { return false; }
+  }
 
   function safeLocalIps() {
     if (Array.isArray(options.localIps)) return options.localIps;
@@ -215,7 +247,7 @@ function createActions(options = {}) {
     switch (action.actionType) {
       case "block_ip": {
         if (isLoopbackIp(p.ip)) return { ok: false, reason: "refusing to block a loopback address" };
-        if (options.siemServerIp && p.ip === options.siemServerIp) {
+        if (siemIp && p.ip === siemIp) {
           return { ok: false, reason: "refusing to block the SIEM server IP (would sever the SIEM link)" };
         }
         if (options.gatewayIp && p.ip === options.gatewayIp) {
@@ -234,6 +266,9 @@ function createActions(options = {}) {
           if (p.pid === selfPid) return { ok: false, reason: "refusing to kill the agent's own PID" };
         }
         if (p.processName !== undefined) {
+          // The string compared here is the string pkill/taskkill receives —
+          // there is no shell in between to rewrite it.
+          if (!isSafeName(p.processName)) return { ok: false, reason: "processName has disallowed characters" };
           const n = String(p.processName).toLowerCase();
           const nBase = n.replace(/\.exe$/, "");
           if (n.includes("exsiem-agent") || n === "exsiem" ||
@@ -244,13 +279,15 @@ function createActions(options = {}) {
         return { ok: true };
       }
       case "disable_user": {
-        const u = String(p.username || "").toLowerCase();
+        // Same principle: `u` is exactly what usermod / net user will be handed.
+        if (!isSafeName(p.username)) return { ok: false, reason: "username has disallowed characters" };
+        const u = String(p.username).toLowerCase();
         if (PROTECTED_USERS.has(u)) return { ok: false, reason: `refusing to disable protected account '${p.username}'` };
         if (u === agentUser) return { ok: false, reason: "refusing to disable the agent's own service account" };
         return { ok: true };
       }
       case "isolate_host": {
-        if (!options.siemServerIp) {
+        if (!siemIp) {
           return { ok: false, reason: "refusing to isolate: SIEM server IP could not be determined (isolation must preserve the SIEM link)" };
         }
         return { ok: true };
@@ -262,100 +299,177 @@ function createActions(options = {}) {
   }
 
   // ── Command construction (exported via buildCommands for tests) ──────────
-  // Each command is { cmd, required }. A non-zero exit on a required command
-  // fails the action; best-effort commands (required:false) are allowed to
-  // fail (e.g. conntrack not installed).
+  // Each step is { file, args, required, family, captureTo, inputFrom, display }.
+  // A non-zero exit on a required step fails the action; best-effort steps
+  // (required:false) are allowed to fail (e.g. conntrack not installed).
+  // `family` ("ipv4"/"ipv6") lets execute() drop the IPv6 half of an isolate
+  // honestly when ip6tables is absent. `captureTo` writes the step's stdout to
+  // a file; `inputFrom` feeds a file to its stdin — the shell-free forms of
+  // `iptables-save > f` and `iptables-restore < f`.
+  function step(file, args, o = {}) {
+    const argv = (args || []).map(String);
+    let display = [file, ...argv].map(displayQuote).join(" ");
+    if (o.captureTo) display += ` > ${o.captureTo}`;
+    if (o.inputFrom) display += ` < ${o.inputFrom}`;
+    return {
+      file, args: argv, required: o.required !== false, family: o.family || null,
+      captureTo: o.captureTo || null, inputFrom: o.inputFrom || null, display,
+    };
+  }
+
   function buildCommands(action) {
     const p = action.params || {};
-    const siemIp = options.siemServerIp;
-    if (platform === "linux") return buildLinux(action.actionType, p, siemIp);
-    if (platform === "win32") return buildWindows(action.actionType, p, siemIp);
+    if (platform === "linux") return buildLinux(action.actionType, p);
+    if (platform === "win32") return buildWindows(action.actionType, p);
     return null; // unsupported platform
   }
 
-  function buildLinux(type, p, siemIp) {
+  function buildLinux(type, p) {
     switch (type) {
-      case "block_ip":
+      case "block_ip": {
+        const v6 = net.isIP(p.ip) === 6;
+        const tables = v6 ? "ip6tables" : "iptables";
+        const fam = v6 ? ["-f", "ipv6"] : [];
         return [
-          { cmd: `iptables -I INPUT -s ${p.ip} -j DROP`, required: true },
-          { cmd: `iptables -I OUTPUT -d ${p.ip} -j DROP`, required: true },
-          { cmd: `conntrack -D -s ${p.ip}`, required: false },
-          { cmd: `conntrack -D -d ${p.ip}`, required: false },
+          step(tables, ["-I", "INPUT", "-s", p.ip, "-j", "DROP"]),
+          step(tables, ["-I", "OUTPUT", "-d", p.ip, "-j", "DROP"]),
+          step("conntrack", ["-D", ...fam, "-s", p.ip], { required: false }),
+          step("conntrack", ["-D", ...fam, "-d", p.ip], { required: false }),
         ];
-      case "unblock_ip":
+      }
+      case "unblock_ip": {
+        const tables = net.isIP(p.ip) === 6 ? "ip6tables" : "iptables";
         return [
-          { cmd: `iptables -D INPUT -s ${p.ip} -j DROP`, required: true },
-          { cmd: `iptables -D OUTPUT -d ${p.ip} -j DROP`, required: false },
+          step(tables, ["-D", "INPUT", "-s", p.ip, "-j", "DROP"]),
+          step(tables, ["-D", "OUTPUT", "-d", p.ip, "-j", "DROP"], { required: false }),
         ];
+      }
       case "kill_process":
         return p.pid !== undefined
-          ? [{ cmd: `kill -9 ${p.pid}`, required: true }]
-          : [{ cmd: `pkill -9 -x ${p.processName}`, required: true }];
+          ? [step("kill", ["-9", String(p.pid)])]
+          : [step("pkill", ["-9", "-x", p.processName])];
       case "disable_user":
         return [
-          { cmd: `usermod -L ${p.username}`, required: true },
-          { cmd: `usermod --expiredate 1 ${p.username}`, required: false },
+          step("usermod", ["-L", p.username]),
+          step("usermod", ["--expiredate", "1", p.username], { required: false }),
         ];
-      case "isolate_host":
-        return [
-          // Snapshot the current ruleset first so unisolate can restore it.
-          { cmd: `iptables-save > ${snapshotPath}`, required: true },
-          { cmd: `iptables -F`, required: true },
-          { cmd: `iptables -P INPUT DROP`, required: true },
-          { cmd: `iptables -P OUTPUT DROP`, required: true },
-          { cmd: `iptables -P FORWARD DROP`, required: true },
-          { cmd: `iptables -A INPUT -i lo -j ACCEPT`, required: true },
-          { cmd: `iptables -A OUTPUT -o lo -j ACCEPT`, required: true },
-          { cmd: `iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT`, required: true },
-          { cmd: `iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT`, required: true },
-          // SIEM link (the allowlist that makes isolation survivable).
-          { cmd: `iptables -A OUTPUT -d ${siemIp} -p tcp --dport ${siemPort} -j ACCEPT`, required: true },
-          { cmd: `iptables -A INPUT -s ${siemIp} -j ACCEPT`, required: true },
+      case "isolate_host": {
+        const plan = [];
+        for (const fam of [4, 6]) {
+          const t = fam === 6 ? "ip6tables" : "iptables";
+          const family = fam === 6 ? "ipv6" : "ipv4";
+          const snap = fam === 6 ? snapshotPath6 : snapshotPath;
+          // Snapshot the current ruleset first so unisolate can restore it —
+          // UNLESS a snapshot is already there: then the host is already
+          // isolated and what we would capture is the isolation itself.
+          if (!exists(snap)) plan.push(step(`${t}-save`, [], { family, captureTo: snap }));
+          plan.push(
+            step(t, ["-F"], { family }),
+            step(t, ["-P", "INPUT", "DROP"], { family }),
+            step(t, ["-P", "OUTPUT", "DROP"], { family }),
+            step(t, ["-P", "FORWARD", "DROP"], { family }),
+            step(t, ["-A", "INPUT", "-i", "lo", "-j", "ACCEPT"], { family }),
+            step(t, ["-A", "OUTPUT", "-o", "lo", "-j", "ACCEPT"], { family }),
+            step(t, ["-A", "INPUT", "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"], { family }),
+            step(t, ["-A", "OUTPUT", "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"], { family }),
+          );
+          // SIEM link (the allowlist that makes isolation survivable) — in the
+          // family the SIEM address belongs to; the other table has no route to
+          // the SIEM and gets none.
+          if (siemFamily === fam) {
+            plan.push(
+              step(t, ["-A", "OUTPUT", "-d", siemIp, "-p", "tcp", "--dport", String(siemPort), "-j", "ACCEPT"], { family }),
+              step(t, ["-A", "INPUT", "-s", siemIp, "-j", "ACCEPT"], { family }),
+            );
+          }
+          if (fam === 6) {
+            // Neighbour/router discovery: without it an IPv6 link is dead even
+            // for the allowlisted SIEM address. Best-effort.
+            for (const [chain, kind] of [
+              ["INPUT", "neighbour-solicitation"], ["INPUT", "neighbour-advertisement"], ["INPUT", "router-advertisement"],
+              ["OUTPUT", "neighbour-solicitation"], ["OUTPUT", "neighbour-advertisement"], ["OUTPUT", "router-solicitation"],
+            ]) {
+              plan.push(step(t, ["-A", chain, "-p", "icmpv6", "--icmpv6-type", kind, "-j", "ACCEPT"], { family, required: false }));
+            }
+          }
           // DNS
-          { cmd: `iptables -A OUTPUT -p udp --dport 53 -j ACCEPT`, required: true },
-          { cmd: `iptables -A OUTPUT -p tcp --dport 53 -j ACCEPT`, required: false },
-          // DHCP
-          { cmd: `iptables -A OUTPUT -p udp --dport 67 -j ACCEPT`, required: false },
-          { cmd: `iptables -A INPUT -p udp --sport 67 -j ACCEPT`, required: false },
-          { cmd: `iptables -A OUTPUT -p udp --dport 68 -j ACCEPT`, required: false },
-        ];
-      case "unisolate_host":
-        return [
-          { cmd: `iptables-restore < ${snapshotPath}`, required: true },
-          { cmd: `iptables -P INPUT ACCEPT`, required: false },
-          { cmd: `iptables -P OUTPUT ACCEPT`, required: false },
-          { cmd: `iptables -P FORWARD ACCEPT`, required: false },
-        ];
+          plan.push(
+            step(t, ["-A", "OUTPUT", "-p", "udp", "--dport", "53", "-j", "ACCEPT"], { family }),
+            step(t, ["-A", "OUTPUT", "-p", "tcp", "--dport", "53", "-j", "ACCEPT"], { family, required: false }),
+          );
+          // DHCP (v4) / DHCPv6 (v6)
+          if (fam === 4) {
+            plan.push(
+              step(t, ["-A", "OUTPUT", "-p", "udp", "--dport", "67", "-j", "ACCEPT"], { family, required: false }),
+              step(t, ["-A", "INPUT", "-p", "udp", "--sport", "67", "-j", "ACCEPT"], { family, required: false }),
+              step(t, ["-A", "OUTPUT", "-p", "udp", "--dport", "68", "-j", "ACCEPT"], { family, required: false }),
+            );
+          } else {
+            plan.push(
+              step(t, ["-A", "OUTPUT", "-p", "udp", "--dport", "547", "-j", "ACCEPT"], { family, required: false }),
+              step(t, ["-A", "INPUT", "-p", "udp", "--dport", "546", "-j", "ACCEPT"], { family, required: false }),
+            );
+          }
+        }
+        return plan;
+      }
+      case "unisolate_host": {
+        const plan = [];
+        for (const fam of [4, 6]) {
+          const t = fam === 6 ? "ip6tables" : "iptables";
+          const family = fam === 6 ? "ipv6" : "ipv4";
+          const snap = fam === 6 ? snapshotPath6 : snapshotPath;
+          plan.push(
+            step(`${t}-restore`, [], { family, inputFrom: snap }),
+            step(t, ["-P", "INPUT", "ACCEPT"], { family, required: false }),
+            step(t, ["-P", "OUTPUT", "ACCEPT"], { family, required: false }),
+            step(t, ["-P", "FORWARD", "ACCEPT"], { family, required: false }),
+          );
+        }
+        return plan;
+      }
     }
     return null;
   }
 
-  function buildWindows(type, p, siemIp) {
+  function buildWindows(type, p) {
+    const fw = ["advfirewall", "firewall"];
     switch (type) {
       case "block_ip":
-        return [{ cmd: `netsh advfirewall firewall add rule name="${WIN_BLOCK_RULE(p.ip)}" dir=in action=block remoteip=${p.ip}`, required: true },
-                { cmd: `netsh advfirewall firewall add rule name="${WIN_BLOCK_RULE(p.ip)}" dir=out action=block remoteip=${p.ip}`, required: true }];
+        return [
+          step("netsh", [...fw, "add", "rule", `name=${WIN_BLOCK_RULE(p.ip)}`, "dir=in", "action=block", `remoteip=${p.ip}`]),
+          step("netsh", [...fw, "add", "rule", `name=${WIN_BLOCK_RULE(p.ip)}`, "dir=out", "action=block", `remoteip=${p.ip}`]),
+        ];
       case "unblock_ip":
-        return [{ cmd: `netsh advfirewall firewall delete rule name="${WIN_BLOCK_RULE(p.ip)}"`, required: true }];
+        return [step("netsh", [...fw, "delete", "rule", `name=${WIN_BLOCK_RULE(p.ip)}`])];
       case "kill_process":
         return p.pid !== undefined
-          ? [{ cmd: `taskkill /F /PID ${p.pid}`, required: true }]
-          : [{ cmd: `taskkill /F /IM ${p.processName}`, required: true }];
+          ? [step("taskkill", ["/F", "/PID", String(p.pid)])]
+          : [step("taskkill", ["/F", "/IM", p.processName])];
       case "disable_user":
-        return [{ cmd: `net user ${p.username} /active:no`, required: true }];
-      case "isolate_host":
-        return [
-          { cmd: `netsh advfirewall export "${snapshotPath}"`, required: true },
-          { cmd: `netsh advfirewall set allprofiles firewallpolicy blockinbound,blockoutbound`, required: true },
-          { cmd: `netsh advfirewall firewall add rule name="${WIN_ISOLATE_PREFIX} SIEM" dir=out action=allow protocol=TCP remoteip=${siemIp} remoteport=${siemPort}`, required: true },
-          { cmd: `netsh advfirewall firewall add rule name="${WIN_ISOLATE_PREFIX} SIEM-in" dir=in action=allow protocol=TCP remoteip=${siemIp}`, required: true },
-          { cmd: `netsh advfirewall firewall add rule name="${WIN_ISOLATE_PREFIX} DNS" dir=out action=allow protocol=UDP remoteport=53`, required: false },
-          { cmd: `netsh advfirewall firewall add rule name="${WIN_ISOLATE_PREFIX} DHCP" dir=out action=allow protocol=UDP remoteport=67`, required: false },
-        ];
+        return [step("net", ["user", p.username, "/active:no"])];
+      case "isolate_host": {
+        const plan = [];
+        if (!exists(snapshotPath)) {
+          plan.push(step("netsh", ["advfirewall", "export", snapshotPath]));
+        } else {
+          // Already isolated: keep the snapshot, and drop our own rules before
+          // re-adding them so a repeat does not stack duplicates.
+          for (const name of WIN_ISOLATE_RULES) plan.push(step("netsh", [...fw, "delete", "rule", `name=${name}`], { required: false }));
+        }
+        plan.push(
+          step("netsh", ["advfirewall", "set", "allprofiles", "firewallpolicy", "blockinbound,blockoutbound"]),
+          step("netsh", [...fw, "add", "rule", `name=${WIN_ISOLATE_PREFIX} SIEM`, "dir=out", "action=allow", "protocol=TCP", `remoteip=${siemIp}`, `remoteport=${siemPort}`]),
+          step("netsh", [...fw, "add", "rule", `name=${WIN_ISOLATE_PREFIX} SIEM-in`, "dir=in", "action=allow", "protocol=TCP", `remoteip=${siemIp}`]),
+          step("netsh", [...fw, "add", "rule", `name=${WIN_ISOLATE_PREFIX} DNS`, "dir=out", "action=allow", "protocol=UDP", "remoteport=53"], { required: false }),
+          step("netsh", [...fw, "add", "rule", `name=${WIN_ISOLATE_PREFIX} DHCP`, "dir=out", "action=allow", "protocol=UDP", "remoteport=67"], { required: false }),
+        );
+        return plan;
+      }
       case "unisolate_host":
         return [
-          { cmd: `netsh advfirewall import "${snapshotPath}"`, required: true },
-          { cmd: `netsh advfirewall set allprofiles firewallpolicy blockinbound,allowoutbound`, required: false },
+          step("netsh", ["advfirewall", "import", snapshotPath]),
+          step("netsh", ["advfirewall", "set", "allprofiles", "firewallpolicy", "blockinbound,allowoutbound"], { required: false }),
         ];
     }
     return null;
@@ -364,7 +478,7 @@ function createActions(options = {}) {
   // ── Execute one action end to end ────────────────────────────────────────
   /**
    * Never throws. Returns { status: 'completed'|'failed', result }.
-   * result = { stdout, stderr, exitCode, message, commands }.
+   * result = { stdout, stderr, exitCode, message, commands, warnings? }.
    */
   function execute(action) {
     try {
@@ -376,27 +490,77 @@ function createActions(options = {}) {
       if (!guard.ok) {
         return fail(`guardrail refused: ${guard.reason}`);
       }
+      const type = action.actionType;
+      // The snapshot is the "isolated by this agent" marker. Restoring without
+      // one would mean feeding iptables-restore nothing, or worse, flushing a
+      // ruleset this agent never changed.
+      if (type === "unisolate_host" && !exists(snapshotPath)) {
+        return fail(`this host is not isolated by this agent (no pre-isolation snapshot at ${snapshotPath}) — nothing was changed`);
+      }
+      const alreadyIsolated = type === "isolate_host" && exists(snapshotPath);
+
       const plan = buildCommands(action);
       if (!plan) {
-        return fail(`action '${action.actionType}' is not supported on platform '${platform}'`);
+        return fail(`action '${type}' is not supported on platform '${platform}'`);
       }
 
       const outParts = [];
       const errParts = [];
+      const warnings = [];
+      const skippedFamilies = new Set();
       let worstCode = 0;
       let failedRequired = null;
-      for (const step of plan) {
-        let r;
-        try {
-          r = exec(step.cmd, execTimeoutMs);
-        } catch (e) {
-          r = { code: 1, stdout: "", stderr: (e && e.message) || String(e) };
+      for (const s of plan) {
+        if (s.family && skippedFamilies.has(s.family)) continue;
+        let input;
+        let readError = null;
+        if (s.inputFrom) {
+          if (!exists(s.inputFrom)) {
+            if (s.family === "ipv6") {
+              // The isolate that preceded this could not touch IPv6 (no
+              // ip6tables), so there is nothing of ours to undo there.
+              skippedFamilies.add("ipv6");
+              warnings.push(`no IPv6 snapshot at ${s.inputFrom} — the IPv6 ruleset was not changed by isolation and was left as it is`);
+              continue;
+            }
+            return fail(`snapshot ${s.inputFrom} is missing — nothing was changed`);
+          }
+          try { input = String(fs.readFileSync(s.inputFrom, "utf8")); } catch (e) {
+            readError = (e && e.message) || String(e);
+          }
         }
-        if (r.stdout) outParts.push(`$ ${step.cmd}\n${r.stdout}`.trim());
-        if (r.stderr) errParts.push(`$ ${step.cmd}\n${r.stderr}`.trim());
+        let r;
+        if (readError !== null) {
+          r = { code: 1, stdout: "", stderr: `cannot read ${s.inputFrom}: ${readError}` };
+        } else {
+          try {
+            r = exec(s.file, s.args, { timeoutMs: execTimeoutMs, input });
+          } catch (e) {
+            r = { code: 1, stdout: "", stderr: (e && e.message) || String(e), missing: !!(e && e.code === "ENOENT") };
+          }
+        }
+        r = r && typeof r === "object" ? r : { code: 1, stdout: "", stderr: "exec returned nothing" };
+        if (r.missing && s.family === "ipv6") {
+          // Degrade honestly: no ip6tables means IPv6 stays unfiltered, and the
+          // result must say so rather than report a contained host.
+          skippedFamilies.add("ipv6");
+          warnings.push(`${s.file} is not installed — IPv6 traffic is NOT filtered on this host`);
+          errParts.push(`$ ${s.display}\n${r.stderr || `${s.file}: not found`}`.trim());
+          continue;
+        }
+        if (r.code === 0 && s.captureTo) {
+          try {
+            fs.writeFileSync(s.captureTo, String(r.stdout || ""), { mode: 0o600 });
+            r = { code: 0, stdout: "", stderr: "" }; // the ruleset went to the file, not the result
+          } catch (e) {
+            r = { code: 1, stdout: "", stderr: `cannot write ${s.captureTo}: ${(e && e.message) || String(e)}` };
+          }
+        }
+        if (r.stdout) outParts.push(`$ ${s.display}\n${r.stdout}`.trim());
+        if (r.stderr) errParts.push(`$ ${s.display}\n${r.stderr}`.trim());
         if (r.code !== 0) {
           worstCode = r.code;
-          if (step.required && failedRequired === null) failedRequired = step.cmd;
+          if (s.required && failedRequired === null) failedRequired = s.display;
         }
       }
 
@@ -404,13 +568,28 @@ function createActions(options = {}) {
         stdout: outParts.join("\n").slice(0, 8000),
         stderr: errParts.join("\n").slice(0, 8000),
         exitCode: worstCode,
-        commands: plan.map((s) => s.cmd),
+        commands: plan.map((s) => s.display),
       };
+      if (warnings.length) result.warnings = warnings;
       if (failedRequired !== null) {
         result.message = `Command failed: ${failedRequired} (exit ${worstCode})`;
         return { status: "failed", result };
       }
-      result.message = `${action.actionType} applied`;
+      const notes = warnings.slice();
+      if (alreadyIsolated) {
+        result.alreadyIsolated = true;
+        notes.unshift(`host was already isolated: the pre-isolation snapshot at ${snapshotPath} was kept and the isolation ruleset re-applied`);
+      }
+      if (type === "unisolate_host") {
+        // The ruleset is back; the marker goes, so the next isolate takes a
+        // fresh snapshot instead of finding this one and skipping it.
+        for (const snap of [snapshotPath, snapshotPath6]) {
+          if (!exists(snap)) continue;
+          try { fs.rmSync(snap, { force: true }); }
+          catch (e) { notes.push(`could not remove the snapshot ${snap}: ${(e && e.message) || String(e)} — remove it by hand or the next isolate will keep it`); }
+        }
+      }
+      result.message = `${type} applied${notes.length ? ` — ${notes.join("; ")}` : ""}`;
       return { status: "completed", result };
     } catch (e) {
       // Absolute backstop — a bug here still reports failed, never throws.
@@ -423,25 +602,41 @@ function createActions(options = {}) {
     return { status: "failed", result: { stdout: "", stderr: "", exitCode: null, message, commands: [] } };
   }
 
-  return { execute, buildCommands, checkGuardrails, validateStructure, snapshotPath };
+  return { execute, buildCommands, checkGuardrails, validateStructure, snapshotPath, snapshotPath6 };
 }
 
 // ── Defaults ──────────────────────────────────────────────────────────────────
 
-function defaultExec(cmd, timeoutMs) {
+function displayQuote(a) {
+  const s = String(a);
+  return /[\s"]/.test(s) || s === "" ? `"${s.replace(/"/g, '\\"')}"` : s;
+}
+
+/**
+ * argv in, { code, stdout, stderr, missing } out. No shell: `file` is looked
+ * up on PATH and `args` reach it exactly as given. `missing` is set when the
+ * binary itself is absent (ENOENT), which isolate_host uses to degrade to IPv4
+ * only when ip6tables is not installed.
+ */
+function defaultExec(file, args, opts = {}) {
+  const o = {
+    encoding: "utf8",
+    timeout: opts.timeoutMs > 0 ? opts.timeoutMs : 15_000,
+    maxBuffer: 4 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  };
+  if (opts.input !== undefined && opts.input !== null) o.input = String(opts.input);
   try {
-    const stdout = execSync(cmd, {
-      encoding: "utf8",
-      timeout: timeoutMs,
-      maxBuffer: 4 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const stdout = execFileSync(file, args || [], o);
     return { code: 0, stdout: String(stdout || ""), stderr: "" };
   } catch (e) {
+    const missing = !!(e && e.code === "ENOENT");
     return {
-      code: typeof e.status === "number" ? e.status : 1,
+      code: typeof e.status === "number" ? e.status : (missing ? 127 : 1),
       stdout: e && typeof e.stdout === "string" ? e.stdout : (e && e.stdout ? String(e.stdout) : ""),
-      stderr: e && typeof e.stderr === "string" ? e.stderr : (e && e.stderr ? String(e.stderr) : (e && e.message) || ""),
+      stderr: e && typeof e.stderr === "string" && e.stderr ? e.stderr : (e && e.stderr ? String(e.stderr) : (e && e.message) || ""),
+      missing,
     };
   }
 }
@@ -458,5 +653,6 @@ module.exports = {
   isValidIp,
   isLoopbackIp,
   isSafeName,
+  ipv6SnapshotPath,
   validateStructure,
 };

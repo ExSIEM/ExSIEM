@@ -513,7 +513,13 @@ export const RULES_PACK03: SeedRule[] = [
       // guess.
       { field: "message", operator: "regex", value: "(?i)(pastebin\\.com/api/api_post|api\\.github\\.com/gists\\b|hastebin\\.com/documents|paste\\.ee/api|dpaste\\.(com|org)/api|privatebin[^\\n]{0,24}/\\?paste|rentry\\.co/api/new|controlc\\.com/api|ghostbin\\.[a-z]{2,4}/paste|\\b0x0\\.st\\b|\\btermbin\\.com\\b|paste\\.rs/[A-Za-z0-9])" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
+        // `groupBy: "user"` resolved to "" on both records this rule matches. A
+    // proxy writes `-` for the user unless the deployment authenticates, and
+    // these uploads are the unauthenticated case, so three paste-site uploads
+    // by three DIFFERENT people inside the window counted as one burst. The
+    // client address is on every proxy record; where a proxy does authenticate,
+    // the user is in the message and the alert names them.
+    ruleLogic: { threshold: 3, groupBy: "sourceIp" },
     timeWindowMinutes: 15,
     outputSeverity: "high",
     outputCategory: "Exfiltration",

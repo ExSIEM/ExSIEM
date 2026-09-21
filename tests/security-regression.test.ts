@@ -9,7 +9,9 @@
  *
  * Run:  npx tsx tests/security-regression.test.ts
  */
-import { readFileSync, existsSync, readdirSync } from "fs";
+import { readFileSync, existsSync, readdirSync, mkdtempSync, rmSync } from "fs";
+import { spawn } from "child_process";
+import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlpMetricDataPoints, countOtlpSpans } from "../server/otlpIngest";
@@ -229,8 +231,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 12. Agent active-response NAME_RE must reject mid-string $ (shell expansion) ─
 {
-  // Params flow into /bin/sh -c; a mid-string $ (e.g. root$IFS) enables shell
-  // expansion. $ is allowed ONLY as a single trailing char (Windows MACHINE$).
+  // Commands are argv arrays now (no shell), but the charset stays narrow on
+  // purpose: the protected-name compare is only sound if nothing between it
+  // and the tool can re-interpret the string. A mid-string $ (root$IFS) is
+  // the canonical such character; $ is allowed ONLY as a single trailing char
+  // (Windows MACHINE$). tests/agent-actions.test.ts pins the no-shell part.
   const actions = read("agent/exsiem-actions.js"); // keep regex literal intact
   ok(/NAME_RE\s*=\s*\/\^\[[^\]]*\]\+\\\$\?\$\//.test(actions),
     "exsiem-actions.js: NAME_RE must allow $ only as a single trailing char (no mid-string $IFS expansion)");
@@ -9882,9 +9887,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // EX-005: filtered-out nodes get an explicit skipped result entry (accounted, not vanished).
   ok(/skipped: true/.test(us) && /targetedIds\.has\(r\.id\)/.test(us),
     "updateService: SSRF/allowlist-filtered nodes are recorded as skipped results, not silently dropped");
-  // EX-005: the no-manager self-update result is captured, not discarded.
-  ok(/nodeName: "manager \(self\)"[\s\S]{0,120}success: selfResult\.success/.test(us),
-    "updateService: the no-manager self-update result is recorded (not discarded)");
+  // EX-005: the self-update result is captured, not discarded — under the row
+  // this process registered when it has one, else as the synthetic "self".
+  ok(/"manager \(self\)",[\s\S]{0,120}success: selfResult\.success,\s*error: selfResult\.error/.test(us),
+    "updateService: the self-update result (success AND error) is recorded (not discarded)");
   // EX-007: IPv6 hosts are bracketed for valid URLs.
   ok(/function hostForUrl\(/.test(us) && /hostForUrl\(node\.ip_address\)/.test(us),
     "updateService: node URLs bracket IPv6 literals via hostForUrl");
@@ -9969,7 +9975,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // Every cluster call site goes through clusterFetch — no bare fetch to a peer.
   for (const [file, marker] of [
     ["server/ingestForwarder.ts", "clusterFetch(`${managerUrl}/api/cluster/logs/forward`"],
-    ["server/updateService.ts", "clusterFetch(\n          `${clusterScheme()}://"],
+    ["server/updateService.ts", "clusterFetch(\n    `${clusterScheme()}://"],
     ["server/fleetRoutes.ts", "return await clusterFetch(url"],
     ["server/fleetMonitor.ts", "return await clusterFetch(url"],
   ] as const) {
@@ -14500,11 +14506,40 @@ function goCaseWords(src: string, probe: string): string[] {
 
   // OFF BY DEFAULT. Reading a user's AI session directory is an operator's
   // decision, not the agent's.
+  //
+  // ENABLED THROUGH CONFIG AND SEEN ARMED. The text pin that stood here
+  // ("gated on an explicit config flag") passed while the flag could never be
+  // set: syncAiClient() read enableAiClientMonitor / aiClientPollSecs /
+  // aiClientCaptureToolInput, and none was defined in loadConfig() or anywhere
+  // else. So this boots the real agent with the env form of the setting and
+  // reads the arming line syncAiClient() prints, with the configured poll.
   const agent = read("agent/exsiem-agent.js");
-  ok(/config\.enableAiClientMonitor/.test(agent),
-    "agent: the AI client collector is gated on an explicit config flag");
-  ok(/OFF BY DEFAULT/.test(agent) && /aiClientCaptureToolInput/.test(agent),
-    "…and the agent records that it is off by default");
+  ok(/enableAiClientMonitor: getBool\("ENABLE_AI_CLIENT_MONITOR", "enableAiClientMonitor", false\)/.test(agent),
+    "agent: loadConfig() defines enableAiClientMonitor (env ENABLE_AI_CLIENT_MONITOR / file), off by default");
+  ok(/OFF BY DEFAULT/.test(agent) && /aiClientCaptureToolInput: getBool\("AI_CLIENT_CAPTURE_TOOL_INPUT", "aiClientCaptureToolInput", false\)/.test(agent),
+    "…and aiClientCaptureToolInput is defined and off by default");
+  {
+    const dir = mkdtempSync(join(tmpdir(), "exsiem-aiclient-arm-"));
+    const armed = await new Promise<string>((resolve) => {
+      let out = "";
+      const child = spawn(process.execPath, [join(ROOT, "agent", "exsiem-agent.js")], {
+        cwd: dir,
+        // A closed port: the banner and the collector arming happen BEFORE the
+        // first network call, which is all this needs to observe.
+        env: { ...process.env, EXSIEM_URL: "http://127.0.0.1:1", EXSIEM_API_KEY: "exs_testonlykey_notasecret",
+          ENABLE_AI_CLIENT_MONITOR: "true", AI_CLIENT_POLL_SECS: "45", ENABLE_OS_LOG: "false", ENABLE_FIM: "false" },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const done = () => { if (child.exitCode === null) child.kill("SIGKILL"); resolve(out); };
+      const timer = setTimeout(done, 30_000);
+      child.stdout.on("data", (d) => { out += d.toString(); if (/Spool    :/.test(out)) { clearTimeout(timer); done(); } });
+      child.on("exit", () => { clearTimeout(timer); resolve(out); });
+    });
+    rmSync(dir, { recursive: true, force: true });
+    ok(/\[ai-client\] Started \(poll every 45s, metadata only\)/.test(armed),
+      "agent: enabled through config, the AI client collector is seen ARMED with its configured poll interval");
+    ok(/AIClient : enabled/.test(armed), "…and the startup banner reports it");
+  }
 
   // The MCP trust list is the agent's authority boundary; a change to it is a
   // supply-chain event with no other signal.
@@ -23275,6 +23310,73 @@ function goCaseWords(src: string, probe: string): string[] {
     const tool = read("tools/rule-pivot-audit.mjs");
     ok(/--rule/.test(tool) && /show the lines behind one lead/.test(tool),
       "905: the pivot audit can print the lines behind a single lead, which is how each of these was judged");
+  }
+}
+
+// ── 906. The actor is in the record; it was reaching no field ────────────────
+//
+// Five more pivot leads, and four of them had the same shape: the person IS in
+// the record, in a place nothing read. Google Workspace, Okta and Dropbox name
+// them in an `actor` object; Group Policy, vCenter and the backup tools name
+// them in the sentence. A proxy names neither, which is the other half of this.
+{
+  const rules = stripComments(readRuleSource());
+  const logicOf = (name: string) => {
+    const at = rules.indexOf(`name: "${name}"`);
+    ok(at >= 0, `906: the rule "${name}" is in the library`);
+    return rules.slice(at, rules.indexOf("timeWindowMinutes", at) + 40);
+  };
+
+  // A PROXY sees a client address and a URL. It has no process, and it writes
+  // `-` for the user unless the deployment authenticates — so both of these
+  // grouped every beacon and every paste-site upload in the estate into one
+  // empty bucket.
+  ok(/groupBy: "sourceIp"/.test(logicOf("C2 over a Cloud Storage or File-Sync API")),
+    "906: cloud-storage C2 is grouped by the client address, which a proxy record carries");
+  ok(!/groupBy: "process_name"/.test(logicOf("C2 over a Cloud Storage or File-Sync API")),
+    "906: …and not by a process, which a proxy never sees");
+  ok(/groupBy: "sourceIp"/.test(logicOf("Paste Site Data Upload")),
+    "906: paste-site uploads are grouped by the client address too");
+
+  // The actor family, in the normaliser: `actor.email` (Google Workspace),
+  // `actor.alternateId` (Okta), `actor.user.email` (Dropbox). Last in the list,
+  // so a record carrying an explicit `user` still prefers it.
+  {
+    const norm = read("server/logNormalizer.ts");
+    ok(/"actor\.email", "actor\.alternateId", "actor\.user\.email"/.test(norm),
+      "906: the normaliser reads the actor object those three products name the person in");
+    const i = norm.indexOf('"actor.email"');
+    const j = norm.indexOf('"SubjectUserName"');
+    ok(j >= 0 && i > j,
+      "906: …and reads it AFTER the explicit user fields, so no record changes meaning");
+  }
+
+  // The actor stated in prose, at the one place every parser passes through.
+  {
+    const lp = read("server/logParsers.ts");
+    ok(/const byActor = /.test(lp) && /if \(!result\.user\) \{/.test(lp),
+      "906: a record naming the actor only in its sentence still gets one, when the parser found none");
+    const at = lp.indexOf("const byActor = ");
+    const rx = lp.slice(at, lp.indexOf("\n", at));
+    // Both narrowings are the reason this is safe to run over every line.
+    ok(/delet\|creat\|modif/.test(rx),
+      "906: …gated on a VERB of actorship, so `delivered by mail@relay` is not read as a person doing something");
+    ok(/\[A-Za-z0-9\._-\]\{1,64\}\(\?:\\\\/.test(rx) || rx.includes("@[A-Za-z0-9.-]"),
+      "906: …and on a principal carrying a domain separator, because a bare word after `by` is as often a mechanism");
+    // It has to be HERE and not in the normaliser: `user` is resolved from the
+    // COLUMN and returns immediately, so a user that exists only in the
+    // normalized payload is invisible to every groupBy — and the threshold
+    // recount narrows on that same column.
+    ok(/resolveEntryField reads from the SQL COLUMN/.test(lp),
+      "906: …and the reason it lives at the parse choke point is written down");
+  }
+
+  // Two leads examined and deliberately not fixed. A lead generator that only
+  // ever produces edits is not being read.
+  {
+    const tool = read("tools/rule-pivot-audit.mjs");
+    ok(/LEADS and this is NOT a gate/.test(tool),
+      "906: the audit still says it is leads, which is what lets a lead be answered with `no`");
   }
 }
 

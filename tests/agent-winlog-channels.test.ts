@@ -295,6 +295,63 @@ async function main() {
     ok(DEFAULT_CHANNELS.some((c: string) => c.startsWith("Application|") && /Level=/.test(c)), "…and Application the same way");
   }
 
+  section("5b. two specs on one channel keep two cursors");
+  {
+    // Specs are de-duplicated by name|predicate, so "System|(Level=1 or Level=2)"
+    // and "System|EventID=7045" are both legitimate — but the cursor map was
+    // keyed by channel NAME alone, so the first spec's poll advanced the shared
+    // cursor past everything the second spec's predicate selects, and the
+    // second silently lost its events every poll.
+    const state = { text: "" };
+    const emitted: any[] = [];
+    const cmds: string[] = [];
+    // Level events (7000/7036 at Level 1-2) sit at records 501-502; the 7045
+    // (service installed, Level 4) at 503. Newest is 510 for the seed.
+    const exec = (cmd: string) => {
+      cmds.push(cmd);
+      if (/\/rd:true \/f:xml/.test(cmd)) return evt(510, 1, 4, "", "System");
+      const after = parseInt(cmd.match(/EventRecordID>(\d+)/)?.[1] ?? "0", 10);
+      if (/Level=1 or Level=2/.test(cmd)) {
+        return [evt(511, 7036, 2), evt(512, 7000, 1)].filter((_, i) => 511 + i > after).join("");
+      }
+      if (/EventID=7045/.test(cmd)) {
+        return [evt(513, 7045, 4, "<Data Name='ServiceName'>evil</Data>")].filter(() => 513 > after).join("");
+      }
+      return "";
+    };
+    const wl = createWinLog({
+      platform: "win32", channels: ["System|(Level=1 or Level=2)", "System|EventID=7045"], exec, log: () => {},
+      emit: (e: any) => emitted.push(e), readState: () => state.text, writeState: (t: string) => { state.text = t; },
+    });
+    wl.start();
+    eq(wl.channels().length, 2, "both specs are kept — they are different queries on the same channel");
+    eq(wl.poll(), 0, "the first poll seeds each spec");
+    const cursors = wl.cursors();
+    ok(cursors["System|(Level=1 or Level=2)"] === 510 && cursors["System|EventID=7045"] === 510,
+      `each spec has its OWN cursor, keyed by the spec (${JSON.stringify(cursors)})`);
+    eq(wl.poll(), 3, "the next poll ships the two Level events AND the 7045 — the second spec no longer loses to the first's cursor");
+    const ids = emitted.map((e) => e.metadata.event_id).sort();
+    eq(JSON.stringify(ids), JSON.stringify([7000, 7036, 7045]), "…all three event ids arrive");
+    const after = wl.cursors();
+    ok(after["System|(Level=1 or Level=2)"] === 512 && after["System|EventID=7045"] === 513, "…and each cursor advanced to ITS last shipped record");
+    eq(wl.poll(), 0, "nothing is shipped twice");
+    ok(!("System" in after), "no bare-name cursor is written for a predicate spec");
+
+    // A cursor file from before the fix (keyed by name) migrates: the predicate
+    // spec continues from the shared cursor rather than re-seeding at the newest
+    // record, so nothing that arrived while the agent was down is skipped.
+    const old = { text: JSON.stringify({ System: 511 }) };
+    const em2: any[] = [];
+    const wl2 = createWinLog({
+      platform: "win32", channels: ["System|EventID=7045"], exec, log: () => {},
+      emit: (e: any) => em2.push(e), readState: () => old.text, writeState: (t: string) => { old.text = t; },
+    });
+    wl2.start();
+    eq(wl2.cursors()["System|EventID=7045"], 511, "a name-keyed cursor from the old file seeds the spec's own cursor");
+    eq(wl2.poll(), 1, "…and the poll ships what arrived after it instead of re-seeding at the newest record");
+    ok(!cmds.slice(-2).some((c) => /\/rd:true/.test(c)), "…without a seed query");
+  }
+
   section("6. wiring: the agent builds it, pushes reach it, self-protect covers it, the console describes it");
   {
     const agent = readFileSync(join(ROOT, "agent/exsiem-agent.js"), "utf8");

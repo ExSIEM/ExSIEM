@@ -711,7 +711,16 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const protocol = str(pick(raw, ["proto", "protocol", "transport"]));
 
   const actionRaw = str(pick(raw, ["action", "act", "fw-action", "event_action", "event.action", "outcome", "status", "result", "disposition"]));
-  const userRaw = str(pick(raw, ["user", "username", "userName", "user_name", "SubjectUserName", "TargetUserName", "account", "auth_user", "cs-username", "uid"]));
+  // THE ACTOR FAMILY. Google Workspace, Okta and Dropbox all name the person in
+  // an `actor` object and nowhere else — `actor.email`, `actor.alternateId`,
+  // `actor.user.email` — so a record POSTed to the ingest API resolved `user`
+  // to "" and every rule grouping or counting by user over those products put
+  // the whole tenant in one bucket. Measured on a real Drive sharing record:
+  // `file_id` resolved through the raw-payload tier and the person who shared
+  // the document did not. Last in the list, so a record carrying both an
+  // explicit `user` and an `actor` still prefers the explicit one.
+  const userRaw = str(pick(raw, ["user", "username", "userName", "user_name", "SubjectUserName", "TargetUserName", "account", "auth_user", "cs-username", "uid",
+    "actor.email", "actor.alternateId", "actor.user.email"]));
 
   const threatScoreRaw = pick(raw, ["threat_score", "risk_score", "severity_score", "priority"]);
   const threatScore = clampThreatScore(threatScoreRaw);
