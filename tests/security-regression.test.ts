@@ -10,6 +10,7 @@
  * Run:  npx tsx tests/security-regression.test.ts
  */
 import { readFileSync, existsSync, readdirSync, mkdtempSync, rmSync } from "fs";
+import { load as loadYaml } from "js-yaml";
 import { spawn } from "child_process";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
@@ -1796,10 +1797,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 123. ClickHouse must be wired into the deploy production stack ───────────────
 {
-  const dc = read("deploy/docker-compose.yml");
-  ok(/clickhouse:\s*\n\s*image: clickhouse\/clickhouse-server/.test(dc) &&
-     /CLICKHOUSE_URL=http:\/\/clickhouse:8123/.test(dc),
-    "deploy/docker-compose.yml: must include a ClickHouse service and wire CLICKHOUSE_URL into the app");
+  // Parsed, not pattern-matched. This assertion used to require the service key
+  // and its `image:` to be ADJACENT lines, which is a formatting accident and
+  // not the property: adding a `labels:` entry to the service (2.1339.0 audit,
+  // L-06, which marks every object this stack owns) broke it while ClickHouse
+  // was still present and still wired. The property is that the production
+  // stack RUNS ClickHouse and points the app at it.
+  const dcDoc = loadYaml(read("deploy/docker-compose.yml")) as any;
+  const chSvc = dcDoc?.services?.clickhouse;
+  ok(typeof chSvc?.image === "string" && /^clickhouse\/clickhouse-server/.test(chSvc.image),
+    `deploy/docker-compose.yml: runs a ClickHouse service (image: ${chSvc?.image ?? "no clickhouse service"})`);
+  const appEnv: string[] = ([] as string[]).concat(dcDoc?.services?.exsiem?.environment ?? []);
+  ok(appEnv.some((e) => /^CLICKHOUSE_URL=http:\/\/clickhouse:8123/.test(String(e))),
+    "deploy/docker-compose.yml: …and wires CLICKHOUSE_URL at it, so the app uses the tier rather than falling back to Postgres");
 }
 
 // ── 124. ClickHouse DDL column clauses must put DEFAULT before CODEC ─────────────
@@ -22866,17 +22876,25 @@ function goCaseWords(src: string, probe: string): string[] {
   // rule counted zero forever. tests/mass-download-counts-distinct-objects.test.ts
   // drives the real fire path; these pin the composers that feed it.
   {
+    // These pinned the exact SPELLING of the expression, so the 2.1339.0 audit's
+    // M-05 fix — carrying a collision-resistant digest of the whole key instead
+    // of a bare 200-character truncation — read as a regression when it was the
+    // opposite. What 901 defends is that the object identity reaches `fields`
+    // at all, because `uniqueField: "object_key"` resolved to "" when it did not
+    // and the rule counted zero forever. The end-to-end proofs are
+    // tests/mass-download-counts-distinct-objects.test.ts and
+    // tests/mass-download-long-shared-prefix-keys.test.ts.
     const ct = read("server/parsers/pack01-cef.ts");
-    ok(/objectKey: obj\.requestParameters\.key\.slice/.test(ct),
-      "901: the CloudTrail composer puts the S3 object key in `fields`, which is what becomes `file.path`");
+    ok(/objectKey: canonicalObjectIdentity\(obj\.requestParameters\.key\)/.test(ct),
+      "901: the CloudTrail composer puts the S3 object identity in `fields`, which is what becomes `file.path`");
     const s3 = read("server/parsers/pack12-batch-80-json-parsers.ts");
     // Guarded, not merely absent: the clause must still print when there IS an
     // error, which is the failure mode of every fix in this family.
     ok(/errorCode \? `error=\$\{errorCode\}` : ""/.test(s3),
       "901: …and the S3 parser's `error=` clause is conditional, so a SUCCESSFUL read no longer ends with an empty one");
-    ok(/objectKey: String\(key\)\.slice/.test(s3),
-      "901: …and that parser carries the object key into `fields` too, since a record can reach either S3 composer");
-    ok(/uriParts\?\.\[1\]/.test(s3) && /blobName: blobPath/.test(s3),
+    ok(/objectKey: canonicalObjectIdentity\(String\(key\)\)/.test(s3),
+      "901: …and that parser carries the object identity into `fields` too, since a record can reach either S3 composer — and resolves it the SAME way, or the count depends on which shape arrived");
+    ok(/uriParts\?\.\[1\]/.test(s3) && /blobName: canonicalObjectIdentity\(blobPath\)/.test(s3),
       "901: …and the Azure Blob parser reads the container and blob out of the request URI, which is where Azure puts them");
     const dec = read("server/parsers/pack17-batch-15-json-parsers.ts");
     ok(/obj\.victim_ip \? `victim=/.test(dec) && /decoy=\$\{String\(obj\.decoy/.test(dec),

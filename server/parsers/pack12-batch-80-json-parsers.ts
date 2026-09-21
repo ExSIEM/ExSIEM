@@ -2622,7 +2622,10 @@ export function parseAWSS3Json(obj: any): NormalizedLog | null {
     // the same fix in the CloudTrail composer.
     fields: {
       ...(bucket ? { bucket: String(bucket) } : {}),
-      ...(key ? { objectKey: String(key).slice(0, 200) } : {}),
+      // Identity, not display — the same M-05 fix as the CloudTrail composer.
+      // A record can reach EITHER S3 composer, so both must resolve distinct
+      // objects the same way or the rule counts differently depending on shape.
+      ...(key ? { objectKey: canonicalObjectIdentity(String(key)) } : {}),
     },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAWSS3Json",
