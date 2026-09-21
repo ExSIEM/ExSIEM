@@ -94,8 +94,34 @@ gh_token() {
   if [ -n "${EXSIEM_RELEASE_TOKEN:-}" ]; then printf '%s' "$EXSIEM_RELEASE_TOKEN"; return; fi
   if [ -n "${GITHUB_TOKEN:-}" ]; then printf '%s' "$GITHUB_TOKEN"; return; fi
   command -v git >/dev/null 2>&1 || return 0
+
+  # IT MUST NEVER ASK. `git credential fill` prompts for a username and password
+  # when no stored credential answers, and it prompts on /dev/tty — which
+  # `2>/dev/null` does not touch. This script is run BY THE INSTALLER, so that
+  # prompt stops an install dead. Observed on a real install:
+  #
+  #     [INFO]  Caching the Windows agent MSI from the GitHub Release...
+  #     Username for 'https://github.com':
+  #     Password for 'https://…@github.com':
+  #
+  # three times, in the middle of an unattended run. Worse than the wait: under
+  # `curl … | sudo bash` there is no human on that terminal and `read` consumes
+  # the next lines of the INSTALLER'S OWN SOURCE as the answer.
+  #
+  # GIT_TERMINAL_PROMPT=0 makes git fail instead of asking. GIT_ASKPASS wins
+  # over core.askPass, so a configured GUI helper cannot open a dialog either,
+  # and DISPLAY= stops an X askpass being found at all. A credential HELPER
+  # (store, cache, libsecret) still answers silently — which is the whole point
+  # of asking git in the first place.
+  #
+  # The timeout is the backstop: a helper that hangs (a locked keyring, a
+  # credential manager waiting on a browser) would otherwise hang the install
+  # with no prompt to explain it.
+  _cred_timeout=""
+  command -v timeout >/dev/null 2>&1 && _cred_timeout="timeout 15"
   printf 'protocol=https\nhost=github.com\n\n' \
-    | git credential fill 2>/dev/null \
+    | GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/true SSH_ASKPASS=/bin/true DISPLAY= \
+      $_cred_timeout git credential fill 2>/dev/null \
     | sed -n 's/^password=//p' | head -1
 }
 

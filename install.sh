@@ -2640,7 +2640,7 @@ setup_application() {
     # the Agents page reports the state.
     if [[ "$NETWORK_OFFLINE" != "true" ]]; then
         print_status "Building the Windows agent executable (fetches and verifies the official node.exe once)..."
-        if sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" bash -c "cd '$INSTALL_DIR' && npm run --silent agent:exe" 2>&1 | sed 's/^/    /'; then
+        if ( set -o pipefail; sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" bash -c "cd '$INSTALL_DIR' && npm run --silent agent:exe" 2>&1 | sed 's/^/    /' ); then
             print_success "Windows agent executable ready (Agents page serves ExSIEMAgent.exe; .exe agents can self-upgrade)"
         else
             print_warning "Windows agent executable not built — the Agents page will build it on the first download. To do it now: cd $INSTALL_DIR && npm run agent:exe"
@@ -2656,7 +2656,18 @@ setup_application() {
     # reports the exact state and offers the PowerShell installer meanwhile.
     if [[ "$NETWORK_OFFLINE" != "true" ]]; then
         print_status "Caching the Windows agent MSI from the GitHub Release..."
-        if sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /'; then
+        # `set -o pipefail` in a subshell, and it is the whole verdict. A
+        # pipeline's exit status is its LAST command's — `sed` — which always
+        # succeeds, so this `if` took the SUCCESS branch no matter what
+        # happened upstream. Observed on a real install:
+        #
+        #     Could not download ExSIEMAgent-1.29.7.msi from GitHub Releases.
+        #     [OK]    Windows agent MSI cached (Agents page will serve ExSIEMAgent.msi)
+        #
+        # The failure and the green tick, three lines apart. Same defect class
+        # as the apt index that reported "System up to date" — the `| sed`
+        # indent, added to make the output tidy, silently disabled the check.
+        if ( set -o pipefail; sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /' ); then
             print_success "Windows agent MSI cached (Agents page will serve ExSIEMAgent.msi)"
         else
             print_warning "Windows agent MSI not cached — Windows downloads use the PowerShell installer until you run: bash $INSTALL_DIR/tools/fetch-agent-msi.sh"
@@ -4536,7 +4547,7 @@ sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The 
 # Best-effort: never fails an update.
 if [[ -f "$INSTALL_DIR/tools/prepare-agent-exe.mjs" ]]; then
     log "Building the Windows agent executable for this version..."
-    if sudo -u "$SVC_USER" HOME="$INSTALL_DIR" bash -c "cd '$INSTALL_DIR' && npm run --silent agent:exe" 2>&1 | sed 's/^/    /'; then
+    if ( set -o pipefail; sudo -u "$SVC_USER" HOME="$INSTALL_DIR" bash -c "cd '$INSTALL_DIR' && npm run --silent agent:exe" 2>&1 | sed 's/^/    /' ); then
         log "Windows agent executable ready"
     else
         warn "Windows agent executable not built — the Agents page builds it on the first download, but .exe agents cannot self-upgrade until it exists. To do it now: cd $INSTALL_DIR && npm run agent:exe"
@@ -4564,7 +4575,7 @@ fi
 # and the Agents page serves the package for the version in the running source.
 # Best-effort — never fails an update; the page reports the state either way.
 if [[ -x "$INSTALL_DIR/tools/fetch-agent-msi.sh" || -f "$INSTALL_DIR/tools/fetch-agent-msi.sh" ]]; then
-    if sudo -u "$SVC_USER" HOME="$INSTALL_DIR" bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /'; then
+    if ( set -o pipefail; sudo -u "$SVC_USER" HOME="$INSTALL_DIR" bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /' ); then
         log "Windows agent MSI cached"
     else
         warn "Windows agent MSI not cached (no internet, or no release carries this agent version yet) — Windows downloads use the PowerShell installer until: bash $INSTALL_DIR/tools/fetch-agent-msi.sh"

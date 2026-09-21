@@ -251,6 +251,8 @@ jobs:
         run: npx tsx tests/self-signed-cert-covers-every-address.test.ts
       - name: A reinstall whose rotated DB password is rejected stops instead of breaking the install
         run: npx tsx tests/install-stops-on-rejected-db-password.test.ts
+      - name: The agent .exe/.msi steps report what happened, and never stop to ask for a GitHub login
+        run: npx tsx tests/install-agent-artifact-steps-report-truthfully.test.ts
       - name: The server binds HOST and refuses a non-IP value (M-02)
         run: npx tsx tests/server-bind-host.test.ts
       - name: Compose keeps backups and the ingest spool on volumes, and Caddy trusts one hop (M-01, M-08, M-09)
