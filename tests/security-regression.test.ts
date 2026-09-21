@@ -16854,7 +16854,7 @@ function goCaseWords(src: string, probe: string): string[] {
   for (const f of files) {
     const src = read(f);
     for (const m of src.matchAll(/createSecurityAuditEvent\(\{/g)) {
-      let i = src.indexOf("{", m.index! + "createSecurityAuditEvent(".length);
+      const i = src.indexOf("{", m.index! + "createSecurityAuditEvent(".length);
       let depth = 0, j = i;
       for (; j < src.length; j++) {
         if (src[j] === "{") depth++;
@@ -19156,7 +19156,7 @@ function goCaseWords(src: string, probe: string): string[] {
       .map((f) => "server/rules/" + f)];
   const nocomments = (t: string) => t.replace(/^[ \t]*\/\/[^\n]*$/gm, "");
   const lenses: { name: string; pos: RegExp[]; neg: RegExp[] }[] = [];
-  let seqMulti: string[] = [];
+  const seqMulti: string[] = [];
   for (const f of files) {
     if (!existsSync(join(ROOT, f))) continue;
     const src = nocomments(read(f));
@@ -20644,7 +20644,35 @@ function goCaseWords(src: string, probe: string): string[] {
     }
     return (line: string) => pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
   };
+  // The section stopped here. The matcher was compiled and then nothing was
+  // asked of it — "the two rules that read all of it" read nothing, and an
+  // unused local is all that said so. Every claim the rule makes in its own
+  // comments is testable against the records built above, so ask it.
   const firesRole = compile("Azure Subscription Owner or Role-Granting Role Assigned");
+  const firesGlobalAdmin = compile("Azure Global Administrator Role Assigned");
+  const grantOf = (guid: string) => String((parseLogLine(act("Microsoft.Authorization/roleAssignments/write", {
+    properties: { requestbody: JSON.stringify({ Properties: { PrincipalType: "User", Scope: "/subscriptions/aaaa",
+      RoleDefinitionId: `/subscriptions/aaaa/providers/Microsoft.Authorization/roleDefinitions/${guid}` } }) },
+  })) as any)?.message);
+
+  ok(firesRole(String(grant?.message)),
+    "881: …and the rule FIRES on the message the parser produced — an Owner assignment is the thing it exists for");
+  ok(firesRole(grantOf("18d7d88d-d35e-4fb5-a5c3-7773c20a72d9")),
+    "881: …and on User Access Administrator, the other built-in role that can hand out access");
+  // Contributor is the most-assigned role in any estate, cannot grant roles,
+  // and the rule's own comment says it is left out deliberately. Pinned here,
+  // or a later sweep adds the GUID "for completeness" and the rule becomes an
+  // alarm on routine onboarding.
+  ok(!firesRole(grantOf("b24988ac-6180-42a0-ab88-20f7382dd24c")),
+    "881: …and NOT on Contributor, which every engineer is given and which cannot grant a role");
+  ok(!firesRole(String(p1?.message)),
+    "881: …and not on a roleAssignments/write whose body named no role — the operation alone is not a grant");
+  ok(!firesRole(String(secret?.message)),
+    "881: …and not on the Key Vault secret write, which is a different operation entirely");
+  // Two criticals for one grant is two pieces of triage. The Entra rule keys on
+  // DIRECTORY role assignments; this record is a resource-manager one.
+  ok(!firesGlobalAdmin(String(grant?.message)),
+    "881: …and the Entra Global Administrator rule does not also claim this ARM record");
 }
 
 
