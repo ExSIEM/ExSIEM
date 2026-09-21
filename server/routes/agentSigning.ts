@@ -15,15 +15,24 @@
  * key → agent row, status, certificate pin); it is passed in rather than
  * imported because it only exists inside registerRoutes.
  *
- * Registered from inside registerRoutes, BEFORE GET /api/agents/:id, so the
- * literal path is never captured as an :id — the same rule /version and
- * /manifest-key follow.
+ * GET /api/agents/manifest-key lives here too: superadmin only, it returns the
+ * value agents must hold as UPDATE_VERIFY_TOKEN (the dedicated manifest key
+ * when configured, else the key derived from the master — never the master
+ * itself) and the same Ed25519 public key, so a golden image can carry both.
+ *
+ * Both are registered from inside registerRoutes, BEFORE GET /api/agents/:id,
+ * so the literal paths are never captured as an :id — the rule /version and
+ * /config follow.
  *
  * #StumpIndustriesLLC;)
  */
 
 import type { Express, Request, RequestHandler, Response } from "express";
+import { effectiveManifestVerifyToken } from "../activeResponse";
 import { agentSigningKeyDescriptor } from "../agentSigning";
+import { isAuthenticated } from "../auth";
+import { requireSuperAdmin } from "../rbac";
+import { SecurityEvents, apiLimiter, auditLog, enforceTenantIsolation } from "../security";
 
 export type AuthenticateAgent = (req: Request, res: Response) => Promise<unknown | null>;
 
@@ -32,6 +41,18 @@ export function registerAgentSigningRoutes(
   authenticateAgent: AuthenticateAgent,
   agentLimiter?: RequestHandler,
 ): void {
+  // enforceTenantIsolation is async, which the linter reads as a misused
+  // promise in a middleware slot; it stays spelled out here because the
+  // route-scope and route-inventory gates read guards by name.
+  app.get("/api/agents/manifest-key", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, (req: Request, res: Response) => {
+    auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { action: "agent_manifest_key_read" }, req);
+    res.json({
+      dedicated: Boolean((process.env.AGENT_MANIFEST_SIGNING_KEY ?? "").trim()),
+      updateVerifyToken: effectiveManifestVerifyToken(),
+      signingKey: agentSigningKeyDescriptor(),
+    });
+  });
+
   const middleware: RequestHandler[] = agentLimiter ? [agentLimiter] : [];
   async function handle(req: Request, res: Response): Promise<void> {
     try {

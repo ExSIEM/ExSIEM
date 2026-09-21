@@ -1,9 +1,9 @@
 {
-  "total": 3438,
+  "total": 3433,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 419,
-    "@typescript-eslint/no-misused-promises": 1953,
-    "@typescript-eslint/no-unused-vars": 878,
+    "@typescript-eslint/no-misused-promises": 1952,
+    "@typescript-eslint/no-unused-vars": 877,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
     "no-case-declarations": 2,
@@ -15,7 +15,7 @@
     "no-unused-vars": 25,
     "no-useless-assignment": 81,
     "no-useless-catch": 2,
-    "prefer-const": 64
+    "prefer-const": 61
   },
   "byFile": {
     "client/src/App.tsx": 1,
@@ -265,9 +265,10 @@
     "server/reparseEngine.ts": 1,
     "server/reportGenerator.ts": 1,
     "server/retentionEngine.ts": 10,
-    "server/routes.ts": 769,
+    "server/routes.ts": 767,
     "server/routes/agentIdentity.ts": 22,
     "server/routes/agentInstallerCapabilities.ts": 1,
+    "server/routes/agentSigning.ts": 1,
     "server/routes/aiAgent.ts": 14,
     "server/routes/aiModels.ts": 14,
     "server/routes/attackPaths.ts": 15,
@@ -329,7 +330,7 @@
     "tests/agent-config-clamps.test.ts": 1,
     "tests/agent-credguard.test.ts": 1,
     "tests/agent-enrollment-live.test.ts": 1,
-    "tests/agent-exe-build.test.ts": 4,
+    "tests/agent-exe-build.test.ts": 2,
     "tests/agent-identity.test.ts": 1,
     "tests/agent-installed-startup.test.ts": 1,
     "tests/agent-ktelemetry.test.ts": 1,
@@ -338,7 +339,6 @@
     "tests/agent-proxy.test.ts": 1,
     "tests/agent-remote-upgrade.test.ts": 1,
     "tests/agent-removal.test.ts": 1,
-    "tests/agent-rootcheck.test.ts": 2,
     "tests/agentic-offense-tenant-write.test.ts": 1,
     "tests/ai-acl-fails-closed.test.ts": 1,
     "tests/ai-agent-identity-db.test.ts": 3,

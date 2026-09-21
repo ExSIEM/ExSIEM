@@ -48,7 +48,7 @@ import { recordAgentDecoyEvent } from "./deceptionEngine";
 export const AGENT_TELEMETRY_CATEGORIES = new Set(
   ["file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security"].map(foldLogCategory),
 );
-import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, requireSuperAdmin, effectiveRoleFor } from "./rbac";
+import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, effectiveRoleFor } from "./rbac";
 import { redactPlatformTelemetry } from "./platformTelemetryScope";
 import { setupAuth, isAuthenticated, recordLoginEvent, recordSessionCreation, invalidateAuthUserCache } from "./auth";
 
@@ -5069,23 +5069,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
-  // Machine endpoint: the agent polls this (Bearer auth) to discover the
-  // current signed agent runtime version + manifest for self-upgrade. MUST be
-  // registered BEFORE GET /api/agents/:id — like /config — so the literal path
-  // is never captured as an :id. Returns { version, files:[{name,sha256,size}],
-  // signature }. See server/agentVersion.ts for the trust model.
-  // The value agents must hold as UPDATE_VERIFY_TOKEN — the dedicated key when
-  // configured, else the key derived from the master. Superadmin only; the
-  // master key itself is never returned.
-  app.get("/api/agents/manifest-key", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
-    auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { action: "agent_manifest_key_read" }, req);
-    // signingKey is the PUBLIC half of the Ed25519 key that signs manifests
-    // and actions, so a superadmin can bake it into a golden image and skip
-    // trust-on-first-use (server/routes/agentSigning.ts).
-    res.json({ dedicated: Boolean((process.env.AGENT_MANIFEST_SIGNING_KEY ?? "").trim()), updateVerifyToken: effectiveManifestVerifyToken(), signingKey: agentSigningKeyDescriptor() });
-  });
-  // GET /api/agents/signing-key — agent-authenticated; registered before
-  // GET /api/agents/:id like /version so the literal path is never an :id.
+  // GET /api/agents/manifest-key (superadmin: the UPDATE_VERIFY_TOKEN value and
+  // the Ed25519 public key) and GET /api/agents/signing-key (agent-authenticated)
+  // live in server/routes/agentSigning.ts; registered BEFORE GET /api/agents/:id
+  // — like /config and /version — so the literal paths are never captured as an :id.
   registerAgentSigningRoutes(app, authenticateAgent, agentLimiter);
   app.get("/api/agents/version", agentLimiter, async (req, res) => {
     try {
