@@ -219,7 +219,7 @@ export function defaultRouteAddress(timeoutMs = 400): Promise<string | null> {
       sock.on("error", () => { close(); oneFailed(); });
       try {
         sock.connect(53, dest, () => {
-          let addr: string | null = null;
+          let addr: string | null;
           try { addr = sock.address().address || null; } catch { addr = null; }
           close();
           // 0.0.0.0 means the kernel declined to commit to a source address.

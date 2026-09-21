@@ -11,6 +11,11 @@
  *           help" — the exporter records the loss and advances. Reporting a
  *           writer-saturation drop that way tells the exporter to throw away
  *           data ExSIEM needs re-sent, and tells the operator a filter did it.
+ *   gRPC    `server/otlpGrpc.ts` hard-coded the SAME "noise filter" string for
+ *           every drop and fed it the aggregate count at grpc-status OK. The
+ *           HTTP halves of M-03 were fixed without it, so an exporter speaking
+ *           OTLP/gRPC — the default transport of the OpenTelemetry Collector —
+ *           kept being told its lost telemetry was discarded on purpose.
  *   agent   `agent/exsiem-otlp.js` caught a failing `enqueue`, incremented an
  *           internal `stats.rejected` that only ever reached the agent's own
  *           stdout, and then answered the OTLP FULL-SUCCESS message — empty
@@ -288,6 +293,89 @@ console.log("\n=== agent receiver: a PARTIAL enqueue failure refuses the whole e
       `…naming exactly what was and was not held (accepted ${j.accepted}, rejected ${j.rejected}); the re-send is safe because the server write path is idempotent by event id`);
   } finally {
     try { recv.stop(); } catch { /* ignore */ }
+  }
+}
+
+// ── The real gRPC receiver, with the writer forced to refuse ────────────────
+// OTLP/gRPC is the Collector's DEFAULT exporter transport, so this is the lane
+// most real deployments use. It carries no HTTP status of its own — every gRPC
+// reply is HTTP 200 and the verdict rides in the `grpc-status` trailer — so the
+// retryable refusal here is UNAVAILABLE (14), which is what an OTLP exporter
+// retries, and the deliberate one stays OK (0) with a partial_success body.
+console.log("\n=== gRPC receiver: forced backpressure, then forced policy loss ===");
+{
+  process.env.ENABLE_OTLP_GRPC = "true";
+  process.env.OTLP_GRPC_BIND = "127.0.0.1";
+  const { startOtlpGrpcServer, stopOtlpGrpcServer } = await import("../server/otlpGrpc");
+  const http2 = await import("node:http2");
+  const { freePort } = await import("./_free-port");
+
+  const vint = (n: number): Buffer => {
+    const out: number[] = []; let v = n >>> 0;
+    while (v > 0x7f) { out.push((v & 0x7f) | 0x80); v >>>= 7; } out.push(v);
+    return Buffer.from(out);
+  };
+  const gtag = (f: number, w: number) => vint((f << 3) | w);
+  const ld = (f: number, b: Buffer) => Buffer.concat([gtag(f, 2), vint(b.length), b]);
+  const gstr = (f: number, v: string) => ld(f, Buffer.from(v, "utf8"));
+  const f64 = (f: number, big: bigint) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(big); return Buffer.concat([gtag(f, 1), b]); };
+  const vfield = (f: number, n: number) => Buffer.concat([gtag(f, 0), vint(n)]);
+  const kv = (k: string, v: string) => Buffer.concat([gstr(1, k), ld(2, gstr(1, v))]);
+  const rec = Buffer.concat([f64(1, 1700000000000000000n), vfield(2, 17), gstr(3, "ERROR"), ld(5, gstr(1, "gw timeout"))]);
+  const LOGS_REQ = ld(1, Buffer.concat([ld(1, ld(1, kv("service.name", "checkout"))), ld(2, Buffer.concat([ld(1, gstr(1, "x")), ld(2, rec)]))]));
+  const frame = (m: Buffer) => { const h = Buffer.alloc(5); h[0] = 0; h.writeUInt32BE(m.length, 1); return Buffer.concat([h, m]); };
+
+  // What the writer did with the batch, set per case.
+  let verdict: any = { dropped: 0, accepted: 1, policyDropped: 0, backpressureDropped: 0, total: 1 };
+  const port = await freePort();
+  process.env.OTLP_GRPC_PORT = String(port);
+  startOtlpGrpcServer({
+    resolveTenant: async () => "tenant-1",
+    ingest: async () => verdict,
+  } as any);
+  await new Promise((r) => setTimeout(r, 250));
+
+  const call = (): Promise<{ status: string; message: string; body: Buffer }> => new Promise((resolve, reject) => {
+    const c = http2.default.connect(`http://127.0.0.1:${port}`);
+    c.on("error", reject);
+    const req = c.request({
+      ":method": "POST", ":path": "/opentelemetry.proto.collector.logs.v1.LogsService/Export",
+      "content-type": "application/grpc+proto", te: "trailers", "x-api-key": "k",
+    });
+    let tr: any = {}; const chunks: Buffer[] = [];
+    req.on("trailers", (t) => { tr = t; });
+    req.on("data", (d) => chunks.push(d as Buffer));
+    req.on("end", () => { c.close(); resolve({ status: String(tr["grpc-status"]), message: decodeURIComponent(String(tr["grpc-message"] ?? "")), body: Buffer.concat(chunks) }); });
+    req.on("error", reject);
+    req.end(frame(LOGS_REQ));
+  });
+
+  try {
+    // 1. Backpressure: the writer shed it. Retryable, and it must not be a body
+    //    that tells the exporter the loss was intentional.
+    verdict = { dropped: 1, accepted: 0, policyDropped: 0, backpressureDropped: 1, total: 1 };
+    const b = await call();
+    ok(b.status === "14", `an unheld record answers grpc-status 14 UNAVAILABLE, which an OTLP exporter retries — got ${b.status}`);
+    ok(/did not retain/i.test(b.message), `…and the grpc-message says it was not retained ("${b.message.slice(0, 80)}")`);
+    ok(!/noise filter/i.test(b.message), "…and does NOT blame the noise filter, which never ran");
+    ok(/re-send/i.test(b.message), "…and tells the exporter to re-send, which is the whole point of a retryable code");
+    ok(b.body.length === 0, `…with no partial_success body, which would have said the loss was deliberate (${b.body.length} bytes)`);
+
+    // 2. Policy: the noise filter really did discard it. Deliberate, so OK with
+    //    partial_success — the exporter should NOT re-send this one.
+    verdict = { dropped: 1, accepted: 0, policyDropped: 1, backpressureDropped: 0, total: 1 };
+    const p = await call();
+    ok(p.status === "0", `a noise-filter drop stays grpc-status 0 (OK) — got ${p.status}`);
+    ok(p.body.length > 5, `…and carries a partial_success body (${p.body.length} bytes)`);
+    ok(/do not re-send|deliberate/i.test(p.body.toString("utf8")), "…whose reason says the drop was deliberate");
+
+    // 3. No loss at all is still a plain empty full-success.
+    verdict = { dropped: 0, accepted: 1, policyDropped: 0, backpressureDropped: 0, total: 1 };
+    const okr = await call();
+    ok(okr.status === "0" && okr.body.length === 5 && okr.body.readUInt32BE(1) === 0,
+      `a fully retained export is an empty full-success message (status ${okr.status}, ${okr.body.length} bytes)`);
+  } finally {
+    try { stopOtlpGrpcServer(); } catch { /* ignore */ }
   }
 }
 

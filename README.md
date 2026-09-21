@@ -199,6 +199,17 @@ git clone https://github.com/Arkus626/ExSIEM-fixed.git && cd ExSIEM-fixed
 bash scripts/quickstart.sh        # writes .env with fresh secrets, then: docker compose up -d --build
 ```
 
+The quick-start stack keeps its data: alongside PostgreSQL, ClickHouse and Redis
+it declares `exsiem_backups` and `exsiem_ingest_spool` and points `BACKUP_DIR` and
+`INGEST_SPOOL_DIR` at them. The spool holds events this node has **already
+acknowledged** to their sender while they wait for storage, so leaving it in the
+container's writable layer meant an image update or a forced recreate threw
+acknowledged events away. `docker compose down` and a recreate keep both volumes;
+`bash scripts/quickstart.sh destroy` deletes them with everything else. It is a
+lab stack, not a production one — nothing terminates TLS in front of it, which is
+why the web port binds `127.0.0.1` and why [DEPLOYMENT.md](DEPLOYMENT.md) lists
+`deploy/docker-compose.yml` plus the TLS overlay as the production topology.
+
 Then open the URL the installer printed (`https://<your-server>`; a self-signed
 certificate warns once) — or `http://localhost:5000` for the Docker quick start —
 register the first admin at `/register` (local network only, by design), and follow
@@ -6211,7 +6222,7 @@ sudo bash install.sh [OPTIONS]
 
 **A standalone or manager install must choose exactly one of `--tls-self-signed`, `--tls-cert`+`--tls-key` or `--allow-plaintext`.** With none of them the installer asks on a terminal and refuses everywhere else — a pipe, CI, `--yes` — *before* it changes anything on the host, naming the three. It used to default to plain HTTP: `COOKIE_SECURE=false`, an HTTP-only nginx site, `Nginx Full` opened in `ufw`, and `http://<ip>` printed as the address to use. Ingest and database nodes have no web front door and take no transport flag.
 
-With either TLS choice, nginx listens on 443, redirects HTTP→HTTPS (except `/api/health` which stays plaintext for load-balancer probes), enables HSTS, and the app sets `COOKIE_SECURE=true` so session cookies are HTTPS-only. The generated `.env` also pins the listener: `TRUSTED_PROXY_HOPS=1` (the nginx it configured is the one trusted hop, so rate limits, API-key IP allowlists and the first-admin registration gate see real client addresses) and, on a **standalone** host, `HOST=127.0.0.1` — nginx is the Node port's only client, so nothing on the network can reach the app directly and skip the proxy. A manager keeps `HOST=0.0.0.0` because its ingest nodes dial the port directly (restrict it to them: `ufw allow from <ingest-ip> to any port 5000 proto tcp`); an ingest node gets `TRUSTED_PROXY_HOPS=0`, having no proxy at all. Both values are preserved across re-runs once set. Reference: [docs/CONFIGURATION.md → Reverse Proxy and TLS](docs/CONFIGURATION.md#reverse-proxy-and-tls).
+With either TLS choice, nginx listens on 443, redirects HTTP→HTTPS (except `/api/health` which stays plaintext for load-balancer probes), enables HSTS, and the app sets `COOKIE_SECURE=true` so session cookies are HTTPS-only. The generated `.env` also pins the listener: `TRUSTED_PROXY_HOPS=1` (the nginx it configured is the one trusted hop, so rate limits, API-key IP allowlists and the first-admin registration gate see real client addresses) and, on a **standalone** host, `HOST=127.0.0.1` — nginx is the Node port's only client, so nothing on the network can reach the app directly and skip the proxy. A manager keeps `HOST=0.0.0.0` because its ingest nodes dial the port directly (restrict it to them: `ufw allow from <ingest-ip> to any port 5000 proto tcp`); an ingest node gets `TRUSTED_PROXY_HOPS=0`, having no proxy at all. Both values are preserved across re-runs once set. With `HOST=127.0.0.1` ExSIEM no longer prints a LAN address as reachable at the Node port, because nothing is listening there: it says the listener is loopback-only and asks for `PUBLIC_BASE_URL`, which is then the only address installers, QR codes and emailed links are built from. Reference: [docs/CONFIGURATION.md → Reverse Proxy and TLS](docs/CONFIGURATION.md#reverse-proxy-and-tls).
 
 **Examples:**
 
@@ -6462,6 +6473,12 @@ The uninstaller auto-detects your installation settings from the existing `.env`
 - `/etc/security/limits.conf` entries
 - `/var/log/exsiem*` log directories
 - SysV init scripts (for old-version compatibility)
+
+`uninstall.sh` removes a Compose stack only when it can prove the stack is yours:
+the `com.exsiem.stack` label ExSIEM's own compose files write, or a project name
+together with a verified install or config path. A project that merely happens to
+be named `exsiem-something` on a shared Docker host is reported, never removed
+unasked.
 
 **Uninstall flags:**
 
@@ -7538,17 +7555,27 @@ and the stale row needs pruning — visible and reversible, which an identity
 takeover would not be.
 
 > **The MSI is built in CI, not in this repository** — see
-> `.github/workflows/agent-msi.yml`. It is **Authenticode-signed only if you give
-> CI your own certificate** (`MSI_SIGNING_PFX_BASE64` / `MSI_SIGNING_PFX_PASSWORD`
-> secrets and an `MSI_SIGNING_SUBJECT` variable the build verifies the signer
-> against; the workflow header explains). Otherwise it ships **unsigned**, the
-> build's job summary says so, and an unsigned MSI that installs a SYSTEM-level
-> scheduled task will be flagged by SmartScreen and blocked by most application
-> allowlisting — sign it with your own certificate before a production rollout.
+> `.github/workflows/agent-msi.yml`. **A released MSI is Authenticode-signed or
+> it is not released.** Give CI your own certificate (`MSI_SIGNING_PFX_BASE64` /
+> `MSI_SIGNING_PFX_PASSWORD` secrets and an `MSI_SIGNING_SUBJECT` variable the
+> build verifies the signer against) or the release publishes with **no MSI
+> asset** — a package that installs a SYSTEM-level scheduled task has to
+> authenticate its publisher, and a `.sha256` from the same release proves
+> integrity, not origin. Push and pull-request builds still run unsigned and say
+> so in the job summary; that lane exists to prove the `.wxs` compiles.
 > On the server, `EXSIEM_MSI_EXPECTED_SIGNER=<certificate CN>` makes
-> `tools/fetch-agent-msi.sh` refuse any package not signed by that CN: the
-> `.sha256` sidecar comes from the same release and proves integrity, not origin.
+> `tools/fetch-agent-msi.sh` refuse any package not signed by that CN, and it is
+> **required** for a locally supplied `--from` package.
 > Details: [docs/CONFIGURATION.md → Windows Agent MSI](docs/CONFIGURATION.md#windows-agent-msi).
+
+> **Windows agent installs are confined to Program Files and verified.** The
+> single-executable and MSI installers refuse an install directory outside
+> Program Files, one reached through a junction, or one that already exists
+> owned by anyone but SYSTEM or Administrators; they apply *and read back* a
+> SYSTEM+Administrators-only DACL before writing anything; and no installer path
+> is ever pasted into a PowerShell command. See
+> [agent/README.md](agent/README.md) and
+> [docs/CONFIGURATION.md → Windows Agent Executable](docs/CONFIGURATION.md#windows-agent-executable).
 
 ---
 

@@ -23749,6 +23749,52 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(!/serverSigningKey/.test(remoteKeys), "912: a config push still cannot carry the key");
 }
 
+// ── 913. Every ingest surface answers durability through ONE contract ────────
+// 2.1339.0 audit, M-02 and M-03. `/api/logs/ingest` learned years ago that the
+// status code IS the durability promise: a shipper treats a 2xx as "held" and
+// advances past the batch. HEC answered Splunk's unambiguous success for events
+// a saturated writer had shed; OTLP called the same loss a noise-filter
+// rejection, which tells an exporter never to re-send it. Both were fixed by
+// giving them one shared decision in server/lib/ingestAckContract.ts.
+//
+// What no single gate owns is that they STAY on it. Each surface has its own
+// behavioural gate, and each of those would still pass if a fifth surface were
+// added tomorrow with its own private opinion, or if one of the four quietly
+// went back to composing its own answer. That drift is the whole finding: the
+// HTTP halves of M-03 were fixed in this very round while the gRPC listener,
+// the Collector's DEFAULT transport, kept its hard-coded "noise filter" string
+// and had to be caught in review.
+{
+  const contract = read("server/lib/ingestAckContract.ts");
+  ok(/backpressureDropped/.test(contract) && /policyDropped/.test(contract),
+    "913: the contract names the two rejection classes apart — deliberate, and not-held");
+  ok(/HEC_CODE_SERVER_BUSY\s*=\s*9/.test(contract),
+    "913: …and answers HEC with Splunk's own retryable code 9, which every forwarder already retries");
+  ok(/status:\s*503/.test(contract) && /INGEST_BUSY_RETRY_AFTER_SECONDS/.test(contract),
+    "913: …and OTLP with a retryable 503 plus Retry-After, not a 200 partialSuccess");
+
+  // Every surface that can shed defers to it. A surface composing its own
+  // success answer is the defect, whatever it looks like.
+  for (const [file, why] of [
+    ["server/hecReceiver.ts", "the Splunk HEC receiver"],
+    ["server/otlpGrpc.ts", "the OTLP/gRPC listener — the Collector's default transport"],
+  ] as const) {
+    const src = stripComments(read(file));
+    ok(/ingestAckContract/.test(src), `913: ${why} decides through the shared contract`);
+  }
+  const routes = stripComments(read("server/routes.ts"));
+  ok((routes.match(/sendOtlpAck\(/g) ?? []).length >= 3,
+    "913: …and all three OTLP HTTP signals do, not just the logs one the audit happened to name");
+
+  // The reason string that caused the finding must not be a constant anywhere:
+  // it blamed a filter that never ran for a drop the writer caused.
+  for (const file of ["server/otlpGrpc.ts", "server/routes.ts"]) {
+    const src = read(file);
+    ok(!/["`']records dropped by ExSIEM noise filter["`']/.test(src),
+      `913: ${file} does not hard-code the noise-filter reason for every drop`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -62,7 +62,7 @@ function childrenOf(ppid: number, workersOnly = true): number[] {
     const rest = stat.slice(close + 2).split(" ");
     if (Number(rest[1]) !== ppid) continue;
     if (workersOnly) {
-      let env = "";
+      let env: string;
       try { env = readFileSync(`/proc/${e}/environ`, "utf8"); } catch { continue; }
       if (!env.split("\0").some((kv) => kv.startsWith("WORKER_INDEX="))) continue;
     }

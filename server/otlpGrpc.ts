@@ -42,18 +42,20 @@ import {
 } from "./otlpIngest";
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "./otlpProtobuf";
 
+import { otlpAckOutcome, INGEST_BUSY_RETRY_AFTER_SECONDS, type IngestAckInput, type OtlpSignal } from "./lib/ingestAckContract";
+
 const grpcLog = createChildLogger("otlp-grpc");
 
 // gRPC status codes (subset used here) — https://grpc.io/docs/guides/status-codes/
 const GRPC = {
   OK: 0, INVALID_ARGUMENT: 3, RESOURCE_EXHAUSTED: 8,
-  UNIMPLEMENTED: 12, INTERNAL: 13, UNAUTHENTICATED: 16,
+  UNIMPLEMENTED: 12, INTERNAL: 13, UNAVAILABLE: 14, UNAUTHENTICATED: 16,
 } as const;
 
 const MAX_RECORDS_PER_REQUEST = 10_000;
 
 // ── injected dependencies (routes.ts internals kept private) ────────────────────
-type IngestFn = (entries: any[], tenantId: string, batchId: string, source: string) => Promise<{ dropped: number; accepted?: number }>;
+type IngestFn = (entries: any[], tenantId: string, batchId: string, source: string) => Promise<Partial<IngestAckInput> & { dropped: number }>;
 type ResolveTenantFn = (req: any) => Promise<string | null>;
 
 interface OtlpGrpcDeps {
@@ -87,9 +89,18 @@ const tag = (field: number, wire: number) => varint((field << 3) | wire);
 
 // Empty message = full success. With drops, encode partial_success (field 1) →
 // { rejected_* = 1 (varint), error_message = 2 (string) }.
-function encodeResponse(rejected: number): Buffer {
+//
+// The reason is a PARAMETER, not a constant. It used to read "records dropped
+// by ExSIEM noise filter" for every drop, including the ones the writer shed
+// under backpressure — and partial_success at grpc-status OK means "rejected
+// on purpose, resending will not help", so an exporter was told to discard
+// telemetry ExSIEM wanted back, blamed on a filter that never ran. This is the
+// same defect the HTTP lanes carried (2.1339.0 audit, M-03); only that half
+// was fixed with it. lib/ingestAckContract.ts is the one place the decision
+// is made, for gRPC as for HTTP.
+function encodeResponse(rejected: number, reason: string): Buffer {
   if (!rejected || rejected <= 0) return Buffer.alloc(0);
-  const msg = Buffer.from("records dropped by ExSIEM noise filter", "utf8");
+  const msg = Buffer.from(reason, "utf8");
   const sub = Buffer.concat([
     tag(1, 0), varint(rejected),
     tag(2, 2), varint(msg.length), msg,
@@ -350,12 +361,30 @@ export function startOtlpGrpcServer(deps: OtlpGrpcDeps): void {
         try { entries = svc.flatten(body); }
         catch (e: any) { reply(stream, GRPC.INVALID_ARGUMENT, `malformed OTLP payload: ${e?.message ?? String(e)}`); return; }
 
-        if (entries.length === 0) { reply(stream, GRPC.OK, undefined, encodeResponse(0)); return; }
+        if (entries.length === 0) { reply(stream, GRPC.OK, undefined, encodeResponse(0, "")); return; }
 
         const batchId = randomUUID();
         const withIp = entries.map((e) => ({ ...e, sourceIp: e.sourceIp ?? remoteIp }));
         const result = await deps.ingest(withIp, tenantId, batchId, "otlp");
-        reply(stream, GRPC.OK, undefined, encodeResponse(result?.dropped ?? 0));
+        // Same contract as the HTTP lanes: backpressure loss is a RETRYABLE
+        // refusal (UNAVAILABLE, which is what an OTLP exporter retries), policy
+        // loss is a deliberate partial_success the exporter must not re-send.
+        const dropped = result?.dropped ?? 0;
+        const ack = otlpAckOutcome({
+          accepted: result?.accepted ?? Math.max(0, entries.length - dropped),
+          dropped,
+          policyDropped: result?.policyDropped ?? dropped,
+          backpressureDropped: result?.backpressureDropped ?? 0,
+          total: result?.total ?? entries.length,
+        }, svc.source as OtlpSignal);
+        if (ack.status === 503) {
+          grpcLog.warn(`[OTLP/gRPC] refusing ${ack.body.rejected} unheld ${svc.source} record(s) retryably (tenant ${tenantId})`);
+          reply(stream, GRPC.UNAVAILABLE, `${ack.body.message} Retry after ${INGEST_BUSY_RETRY_AFTER_SECONDS}s.`);
+          return;
+        }
+        const ps = ack.body?.partialSuccess ?? {};
+        const rejected = Number(ps.rejectedLogRecords ?? ps.rejectedDataPoints ?? ps.rejectedSpans ?? 0);
+        reply(stream, GRPC.OK, undefined, encodeResponse(rejected, String(ps.errorMessage ?? "")));
       } catch (e: any) {
         grpcLog.error(`[OTLP/gRPC] ingestion error: ${e?.message ?? String(e)}`, { stack: e?.stack });
         reply(stream, GRPC.INTERNAL, "OTLP gRPC ingestion failed");

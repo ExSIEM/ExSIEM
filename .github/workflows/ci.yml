@@ -197,6 +197,11 @@ jobs:
         run: npx tsx tests/sso-upstream-mfa-assurance.test.ts
       - name: The replay guard fails closed when the shared store fails (L-01)
         run: npx tsx tests/auth-replay-guard-fail-closed.test.ts
+      # L-05: a Helm install of several one-worker pods rendered no authoritative
+      # topology, so each pod could infer it was alone and, during a shared
+      # replay-store outage, accept the same one-time artifact once.
+      - name: A multi-pod Helm install is never inferred as a replay-safe singleton (L-05)
+        run: npx tsx tests/helm-replay-topology.test.ts
       - name: Production refuses a missing field-encryption key or one equal to the session secret (L-02)
         run: npx tsx tests/field-key-separation.test.ts
       # M-10: an ingest node never answers 2xx for events it lost — loss is a
@@ -206,12 +211,34 @@ jobs:
       # M-12: the threshold-check waiter queue is capped, aged and fair.
       - name: HTTP ingest acknowledges only what was kept, and the forward spool is on in production (M-10)
         run: npx tsx tests/ingest-forward-ack-honesty.test.ts
+      # M-02 / M-03: the two biggest third-party ingest surfaces answered success
+      # for batches a saturated writer had shed. Forced-saturation tests through
+      # the real routes, the real agent receiver and the real gRPC listener.
+      - name: HEC never answers Splunk success for events it did not hold (M-02)
+        run: npx tsx tests/hec-ack-honesty.test.ts
+      - name: OTLP answers a retryable refusal for unheld telemetry on all three transports, not a partialSuccess blaming the noise filter (M-03)
+        run: npx tsx tests/otlp-ack-honesty.test.ts
       - name: The forwarder's spool default matches the batch writer's (M-10)
         run: npx tsx tests/forward-spool-production-default.test.ts
       - name: Correlation owed by a drained row is durable, retried and dead-lettered (M-11)
         run: npx tsx tests/correlation-outbox.test.ts
       - name: The threshold scheduler's waiter queue is bounded and fair (M-12)
         run: npx tsx tests/threshold-scheduler-bounds.test.ts
+      # M-04: overload used to refuse a threshold check and forget it, so a
+      # one-off event missed its only evaluation. The obligation is now durable
+      # and redriven; M-09: a primary that has begun shutting down never forks
+      # another worker, observed in a real process tree.
+      - name: Threshold overload defers detection work and redrives it (M-04)
+        run: npx tsx tests/threshold-recount-obligation.test.ts
+      - name: Shutdown never grows the cluster process tree (M-09)
+        run: npx tsx tests/cluster-coldstart-shutdown-race.test.ts
+      # L-04: a loopback-bound listener printed a LAN address nothing answers on.
+      - name: A loopback bind advertises no unreachable endpoint (L-04)
+        run: npx tsx tests/loopback-bind-advertises-no-dead-endpoint.test.ts
+      # H-02: a caller-supplied Windows install path could become elevated
+      # PowerShell, and the SYSTEM task could be pointed at a writable directory.
+      - name: A Windows install path never becomes PowerShell, and must be a verified Program Files descendant (H-02)
+        run: npx tsx tests/windows-installer-boundary.test.ts
       # H-03: a bare-metal install serves HTTPS unless the operator says
       # plaintext, in a flag or by typing it; M-02: the app binds HOST and a
       # standalone install binds loopback behind its nginx; M-01/M-08/M-09: the
@@ -251,6 +278,15 @@ jobs:
       # the reference, but not the install guides.
       - name: First-run settings are documented in every install guide
         run: npx tsx tests/first-run-docs-coverage.test.ts
+      # L-02: a guide that installs TLS then told the operator to browse http://,
+      # which reads as "the TLS did not work"; it also caught an agent installer
+      # fetched over plain HTTP and piped into root's shell.
+      - name: A guide that installs TLS does not then send the operator to http:// (L-02)
+        run: npx tsx tests/tls-guide-advertises-https.test.ts
+      # L-03: rules:pivots was the one DB-backed package script that did not load
+      # .env, so it died in server/db.ts on an ordinary installed checkout.
+      - name: Every DB-backed package script loads .env (L-03)
+        run: npx tsx tests/package-script-env-file.test.ts
       # The 7.6x staging-ingest lever and the CH-primary read posture were
       # env-var opt-ins documented nowhere an operator reads. Every tuning
       # knob the staging flusher and ExQL engine read from process.env must
@@ -2025,6 +2061,11 @@ jobs:
         run: npx tsx tests/rule-fix-reaches-an-install.test.ts
       - name: 'Mass download counts distinct objects (100 different S3 keys alerts, 100 reads of one does not) — the uniqueField resolves only if the parser carried the object'
         run: npx tsx tests/mass-download-counts-distinct-objects.test.ts
+      # M-05: the CloudTrail parser truncated the S3 key before correlation, so
+      # many distinct objects under one long prefix counted as one. End to end
+      # through the seeded rule, with 100 keys under a 220-character prefix.
+      - name: Distinct cloud-storage objects survive a long shared prefix (M-05)
+        run: npx tsx tests/mass-download-long-shared-prefix-keys.test.ts
       - name: List the set (what this lane is about to run)
         run: node tools/run-tests.cjs --unwired --list
       - name: Run every test file no other step names
