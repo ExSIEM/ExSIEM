@@ -751,6 +751,15 @@ function Initialize-SecureInstallDir($path) {
   # SIDs rather than localized names, so this works on any language of Windows.
   & icacls $path /inheritance:r /grant:r ("*" + $sysSid + ":(OI)(CI)F") ("*" + $adminSid + ":(OI)(CI)F") | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "Failed to secure $path (icacls exit $LASTEXITCODE)" }
+  # The account running this installer gets an explicit ACE of its own when it
+  # creates the directory (the parent's CREATOR OWNER entry, materialised), and
+  # /inheritance:r leaves it because it is not inherited. Strip it by SID unless
+  # the installer is SYSTEM itself, so the DACL is exactly the two lines above.
+  $installerSid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+  if ($installerSid -ne $sysSid -and $installerSid -ne $adminSid) {
+    & icacls $path /remove:g ("*" + $installerSid) | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Failed to remove the installer's own ACE from $path (icacls exit $LASTEXITCODE)" }
+  }
 }
 Initialize-SecureInstallDir $InstallDir
 

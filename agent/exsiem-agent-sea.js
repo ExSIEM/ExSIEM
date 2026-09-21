@@ -374,6 +374,20 @@ function buildAgentConfig(baked, env, override) {
   };
 }
 
+/** The SID of the account running this process, from `whoami /user /fo csv /nh`
+ *  (`"DOMAIN\\user","S-1-5-21-…"`), or null when it is SYSTEM (S-1-5-18) or the
+ *  output cannot be read. Windows gives the CREATOR of a file an explicit ACE
+ *  of its own at creation — the parent's CREATOR OWNER entry, materialised —
+ *  and `icacls /inheritance:r` leaves it, because it is not inherited. So after
+ *  the grants the installing account still had (F) on the credential file:
+ *  the first Windows lane run read back SYSTEM, Administrators AND the runner's
+ *  admin. This names the one ACE to strip, by SID, on any language of Windows. */
+function creatorSidToStrip(whoamiCsv) {
+  const m = /"(S-1-[0-9-]+)"\s*$/m.exec(String(whoamiCsv || "").trim());
+  if (!m) return null;
+  return m[1] === "S-1-5-18" || m[1] === "S-1-5-32-544" ? null : m[1];
+}
+
 function writeConfig(dir, config) {
   const target = path.join(dir, "agent-config.json");
   // BOM-less UTF-8: JSON.parse refuses a byte-order mark, and a BOM here is what
@@ -387,6 +401,15 @@ function writeConfig(dir, config) {
       "/grant:r", "*S-1-5-18:(F)",     // NT AUTHORITY\SYSTEM
       "/grant:r", "*S-1-5-32-544:(F)", // BUILTIN\Administrators
     ], { stdio: "ignore" });
+    // …and the installing account's own, materialised-at-creation ACE, which
+    // /inheritance:r does not touch (see creatorSidToStrip).
+    let mine = null;
+    try {
+      mine = creatorSidToStrip(execFileSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" }));
+    } catch (e) {
+      console.error(`warning: could not read this account's SID (${e.message}); agent-config.json may still carry an ACE for it`);
+    }
+    if (mine) execFileSync("icacls.exe", [target, "/remove:g", `*${mine}`], { stdio: "ignore" });
   } else {
     fs.chmodSync(target, 0o600);
   }
@@ -833,6 +856,6 @@ if (require.main === module || typeof __EXSIEM_SEA_CONFIG__ !== "undefined") {
 }
 
 module.exports = {
-  buildAgentConfig, defaultInstallDir, install, uninstall, status, findLegacyInstalls,
+  buildAgentConfig, creatorSidToStrip, defaultInstallDir, install, uninstall, status, findLegacyInstalls,
   writeInstallLog, TASK_NAME, EXE_NAME,
 };

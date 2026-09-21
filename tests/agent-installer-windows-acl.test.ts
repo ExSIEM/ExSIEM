@@ -54,6 +54,13 @@ ok(/\/grant:r/.test(ps1),
 console.log("\n=== the DACL names well-known SIDs, not localized account names ===");
 ok(/\$sysSid\s*=\s*"S-1-5-18"/.test(ps1), "SYSTEM is referenced by SID S-1-5-18");
 ok(/\$adminSid\s*=\s*"S-1-5-32-544"/.test(ps1), "Administrators is referenced by SID S-1-5-32-544");
+// The account running the installer gets an explicit ACE of its own when it
+// creates the directory (materialised from CREATOR OWNER), and /inheritance:r
+// leaves it: the first Windows lane run read a third principal back. The
+// installer strips its own SID, unless it is SYSTEM or the Administrators group.
+const stripAt = ps1.indexOf('icacls $path /remove:g ("*" + $installerSid)');
+ok(stripAt > ps1.indexOf("icacls $path /inheritance:r") && /\$installerSid -ne \$sysSid -and \$installerSid -ne \$adminSid/.test(ps1),
+  "after the grants the installer removes its own SID from the directory DACL, never SYSTEM or Administrators");
 ok(/\("\*" \+ \$sysSid \+ ":\(OI\)\(CI\)F"\)/.test(ps1) && /\("\*" \+ \$adminSid \+ ":\(OI\)\(CI\)F"\)/.test(ps1),
   "both grants use the icacls *SID form (works on non-English Windows)");
 ok(!/grant[^\n]*"(BUILTIN\\\\)?Administrators:/.test(ps1) && !/grant[^\n]*"SYSTEM:/.test(ps1),

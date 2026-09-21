@@ -67,6 +67,17 @@ throws(() => buildAgentConfig({ url: "https://s.example.com", enrollToken: "t", 
 throws(() => buildAgentConfig({ url: "https://s.example.com" }),
   /required/i, "neither credential is refused");
 
+// The installing account keeps an explicit ACE of its own on a file it creates
+// (materialised from the parent's CREATOR OWNER entry), which /inheritance:r
+// does not touch. writeConfig strips it by SID unless the installer is SYSTEM.
+const { creatorSidToStrip } = require(join(__dirname, "..", "packaging", "msi", "msi-configure.js"));
+ok(creatorSidToStrip('"CORP\\deploy","S-1-5-21-9-8-7-1105"\r\n') === "S-1-5-21-9-8-7-1105", "the installing account's SID is read from whoami's CSV");
+ok(creatorSidToStrip('"NT AUTHORITY\\SYSTEM","S-1-5-18"') === null, "SYSTEM is never stripped");
+ok(creatorSidToStrip("") === null && creatorSidToStrip("nonsense") === null, "unreadable output strips nothing");
+const mcSrc = readFileSync(join(__dirname, "..", "packaging", "msi", "msi-configure.js"), "utf8");
+const mcGrants = mcSrc.indexOf('"/grant:r", "*S-1-5-32-544:(F)"');
+ok(mcGrants > 0 && mcSrc.indexOf('"/remove:g", `*${mine}`', mcGrants) > mcGrants, "writeConfig removes the installing account's ACE after the two grants");
+
 // THE MSI EMPTY-STRING TRAP. These four are the reason this file exists.
 section("unset msiexec properties arrive as empty strings");
 throws(() => buildAgentConfig({ url: "https://s.example.com", enrollToken: "", apiKey: "" }),
