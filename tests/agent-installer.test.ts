@@ -176,7 +176,7 @@ async function main() {
         "\"parsed by PowerShell $($PSVersionTable.PSVersion)\"",
       );
       assert(r.ok && /^parsed by PowerShell 5\.1/.test(r.out),
-        `windows-ps1 (${v.label}): Windows PowerShell 5.1's parser reports no errors — ${r.ok ? r.out : (r.err || r.out).split("\n").slice(0, 3).join(" / ")}`);
+        `windows-ps1 (${v.label}): Windows PowerShell 5.1's parser reports no errors — ${r.ok ? r.out : (/^line \d+:/m.test(r.out) ? r.out : (r.err || r.out)).split("\n").filter(Boolean).slice(0, 4).join(" / ")}`);
     }
   }
   rmSync(tmp, { recursive: true, force: true });
