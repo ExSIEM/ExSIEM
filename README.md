@@ -6216,7 +6216,7 @@ sudo bash install.sh [OPTIONS]
 | `--manager-port <port>` | `5000` | Manager node port (for `ingest` mode) |
 | `--node-name <name>` | `ingest-<hostname>` | Ingest node name shown in cluster view |
 | `--cluster-key <key>` | — | Shared cluster secret from manager's `.env` (required for `ingest` mode) |
-| `--tls-self-signed` | `false` | Generate a 10-year self-signed cert + key into `/etc/exsiem/tls/` and serve HTTPS from the first boot (the recommended default; the interactive prompt's option 1). Replace it later from **System Health → TLS Certificate**. Agents refuse it until pinned (`SERVER_FINGERPRINT=<sha256>`, printed in the summary) or trusted. |
+| `--tls-self-signed` | `false` | Generate a 10-year self-signed cert + key into `/etc/exsiem/tls/` and serve HTTPS from the first boot (the recommended default; the interactive prompt's option 1). It names **every** address and hostname this box answers on — so administering it from another computer, by IP or by name, raises no certificate-name error and an agent pointed at any of them still verifies. Replace it later from **System Health → TLS Certificate**. Agents refuse it until pinned (`SERVER_FINGERPRINT=<sha256>`, printed in the summary) or trusted. |
 | `--tls-cert <path>` | — | PEM-encoded X.509 server cert (full chain). Enables HTTPS on port 443 via nginx. |
 | `--tls-key <path>` | — | PEM-encoded private key paired with `--tls-cert`. |
 | `--allow-plaintext` | `false` | **Lab only.** Serve plain HTTP: logins, session cookies, API keys and every log record cross the network unencrypted. Every address the installer prints is labelled `PLAINTEXT — lab only`, and `ufw` opens only port 80. |
@@ -6310,6 +6310,20 @@ Or update from the UI: **Settings → System → Check for Updates**.
 ```bash
 sudo bash install.sh
 ```
+
+> **What a re-run keeps, and what it does not.** `.env` is regenerated from the
+> template. Carried across: `SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`,
+> `EXSIEM_INSTALL_ID`, `EXSIEM_COLD_MASTER_KEY`, `CLUSTER_KEY`,
+> `PUBLIC_BASE_URL`, `HOST` and `TRUSTED_PROXY_HOPS`. **Anything else you added
+> by hand — SMTP credentials, Slack webhooks, AI provider keys, a custom
+> `BACKUP_DIR` — is not.** The old file is copied to `.env.bak.<timestamp>`
+> beside it first; diff the two afterwards and put your own settings back.
+>
+> The database keeps its data, but the app user's **password is rotated on every
+> run**. If the rotation does not take, the installer now **stops at the
+> credential smoke test** rather than writing a `.env` the database rejects —
+> it used to print the error and carry on, producing a SIEM that boots and
+> cannot reach its own database, with the cause hundreds of lines up the scroll.
 
 > **A local source tree always wins.** That is deliberate — it is what lets an
 > air-gapped or private-repo install work with no network — but it means running

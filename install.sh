@@ -1048,6 +1048,72 @@ _prompt_transport_policy() {
 # .env is written. A pair from an earlier run is REUSED while it has more than
 # 30 days left: agents pin this certificate's fingerprint, and re-minting on
 # every re-run would silently cut off every pinned agent.
+# Every global IPv4 this host holds, the one it routes out through first.
+#
+# `ip route get` answers with ONE address — the source the kernel picks to leave
+# the network. That is the right address to lead with and the wrong set to stop
+# at: see _self_signed_san.
+_host_global_ipv4s() {
+    local primary=""
+    # `|| true`, and it is not decoration. install.sh runs under `set -e`, the
+    # generated helpers under `set -euo pipefail`: on a host with no default
+    # route `ip route get` exits non-zero, the pipeline inherits it under
+    # pipefail, and an assignment whose command substitution fails ABORTS the
+    # shell. This function is called from a process substitution, so the abort
+    # is silent — it killed the subshell before the interface list below ran and
+    # produced a certificate with no IP addresses in it at all. Caught by
+    # tests/self-signed-cert-covers-every-address.test.ts, not by reading it.
+    primary=$(ip route get 8.8.8.8 2>/dev/null | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}') || true
+    [[ -n "$primary" ]] && printf '%s\n' "$primary"
+    if command -v ip >/dev/null 2>&1; then
+        # scope global excludes 169.254.x (scope link) — an address DHCP failure
+        # hands out and takes back is not something to put in a 10-year cert.
+        ip -4 -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]}'
+    else
+        hostname -I 2>/dev/null | tr ' ' '\n'
+    fi
+}
+
+# The subjectAltName list for the self-signed certificate: every name and every
+# address this box can be administered at.
+#
+# WHAT WENT WRONG. It carried exactly one IP — `ip route get 8.8.8.8` — the
+# address the host leaves the network from. On a machine with one NIC that is
+# every address it has. On a machine with two it is half of them, and the half
+# it leaves out is not a cosmetic omission:
+#
+#   • a browser opened at the other address reports ERR_CERT_COMMON_NAME_INVALID,
+#     which no click-through fixes on some browsers and which reads, correctly,
+#     as "someone is intercepting this";
+#   • an agent pointed at the other address fails TLS verification HARD, because
+#     `tlsVerify` is derived from the https:// scheme in force. Not a warning.
+#     No logs reach the SIEM, and the cause is a certificate field.
+#
+# Both are unfixable without re-minting, and re-minting cuts off every agent
+# that pinned the old fingerprint — so the cost of getting this wrong is paid
+# much later, by someone who has forgotten this ran.
+#
+# Bridge and overlay addresses (docker0, virbr0) are included rather than
+# filtered. They genuinely are this host, a SAN entry for one grants nothing a
+# local process could not already do, and guessing which interface an
+# administrator will use is the mistake above in a different costume.
+_self_signed_san() {
+    local fqdn short san="" n addr
+    local -a names=()
+    fqdn=$(hostname -f 2>/dev/null || true); short=$(hostname -s 2>/dev/null || true)
+    [[ -n "$TLS_SERVER_NAME" && "$TLS_SERVER_NAME" != "_" ]] && names+=("DNS:${TLS_SERVER_NAME}")
+    [[ -n "$fqdn" && "$fqdn" == *.* ]] && names+=("DNS:${fqdn}")
+    [[ -n "$short" ]] && names+=("DNS:${short}")
+    while read -r addr; do
+        [[ -n "$addr" ]] && names+=("IP:${addr}")
+    done < <(_host_global_ipv4s)
+    names+=("DNS:localhost" "IP:127.0.0.1")
+    for n in "${names[@]}"; do   # de-duplicate (the routed address repeats, and TLS_SERVER_NAME may equal the FQDN)
+        [[ ",${san}," == *",${n},"* ]] || san="${san:+${san},}${n}"
+    done
+    printf '%s' "$san"
+}
+
 setup_self_signed_tls() {
     [[ "$TRANSPORT_MODE" == "self-signed" ]] || return 0
     print_step "Self-signed TLS certificate"
@@ -1058,20 +1124,9 @@ setup_self_signed_tls() {
     if [[ -f "$crt" && -f "$key" ]] && openssl x509 -in "$crt" -noout -checkend 2592000 >/dev/null 2>&1; then
         print_status "Reusing the self-signed certificate from a previous run ($crt) — pinned agents keep working"
     else
-        local fqdn short ip cn san=""
-        local -a names=()
+        local fqdn short cn san
         fqdn=$(hostname -f 2>/dev/null || true); short=$(hostname -s 2>/dev/null || true)
-        ip=$(ip route get 8.8.8.8 2>/dev/null | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}')
-        [[ -z "$ip" ]] && ip=$(hostname -I 2>/dev/null | awk '{print $1}')
-        [[ -n "$TLS_SERVER_NAME" && "$TLS_SERVER_NAME" != "_" ]] && names+=("DNS:${TLS_SERVER_NAME}")
-        [[ -n "$fqdn" && "$fqdn" == *.* ]] && names+=("DNS:${fqdn}")
-        [[ -n "$short" ]] && names+=("DNS:${short}")
-        [[ -n "$ip" ]] && names+=("IP:${ip}")
-        names+=("DNS:localhost" "IP:127.0.0.1")
-        local n
-        for n in "${names[@]}"; do   # de-duplicate (TLS_SERVER_NAME may equal the FQDN)
-            [[ ",${san}," == *",${n},"* ]] || san="${san:+${san},}${n}"
-        done
+        san=$(_self_signed_san)
         cn="$TLS_SERVER_NAME"; [[ -z "$cn" || "$cn" == "_" ]] && cn="${fqdn:-${short:-exsiem}}"
         print_status "Minting a 10-year self-signed certificate (CN=${cn}; SAN: ${san})"
         # umask 077 at the top of this script means the key is never world-readable, even briefly.
@@ -1705,6 +1760,7 @@ install_timescaledb() {
 
 # ── Database Node: dedicated PostgreSQL setup ──────────────────────────────────
 setup_database_node() {
+    local _alter_err=""
     print_step "Database Node — PostgreSQL setup"
 
     # See setup_database: run from / so `sudo -u postgres` doesn't log
@@ -1753,7 +1809,9 @@ setup_database_node() {
 
     if [[ "$_db_exists" == true ]]; then
         print_status "Database '${DB_NAME}' already exists — preserving all data, updating credentials only"
-        sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+        # Keep stderr: when this fails the smoke test below is the symptom and
+        # this line is the cause, and `2>/dev/null` threw it away.
+        _alter_err=$(sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>&1 >/dev/null) || true
     else
         # Fresh install — terminate any live connections, clean up partial state
         sudo -u postgres psql -c \
@@ -1776,7 +1834,9 @@ ALTER USER ${DB_USER} CREATEDB;
 -- access. Ignored on a managed instance that forbids it — sealing still works.
 GRANT pg_read_all_stats TO ${DB_USER};
 SQL
-        sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+        # Keep stderr: when the credential smoke test fails, THIS is the cause,
+        # and `2>/dev/null` threw it away.
+        _alter_err=$(sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>&1 >/dev/null) || true
     fi
 
     # PostgreSQL 15+ schema grant (idempotent — both paths)
@@ -2004,6 +2064,7 @@ create_system_user() {
 
 # ── Database ───────────────────────────────────────────────────────────────────
 setup_database() {
+    local _alter_err=""
     print_step "Database"
 
     # Run from a world-readable CWD: `sudo -u postgres psql` inherits the
@@ -2040,7 +2101,9 @@ setup_database() {
     if [[ "$_db_exists" == true ]]; then
         # ── Reinstall: data-safe path ──────────────────────────────────────
         print_status "Database '${DB_NAME}' already exists — preserving all data, updating credentials only"
-        sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+        # Keep stderr: when the credential smoke test fails, THIS is the cause,
+        # and `2>/dev/null` threw it away.
+        _alter_err=$(sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>&1 >/dev/null) || true
         # PostgreSQL 15+ schema grant (idempotent)
         local pg_ver
         pg_ver=$(sudo -u postgres psql -tAc "SHOW server_version_num;" 2>/dev/null || echo 0)
@@ -2074,7 +2137,9 @@ ALTER USER ${DB_USER} CREATEDB;
 GRANT pg_read_all_stats TO ${DB_USER};
 SQL
         # Always sync the password — handles the case where CREATE USER was skipped above
-        sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+        # Keep stderr: when the credential smoke test fails, THIS is the cause,
+        # and `2>/dev/null` threw it away.
+        _alter_err=$(sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>&1 >/dev/null) || true
 
         # PostgreSQL 15+ needs explicit schema grant
         local pg_ver
@@ -2132,8 +2197,33 @@ SQL
             -c "SELECT 1;" -tAq 2>/dev/null | grep -q 1; then
             print_success "Database credential smoke test passed after privilege repair"
         else
-            print_error "Cannot connect to database as ${DB_USER}. Check PostgreSQL logs."
-            print_error "Manual fix: sudo -u postgres psql -c \"ALTER USER ${DB_USER} WITH PASSWORD 'newpassword';\""
+            # FATAL, and it did not used to be. print_error only prints; the
+            # install carried on from here and wrote a .env holding a password
+            # this database rejects, then pushed schema (which could not
+            # connect), built, and restarted the service. The result is a SIEM
+            # that boots and cannot reach its own database, with the real cause
+            # hundreds of lines up the scroll — the same shape as the apt-index
+            # failure that reported "System up to date".
+            #
+            # The reinstall path is where this bites: the password is ROTATED on
+            # every run (`ALTER USER … WITH PASSWORD`), so a box that was working
+            # five minutes ago is now broken by its own upgrade.
+            #
+            # Stopping here leaves the install recoverable: the database still
+            # holds its data and its old password, and the previous .env is in
+            # the .env.bak.* beside it.
+            print_error "Cannot connect to database as ${DB_USER} with the password this run generated."
+            print_error "  The installer rotates this password on every run, so the database and the"
+            print_error "  new .env have diverged. Nothing further has been written — your data and"
+            print_error "  the previous .env (${INSTALL_DIR}/.env.bak.*) are untouched."
+            if [[ -n "${_alter_err:-}" ]]; then
+                print_error "  PostgreSQL said, when the password was set:"
+                printf '%s\n' "$_alter_err" | sed 's/^/      /' >&2
+            fi
+            print_error "  Set it by hand and re-run:"
+            print_error "    sudo -u postgres psql -c \"ALTER USER ${DB_USER} WITH PASSWORD 'newpassword';\""
+            print_error "    sudo sed -i 's|^DATABASE_URL=.*|DATABASE_URL=postgresql://${DB_USER}:newpassword@${DB_HOST}:${DB_PORT}/${DB_NAME}|' ${INSTALL_DIR}/.env"
+            exit 1
         fi
     fi
 
