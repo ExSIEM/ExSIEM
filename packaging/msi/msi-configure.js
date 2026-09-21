@@ -21,6 +21,289 @@ const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 
+// ── PowerShell: the PROGRAM and the DATA stay apart ─────────────────────────
+//
+// registerTask used to build its script by interpolating the install directory
+// into single-quoted PowerShell and hand the result to `powershell.exe
+// -Command`. `'` is legal in a Windows directory name and closes that literal:
+// an audit reproduced it without executing anything, from the legal path
+// `C:\Program Files\ExSIEM'; Write-Output EXSIEM_INDEPENDENT_PROBE; #`, and the
+// probe's command came out as code in a DEFERRED, ELEVATED custom action whose
+// INSTALLFOLDER an msiexec command line, a transform or a GPO can choose.
+//
+// So the script below is a module-level CONSTANT and every value it needs
+// arrives as an environment variable read with `$env:`, which yields a string
+// and never re-parses it. The script travels as UTF-16LE base64 through
+// `-EncodedCommand`, the transport agent/exsiem-winsys.js already uses, so no
+// quoting rule of cmd.exe or PowerShell can rewrite it on the way in.
+//
+// Restated here rather than imported, for the same reason creatorSidToStrip is
+// below: this script runs inside the installer, before and without the agent's
+// modules being loadable from a known path, and stays dependency-free.
+// tests/windows-installer-boundary.test.ts keeps the two copies in step.
+
+function encodePowerShell(script) {
+  return Buffer.from(String(script), "utf16le").toString("base64");
+}
+
+function powerShellArgs(script) {
+  return ["-NonInteractive", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePowerShell(script)];
+}
+
+/** Checked, not assumed: no caller-controlled value may reach the program text. */
+function assertNoDataInScript(script, data) {
+  for (const [name, value] of Object.entries(data || {})) {
+    const v = String(value == null ? "" : value);
+    if (v.length >= 4 && String(script).includes(v)) {
+      throw new Error(
+        `refusing to run PowerShell whose program text contains ${name} (${JSON.stringify(v.slice(0, 120))}). ` +
+        "Values are passed as environment data and read with $env:, never interpolated into the script.",
+      );
+    }
+  }
+}
+
+function ps(script, data, opts) {
+  const vars = data || {};
+  assertNoDataInScript(script, vars);
+  return execFileSync("powershell.exe", powerShellArgs(script), {
+    windowsHide: true,
+    env: { ...process.env, ...vars },
+    ...(opts || { stdio: "ignore" }),
+  });
+}
+
+// ── The install directory is a TRUST BOUNDARY ───────────────────────────────
+//
+// This script writes a live credential into INSTALLFOLDER and registers
+// node.exe plus exsiem-agent.js from it as a SYSTEM task at startup. Whoever
+// can write there chooses what runs as SYSTEM on the next boot. The MSI's own
+// default is [ProgramFiles64Folder]\ExSIEM Agent, which is safe; an
+// INSTALLFOLDER supplied on the msiexec line, in a transform or by a
+// deployment tool is not, and it crosses the elevation boundary into this
+// deferred custom action.
+//
+// The rules are the ones server/agentInstaller.ts's Initialize-SecureInstallDir
+// applies to the PowerShell installer's directory — the owner test, the
+// inheritance-free SYSTEM+Administrators DACL, the read-back and the
+// reparse-point refusal — plus the trusted-root check, which that installer
+// does not need because its install path is fixed.
+
+const SID_SYSTEM = "S-1-5-18";             // NT AUTHORITY\SYSTEM
+const SID_ADMINISTRATORS = "S-1-5-32-544"; // BUILTIN\Administrators
+const TRUSTED_INSTALL_ROOT_VARS = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"];
+const INSTALL_DIR_ESCAPE_HATCH = "EXSIEM_ALLOW_UNTRUSTED_INSTALL_DIR";
+const ILLEGAL_PATH_CHARS = /["<>|?*\u0000-\u001f]/;
+
+function trustedInstallRoots(env) {
+  const e = env || {};
+  const roots = [];
+  for (const name of TRUSTED_INSTALL_ROOT_VARS) {
+    const v = String(e[name] || "").trim();
+    if (v && !roots.some((r) => r.toLowerCase() === v.toLowerCase())) roots.push(v);
+  }
+  if (!roots.length) roots.push("C:\\Program Files");
+  return roots;
+}
+
+function isUnderRoot(root, candidate) {
+  const r = String(root || "").trim();
+  if (!r) return false;
+  const rr = path.win32.resolve(r).replace(/[\\/]+$/, "").toLowerCase() + "\\";
+  const c = String(candidate || "").replace(/[\\/]+$/, "").toLowerCase();
+  return c.length > rr.length && c.startsWith(rr);
+}
+
+/**
+ * Canonicalise and judge INSTALLFOLDER, with no filesystem access, so the
+ * policy is a pure function a gate can attack on any platform.
+ *
+ * MSI hands a directory property over WITH a trailing backslash, and the .wxs
+ * therefore passes `"[INSTALLFOLDER]."` — a bare `"[INSTALLFOLDER]"` ends in
+ * `\"`, which CommandLineToArgvW reads as an ESCAPED QUOTE and which swallowed
+ * the following arguments into this one. resolve() folds the `\.` away.
+ */
+function checkWindowsInstallDir(rawDir, env) {
+  const e = env || {};
+  const given = String(rawDir == null ? "" : rawDir).trim();
+  if (!given) return { ok: false, reason: "--install-dir is empty" };
+  if (ILLEGAL_PATH_CHARS.test(given)) {
+    return {
+      ok: false,
+      reason: `--install-dir contains a character Windows does not allow in a path ` +
+        `(${JSON.stringify(given.slice(0, 120))}) — refusing it rather than escaping it`,
+    };
+  }
+  if (!/^[A-Za-z]:[\\/]/.test(given)) {
+    return {
+      ok: false,
+      reason: `--install-dir must be an absolute path on a local drive, e.g. C:\\Program Files\\ExSIEM Agent ` +
+        `(got ${JSON.stringify(given.slice(0, 120))}). A UNC path, a mapped drive or a relative path is refused: ` +
+        "the SYSTEM task would launch its executable from somewhere this machine does not own.",
+    };
+  }
+  const dir = path.win32.resolve(given).replace(/[\\/]+$/, "");
+  if (!/^[A-Za-z]:\\./.test(dir)) {
+    return { ok: false, reason: `--install-dir resolves to a drive root (${dir}) — the agent is never installed there` };
+  }
+  const roots = trustedInstallRoots(e);
+  if (roots.some((r) => isUnderRoot(r, dir))) return { ok: true, dir, trustedRoot: true };
+  if (String(e[INSTALL_DIR_ESCAPE_HATCH] || "").trim()) return { ok: true, dir, trustedRoot: false };
+  return {
+    ok: false,
+    reason:
+      `${dir} is not inside a protected Program Files directory (${roots.join(", ")}). ` +
+      "This installer writes a live credential there and registers what is in it as a SYSTEM task, so a " +
+      "directory an unprivileged account can write to is a direct path to SYSTEM. " +
+      `Install to a Program Files subdirectory, or set ${INSTALL_DIR_ESCAPE_HATCH}=1 to accept the risk ` +
+      "(the owner check and the SYSTEM/Administrators-only DACL still apply).",
+  };
+}
+
+/** Every existing component of `dir`, root first. */
+function pathChain(dir) {
+  // The NATIVE path module, not path.win32: this walks a real filesystem, which
+  // on Windows is win32 and everywhere else is posix. Canonicalising the policy
+  // is a different job and uses path.win32 explicitly, so it can be judged on
+  // any host; this one has to agree with the host it is standing on, and a
+  // win32 dirname() applied to /tmp/x walks nothing at all.
+  const out = [];
+  let cur = path.resolve(String(dir));
+  for (;;) {
+    out.unshift(cur);
+    const up = path.dirname(cur);
+    if (!up || up === cur) break;
+    cur = up;
+  }
+  return out;
+}
+
+/** A junction or symlink anywhere on the way to `dir`, or null. Node maps both
+ *  reparse tags onto lstat's symbolic-link bit; the leaf additionally gets the
+ *  FileAttributes::ReparsePoint test in PS_INSPECT_DIR. Not a realpath
+ *  comparison: an 8.3 short name in a legal path would fail one. */
+function reparsePointOn(dir) {
+  for (const p of pathChain(dir)) {
+    let st;
+    try { st = fs.lstatSync(p); } catch { continue; }
+    if (st.isSymbolicLink()) return p;
+  }
+  return null;
+}
+
+const PS_INSPECT_DIR = [
+  "$ErrorActionPreference = 'Stop'",
+  "$p = $env:EXSIEM_PS_DIR",
+  "$item = Get-Item -LiteralPath $p -Force",
+  "$reparse = ([int]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)",
+  "$owner = (Get-Acl -LiteralPath $p).Owner",
+  "$sid = $owner",
+  "try { $sid = (New-Object System.Security.Principal.NTAccount($owner)).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { }",
+  "$me = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value",
+  "$inAdmins = $false",
+  "try { foreach ($m in (Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop)) { if ($m.SID.Value -eq $sid) { $inAdmins = $true } } } catch { }",
+  "\"owner=$sid|name=$owner|reparse=$reparse|me=$me|inAdmins=$inAdmins\"",
+].join("\n");
+
+/** Initialize-SecureInstallDir's trust rule, applied to a directory that exists. */
+function installDirOwnerVerdict(inspectOutput) {
+  const text = String(inspectOutput || "");
+  // Anchored on a field boundary: an unanchored `me=` also matches inside
+  // `name=`, which silently answered CORP\\admin to "who is running this?".
+  const field = (k) => (new RegExp(`(?:^|\\|)${k}=([^|\\r\\n]*)`).exec(text) || [])[1] || "";
+  const owner = field("owner").trim();
+  const name = field("name").trim();
+  const me = field("me").trim();
+  const reparse = /^true$/i.test(field("reparse").trim());
+  const inAdmins = /^true$/i.test(field("inAdmins").trim());
+  if (reparse) return { ok: false, reason: "it is a reparse point (a junction or a symbolic link)" };
+  if (!owner) return { ok: false, reason: "its owner could not be read" };
+  if (owner === SID_SYSTEM || owner === SID_ADMINISTRATORS || (me && owner === me) || inAdmins) {
+    return { ok: true, owner, name };
+  }
+  return {
+    ok: false,
+    reason: `it is owned by '${name || owner}', which is not SYSTEM, an administrator, or you. ` +
+      "An unprivileged user may have pre-created it to capture the SYSTEM agent.",
+  };
+}
+
+function aceIsSystemOrAdministrators(entry) {
+  const e = String(entry || "");
+  return /SYSTEM|S-1-5-18|Administrators|S-1-5-32-544/i.test(e)
+    && !/Users|Everyone|Authenticated|INTERACTIVE|S-1-1-0|S-1-5-11|S-1-5-32-545/i.test(e);
+}
+
+function icaclsEntries(target) {
+  const out = execFileSync("icacls.exe", [target], { encoding: "utf8", windowsHide: true });
+  const entries = [];
+  for (const raw of String(out).split(/\r?\n/)) {
+    let line = raw.trim();
+    if (!line.includes(":(")) continue;
+    if (line.toLowerCase().startsWith(String(target).toLowerCase())) line = line.slice(String(target).length).trim();
+    entries.push(line);
+  }
+  return entries;
+}
+
+/**
+ * Refuse a redirected or untrusted INSTALLFOLDER, then apply the
+ * inheritance-free SYSTEM+Administrators-only DACL and READ IT BACK — applying
+ * one and verifying one are different claims, and only the second is worth
+ * making about the directory a SYSTEM task launches from.
+ */
+function prepareInstallDir(dir) {
+  if (process.platform !== "win32") {
+    fs.mkdirSync(dir, { recursive: true });
+    return [];
+  }
+  const junction = reparsePointOn(dir);
+  if (junction) {
+    throw new Error(
+      `${junction} on the way to ${dir} is a reparse point (junction or symbolic link). ` +
+      "A redirected install directory decides what the SYSTEM task launches.",
+    );
+  }
+  if (fs.existsSync(dir)) {
+    let seen = "";
+    try { seen = String(ps(PS_INSPECT_DIR, { EXSIEM_PS_DIR: dir }, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) || "").trim(); }
+    catch (e) { throw new Error(`could not read the owner of ${dir} (${e.message})`); }
+    const verdict = installDirOwnerVerdict(seen);
+    if (!verdict.ok) throw new Error(`${dir} already exists and ${verdict.reason}`);
+  } else {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  execFileSync("icacls.exe", [
+    dir, "/inheritance:r",
+    "/grant:r", `*${SID_SYSTEM}:(OI)(CI)F`,
+    "/grant:r", `*${SID_ADMINISTRATORS}:(OI)(CI)F`,
+  ], { stdio: "ignore", windowsHide: true });
+  let mine = null;
+  try {
+    mine = creatorSidToStrip(ps("([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value",
+      {}, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+  } catch (e) {
+    console.error(`warning: could not read this account's SID (${e.message}); ${dir} may still carry an ACE for it`);
+  }
+  if (mine) execFileSync("icacls.exe", [dir, "/remove:g", `*${mine}`], { stdio: "ignore", windowsHide: true });
+
+  const entries = icaclsEntries(dir);
+  if (!entries.length) throw new Error(`${dir} reported no access-control entries at all`);
+  const wrong = entries.filter((x) => !aceIsSystemOrAdministrators(x));
+  if (wrong.length) {
+    throw new Error(
+      `${dir} is still accessible to ${wrong.join(" | ")} after hardening. ` +
+      "Only SYSTEM and Administrators may modify the directory a SYSTEM task launches from.",
+    );
+  }
+  const inherited = entries.filter((x) => /\(I\)/.test(x));
+  if (inherited.length) {
+    throw new Error(`${dir} still carries INHERITED entries (${inherited.join(" | ")}) — /inheritance:r did not take.`);
+  }
+  return entries;
+}
+
 /** Parse `--flag value` pairs. Unknown flags are ignored rather than fatal: an
  *  MSI passes every property it was given, including empty ones. */
 function parseArgs(argv) {
@@ -135,8 +418,8 @@ function writeConfig(installDir, config) {
     // /inheritance:r does not touch (see creatorSidToStrip).
     let mine = null;
     try {
-      mine = creatorSidToStrip(execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-        "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], { encoding: "utf8", windowsHide: true }));
+      mine = creatorSidToStrip(ps("[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+        {}, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
     } catch (e) {
       console.error(`warning: could not read this account's SID (${e.message}); agent-config.json may still carry an ACE for it`);
     }
@@ -157,33 +440,85 @@ function writeConfig(installDir, config) {
  *   DontStopIfGoingOnBatteries  — and kill a running task when unplugged.
  *   RestartCount/Interval       — recover from a crash without waiting for a reboot.
  */
+const TASK_NAME = "ExSIEM Agent";
+
+// Constant program text. The executable, its argument, the working directory
+// and the task name arrive as environment data and are read with `$env:`; each
+// is then an ordinary string Register-ScheduledTask receives as a parameter
+// value and never re-parses. See the note at the top of this file.
+const PS_REGISTER_TASK = [
+  "$ErrorActionPreference = 'Stop'",
+  "$exe = $env:EXSIEM_PS_EXE",
+  "$arg = $env:EXSIEM_PS_ARG",
+  "$dir = $env:EXSIEM_PS_DIR",
+  "$name = $env:EXSIEM_PS_TASK",
+  "$action = New-ScheduledTaskAction -Execute $exe -Argument $arg -WorkingDirectory $dir",
+  "$trigger = New-ScheduledTaskTrigger -AtStartup",
+  "$principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest",
+  "$settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) " +
+    "-ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew",
+  "Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger " +
+    "-Principal $principal -Settings $settings -Force | Out-Null",
+  "Start-ScheduledTask -TaskName $name",
+].join("\n");
+
+/** What registerTask() will run: the constant script, and the data beside it. */
+function registerTaskPlan(installDir) {
+  return {
+    script: PS_REGISTER_TASK,
+    data: {
+      EXSIEM_PS_EXE: path.join(installDir, "node", "node.exe"),
+      EXSIEM_PS_ARG: path.join(installDir, "exsiem-agent.js"),
+      EXSIEM_PS_DIR: String(installDir),
+      EXSIEM_PS_TASK: TASK_NAME,
+    },
+  };
+}
+
 function registerTask(installDir) {
-  const nodeExe = path.join(installDir, "node", "node.exe");
-  const agentJs = path.join(installDir, "exsiem-agent.js");
-  const ps = [
-    `$action = New-ScheduledTaskAction -Execute '${nodeExe}' -Argument '${agentJs}' -WorkingDirectory '${installDir}'`,
-    `$trigger = New-ScheduledTaskTrigger -AtStartup`,
-    `$principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest`,
-    `$settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) ` +
-      `-ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew`,
-    `Register-ScheduledTask -TaskName 'ExSIEM Agent' -Action $action -Trigger $trigger ` +
-      `-Principal $principal -Settings $settings -Force | Out-Null`,
-    `Start-ScheduledTask -TaskName 'ExSIEM Agent'`,
-  ].join("; ");
-  execFileSync("powershell.exe", ["-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps], { stdio: "ignore" });
+  const plan = registerTaskPlan(installDir);
+  ps(plan.script, plan.data);
 }
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
-  const installDir = String(args["install-dir"] ?? "").trim();
-  if (!installDir) {
+  const given = String(args["install-dir"] ?? "").trim();
+  if (!given) {
     console.error("--install-dir is required");
     process.exit(1);
   }
+  // JUDGED BEFORE ANY WRITE, and before the task registration that points
+  // SYSTEM at whatever is in it. On a non-Windows host (the config-builder
+  // gate) the policy does not apply and the path is used as given.
+  //
+  // HONEST ABOUT WHERE THIS SITS IN THE SEQUENCE. ExSIEMAgent.wxs runs this
+  // action After="InstallFiles", so by the time it can refuse, MSI has already
+  // laid the payload down. What it still protects is everything that makes
+  // that payload dangerous: the live credential is written after this check,
+  // and the SYSTEM task is registered after it. A non-zero exit from a
+  // Return="check" deferred action fails the install, and MSI rolls the
+  // installed files back. Moving the check before InstallFiles would need a
+  // custom action that does not run node.exe from INSTALLFOLDER, since
+  // node.exe is not there yet.
+  let installDir = given;
+  if (process.platform === "win32") {
+    const verdict = checkWindowsInstallDir(given, process.env);
+    if (!verdict.ok) {
+      console.error(`[msi-configure] refusing to install: ${verdict.reason}`);
+      process.exit(1);
+    }
+    installDir = verdict.dir;
+  }
   try {
     if (args["register-task"]) {
+      // Re-verified here too, not only in the config action: this call is what
+      // points a SYSTEM task at a directory, and it must not do so at one that
+      // has stopped being SYSTEM/Administrators-only since. prepareInstallDir
+      // is idempotent.
+      prepareInstallDir(installDir);
       registerTask(installDir);
     } else {
+      prepareInstallDir(installDir);
       writeConfig(installDir, buildAgentConfig({
         url: args["url"],
         enrollToken: args["enroll-token"],
@@ -202,4 +537,11 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { parseArgs, buildAgentConfig, creatorSidToStrip, writeConfig, registerTask, isEd25519PublicKeyBase64 };
+module.exports = {
+  parseArgs, buildAgentConfig, creatorSidToStrip, writeConfig, registerTask, isEd25519PublicKeyBase64,
+  // The elevated-custom-action boundary, exported so a gate can attack it as a
+  // pure function on any platform (tests/windows-installer-boundary.test.ts).
+  checkWindowsInstallDir, installDirOwnerVerdict, trustedInstallRoots, registerTaskPlan,
+  encodePowerShell, powerShellArgs, assertNoDataInScript, aceIsSystemOrAdministrators,
+  reparsePointOn, prepareInstallDir, INSTALL_DIR_ESCAPE_HATCH, PS_REGISTER_TASK, PS_INSPECT_DIR, TASK_NAME,
+};

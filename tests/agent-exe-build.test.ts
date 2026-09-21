@@ -59,6 +59,16 @@ const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(here, "..");
 const req = createRequire(import.meta.url);
 
+/**
+ * Every install in section 5 lands in a temporary directory, which on Windows
+ * is not a protected Program Files descendant — and the installer refuses that
+ * by default now, because it registers what it puts there as a SYSTEM task.
+ * This is the documented escape hatch, and it changes ONE thing: where the
+ * directory may be. The reparse-point refusal, the owner check and the
+ * SYSTEM/Administrators-only read-back DACL all still apply.
+ */
+const HATCH = { EXSIEM_ALLOW_UNTRUSTED_INSTALL_DIR: "1" } as const;
+
 // ───────────────────────── 1. the option is offered and agrees with the server
 console.log("\n1. the Agents page offers it, and the server produces what it promises");
 {
@@ -453,9 +463,30 @@ console.log("\n5. the executable this server builds actually runs, installs, and
       `the built executable runs and reports the baked agent version (${version || "<no output>"} vs ${AGENT_VERSION})`);
 
     // And it INSTALLS itself: copies itself in, writes the config, locks it down.
+    //
+    // EVERY install below carries EXSIEM_ALLOW_UNTRUSTED_INSTALL_DIR=1 (HATCH,
+    // declared above). On Windows the installer now refuses an install
+    // directory outside Program Files — it copies itself there and registers
+    // THAT COPY as a SYSTEM task, so a directory an unprivileged account can
+    // write to is a path to SYSTEM — and a gate's temporary directory is
+    // exactly such a directory. The hatch moves the install off the trusted
+    // root and nothing else: the junction refusal, the owner check and the
+    // SYSTEM/Administrators-only DACL still run, and the DACL is still read
+    // back. The refusal itself is asserted just below.
     const installDir = join(work, "installed");
     const copied = join(installDir, "ExSIEMAgent.exe");
-    const out = await runExe([], { EXSIEM_INSTALL_DIR: installDir });
+
+    // The refusal, on the platform it applies to, through the real executable.
+    if (IS_WIN) {
+      const refused = await runExeRaw([], { EXSIEM_INSTALL_DIR: join(work, "unprotected"), EXSIEM_ALLOW_UNTRUSTED_INSTALL_DIR: "" });
+      ok(refused.code === 1, `an install directory outside Program Files is refused (exit ${refused.code})`);
+      ok(/not inside a protected Program Files/.test(refused.out),
+        `…saying why — got: ${refused.out.trim().split("\n").filter(Boolean).slice(-3).join(" / ") || "<no output>"}`);
+      ok(/EXSIEM_ALLOW_UNTRUSTED_INSTALL_DIR/.test(refused.out),
+        "…and naming the documented escape hatch, so a build lab is not simply stuck");
+      ok(!existsSync(join(work, "unprotected")), "…and it created nothing: the refusal precedes every write");
+    }
+    const out = await runExe([], { EXSIEM_INSTALL_DIR: installDir, ...HATCH });
     ok(/installed to/.test(out), `install mode reports where it landed — got: ${out.trim().split("\n")[0] || "<no output>"}`);
 
     // ── the confirmation the person running it actually needs ──────────────
@@ -515,7 +546,7 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     // failed one both look like a flash of white. That is not hypothetical —
     // it is what the first person to run this reported. Two answers: --status,
     // and a log written every time.
-    const st = await runExe(["--status"], { EXSIEM_INSTALL_DIR: installDir });
+    const st = await runExe(["--status"], { EXSIEM_INSTALL_DIR: installDir, ...HATCH });
     ok(/install dir/.test(st) && st.includes(installDir),
       `--status names the install directory — got: ${st.trim().split("\n")[0] || "<no output>"}`);
     ok(/executable\s+present/.test(st), "…reports the executable is present");
@@ -541,7 +572,7 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     // block the directory with a FILE and let mkdir fail the way it would there.
     const blocker = join(work, "blocked");
     writeFileSync(blocker, "not a directory");
-    const failedRun = await runExeRaw([], { EXSIEM_INSTALL_DIR: join(blocker, "ExSIEM Agent") });
+    const failedRun = await runExeRaw([], { EXSIEM_INSTALL_DIR: join(blocker, "ExSIEM Agent"), ...HATCH });
     const failOut = failedRun.out, failCode = failedRun.code;
     ok(failCode === 1, `a failed install exits non-zero (got ${failCode})`);
     ok(/install FAILED/i.test(failOut),
@@ -562,7 +593,7 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     await new Promise<void>((r) => srv.close(() => r()));
     {
       const dead = join(work, "dead-install");
-      const deadRun = await runExeRaw([], { EXSIEM_INSTALL_DIR: dead });
+      const deadRun = await runExeRaw([], { EXSIEM_INSTALL_DIR: dead, ...HATCH });
       ok(deadRun.code === 1, `an unreachable server fails the install (exit ${deadRun.code})`);
       ok(/install FAILED/i.test(deadRun.out), "…in words");
       ok(/Nothing was installed/.test(deadRun.out),
@@ -571,7 +602,7 @@ console.log("\n5. the executable this server builds actually runs, installs, and
         "…and really did leave it alone: no config was written");
       ok(/--force/.test(deadRun.out), "…naming the escape hatch for a machine imaged before it can see the server");
 
-      const forced = await runExeRaw(["--force"], { EXSIEM_INSTALL_DIR: join(work, "forced") });
+      const forced = await runExeRaw(["--force"], { EXSIEM_INSTALL_DIR: join(work, "forced"), ...HATCH });
       ok(forced.code === 0, `--force installs anyway (exit ${forced.code})`);
       ok(/NOT REACHED/.test(forced.out), "…and says plainly that the server was NOT reached");
       ok(existsSync(join(work, "forced", "agent-config.json")), "…having actually installed");
@@ -595,7 +626,7 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     // instance, and a SYSTEM process holding the installed image open is what
     // would make the cleanup below fail.
     if (IS_WIN) {
-      const un = await runExeRaw(["--uninstall"], { EXSIEM_INSTALL_DIR: join(work, "forced") });
+      const un = await runExeRaw(["--uninstall"], { EXSIEM_INSTALL_DIR: join(work, "forced"), ...HATCH });
       ok(un.code === 0 && /task removed/.test(un.out),
         `--uninstall removes the scheduled task (exit ${un.code}) — got: ${un.out.trim().split("\n")[0] || "<no output>"}`);
       const gone = powershell("Get-ScheduledTask -TaskName 'ExSIEM Agent' -ErrorAction Stop | Out-Null; 'present'");

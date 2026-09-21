@@ -25,6 +25,17 @@
  * Asserts on the ACTUAL generated PowerShell, including ORDERING — a hardening
  * step that runs after the first write is not a hardening step.
  *
+ * SINCE 2.1339.0 it also covers the SINGLE-EXECUTABLE installer, which had
+ * none of these controls while taking EXSIEM_INSTALL_DIR and registering what
+ * it put there as a SYSTEM task. The pure half of that fix — the directory
+ * policy, and a path that can no longer become PowerShell — is in
+ * tests/windows-installer-boundary.test.ts; the last section here is the half
+ * only Windows can answer, and it runs on the windows lane of
+ * .github/workflows/platform-gates.yml: a real junction, a real low-privilege
+ * owner, a real DACL read back with icacls, the ACL on the file the task
+ * actually launches, and a real task registered from a directory whose name
+ * carries an apostrophe.
+ *
  * Usage: npx tsx tests/agent-installer-windows-acl.test.ts
  */
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-at-least-16-chars-long";
@@ -84,6 +95,37 @@ ok(/Get-LocalGroupMember -SID \$adminSid/.test(ps1),
   "any member of the local Administrators group is trusted too (avoids false positives)");
 ok(/\$LASTEXITCODE -ne 0[\s\S]{0,60}throw "Failed to secure/.test(ps1),
   "an icacls failure is fatal — the installer never proceeds with an unsecured directory");
+
+console.log("\n=== a junction is refused, and the DACL is READ BACK, not merely applied ===");
+// The two gaps the 2.1339.0 audit's H-02 exposed in this routine's neighbours,
+// closed here as well: C:\ExSIEM-Agent sits directly under the drive root, and
+// the same inherited Users:(CI)(AD) that lets a standard user pre-create it as
+// a DIRECTORY lets them create it as a JUNCTION — which needs no ownership of
+// the target at all. And an icacls that exits 0 having left a Users ACE behind
+// is indistinguishable from one that worked unless somebody looks.
+{
+  const iReparse = ps1.indexOf("is a reparse point");
+  const iOwner = ps1.indexOf("$owner = (Get-Acl $path).Owner");
+  const iNew = ps1.indexOf("New-Item -ItemType Directory -Force -Path $path");
+  const iGrant = ps1.indexOf("icacls $path /inheritance:r");
+  const iRead = ps1.indexOf("$aces = @(& icacls $path");
+  ok(iReparse > 0, "a reparse point on the way to the install directory is refused");
+  ok(/System\.IO\.FileAttributes\]::ReparsePoint/.test(ps1),
+    "…by the ReparsePoint attribute, which covers a junction as well as a symbolic link");
+  ok(/Split-Path -Parent \$probe/.test(ps1),
+    "…walking every PARENT, because a junction above the leaf redirects the whole subtree");
+  ok(iReparse > 0 && iOwner > iReparse && iNew > iReparse,
+    `…before the owner is read and before the directory is created (${iReparse}, ${iOwner}, ${iNew})`);
+  ok(iRead > 0 && iRead > iGrant, `the DACL is read back AFTER it is applied (${iGrant}, ${iRead})`);
+  ok(/reported no access-control entries at all after hardening/.test(ps1),
+    "…an empty read-back is fatal, not 'nothing to object to'");
+  ok(/is still accessible to[\s\S]{0,140}after hardening/.test(ps1),
+    "…a surviving Users / Everyone ACE is fatal");
+  ok(/still carries an INHERITED entry/.test(ps1),
+    "…and so is an inherited one: icacls returning 0 is not the same as /inheritance:r having taken");
+  ok(/StartsWith\(\$path, \[System\.StringComparison\]::OrdinalIgnoreCase\)/.test(ps1),
+    "…with the path icacls prefixes stripped first, or a directory under C:\\Users would fail its own correct DACL");
+}
 
 console.log("\n=== ORDERING: hardening precedes every write into the install dir ===");
 const iHarden = ps1.indexOf("\nInitialize-SecureInstallDir $InstallDir");
@@ -168,6 +210,172 @@ console.log("\n=== the DACL, applied to a real directory and read back with icac
         `a config written inside is readable by SYSTEM and Administrators only (${fileAces.join(" | ")})`);
     }
     try { rmSync(dir, { recursive: true, force: true }); } catch { console.log(`  note: could not remove ${dir}`); }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The SINGLE-EXECUTABLE installer's boundary, on a real Windows filesystem.
+//
+// The rules above are the PowerShell installer's, and they had been in place
+// for a release while agent/exsiem-agent-sea.js — which takes EXSIEM_INSTALL_DIR
+// and registers what it puts there as a SYSTEM task — applied none of them.
+// tests/windows-installer-boundary.test.ts pins the pure half of the fix (the
+// policy, and a path that can no longer become PowerShell). This is the half
+// only Windows can answer: a real junction, a real owner, a real DACL read back
+// with icacls, and a real scheduled task registered from a directory whose name
+// carries an apostrophe.
+// ─────────────────────────────────────────────────────────────────────────────
+console.log("\n=== the executable installer's install directory, on a real Windows filesystem (Windows lane) ===");
+{
+  const { onlyOn, powershell, icaclsEntries, onlySystemAndAdministrators } = await import("./_platform");
+  if (onlyOn("win32", "the SEA installer's junction / owner / DACL / apostrophe checks")) {
+    const { createRequire } = await import("module");
+    const { execFileSync } = await import("child_process");
+    const { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } = await import("fs");
+    const { tmpdir } = await import("os");
+    const { join } = await import("path");
+
+    const req = createRequire(import.meta.url);
+    const sea = req(join(import.meta.dirname, "..", "agent", "exsiem-agent-sea.js"));
+    const work = mkdtempSync(join(tmpdir(), "exsiem-sea-boundary-"));
+    const SYS32 = join(String(process.env.SystemRoot || "C:\\Windows"), "System32");
+
+    /** The production transport, driven straight: a constant script, data in the environment. */
+    const runPs = (script: string, data: Record<string, string>) => {
+      try {
+        return { ok: true, out: String(execFileSync("powershell.exe", sea.powerShellArgs(script),
+          { encoding: "utf8", windowsHide: true, env: { ...process.env, ...data } }) ?? "").trim(), err: "" };
+      } catch (e) {
+        const x = e as { stdout?: string; stderr?: string; message?: string };
+        return { ok: false, out: String(x.stdout ?? "").trim(), err: String(x.stderr || x.message || "").trim() };
+      }
+    };
+    const threwFrom = (fn: () => unknown): string => {
+      try { fn(); return ""; } catch (e) { return String((e as Error).message); }
+    };
+
+    try {
+      // ── the policy, against this host's real environment ─────────────────
+      // A temporary directory is not Program Files, and the installer must say
+      // so unless the documented hatch is set. Everything below then sets it,
+      // which is the only reason these cases can use a temp directory at all.
+      const tmpTarget = join(work, "installed");
+      const refused = threwFrom(() => sea.installDirFor({
+        ...process.env, EXSIEM_INSTALL_DIR: tmpTarget, EXSIEM_ALLOW_UNTRUSTED_INSTALL_DIR: "",
+      }));
+      ok(/not inside a protected Program Files/.test(refused),
+        `a temp directory is refused on this real host without the hatch — ${refused.split("\n")[0] || "IT WAS ACCEPTED"}`);
+      ok(sea.installDirFor({ ...process.env, EXSIEM_INSTALL_DIR: tmpTarget, EXSIEM_ALLOW_UNTRUSTED_INSTALL_DIR: "1" }) === tmpTarget,
+        "…and accepted, canonicalised, with EXSIEM_ALLOW_UNTRUSTED_INSTALL_DIR=1");
+      const pf = String(process.env.ProgramFiles || "");
+      ok(pf.length > 0 && sea.installDirFor({ ...process.env, EXSIEM_INSTALL_DIR: join(pf, "ExSIEM Agent") }) === join(pf, "ExSIEM Agent"),
+        `…while this host's own ${pf}\\ExSIEM Agent needs no hatch`);
+
+      // ── a fresh directory: created, hardened, and READ BACK ──────────────
+      const fresh = join(work, "fresh install");
+      const entries = sea.prepareInstallDir(fresh) as string[];
+      ok(existsSync(fresh), "prepareInstallDir creates the directory when it is not there");
+      ok(entries.length === 2, `…and reads exactly two ACEs back with icacls (${entries.join(" | ") || "none"})`);
+      ok(onlySystemAndAdministrators(entries), "…SYSTEM and Administrators, nobody else");
+      ok(entries.every((a) => /\(OI\)\(CI\)/.test(a)),
+        "…(OI)(CI), so everything created inside inherits them — the executable the task launches above all");
+      ok(!entries.some((a) => /\(I\)/.test(a)), "…and none inherited: /inheritance:r really cut the parent's DACL");
+      ok(JSON.stringify(icaclsEntries(fresh)) === JSON.stringify(entries),
+        "…the ACEs it reported are the ones icacls prints, not a claim about what it applied");
+
+      // THE FILE THE SYSTEM TASK LAUNCHES. This is the object the whole
+      // exercise is about: a user-writable ExSIEMAgent.exe under a SYSTEM task
+      // is SYSTEM for whoever can replace it.
+      const launched = join(fresh, "ExSIEMAgent.exe");
+      copyFileSync(join(SYS32, "whoami.exe"), launched);
+      const launchedAces = icaclsEntries(launched);
+      ok(onlySystemAndAdministrators(launchedAces),
+        `the task-launched executable inherits SYSTEM+Administrators only (${launchedAces.join(" | ")})`);
+      ok(!launchedAces.some((a) => /Users|Everyone|Authenticated/i.test(a)),
+        "…with no Users, Everyone or Authenticated Users entry to replace it through");
+
+      const again = sea.prepareInstallDir(fresh) as string[];
+      ok(onlySystemAndAdministrators(again),
+        "a re-run over its own directory is accepted — an upgrade must not be blocked by the check that protects the first install");
+
+      // ── a directory a LOW-PRIVILEGE account got to first ─────────────────
+      // Ownership is handed to BUILTIN\Users, which is what an unprivileged
+      // pre-creation under a Users-writable parent leaves behind. The real
+      // Get-Acl / Translate path has to read that back and refuse.
+      const squatted = join(work, "squatted");
+      mkdirSync(squatted, { recursive: true });
+      let setOwner = true;
+      try { execFileSync("icacls.exe", [squatted, "/setowner", "*S-1-5-32-545"], { stdio: "ignore", windowsHide: true }); }
+      catch { setOwner = false; }
+      ok(setOwner, "icacls /setowner handed the directory to BUILTIN\\Users (this process can take ownership)");
+      if (setOwner) {
+        const seen = runPs(sea.PS_INSPECT_DIR, { EXSIEM_PS_DIR: squatted });
+        ok(seen.ok && /owner=S-1-5-32-545/.test(seen.out),
+          `the production inspect script reads the real owner SID back — ${seen.ok ? seen.out : seen.err}`);
+        const verdict = sea.installDirOwnerVerdict(seen.out);
+        ok(!verdict.ok && /not SYSTEM, an administrator, or you/.test(String(verdict.reason)),
+          `…and the trust rule refuses it — ${String(verdict.reason).slice(0, 100)}`);
+        const threw = threwFrom(() => sea.prepareInstallDir(squatted));
+        ok(/already exists and/.test(threw) && /not SYSTEM, an administrator, or you/.test(threw),
+          `…and prepareInstallDir refuses to adopt it, before any write — ${threw.split("\n")[0] || "IT DID NOT THROW"}`);
+        ok(!existsSync(join(squatted, "agent-config.json")), "…leaving nothing behind in it");
+      }
+
+      // ── a JUNCTION, the redirection that needs no ownership at all ───────
+      const realTarget = join(work, "junction target");
+      mkdirSync(realTarget, { recursive: true });
+      const link = join(work, "linked");
+      const madeLink = runPs(
+        "New-Item -ItemType Junction -Path $env:EXSIEM_T_LINK -Target $env:EXSIEM_T_TARGET | Out-Null; 'linked'",
+        { EXSIEM_T_LINK: link, EXSIEM_T_TARGET: realTarget });
+      ok(madeLink.ok && /linked/.test(madeLink.out), `a real junction was created — ${madeLink.ok ? "ok" : madeLink.err}`);
+      if (madeLink.ok) {
+        ok(String(sea.reparsePointOn(link)).toLowerCase().includes(link.toLowerCase()),
+          "reparsePointOn finds the junction itself");
+        const threw = threwFrom(() => sea.prepareInstallDir(link));
+        ok(/reparse point/.test(threw), `…and the install is refused — ${threw.split("\n")[0] || "IT DID NOT THROW"}`);
+
+        // …and one ABOVE the install directory, the shape that actually
+        // redirects a fixed install path.
+        const below = join(link, "ExSIEM Agent");
+        ok(String(sea.reparsePointOn(below)).toLowerCase().includes(link.toLowerCase()),
+          "a junction on a PARENT is found too — it redirects the whole subtree");
+        const threw2 = threwFrom(() => sea.prepareInstallDir(below));
+        ok(/reparse point/.test(threw2), `…and that install is refused as well — ${threw2.split("\n")[0] || "IT DID NOT THROW"}`);
+        ok(!existsSync(join(realTarget, "ExSIEM Agent")), "…having created nothing inside the junction's target");
+      }
+
+      // ── an APOSTROPHE in the install directory, through the REAL registration ──
+      // The audit's own path shape, using only characters Windows allows in a
+      // directory NAME (a colon is not one, so the payload writes a RELATIVE
+      // marker file). Under the template this replaced, registering the task
+      // would have created that file.
+      const marker = "exsiem-injection-marker.txt";
+      const hostile = join(work, `ExSIEM'; New-Item -Path ${marker} -ItemType File -Force; #`);
+      sea.prepareInstallDir(hostile);
+      copyFileSync(join(SYS32, "whoami.exe"), join(hostile, "ExSIEMAgent.exe"));
+      const regError = threwFrom(() => sea.registerTask(hostile));
+      ok(regError === "", `the task registers from a directory whose name contains an apostrophe — ${regError.split("\n")[0] || "registered"}`);
+      const task = powershell("$t = Get-ScheduledTask -TaskName 'ExSIEM Agent' -ErrorAction Stop; " +
+        "\"$($t.Actions[0].Execute)|$($t.Actions[0].WorkingDirectory)|$($t.Actions[0].Arguments)\"");
+      const [exec, wd, args] = String(task.out).split("|");
+      ok(exec === join(hostile, "ExSIEMAgent.exe"),
+        `…and Task Scheduler holds the path WHOLE, apostrophe and all (${exec})`);
+      ok(wd === hostile, `…including the working directory (${wd})`);
+      ok(String(args ?? "").trim() === "--run", `…with --run and nothing appended (${args})`);
+      for (const where of [process.cwd(), work, hostile, tmpdir()]) {
+        ok(!existsSync(join(where, marker)), `the injected command did NOT run: no ${marker} in ${where}`);
+      }
+      // Belt and braces: what PowerShell actually received carries no path.
+      const plan = sea.registerTaskPlan(hostile);
+      ok(plan.script === sea.PS_REGISTER_TASK && !plan.script.includes("New-Item"),
+        "…because the program PowerShell received is the module constant, with no part of the path in it");
+    } finally {
+      try { execFileSync("schtasks.exe", ["/Delete", "/TN", "ExSIEM Agent", "/F"], { stdio: "ignore", windowsHide: true }); }
+      catch { /* not registered */ }
+      try { rmSync(work, { recursive: true, force: true }); } catch { console.log(`  note: could not remove ${work}`); }
+      try { rmSync(join(process.cwd(), "exsiem-injection-marker.txt"), { force: true }); } catch { /* never created */ }
+    }
   }
 }
 

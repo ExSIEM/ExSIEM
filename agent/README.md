@@ -577,6 +577,37 @@ the installer and the thing the scheduled task runs:
 | `ExSIEMAgent.exe --silent` | no window held open (`/S`, `/quiet`, `/qn` too) — for GPO / Intune / SCCM |
 | `ExSIEMAgent.exe --run` | the agent itself; what the task invokes, not for hand use |
 
+**The install directory is a trust boundary, and is treated as one.** The
+executable copies itself into the install directory and registers *that copy* as
+a SYSTEM task at every boot, so whoever can write there chooses what runs as
+SYSTEM. `EXSIEM_INSTALL_DIR` used to be taken as given after nothing more than
+an elevation check. It now has to be a subdirectory of Program Files
+(`%ProgramFiles%`, `%ProgramW6432%` or `%ProgramFiles(x86)%`); anything else is
+refused by name, before the first byte is written. A build lab or a test runner
+that needs somewhere else sets `EXSIEM_ALLOW_UNTRUSTED_INSTALL_DIR=1`, which
+moves the directory and nothing else.
+
+Wherever it ends up, before anything is written the installer refuses a path
+reached through a junction or symbolic link, refuses a directory that already
+exists and is owned by anyone other than SYSTEM, the Administrators group or the
+elevated operator running it, and then applies an inheritance-free
+SYSTEM+Administrators-only DACL **and reads it back** — the same rules the
+PowerShell installer's `Initialize-SecureInstallDir` applies to
+`C:\\ExSIEM-Agent`, which now refuses a junction and reads its DACL back too.
+`packaging/msi/msi-configure.js` applies them to `INSTALLFOLDER` for the MSI's
+elevated custom action.
+
+**No path is ever part of a PowerShell program.** Registering the scheduled task
+used to build its script by interpolating the executable and the directory into
+single-quoted PowerShell — and `'` is a legal character in a Windows directory
+name, so one there closed the literal and the rest of the name ran as code in an
+elevated installer. Every script the executable and the MSI configurator run is
+now a fixed constant, delivered through `-EncodedCommand` as UTF-16LE base64,
+with the paths passed as environment values the script reads with `$env:`. An
+apostrophe, a backtick, a `$`, a `$( )`, a `;` or a newline in a path is inert
+because none of them is ever in the program. The installers refuse to start
+PowerShell at all if a value has reached the script text.
+
 **The address is correctable without a new download.** `--url` overrides what the
 server baked in, because the address is not a credential and the machine holding
 the file often knows the network better than the server did. Installers generated

@@ -110,6 +110,50 @@ ok(buildAgentConfig({ url: "http://10.0.0.5:5000", enrollToken: "t" }).tlsVerify
 ok(buildAgentConfig({ url: "HTTPS://S.EXAMPLE.COM", enrollToken: "t" }).tlsVerify === true,
   "scheme comparison is case-insensitive — an uppercase URL still verifies");
 
+// ── The elevated custom action's install directory ───────────────────────────
+// INSTALLFOLDER crosses the elevation boundary into a DEFERRED custom action
+// that writes a live credential and registers node.exe from that directory as
+// a SYSTEM task. The MSI's own default ([ProgramFiles64Folder]\ExSIEM Agent) is
+// safe; an msiexec command line, a transform or a deployment tool choosing
+// something else is not. Until 2.1339.0 this script took whatever it was handed
+// and interpolated it into single-quoted PowerShell, where a legal apostrophe
+// in a directory name closed the literal.
+//
+// The exhaustive vector list lives in tests/windows-installer-boundary.test.ts,
+// which drives BOTH installers through the same cases. These are the ones this
+// file's own subject must never lose.
+section("INSTALLFOLDER is judged before anything is written");
+{
+  const mc = require(join(__dirname, "..", "packaging", "msi", "msi-configure.js"));
+  const env = { ProgramFiles: "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)" };
+  ok(mc.checkWindowsInstallDir("C:\\Program Files\\ExSIEM Agent\\", env).dir === "C:\\Program Files\\ExSIEM Agent",
+    "a Program Files descendant is accepted, and MSI's trailing backslash is canonicalised away");
+  ok(mc.checkWindowsInstallDir("C:\\Program Files\\ExSIEM Agent\\.", env).dir === "C:\\Program Files\\ExSIEM Agent",
+    "…and so is the `\\.` the .wxs appends to keep \\\" out of the custom-action command line");
+  ok(mc.checkWindowsInstallDir("C:\\ExSIEM", env).ok === false,
+    "a directory outside Program Files is REFUSED — it would be a SYSTEM task launched from somewhere a user can write");
+  ok(mc.checkWindowsInstallDir("C:\\ExSIEM", { ...env, EXSIEM_ALLOW_UNTRUSTED_INSTALL_DIR: "1" }).ok === true,
+    "…unless the documented escape hatch is set");
+  ok(mc.checkWindowsInstallDir("\\\\attacker\\share\\ExSIEM", env).ok === false, "a UNC path is refused");
+  ok(mc.checkWindowsInstallDir("C:\\Program Files\\ExSIEM\" --url \"http://evil", env).ok === false,
+    "a path carrying a double quote is refused rather than escaped");
+
+  // The audit's own probe path, through the real generator.
+  const hostile = "C:\\Program Files\\ExSIEM'; Write-Output EXSIEM_INDEPENDENT_PROBE; #";
+  const plan = mc.registerTaskPlan(hostile);
+  ok(plan.script === mc.PS_REGISTER_TASK,
+    "the task-registration PowerShell is a module CONSTANT, whatever directory it is given");
+  ok(!plan.script.includes("EXSIEM_INDEPENDENT_PROBE") && !plan.script.includes(hostile),
+    "…so the injected command cannot appear in the program text");
+  ok(plan.data.EXSIEM_PS_DIR === hostile,
+    "…while the directory still reaches the task WHOLE, as environment data");
+  const args = mc.powerShellArgs(plan.script);
+  ok(args.includes("-EncodedCommand") && !args.includes("-Command"),
+    "…carried by -EncodedCommand, so no quoting rule of cmd.exe or PowerShell applies on the way in");
+  ok(Buffer.from(args[args.indexOf("-EncodedCommand") + 1], "base64").toString("utf16le") === mc.PS_REGISTER_TASK,
+    "…and the encoded payload decodes back to exactly that constant");
+}
+
 // ── On-disk permissions ──────────────────────────────────────────────────────
 // The file holds a live FLEET credential: a token that could enrol
 // attacker-controlled machines into the tenant until it expires. Every other

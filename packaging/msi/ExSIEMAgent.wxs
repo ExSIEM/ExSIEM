@@ -180,16 +180,32 @@
     <!-- ── Custom actions ───────────────────────────────────────────────────
          Deferred + Impersonate=no so they run elevated in the server-side
          install sequence. The properties are handed over through CustomActionData
-         because a deferred action cannot read the property table directly. -->
+         because a deferred action cannot read the property table directly.
+
+         `[INSTALLFOLDER].` rather than `[INSTALLFOLDER]`. MSI substitutes a
+         directory property WITH ITS TRAILING BACKSLASH, so a bare
+         &quot;[INSTALLFOLDER]&quot; ends in \" — which CommandLineToArgvW (and
+         therefore Node's own argv parsing) reads as an ESCAPED QUOTE, not as a
+         closing one. The install directory then swallowed every following
+         argument into itself. The trailing `.` puts a normal character before
+         the quote; msi-configure.js canonicalises the `\.` away and then
+         judges the result before writing anything.
+
+         This is also the only path by which INSTALLFOLDER crosses the
+         elevation boundary. server/agentMsi.ts cannot bake it (it is not on
+         the property allowlist), but an msiexec command line, a transform or a
+         deployment tool can set it, so msi-configure.js requires a Program
+         Files descendant, refuses a reparse point or an untrusted owner, and
+         applies and reads back a SYSTEM/Administrators-only DACL. -->
     <SetProperty Id="WriteAgentConfig"
-                 Value="&quot;[INSTALLFOLDER]node\node.exe&quot; &quot;[INSTALLFOLDER]msi-configure.js&quot; --install-dir &quot;[INSTALLFOLDER]&quot; --url &quot;[EXSIEM_URL]&quot; --enroll-token &quot;[EXSIEM_ENROLL_TOKEN]&quot; --api-key &quot;[EXSIEM_API_KEY]&quot; --server-signing-key &quot;[EXSIEM_SERVER_SIGNING_KEY]&quot;"
+                 Value="&quot;[INSTALLFOLDER]node\node.exe&quot; &quot;[INSTALLFOLDER]msi-configure.js&quot; --install-dir &quot;[INSTALLFOLDER].&quot; --url &quot;[EXSIEM_URL]&quot; --enroll-token &quot;[EXSIEM_ENROLL_TOKEN]&quot; --api-key &quot;[EXSIEM_API_KEY]&quot; --server-signing-key &quot;[EXSIEM_SERVER_SIGNING_KEY]&quot;"
                  Before="WriteAgentConfig"
                  Sequence="execute" />
     <CustomAction Id="WriteAgentConfig" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
                   Execute="deferred" Impersonate="no" Return="check" />
 
     <SetProperty Id="RegisterAgentTask"
-                 Value="&quot;[INSTALLFOLDER]node\node.exe&quot; &quot;[INSTALLFOLDER]msi-configure.js&quot; --install-dir &quot;[INSTALLFOLDER]&quot; --register-task"
+                 Value="&quot;[INSTALLFOLDER]node\node.exe&quot; &quot;[INSTALLFOLDER]msi-configure.js&quot; --install-dir &quot;[INSTALLFOLDER].&quot; --register-task"
                  Before="RegisterAgentTask"
                  Sequence="execute" />
     <CustomAction Id="RegisterAgentTask" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"

@@ -721,6 +721,25 @@ $InstallDir = "C:\\ExSIEM-Agent"
 function Initialize-SecureInstallDir($path) {
   $sysSid   = "S-1-5-18"      # NT AUTHORITY\\SYSTEM
   $adminSid = "S-1-5-32-544"  # BUILTIN\\Administrators
+  # A REPARSE POINT anywhere above the install directory redirects the whole
+  # subtree, and the drive-root DACL that lets a standard user pre-create
+  # C:\\ExSIEM-Agent lets them create it as a JUNCTION just as easily. Owning
+  # the directory is then unnecessary: the elevated installer follows the link
+  # and populates somewhere else entirely, and the SYSTEM task launches from
+  # there. Checked before the owner, because an untrusted target's owner is
+  # the wrong question.
+  $probe = $path
+  while ($probe) {
+    if (Test-Path -LiteralPath $probe) {
+      $it = Get-Item -LiteralPath $probe -Force
+      if ([int]($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "$probe on the way to $path is a reparse point (a junction or symbolic link). A redirected install directory decides what the SYSTEM agent task launches. Remove it, then re-run this installer."
+      }
+    }
+    $parent = Split-Path -Parent $probe
+    if ($parent -eq $probe) { break }
+    $probe = $parent
+  }
   if (Test-Path $path) {
     $owner = (Get-Acl $path).Owner
     $ownerSid = $owner
@@ -759,6 +778,31 @@ function Initialize-SecureInstallDir($path) {
   if ($installerSid -ne $sysSid -and $installerSid -ne $adminSid) {
     & icacls $path /remove:g ("*" + $installerSid) | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Failed to remove the installer's own ACE from $path (icacls exit $LASTEXITCODE)" }
+  }
+  # READ IT BACK. Applying a DACL and verifying one are different claims, and
+  # only the second is worth making about the directory a SYSTEM task launches
+  # from: an icacls that returns 0 and leaves a Users ACE in place is
+  # indistinguishable from one that worked, which is exactly the "green over
+  # nothing" this installer has shipped before.
+  # icacls prefixes the PATH to its first entry, and on a runner that path is
+  # under C:\\Users — which would match the "Users" test below and fail a
+  # correctly-secured directory. Strip it, exactly as tests/_platform.ts does.
+  $aces = @(& icacls $path | ForEach-Object {
+      $line = $_.Trim()
+      if ($line.StartsWith($path, [System.StringComparison]::OrdinalIgnoreCase)) { $line = $line.Substring($path.Length).Trim() }
+      $line
+    } | Where-Object { $_ -like "*:(*" })
+  if ($aces.Count -eq 0) { throw "$path reported no access-control entries at all after hardening" }
+  foreach ($ace in $aces) {
+    if ($ace -match 'Users|Everyone|Authenticated|INTERACTIVE|S-1-1-0|S-1-5-11|S-1-5-32-545') {
+      throw "$path is still accessible to '$ace' after hardening. Only SYSTEM and Administrators may modify the directory the SYSTEM agent task launches from."
+    }
+    if ($ace -notmatch 'SYSTEM|S-1-5-18|Administrators|S-1-5-32-544') {
+      throw "$path carries an unexpected access-control entry after hardening: '$ace'"
+    }
+    if ($ace -match '\\(I\\)') {
+      throw "$path still carries an INHERITED entry ('$ace') — /inheritance:r did not take, so the parent's DACL still governs it."
+    }
   }
 }
 Initialize-SecureInstallDir $InstallDir
