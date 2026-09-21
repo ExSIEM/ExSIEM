@@ -141,7 +141,8 @@ from the start.
 #### Signature encoding
 
 `requestSignatureBase64` (and `signatureBase64` on `/attest`,
-`peerSignatureBase64` on `/verify-peer`) is the 64-byte Ed25519 signature in
+`verifierSignatureBase64` and `peerSignatureBase64` on `/verify-peer`) is the
+64-byte Ed25519 signature in
 standard base64 **with** padding, exactly as `Buffer#toString('base64')` or
 Python's `base64.b64encode` produce it. The server rejects a signature whose
 base64 does not round-trip to the same text, and keys single-use suppression on
@@ -218,7 +219,7 @@ also the only surface here reachable without a session.
 | --- | --- |
 | `POST /api/ais/attest` | Exchange proof of key possession for a short-lived token |
 | `POST /api/ais/verify` | Per-action verdict: allow / deny / escalate |
-| `POST /api/ais/verify-peer` | Agent A verifies agent B against a challenge A chose |
+| `POST /api/ais/verify-peer` | Agent A verifies agent B against a challenge A chose; A signs the request with its own key |
 
 `/verify` always returns HTTP 200 with the verdict in the body. A deny is a
 successful check that returned "no"; collapsing it into an HTTP error would lose
@@ -237,7 +238,10 @@ denials. The precise reason now lives only in the audit record — every refusal
 is emitted, including a revoked agent's attempt to re-attest, which fires the
 *Revoked AI Agent Continued to Act* rule — and in the server log. Once a caller
 has proved key possession, `/verify` reports its verdict in full: an agent that
-lacks a capability is told which one.
+lacks a capability is told which one. On `/verify-peer` the caller's proof is
+the **verifier's** signature (see Mutual verification); the peer's answer is
+evidence about the peer, not authentication of the caller, and every refusal
+on that route is the generic message.
 
 An honest agent that is refused should stop and ask its operator, who has
 `GET /api/ais/status/:instanceId` and the audit trail.
@@ -281,6 +285,62 @@ contains.
 On success A receives B's type, owner and capability set, so A can apply its own
 policy. Knowing a peer is authentic is not the same as agreeing to what it asks
 for. A revoked agent cannot use this route to keep enumerating its peers.
+
+### Both parties sign
+
+That answer names B's owner and grant, so *who may ask* matters. The route used
+to check only that `verifierInstanceId` named a live instance — and an instance
+id is not a secret; it is returned at registration and printed in every audit
+line. Anyone who obtained B's fresh challenge answer (a compromised transport,
+a peer tricked into answering the wrong challenger) could call the route as any
+live verifier and read B's grant. So A signs the request too, and the AIS
+checks A's proof **before** it looks B up: an unproven caller does not learn
+whether B's id exists.
+
+`POST /api/ais/verify-peer` body:
+
+| Field | Produced by | Meaning |
+| --- | --- | --- |
+| `tenantId` | A | tenant both instances are registered in |
+| `verifierInstanceId` | A | A's instance id |
+| `verifierTimestamp` | A | ms epoch A signed at |
+| `verifierSignatureBase64` | A | A's proof, with A's key (below) |
+| `peerInstanceId` | B | B's instance id |
+| `peerToken` | B | B's current attestation |
+| `nonce` | A | the challenge A chose (at least 8 characters; the SDK uses 32 random bytes) |
+| `timestamp` | B | ms epoch B answered at |
+| `peerSignatureBase64` | B | B's answer, with B's key (below) |
+
+The two signatures are over the ordinary canonical request form:
+
+```
+A signs:  verifierInstanceId | verify_peer | sha256({"nonce":"<nonce>","peerInstanceId":"<peerInstanceId>"}) | verifierTimestamp
+B signs:  peerInstanceId     | peer_attest | sha256(<nonce>)                                                   | timestamp
+```
+
+A's params are `{ nonce, peerInstanceId }` in canonical form — those two keys
+are already in sorted order, so `JSON.stringify` of that object *is* the
+canonical text. Binding both means a captured proof cannot be re-aimed at
+another peer or reused for another challenge. It is checked against A's
+registered key with the same ±120 s skew window and single-use rule as a
+`/verify` request signature, and only the canonical params form is accepted:
+this contract is new, so there is no legacy spelling to carry. Neither
+`verify_peer` nor `peer_attest` is a grantable capability, so either signature
+presented to `/verify` as an action would authenticate and then deny.
+
+A refusal on this route — A unknown, revoked or expired; A's proof absent,
+wrong, stale or replayed; or any of B's checks failing — is the one generic
+wire message. A's proof being *absent* is deliberately not a 400: B's fields
+are body shape and a missing one is named, but A's proof is A's
+authentication, and a caller that omits it has proved exactly as much as one
+that signs with the wrong key. The audit record carries the real reason
+(`verifier did not prove key possession: …`), attributed to A's instance.
+
+`agent/exsiem-agentid.js` is the only client of this route; its `verifyPeer()`
+signs, via the exported `signPeerVerification(privateKey, instanceId,
+peerInstanceId, nonce)`. There is no unsigned transition period: an agent still
+running an older copy of the SDK is refused with the generic message, and its
+operator finds `verifier did not prove key possession` in the audit trail.
 
 ## Human override
 
@@ -343,15 +403,18 @@ Tables: `agent_identities`, `agent_type_revocations`
 
 ## Tests
 
-`tests/agent-identity.test.ts` — 89 assertions, live against PostgreSQL. The
+`tests/agent-identity.test.ts` — 106 assertions, live against PostgreSQL. The
 happy path is one case; the rest is everything that must *not* work, each
 asserted with its **reason**, because a service that denies everything for the
 wrong reason passes a boolean check and is useless in an investigation. It also
 mounts the real router to assert that unknown, live and revoked instances get
 byte-identical refusals on the wire, that a re-spelled signature is still a
-replay, that both params-hash forms verify end to end, and that the AIS key pair
-is derived once. `tests/ais-http-surface.test.ts` covers the authentication
-split between the two halves of the API.
+replay, that both params-hash forms verify end to end, that the verifier on
+`/verify-peer` must sign (unsigned, wrongly signed, re-aimed, stale and
+replayed proofs are refused; the SDK client's actual wire body is accepted),
+and that the AIS key pair is derived once. `tests/ais-http-surface.test.ts`
+covers the authentication split between the two halves of the API and the
+same verify-peer cases as the wire sees them.
 
 Its last section is the one that matters most over time: it takes the messages
 the service **actually emits** and runs the shipped rule regexes against them.

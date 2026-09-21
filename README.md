@@ -7565,7 +7565,10 @@ never held. Per-action verification against a short-lived, capability-bound
 attestation returns allow / deny / **escalate**, and one call revokes an instance
 or an entire agent type with effect on the very next request. Agents verify each
 other with a challenge before accepting instructions, because agent-to-agent
-messaging is the channel a compromised agent uses to reach its peers.
+messaging is the channel a compromised agent uses to reach its peers. Both
+sides sign that exchange — the verifier proves its own key before the peer's
+owner and capabilities are disclosed — so holding a peer's challenge answer is
+not enough to read its grant.
 
 Agents sign every request over `instanceId|action|sha256(canonical params
 JSON)|timestampMs`, where the params JSON has its keys sorted at every depth

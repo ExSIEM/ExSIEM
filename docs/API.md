@@ -1703,7 +1703,7 @@ GET  /api/ais/pubkey                   — the service's public key
 ```
 POST /api/ais/attest        — obtain a short-lived attestation
 POST /api/ais/verify        — verify a signed action request
-POST /api/ais/verify-peer   — verify another agent's attestation
+POST /api/ais/verify-peer   — verify another agent's attestation; the verifier signs the request with its own key
 ```
 
 ---

@@ -115,6 +115,18 @@ function signPeerChallenge(privateKey, instanceId, nonce, timestamp) {
   };
 }
 
+/** The VERIFIER's own proof for /verify-peer: this instance signs that it is
+ *  asking about THIS peer with THIS challenge. Without it the AIS only checked
+ *  that the named verifier existed — and an instance id is not a secret — so
+ *  anyone holding a peer's fresh challenge answer could read the peer's owner
+ *  and grant. Same canonical form as every other request, action `verify_peer`.
+ *  `{ nonce, peerInstanceId }` is spelled in that key order on purpose: it is
+ *  already the sorted-key order, so JSON.stringify of it IS the server's
+ *  canonical params JSON and the two sides hash identical bytes. */
+function signPeerVerification(privateKey, instanceId, peerInstanceId, nonce, timestamp) {
+  return signRequest(privateKey, instanceId, 'verify_peer', { nonce: String(nonce), peerInstanceId: String(peerInstanceId) }, timestamp);
+}
+
 /** A challenge to hand a peer. 32 bytes of CSPRNG — a nonce a peer can predict
  *  is not a challenge. */
 function newNonce() {
@@ -233,13 +245,18 @@ function createAgentIdentityClient(opts) {
 
   /** Verify a peer before accepting anything from it. `peerResponder` is however
    *  you talk to the peer; it receives the nonce and returns the peer's
-   *  { instanceId, token, timestamp, signatureBase64 }. */
+   *  { instanceId, token, timestamp, signatureBase64 }. This instance signs the
+   *  request too (signPeerVerification) — the AIS checks that proof before it
+   *  looks at the peer's answer, and refuses an unsigned request outright. */
   async function verifyPeer(peerResponder) {
     const nonce = newNonce();
     const peer = await peerResponder(nonce);
+    const proof = signPeerVerification(privateKey, instanceId, peer.instanceId, nonce);
     const { status, json } = await post('/api/ais/verify-peer', {
       tenantId,
       verifierInstanceId: instanceId,
+      verifierTimestamp: proof.timestamp,
+      verifierSignatureBase64: proof.signatureBase64,
       peerInstanceId: peer.instanceId,
       peerToken: peer.token,
       nonce,
@@ -277,6 +294,7 @@ module.exports = {
   signRequest,
   signAttestChallenge,
   signPeerChallenge,
+  signPeerVerification,
   newNonce,
   createAgentIdentityClient,
   CANONICAL_SEPARATOR,

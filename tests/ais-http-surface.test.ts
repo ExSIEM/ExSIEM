@@ -160,6 +160,88 @@ async function main(): Promise<void> {
     ok(r.status === 400, `/verify-peer rejects a malformed body with 400 (HTTP ${r.status})`);
   }
 
+  // ── /verify-peer authenticates the VERIFIER, not just the peer ────────────
+  // A successful answer discloses the peer's owner and grant. The route used
+  // to gate that on the verifier merely NAMING a live instance id — printed in
+  // every audit line — so anyone who obtained a peer's fresh challenge answer
+  // could read the peer's grant as any live verifier. The verifier now signs
+  // the request with its own key, and that proof is the caller's
+  // authentication: absent or wrong, the wire says the one generic thing.
+  console.log("\n── /verify-peer: the verifier proves its own key ──");
+  {
+    const AIS = await import("../server/agentIdentityService");
+    const routesMod = await import("../server/routes/agentIdentity");
+    const { db } = await import("../server/db");
+    const { agentIdentities, tenants } = await import("@shared/schema");
+    const { eq } = await import("drizzle-orm");
+    const TENANT = "ais-http-surface-peer-tenant";
+    await db.insert(tenants).values({
+      id: TENANT, name: "AIS HTTP surface peer test", slug: TENANT, contactEmail: "test@example.com",
+    } as any).onConflictDoNothing();
+    await db.delete(agentIdentities).where(eq(agentIdentities.tenantId, TENANT));
+
+    const vKeys = sdk.generateIdentityKeys();
+    const verifier = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "surface-verifier", publicKeyBase64: vKeys.publicKeyBase64,
+      ownerPrincipal: "verifier-owner@corp.com", requestedCapabilities: ["search"],
+    });
+    const pKeys = sdk.generateIdentityKeys();
+    const peer = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "surface-peer", publicKeyBase64: pKeys.publicKeyBase64,
+      ownerPrincipal: "peer-owner@corp.com", requestedCapabilities: ["send_message"],
+    });
+    const peerToken = (await AIS.issueAttestation(TENANT, peer.instanceId!, new Date(),
+      sdk.signAttestChallenge(pKeys.privateKey, peer.instanceId!))).token!;
+
+    // The verifier's proof in the documented canonical form, via the SDK's
+    // general signRequest so an SDK without signPeerVerification reports red
+    // here rather than throwing.
+    const nonce = sdk.newNonce();
+    const answer = sdk.signPeerChallenge(pKeys.privateKey, peer.instanceId!, nonce);
+    const body = (priv: any) => {
+      const proof = sdk.signRequest(priv, verifier.instanceId!, "verify_peer", { nonce, peerInstanceId: peer.instanceId! });
+      return {
+        tenantId: TENANT, verifierInstanceId: verifier.instanceId!,
+        verifierSignatureBase64: proof.signatureBase64, verifierTimestamp: proof.timestamp,
+        peerInstanceId: peer.instanceId!, peerToken, nonce,
+        peerSignatureBase64: answer.signatureBase64, timestamp: answer.timestamp,
+      };
+    };
+    const generic = JSON.stringify({ ok: false, reason: routesMod.AIS_WIRE_REFUSAL });
+
+    AIS._resetReplayCache();
+    const { verifierSignatureBase64: _s, verifierTimestamp: _t, ...unsigned } = body(vKeys.privateKey);
+    const rUnsigned = await post("/api/ais/verify-peer", unsigned);
+    ok(rUnsigned.status === 200 && JSON.stringify(rUnsigned.json) === generic,
+      "an UNSIGNED verify-peer (a live verifier id, a valid peer answer, no verifier signature) is refused with the generic wire message");
+    ok(!/peer-owner|send_message|verifier|peer/i.test(JSON.stringify(rUnsigned.json)),
+      "…disclosing nothing about the peer");
+
+    // Reset so the peer's answer is fresh and the verifier's key is the ONLY
+    // thing wrong — a route that ignored the proof must not pass this by
+    // refusing the call as a peer replay.
+    AIS._resetReplayCache();
+    const rWrong = await post("/api/ais/verify-peer", body(sdk.generateIdentityKeys().privateKey));
+    ok(rWrong.status === 200 && JSON.stringify(rWrong.json) === generic,
+      "a WRONGLY-SIGNED one (someone else's key over the verifier's id) is refused with the byte-identical message");
+
+    AIS._resetReplayCache();
+    const good = body(vKeys.privateKey);
+    const rOk = await post("/api/ais/verify-peer", good);
+    ok(rOk.status === 200 && rOk.json?.ok === true && rOk.json?.peer?.ownerPrincipal === "peer-owner@corp.com"
+      && Array.isArray(rOk.json?.peer?.capabilities) && rOk.json.peer.capabilities.includes("send_message"),
+      "a CORRECTLY-SIGNED one succeeds and returns the peer's owner and capability set");
+
+    // Replay the verifier's signature with a fresh peer answer, so the
+    // verifier's proof is the only thing being re-spent.
+    const fresh = sdk.signPeerChallenge(pKeys.privateKey, peer.instanceId!, nonce, Date.now() + 1);
+    const rReplay = await post("/api/ais/verify-peer", { ...good, peerSignatureBase64: fresh.signatureBase64, timestamp: fresh.timestamp });
+    ok(rReplay.status === 200 && JSON.stringify(rReplay.json) === generic,
+      "a REPLAYED verifier signature is refused with the generic message — single-use, as on /verify");
+
+    await db.delete(agentIdentities).where(eq(agentIdentities.tenantId, TENANT));
+  }
+
   server.close();
 
   console.log("\n═══════════════════════════════════════════════════");

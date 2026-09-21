@@ -30,6 +30,14 @@
  * holiday stops your rollout, an operator learns to raise the threshold, and
  * the gate stops meaning anything.
  *
+ * The same principle applies to the rollout's OWN database. A query that
+ * rejects — while reading a member's state, or while enqueueing its update —
+ * says nothing about the member and nothing about the build. Reads that error
+ * leave the member untouched for a tick. A dispatch that errors leaves the
+ * member PENDING with an attempt count and is re-dispatched on the next tick,
+ * up to MAX_DISPATCH_ATTEMPTS; only then does it fail, carrying the last
+ * error. The wave is not judged while any member is still pending its retries.
+ *
  * #StumpIndustriesLLC;)
  */
 
@@ -71,9 +79,46 @@ export interface RolloutTickResult {
    *  rejected). They are left exactly as they were — a read error is not a
    *  verdict on the member, let alone on the build. */
   memberReadsFailed: number;
+  /** Members whose dispatch THREW this tick and were left pending for another
+   *  attempt — the write side of memberReadsFailed. */
+  dispatchesDeferred: number;
+  /** Members of the current wave that were re-dispatched this tick after an
+   *  earlier attempt threw. */
+  dispatchesRetried: number;
 }
 
 const TERMINAL: ReadonlySet<string> = new Set(["healthy", "failed", "unreachable", "skipped"]);
+
+/**
+ * How many times a member's dispatch may throw before it fails for real. Three
+ * ticks is roughly three minutes of the database refusing the enqueue, which is
+ * long enough to ride out a failover and short enough that a rollout does not
+ * sit on a wave forever behind a genuinely broken write path.
+ */
+export const MAX_DISPATCH_ATTEMPTS = 3;
+
+/**
+ * The attempt count lives in the member's `detail` column, in the same line the
+ * operator reads, rather than in a process-local map: the header promises that
+ * a restart mid-rollout resumes exactly where it stopped, and a counter held in
+ * memory would hand every member a fresh MAX_DISPATCH_ATTEMPTS on each restart.
+ * It is parsed back by dispatchAttemptsOf, and only from a member that is still
+ * pending — once a member moves on, its detail means whatever the new state
+ * says it means.
+ */
+const DISPATCH_RETRY_DETAIL = /^could not enqueue the update \(attempt (\d+) of \d+, retrying next tick\)/;
+
+/** The detail written for a member whose dispatch threw and will be retried. */
+export function dispatchRetryDetail(attempt: number, error: string): string {
+  return `could not enqueue the update (attempt ${attempt} of ${MAX_DISPATCH_ATTEMPTS}, retrying next tick): ${error}`.slice(0, 500);
+}
+
+/** How many dispatch attempts a still-pending member has already used. */
+export function dispatchAttemptsOf(member: Pick<AgentUpgradeRolloutMember, "status" | "detail">): number {
+  if (member.status !== "pending") return 0;
+  const m = DISPATCH_RETRY_DETAIL.exec(member.detail ?? "");
+  return m ? Number(m[1]) : 0;
+}
 
 /** True once a member's state will not change again without operator action. */
 export function isTerminalMemberStatus(status: string): boolean {
@@ -148,6 +193,16 @@ export function nextMemberState(
  * There is deliberately no second dispatch path a rollout could take: an agent
  * must not be able to tell a staged update from a manual one, or the staged one
  * is running code nobody else exercises.
+ *
+ * A dispatch that THROWS is not a member that failed. The agent has not been
+ * asked to do anything yet, so the build is not implicated; what failed was a
+ * query. This used to mark the member failed on the spot, which at the default
+ * threshold of 1 meant one dropped connection while enqueueing a canary halted
+ * the fleet rollout. The member now stays pending with its attempt recorded
+ * (see dispatchAttemptsOf) and rolloutTick re-dispatches it next tick; after
+ * MAX_DISPATCH_ATTEMPTS it fails for real, with the last error, and only then
+ * counts toward the threshold. The local copy of each member is updated in step
+ * with the write so the caller's wave decision reads the state just written.
  */
 export async function dispatchWave(
   storage: RolloutStorageLike,
@@ -155,15 +210,21 @@ export async function dispatchWave(
   members: AgentUpgradeRolloutMember[],
   now: Date,
   log: (msg: string, meta?: Record<string, unknown>) => void,
-): Promise<number> {
+): Promise<{ dispatched: number; deferred: number }> {
   let dispatched = 0;
+  let deferred = 0;
   for (const m of members) {
+    const attempt = dispatchAttemptsOf(m) + 1;
+    // Set once the action row exists, so a failure AFTER that point can recall
+    // it: otherwise a retry would enqueue a second update for the same agent.
+    let enqueuedActionId: string | null = null;
     try {
       const agent = await storage.getAgentById(m.agentId);
       if (!agent) {
         await storage.updateAgentRolloutMember(m.id, {
           status: "skipped", detail: "the agent record no longer exists", settledAt: now,
         });
+        (m as any).status = "skipped";
         continue;
       }
       // An agent that is not active cannot collect an action at all
@@ -173,6 +234,7 @@ export async function dispatchWave(
         await storage.updateAgentRolloutMember(m.id, {
           status: "unreachable", detail: `the agent is ${agent.status}`, settledAt: now,
         });
+        (m as any).status = "unreachable";
         continue;
       }
 
@@ -196,6 +258,7 @@ export async function dispatchWave(
         signature,
         createdAt,
       });
+      enqueuedActionId = action.id;
       await storage.updateAgentRolloutMember(m.id, {
         status: "dispatched",
         actionId: action.id,
@@ -203,18 +266,41 @@ export async function dispatchWave(
         dispatchedAt: createdAt,
         detail: null,
       });
+      (m as any).status = "dispatched";
+      (m as any).actionId = action.id;
+      (m as any).detail = null;
       // Same nudge a manual update gives, so the agent polls promptly rather
       // than waiting out its heartbeat interval.
       await storage.updateAgent(m.agentId, { configUpdatedAt: createdAt }).catch(() => {});
       dispatched++;
     } catch (e: any) {
-      log(`could not dispatch rollout member ${m.id}: ${e?.message ?? String(e)}`);
-      await storage.updateAgentRolloutMember(m.id, {
-        status: "failed", detail: `could not enqueue the update: ${e?.message ?? String(e)}`.slice(0, 500), settledAt: now,
-      }).catch(() => {});
+      const error = e?.message ?? String(e);
+      if (enqueuedActionId) {
+        // The update went out but the member does not know it. Recall it so
+        // the retry does not send a second one; if the recall fails too, the
+        // agent applies a legitimate, signed update once, which is not harm.
+        await storage.cancelPendingAgentActions([enqueuedActionId]).catch(() => {});
+      }
+      if (attempt >= MAX_DISPATCH_ATTEMPTS) {
+        const detail = `could not enqueue the update after ${attempt} attempt(s), last error: ${error}`.slice(0, 500);
+        log(`rollout member ${m.id}: dispatch failed on attempt ${attempt} of ${MAX_DISPATCH_ATTEMPTS}; giving up: ${error}`,
+          { rolloutId: rollout.id, memberId: m.id, agentId: m.agentId });
+        await storage.updateAgentRolloutMember(m.id, { status: "failed", detail, settledAt: now }).catch(() => {});
+        (m as any).status = "failed";
+        (m as any).detail = detail;
+        continue;
+      }
+      const detail = dispatchRetryDetail(attempt, error);
+      log(`rollout member ${m.id}: dispatch threw on attempt ${attempt} of ${MAX_DISPATCH_ATTEMPTS}; left pending for the next tick: ${error}`,
+        { rolloutId: rollout.id, memberId: m.id, agentId: m.agentId });
+      // Status stays pending — that is what makes the next tick pick it up.
+      await storage.updateAgentRolloutMember(m.id, { status: "pending", detail }).catch(() => {});
+      (m as any).status = "pending";
+      (m as any).detail = detail;
+      deferred++;
     }
   }
-  return dispatched;
+  return { dispatched, deferred };
 }
 
 /** Mark every not-yet-dispatched member skipped. Used when a rollout halts. */
@@ -277,7 +363,7 @@ export async function rolloutTick(opts: RolloutTickOptions): Promise<RolloutTick
   const result: RolloutTickResult = {
     rolloutsSeen: 0, membersSettled: 0, wavesDispatched: 0,
     actionsDispatched: 0, rolloutsCompleted: 0, rolloutsHalted: 0,
-    memberReadsFailed: 0,
+    memberReadsFailed: 0, dispatchesDeferred: 0, dispatchesRetried: 0,
   };
 
   const rollouts = await storage.listActiveAgentRollouts();
@@ -326,17 +412,36 @@ export async function rolloutTick(opts: RolloutTickOptions): Promise<RolloutTick
       // ── 2. Dispatch the canary if this rollout has not started ───────────
       if (rollout.currentWave < 0) {
         const wave0 = members.filter((m) => m.wave === 0 && m.status === "pending");
-        const n = await dispatchWave(storage, rollout, wave0, now, log);
+        const { dispatched, deferred } = await dispatchWave(storage, rollout, wave0, now, log);
         await storage.updateAgentRollout(rollout.id, { currentWave: 0, updatedAt: now });
         (rollout as any).currentWave = 0;
         result.wavesDispatched++;
-        result.actionsDispatched += n;
-        log(`rollout ${rollout.id}: canary dispatched to ${n} agent(s) of ${wave0.length}`);
+        result.actionsDispatched += dispatched;
+        result.dispatchesDeferred += deferred;
+        log(`rollout ${rollout.id}: canary dispatched to ${dispatched} agent(s) of ${wave0.length}`
+          + (deferred ? `, ${deferred} deferred to the next tick` : ""));
         continue; // give the canary a tick to answer
       }
 
-      // ── 3. Is the current wave settled? ──────────────────────────────────
+      // ── 2b. Re-dispatch members of the current wave whose dispatch threw ─
+      // A member still pending in a wave that has gone out is one whose
+      // enqueue rejected (or one the process died before reaching). Nothing
+      // else re-dispatches it, so without this step it would hold the wave
+      // open forever — which is why dispatch used to fail it on the spot.
       const wave = members.filter((m) => m.wave === rollout.currentWave);
+      const retry = wave.filter((m) => m.status === "pending");
+      if (retry.length) {
+        const { dispatched, deferred } = await dispatchWave(storage, rollout, retry, now, log);
+        result.dispatchesRetried += retry.length;
+        result.actionsDispatched += dispatched;
+        result.dispatchesDeferred += deferred;
+        log(`rollout ${rollout.id}: wave ${rollout.currentWave} re-dispatched to ${dispatched} of ${retry.length} pending agent(s)`
+          + (deferred ? `, ${deferred} deferred again` : ""));
+      }
+
+      // ── 3. Is the current wave settled? ──────────────────────────────────
+      // A member pending its dispatch retries is not terminal, so a wave with
+      // one is not judged: the build has neither passed nor failed on it.
       if (wave.some((m) => !isTerminalMemberStatus(m.status))) continue; // still running
 
       const failed = wave.filter((m) => m.status === "failed");
@@ -359,11 +464,13 @@ export async function rolloutTick(opts: RolloutTickOptions): Promise<RolloutTick
         log(`rollout ${rollout.id} completed: ${healthy}/${members.length} healthy on ${rollout.targetVersion}`);
         continue;
       }
-      const n = await dispatchWave(storage, rollout, nextMembers, now, log);
+      const { dispatched, deferred } = await dispatchWave(storage, rollout, nextMembers, now, log);
       await storage.updateAgentRollout(rollout.id, { currentWave: nextWave, updatedAt: now });
       result.wavesDispatched++;
-      result.actionsDispatched += n;
-      log(`rollout ${rollout.id}: wave ${nextWave} dispatched to ${n} agent(s)`);
+      result.actionsDispatched += dispatched;
+      result.dispatchesDeferred += deferred;
+      log(`rollout ${rollout.id}: wave ${nextWave} dispatched to ${dispatched} agent(s)`
+        + (deferred ? `, ${deferred} deferred to the next tick` : ""));
     } catch (e: any) {
       // One bad rollout must never stop the others from advancing.
       log(`rollout ${rollout.id} tick failed: ${e?.message ?? String(e)}`);
