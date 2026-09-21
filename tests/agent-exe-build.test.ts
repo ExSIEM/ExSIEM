@@ -193,11 +193,13 @@ console.log("\n2. the credential baked into the executable");
   ok(sea.creatorSidToStrip('"RUNNER\\runneradmin","S-1-5-21-1111-2222-3333-1001"\r\n') === "S-1-5-21-1111-2222-3333-1001",
     "the installing account's SID is read from whoami's CSV, whatever the account is called");
   ok(sea.creatorSidToStrip('"NT AUTHORITY\\SYSTEM","S-1-5-18"\r\n') === null, "…and SYSTEM is never stripped — the agent runs as it");
+  ok(sea.creatorSidToStrip("S-1-5-21-1111-2222-3333-1001\r\n") === "S-1-5-21-1111-2222-3333-1001" && sea.creatorSidToStrip("S-1-5-18\n") === null,
+    "…the bare SID PowerShell's WindowsIdentity prints is read the same way (whoami exits non-zero inside the executable)");
   ok(sea.creatorSidToStrip("") === null && sea.creatorSidToStrip("garbage") === null && sea.creatorSidToStrip(undefined) === null,
     "…and unreadable output strips nothing rather than guessing a SID");
   const seaSrc = readFileSync(join(agentSourceDir()!, "exsiem-agent-sea.js"), "utf8");
   const grants = seaSrc.indexOf('"/grant:r", "*S-1-5-32-544:(F)"');
-  ok(grants > 0 && seaSrc.indexOf('"/remove:g", `*${mine}`', grants) > grants && seaSrc.indexOf("whoami.exe", grants) > grants,
+  ok(grants > 0 && seaSrc.indexOf('"/remove:g", `*${mine}`', grants) > grants && seaSrc.indexOf("WindowsIdentity]::GetCurrent().User.Value", grants) > grants,
     "writeConfig removes the installing account's ACE after the two grants, so the DACL is exactly SYSTEM + Administrators");
 
   const fleet = bakedConfigFor({ baseUrl: "https://siem.test", enrollToken: "exse_probe_notasecret" });

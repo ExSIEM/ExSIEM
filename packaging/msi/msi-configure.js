@@ -103,16 +103,18 @@ function buildAgentConfig({ url, enrollToken, apiKey, serverSigningKey }) {
  * BOM-less UTF-8 on purpose: JSON.parse refuses a byte-order mark, and a BOM
  * here is what made Windows agents exit "EXSIEM_URL is required" on next boot.
  */
-/** The SID of the account running this process, from `whoami /user /fo csv /nh`
- *  (`"DOMAIN\\user","S-1-5-21-…"`), or null when it is SYSTEM (S-1-5-18) or the
- *  output cannot be read. Windows gives the CREATOR of a file an explicit ACE
- *  of its own at creation — the parent's CREATOR OWNER entry, materialised —
- *  and `icacls /inheritance:r` leaves it, because it is not inherited. So after
- *  the grants the installing account still had (F) on the credential file:
- *  the first Windows lane run (the executable's twin of this writer) read back SYSTEM, Administrators AND the runner's
- *  admin. This names the one ACE to strip, by SID, on any language of Windows. */
-function creatorSidToStrip(whoamiCsv) {
-  const m = /"(S-1-[0-9-]+)"\s*$/m.exec(String(whoamiCsv || "").trim());
+/** The SID of the account running this process — PowerShell's
+ *  `[WindowsIdentity]::GetCurrent().User.Value` (whoami exits non-zero inside
+ *  the single executable; the first Windows lane run showed it), a bare SID
+ *  or whoami's CSV are all read — or null when it is SYSTEM (S-1-5-18), the
+ *  Administrators group, or the output cannot be read. Windows gives the CREATOR
+ *  of a file an explicit ACE of its own at creation — the parent's CREATOR OWNER
+ *  entry, materialised — and `icacls /inheritance:r` leaves it, because it is not
+ *  inherited: after the grants the installing account still had (F) on the
+ *  credential file. This names the one ACE to strip, by SID, on any language of
+ *  Windows. */
+function creatorSidToStrip(identityText) {
+  const m = /(?:^|["\s,])(S-1-[0-9-]+)"?\s*$/m.exec(String(identityText || "").trim());
   if (!m) return null;
   return m[1] === "S-1-5-18" || m[1] === "S-1-5-32-544" ? null : m[1];
 }
@@ -133,7 +135,8 @@ function writeConfig(installDir, config) {
     // /inheritance:r does not touch (see creatorSidToStrip).
     let mine = null;
     try {
-      mine = creatorSidToStrip(execFileSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" }));
+      mine = creatorSidToStrip(execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], { encoding: "utf8", windowsHide: true }));
     } catch (e) {
       console.error(`warning: could not read this account's SID (${e.message}); agent-config.json may still carry an ACE for it`);
     }

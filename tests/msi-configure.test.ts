@@ -73,6 +73,7 @@ throws(() => buildAgentConfig({ url: "https://s.example.com" }),
 const { creatorSidToStrip } = require(join(__dirname, "..", "packaging", "msi", "msi-configure.js"));
 ok(creatorSidToStrip('"CORP\\deploy","S-1-5-21-9-8-7-1105"\r\n') === "S-1-5-21-9-8-7-1105", "the installing account's SID is read from whoami's CSV");
 ok(creatorSidToStrip('"NT AUTHORITY\\SYSTEM","S-1-5-18"') === null, "SYSTEM is never stripped");
+ok(creatorSidToStrip("S-1-5-21-9-8-7-1105\r\n") === "S-1-5-21-9-8-7-1105" && creatorSidToStrip("S-1-5-32-544") === null, "a bare SID line (PowerShell's WindowsIdentity) is read too; the Administrators group is never stripped");
 ok(creatorSidToStrip("") === null && creatorSidToStrip("nonsense") === null, "unreadable output strips nothing");
 const mcSrc = readFileSync(join(__dirname, "..", "packaging", "msi", "msi-configure.js"), "utf8");
 const mcGrants = mcSrc.indexOf('"/grant:r", "*S-1-5-32-544:(F)"');
