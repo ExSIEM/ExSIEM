@@ -1,0 +1,129 @@
+/**
+ * The generic JSON fallback's nested and case-variant field reads.
+ *
+ * WHY THIS IS ITS OWN MODULE. server/logParsers.ts holds the dispatch for
+ * every parser in the product and is capped by the module-size ratchet
+ * (tests/module-size-ratchet.test.ts, M-15): its recorded line count may only
+ * go down. These reads are where the fallback grows — every audit that finds a
+ * product whose peer address or actor was dropped adds a spelling here — so
+ * they are the part that most needs somewhere to grow that is not the dispatch
+ * file. This is the fourth such move, after the headered-CSV helpers, the
+ * generic key=value fallback and the CEF pack.
+ *
+ * WHAT IT IS. Pure reads off one parsed JSON object, lifted verbatim out of
+ * parseJSON's last-resort branch. No dispatch, no normalisation beyond what
+ * was already here: the caller still passes every value through safeIp(),
+ * normalizeLevel() and the rest. A product that reaches this branch has no
+ * parser of its own, so a field is either read here or lost.
+ *
+ * WHAT DOES NOT BELONG HERE. A key is added only when it is a case or
+ * separator sibling of a spelling this fallback already accepts. Keys that
+ * merely look plausible (`addr`, `address`, `peerAddress`, `userIp`) are
+ * refused — a wrong user or a MAC read as an IP is worse than an empty field,
+ * because an empty field cannot be counted while a fabricated one is treated
+ * as real. tests/a-field-survives-its-own-spelling.test.ts pins both halves.
+ *
+ * #StumpIndustriesLLC;)
+ */
+import { _str } from "./common";
+
+export interface JsonFallbackFields {
+  /** Peer address from a nested path (ECS, Okta, GCP, Suricata, MongoDB …). */
+  srcIp: string | undefined;
+  /** Destination address from a nested path. */
+  dstIp: string | undefined;
+  /** Principal from a nested path. */
+  user: unknown;
+  /** Peer address under a case or separator variant of an accepted key. */
+  caseSrcIp: string | undefined;
+  /** Principal under a case or separator variant of an accepted key. */
+  caseUser: string | undefined;
+  /** Action from a nested path. */
+  action: unknown;
+}
+
+/** Read the fallback's nested and case-variant fields off one parsed object. */
+export function jsonFallbackFields(obj: any): JsonFallbackFields {
+  // Common nested IP paths used by MongoDB (attr.client = "ip:port"),
+  // Kibana / ECS (client.ip), Okta-style (client.ipAddress, actor.ipAddress),
+  // GCP (requestMetadata.callerIp), Suricata/EVE (data.srcip).
+  const srcIp = (() => {
+    const cand =
+      obj?.attr?.client ?? obj?.attr?.remote ?? obj?.attr?.from
+      ?? obj?.client?.ip ?? obj?.client?.ipAddress ?? obj?.client?.address
+      ?? obj?.client?.ip_address ?? obj?.actor?.ip_address
+      ?? obj?.actor?.ipAddress ?? obj?.actor?.ip
+      ?? obj?.requestMetadata?.callerIp
+      ?? obj?.data?.srcip ?? obj?.data?.src_ip ?? obj?.data?.client_ip
+      ?? obj?.http?.remote_ip ?? obj?.connection?.remote_ip
+      ?? obj?.network?.client?.ip
+      ?? obj?.req?.remoteAddress ?? obj?.req?.ip ?? obj?.req?.connection?.remoteAddress
+      ?? obj?.request?.remote_address ?? obj?.request?.clientIp ?? obj?.request?.remote_ip
+      ?? obj?.httpRequest?.remoteIp ?? obj?.httpRequest?.clientIp
+      ?? (typeof obj?.user === "object" ? (obj.user.ip_address ?? obj.user.ip) : undefined)
+      ?? obj?.Properties?.ClientIP ?? obj?.properties?.clientIP ?? obj?.properties?.clientIp
+      ?? obj?.properties?.callerIpAddress ?? obj?.properties?.sourceIPAddress
+      ?? obj?.request?.headers?.["x-forwarded-for"] ?? obj?.request?.headers?.["X-Forwarded-For"]
+      ?? (Array.isArray(obj?.request?.clientIPs) ? obj.request.clientIPs[0] : undefined)
+      ?? (Array.isArray(obj?.clientIps) ? obj.clientIps[0] : undefined)
+      ?? (Array.isArray(obj?.sourceIPs) ? obj.sourceIPs[0] : undefined)
+      ?? obj?.source?.ip ?? obj?.source?.address
+      ?? obj?.client?.address
+      ?? obj?.attributes?.ip ?? obj?.attributes?.clientIp ?? obj?.attributes?.client_ip
+      ?? obj?.details?.ip ?? obj?.details?.ipAddress ?? obj?.details?.ip_address ?? obj?.details?.clientIp
+      ?? (Array.isArray(obj?.asset?.ipv4) ? obj.asset.ipv4[0] : obj?.asset?.ipv4)
+      ?? obj?.asset?.ip ?? obj?.asset?.ip_address
+      ?? obj?.detail?.sourceIPAddress ?? obj?.detail?.clientIp ?? obj?.detail?.callerIp
+      ?? obj?.data?.clientIp ?? obj?.data?.callerIp ?? obj?.data?.client_ip
+      ?? obj?.context?.ip ?? obj?.context?.clientIp ?? obj?.context?.client_ip
+      ?? (Array.isArray(obj?.records) ? (obj.records[0]?.properties?.clientIp ?? obj.records[0]?.properties?.callerIpAddress ?? obj.records[0]?.callerIpAddress) : undefined);
+    if (typeof cand !== "string") return undefined;
+    // x-forwarded-for can be 'origin, proxy1, proxy2' — take the first.
+    const first = cand.split(",")[0].trim();
+    // strip ":port" suffix MongoDB uses ("192.168.1.100:54321")
+    return first.replace(/:\d+$/, "");
+  })();
+  const dstIp = (() => {
+    const cand = obj?.server?.ip ?? obj?.destination?.ip ?? obj?.data?.dest_ip ?? obj?.data?.destip;
+    if (typeof cand !== "string") return undefined;
+    return cand.replace(/:\d+$/, "");
+  })();
+  const user = obj?.user?.name ?? obj?.actor?.name ?? obj?.actor?.alternateId ?? obj?.attr?.principalName ?? obj?.attr?.user;
+  // Casing and spelling variants of keys this fallback ALREADY claims to read.
+  // A Citrix ShareFile audit row carries `UserEmail` and `IpAddress` in plain
+  // sight, and both were dropped — `ipAddress` was on the list, `IpAddress`
+  // was not, so an anonymous external download of a forecast workbook landed
+  // with no actor and no address. Products that reach this fallback are by
+  // definition the ones with no parser of their own, so the actor is either
+  // read here or lost. Only unambiguous actor spellings are added: an email,
+  // a UPN, and a bare string `actor` all name the principal who acted. IDs
+  // and account/tenant keys are deliberately left out — a wrong user is worse
+  // than an empty one, because an empty field cannot be counted while a
+  // fabricated one is treated as a real principal.
+  // These lists grew one spelling at a time, so they accept a key in one case
+  // convention and drop its sibling: `source_ip` was read and `sourceIp` — the
+  // canonical name — was not; `client_ip`, `ClientIP` and `clientIP` were read
+  // and `clientIp` was not; `remoteIp` was read and `remote_ip` was not. A
+  // JSON product with no dedicated parser therefore lost its peer address,
+  // which is what IP-keyed thresholds, geo enrichment and threat-intel
+  // matching all run on. Measured over 34 real-world spellings: 9 kept, 25
+  // lost.
+  //
+  // Only SIBLINGS of spellings already accepted are added, which makes the
+  // existing policy consistent rather than widening it. Deliberately still
+  // absent, under the rule the comment below states: `addr` and `address`
+  // (could be a MAC, an email or a street), `peerAddress`, `userIp`,
+  // `loginIp`, `deviceIp` (no evidence any product sends them), and `hostIp`
+  // — which names the ASSET, not the peer, and filing it here would be the
+  // same asset-versus-peer confusion the hostname work already had to undo.
+  const caseSrcIp = _str(obj.IpAddress) || _str(obj.IPAddress) || _str(obj.ip_address)
+    || _str(obj.IP) || _str(obj.SourceIPAddress) || _str(obj.RemoteIp) || _str(obj.remoteIp)
+    || _str(obj.sourceIp) || _str(obj.srcIp) || _str(obj.clientIp) || _str(obj.remote_ip)
+    || _str(obj.caller_ip) || _str(obj.remoteAddress) || _str(obj.remote_address);
+  const caseUser = _str(obj.User) || _str(obj.userEmail) || _str(obj.UserEmail) || _str(obj.user_email)
+    || _str(obj.userPrincipalName) || _str(obj.UserPrincipalName)
+    || _str(obj.user_principal_name) || _str(obj.upn) || _str(obj.UPN)
+    || (typeof obj?.actor === "string" ? obj.actor : undefined);
+  const action = obj?.event?.action ?? obj?.event?.outcome ?? obj?.action;
+  return { srcIp, dstIp, user, caseSrcIp, caseUser, action };
+}
