@@ -2488,6 +2488,21 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // count it: at this moment no file has moved.
   { id: "usb-stick-plugged-in", bucket: "policy", why: "A USB stick being PLUGGED IN. `USB Mass Storage Device Connected` alerts on it deliberately — that is the control working. The transfer rule must stay quiet, because no file has moved yet.",
     line: `<13>Oct 05 09:10:00 WS0{i} Microsoft-Windows-Security-Auditing: 6416 A new external device was recognized by the system. Subject: Account Name: jdoe Device ID: USBSTOR\\Disk&Ven_SanDisk&Prod_Cruzer&Rev_1.00\\4C53000{i} Class Name: DiskDrive` },
+  // The remediations. Both of these are written with the SAME parameter name as
+  // the attack and differ only in the value, which is exactly the shape a rule
+  // fires on by accident — an alert on the administrator who turned the setting
+  // OFF is worse than no alert at all.
+  { id: "exo-autoforward-disabled", bucket: "clean", why: "An administrator turning tenant-wide auto-forwarding OFF — Microsoft's own recommended hardening, and the fix for the thing the rule detects.",
+    line: `<14>Oct 06 09:0{i} exo01 audit: Set-RemoteDomain -Identity Default -AutoForwardEnabled $false by admin@contoso.com` },
+  { id: "exo-outbound-spam-autoforward-off", bucket: "clean", why: "…and the outbound spam policy set to Off, which is the same hardening through the newer control.",
+    line: `<14>Oct 06 09:1{i} exo01 audit: Set-HostedOutboundSpamFilterPolicy -Identity Default -AutoForwardingMode Off by admin@contoso.com` },
+  { id: "exo-internal-archive-forward", bucket: "clean", why: "A mailbox forwarded to an address in the company's OWN domain — an internal archive, set by an administrator.",
+    line: `<14>Oct 06 09:2{i} exo01 audit: Set-Mailbox -Identity jdoe@contoso.com -ForwardingSmtpAddress smtp:jdoe.archive@contoso.com by admin@contoso.com` },
+  // `cipher` is a Windows built-in with three ordinary uses and one that is not.
+  { id: "cipher-status-query", bucket: "clean", why: "`cipher /c` reports whether a file is encrypted. It reads and changes nothing; only `/w` overwrites free space.",
+    line: `<13>Oct 06 09:3{i} WS0{i} Sysmon: Process Create: CommandLine: cipher.exe /c C:\\Users\\jdoe\\report.docx Image: C:\\Windows\\System32\\cipher.exe User: CORP\\jdoe` },
+  { id: "rm-rf-build-dir", bucket: "clean", why: "An ordinary `rm -rf` of a build directory. Deleting files is not securely erasing them, and the anti-forensics rule must not read it as such.",
+    line: `<13>Oct 06 09:4{i} srv0{i} audit: type=EXECVE msg=audit(1759700300.1:46{i}): argc=3 a0="rm" a1="-rf" a2="/tmp/build"` },
   { id: "fw-rdp-inbound-from-lan", bucket: "clean", why: "RDP allowed from INSIDE the network — how an administrator reaches a server, all day.",
     line: `<13>Oct 04 08:25:00 fw1 kernel: IN=eth0 OUT= SRC=10.0.0.{i} DST=10.0.0.20 PROTO=TCP SPT=49222 DPT=3389 ACTION=ACCEPT` },
   { id: "fw-rdp-inbound-dropped", bucket: "clean", why: "An inbound RDP attempt the firewall DROPPED. The port being probed is not the port being exposed, and the brute-force rules own the attempts.",

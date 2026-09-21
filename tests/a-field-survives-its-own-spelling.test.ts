@@ -169,10 +169,10 @@ const NOT_SIBLINGS: Array<[string, string, string | number, string]> = [
   ["action", "result", "ok", "`result` is its own field, with its own vocabulary"],
   ["action", "outcome", "success", "so is `outcome`"],
   ["action", "verdict", "clean", "and `verdict`"],
-  ["user", "account", "acme-corp", "an account may name a tenant, not a person"],
   ["user", "subject", "Re: invoice", "a subject may be an email's subject line"],
-  ["user", "principal", "svc", "no accepted sibling to be consistent with"],
-  ["user", "login", "alice", "likewise"],
+  ["user", "login", "alice", "neither lane reads it, so there is no precedent to be consistent with"],
+  ["user", "userid", "u-1234", "an id is not a principal"],
+  ["user", "user_id", "u-1234", "nor is this one"],
   // `host` is read here already; `Host` is not, on purpose. In a JSON web log
   // it is the HTTP Host header — the destination the client asked for, not the
   // machine that wrote the line.
@@ -182,6 +182,62 @@ for (const [col, key, val, why] of NOT_SIBLINGS) {
   const r = probe({ [key]: val });
   ok(String(r?.[col]) !== String(val),
     `7: \`${key}\` is NOT read into ${col} — ${why} (got ${JSON.stringify(r?.[col])})`);
+}
+
+// ── 8. The two fallback lanes must agree about the same logical key ─────────
+//
+// There are TWO generic fallbacks — one for JSON, one for text `key=value` —
+// and they had drifted apart. A record's user, address, port or protocol
+// therefore depended on which ENCODING the vendor happened to ship, for the
+// same logical field.
+//
+// This section also records a correction. One release ago the JSON lane was
+// given a refusal list that included `account` and `principal`, on the grounds
+// that an account may name a tenant and that neither had "an accepted sibling
+// to be consistent with". The second half was factually wrong — the KV lane
+// has always read `account`, `accountname` and `principal` into this column —
+// and the first half is not borne out: every real corpus line using those keys
+// carries a person or a service account (pfischer, svc_sql, root, jsmith,
+// jdoe@EXAMPLE.COM), never a tenant. The lanes are aligned to the one that had
+// the precedent, and the refusal assertions that claimed otherwise are gone.
+//
+// Asserted as AGREEMENT rather than as two lists, so a key taught to one lane
+// and not the other fails on the disagreement itself.
+{
+  const bothLanes = (key: string, val: string, col: string) => {
+    const j = probe({ [key]: val }) as any;
+    const k = parseLogLine(`uniqmarkerxyz=1 ${key}=${val} note=t`) as any;
+    return [j?.[col], k?.[col]];
+  };
+  const SHARED: Array<[string, string, string]> = [
+    ["user", "account", "alice"], ["user", "account_name", "alice"], ["user", "principal", "alice"],
+    ["user", "upn", "alice"], ["user", "user_name", "alice"], ["user", "username", "alice"],
+    ["sourceIp", "client_ip", "203.0.113.77"], ["sourceIp", "caller_ip", "203.0.113.77"],
+    ["sourceIp", "ip_address", "203.0.113.77"], ["sourceIp", "remote_ip", "203.0.113.77"],
+    ["sourceIp", "source_ip", "203.0.113.77"],
+    ["protocol", "ip_proto", "tcp"], ["protocol", "ipproto", "tcp"], ["protocol", "proto", "tcp"],
+  ];
+  for (const [col, key, val] of SHARED) {
+    const [j, k] = bothLanes(key, val, col);
+    ok(String(j) === String(val) && String(k) === String(val),
+      `8: \`${key}\` reaches ${col} in BOTH lanes ` +
+      `(json ${JSON.stringify(j)}, kv ${JSON.stringify(k)})`);
+  }
+  // Ports: the KV lane names them differently enough that the shared set is
+  // its own list.
+  for (const key of ["dst_port", "dest_port", "destination_port", "dport"]) {
+    const j = probe({ [key]: 4443 }) as any;
+    const k = parseLogLine(`uniqmarkerxyz=1 ${key}=4443 note=t`) as any;
+    ok(j?.port === 4443 && k?.port === 4443,
+      `8: \`${key}\` reaches port in BOTH lanes (json ${JSON.stringify(j?.port)}, kv ${JSON.stringify(k?.port)})`);
+  }
+  // And both lanes must keep refusing the same things.
+  for (const key of ["login", "userid", "user_id"]) {
+    const j = probe({ [key]: "alice" }) as any;
+    const k = parseLogLine(`uniqmarkerxyz=1 ${key}=alice note=t`) as any;
+    ok(j?.user !== "alice" && k?.user !== "alice",
+      `8: \`${key}\` is refused by BOTH lanes (json ${JSON.stringify(j?.user)}, kv ${JSON.stringify(k?.user)})`);
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

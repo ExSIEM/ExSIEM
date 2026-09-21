@@ -3,6 +3,115 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1338.0] - 2026-09-21
+
+### Fixed
+
+- **The switch above the inbox rule was unwatched.** Business email compromise does
+  not always need a rule in somebody's Outlook. Exchange has an organisation-level
+  control — `Set-RemoteDomain -AutoForwardEnabled $true`, and the newer
+  `Set-HostedOutboundSpamFilterPolicy -AutoForwardingMode On` — that permits every
+  mailbox in the company to forward mail outside it at once. Microsoft ships it off
+  for exactly that reason. Google Workspace has the same control in its admin
+  console.
+
+  Measured against the whole library, before anything was edited:
+
+  | record | raised |
+  |---|---|
+  | `Set-RemoteDomain -Identity Default -AutoForwardEnabled $true` | nothing |
+  | `Set-HostedOutboundSpamFilterPolicy -AutoForwardingMode On` | nothing |
+  | `CHANGE_EMAIL_SETTING … EMAIL_FORWARDING_OUT_OF_DOMAIN … true` | the wrong rule |
+
+  `Email Auto-Forward to External Domain` — six prose chains, `email.*auto.*forward
+  .*external` and its siblings — read none of the three, while the per-mailbox case
+  it sat above was covered twice over. It is **renamed** `Tenant-Wide External
+  Auto-Forwarding Enabled` (declared as a rename, so the row keeps its id and its
+  alert history) and rewritten onto all four spellings of the switch, at CRITICAL,
+  because a switch that opens the whole estate is not the same finding as one
+  mailbox.
+
+- **…and it carries no `source` gate, deliberately.** The per-mailbox sibling gates
+  on a source matching `Exchange|Office365|…`, and that field holds the PARSER's key,
+  not the vendor's name: the same Exchange cmdlet parses to `o365-exchange` as O365
+  JSON and to `audit` when relayed as syslog, which is how an on-premises Exchange
+  reaches a SIEM. Measured: the mailbox-level forward is detected in the first form
+  and raises nothing anywhere in the second. That is left as a written-down lead in
+  the sibling rather than patched in passing — closing it means tightening that
+  rule's loosest branch to a parameter-shaped assignment first — but the new rule
+  does not repeat the mistake.
+
+- **One event, one alert.** Google writes `EMAIL_FORWARDING_OUT_OF_DOMAIN` twice
+  over: as the `user_accounts` event for a person changing their own forwarding, and
+  as the `SETTING_NAME` inside an admin `CHANGE_EMAIL_SETTING` that changes it for
+  the tenant. The per-mailbox rule matched the bare token and took both, so an
+  estate-wide policy change was reported as one person's inbox rule. It now excludes
+  the admin form, which the tenant rule owns; the user's own change still reaches it.
+
+- **The remediation is written with the same parameter as the attack.** Every disable
+  is negated, and one of them is the reason the negation exists rather than
+  decoration: Google's record of the setting being turned OFF still contains the word
+  `true`, in `OLD_VALUE`, within reach of the positive. Removing the negation turns
+  the gate red on exactly that record. The negation also had to learn `NEW_VALUE` in
+  **both** spellings — Google's JSON writes `NEW_VALUE`, this product's parser
+  renders it `newValue` — which is the same escaping-shape trap as last release's
+  backslashes, one layer up.
+
+- **`cipher /w` was reported as a disk wiper.** It overwrites the blocks behind
+  deleted files and destroys no live data whatever, so `Disk Encryption or Wiper
+  Activity` raising CRITICAL on it sent a responder looking for ransomware or a
+  destroyed volume. The only reason to run it is to make deleted files unrecoverable.
+  It has moved to `Anti-Forensics Tool Detected`; the wiper rule still fires on a real
+  device being overwritten, which the gate pins so the correction did not hollow it
+  out.
+
+- **`Anti-Forensics Tool Detected` could not read the tools it names.** Four of its
+  nine branches — `Eraser.*secure`, `cipher.*wipe`, `artifact.*wipe`,
+  `evidence.*destroy` — waited for the log to call the act what it is. What a machine
+  records is the command line, and Eraser's real one (`Eraser.exe --task=erase
+  --target=…`) matched nothing anywhere in the library. It reads command lines now:
+  Eraser, `srm`, `shred -u`, `cipher /w`, BleachBit, sdelete.
+
+- **`Evidence Destruction - Secure Delete Tool` is withdrawn** as a duplicate of that
+  rule — same tools, same severity, worse patterns, and it fired on none of the five
+  real command lines. Two rules for one act is two alerts and two tuning decisions.
+  Declared in `RETIRED_RULE_NAMES` so existing rows are withdrawn, not orphaned.
+
+### Verification
+
+Gate 910, and nine mutations shown red and restored: dropping the disable negation,
+narrowing the positive to `Set-RemoteDomain` alone, giving the rule a source gate,
+letting the sibling take the admin setting again, reverting the anti-forensics branch
+to `Eraser.*secure`, putting `cipher /w` back in the wiper rule, un-declaring the
+withdrawal, un-declaring the rename, and teaching the negation only the parsed
+spelling of `newValue`.
+
+Measured on this build: efficacy **1372/1372**; false positives **0.00%** over 89,900
+clean events, from a run that reseeded rather than reading a stale database, with five
+new benign decoys including the administrator who turns auto-forwarding OFF;
+threshold-bench false positives **0** with its positive control firing; multiplicity
+**1.38** at coverage **1241**; PROVEN **747 → 749**, UNTESTED **577 → 574**; prose
+chains **332 → 330**; pivot leads unchanged at **3**. `rules:verify`, `rules:collide`,
+`rules:deadbranch`, `rules:healthy` and `rules:evidence` are clean. The
+security-regression gate is at 12,131 assertions.
+
+Not exercised here: Docker, a live ClickHouse and any real provider key. No live
+Microsoft 365 or Google Workspace tenant was available; the records above are the
+documented shapes of those audit events, run through this product's own parsers and
+engine.
+
+## [2.1337.0] - 2026-09-21
+
+### Fixed
+- **The two generic fallback lanes disagreed about the same logical key.** There are two — one for JSON, one for text `key=value` — and a record's user, address, port or protocol depended on which *encoding* the vendor happened to ship. The KV lane read `caller_ip`, `ip_address`, `ip_proto` and `ipproto` and the JSON lane did not; the JSON lane read `remote_ip` and `destinationPort` and the KV lane did not; and inside the KV lane itself `destport` and `dst_port` were read while `dest_port` was not.
+- Both lanes now read the same set. The gate asserts **agreement** between them rather than maintaining two lists, which earned its keep immediately by catching `ip_proto`/`ipproto` missing from the JSON lane — a pair the fix had overlooked.
+- Still refused by **both** lanes, and now asserted rather than assumed: `login`, `userid`, `user_id` and `subject`. An id is not a principal, and a subject may be an email's subject line.
+
+### Notes
+- **A correction to the previous release.** The JSON lane was given a refusal list that included `account` and `principal`, on the grounds that an account may name a tenant and that neither had "an accepted sibling to be consistent with". The second half was factually wrong — the KV lane has always read `account`, `accountname` and `principal` into that same column, so the refusal created the very cross-lane disagreement this release fixes. The first half is not borne out either: every real corpus line using those keys carries a person or a service account (`pfischer`, `svc_sql`, `root`, `jsmith`, `jdoe@EXAMPLE.COM`), never a tenant. Those three refusal assertions have been removed from the gate and the lanes aligned to the one that had the precedent.
+- Blast radius over the corpus: **0**.
+- Shown to fail three ways — the JSON lane losing `account`/`principal` again (3 failures), the KV lane losing its new address siblings (2), and `login` accepted in one lane only (2, caught by both the refusal section and the agreement section).
+
 ## [2.1336.0] - 2026-09-21
 
 ### Agents: Ed25519 signing of manifests and actions

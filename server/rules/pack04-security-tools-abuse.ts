@@ -268,7 +268,27 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects use of anti-forensics tools designed to securely delete files, wipe artifacts, and hinder investigation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bsdelete|secure.*delete|cipher.*wipe|Eraser.*secure|\\bBleachBit|anti-forensic|artifact.*wipe|evidence.*destroy|CCleaner.*automated)" },
+      // `Eraser.*secure`, `cipher.*wipe`, `artifact.*wipe`, `evidence.*destroy`
+      // — four of the nine branches waited for the log to call the act what it
+      // is. Nothing writes that. What a machine records is the command line:
+      //
+      //   "C:\Program Files\Eraser\Eraser.exe" --task=erase --target=C:\Cases
+      //   cipher.exe /w:C:\Users\jdoe
+      //   srm -rf /home/jdoe/project   ·   wipe -rf ...   ·   bleachbit --clean
+      //
+      // Measured: the Eraser command line matched NOTHING in the library, and
+      // `cipher /w` was taken by `Disk Encryption or Wiper Activity` — a
+      // CRITICAL titled for destruction of a disk, on a command that overwrites
+      // FREE space and destroys no data at all. The only reason to run it is to
+      // make deleted files unrecoverable, which is this rule's subject; the
+      // branch has moved here and out of the wiper rule.
+      //
+      // `cipher /c` (report encryption status) and `/e` /`/d` (encrypt, decrypt)
+      // are ordinary and are not matched: it is `/w` specifically.
+      //
+      // `\bsdelete` stays as a bare name because the tool has one purpose; the
+      // others take a flag, since `wipe` and `shred` are also ordinary English.
+      { field: "message", operator: "regex", value: "(?i)(\\bsdelete|secure[\\s_-]?delete|\\bBleachBit|anti-forensic|\\bEraser\\.exe|\\bEraser[^\\n]{0,40}(secure|--task|--erase)|cipher(\\.exe)?[^\\n]{0,10}/w[:\\s]|\\b(srm|wipe)\\b[^\\n]{0,10}-[a-z]{1,3}[fru]|CCleaner[^\\n]{0,20}(automated|/AUTO)|\\bshred\\b[^\\n]{0,20}-[a-z]{0,3}u)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

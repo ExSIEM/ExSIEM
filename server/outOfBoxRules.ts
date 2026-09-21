@@ -136,6 +136,20 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1338.0 ─────────────────────────────────────────────────────────────
+  // "Evidence Destruction - Secure Delete Tool" — WITHDRAWN as a duplicate of
+  // "Anti-Forensics Tool Detected", which claims the same tools at the same
+  // severity and is the one that fired. Its own five branches each required the
+  // log to editorialise about evidence and matched none of the five tools' real
+  // command lines.
+  "Evidence Destruction - Secure Delete Tool": null,
+  // RENAMED. "Email Auto-Forward to External Domain" read as the per-mailbox
+  // case, which its sibling "Email Forwarding Rule Created to External Domain"
+  // already owns. Rewritten onto the ORGANISATION-level switch — Set-RemoteDomain
+  // -AutoForwardEnabled, the outbound spam policy's AutoForwardingMode, Google's
+  // admin CHANGE_EMAIL_SETTING — which nothing in the library was reading. The
+  // row is renamed in place so its alert history follows it.
+  "Email Auto-Forward to External Domain": "Tenant-Wide External Auto-Forwarding Enabled",
   // ── 2.1335.0 ─────────────────────────────────────────────────────────────
   // "Browser Extension Persistence Installation" — WITHDRAWN. Its five branches
   // wanted the log to name the product, the mechanism and the intent at once;

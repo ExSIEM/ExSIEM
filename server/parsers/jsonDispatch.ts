@@ -3797,7 +3797,10 @@ export function parseJSON(line: string): NormalizedLog | null {
       port: safePort(typeof obj.port === "number" ? obj.port
         : safePort(obj.port ?? obj.Port ?? obj.dst_port ?? obj.dest_port ?? obj.destination_port
           ?? obj.destinationPort ?? obj.DestinationPort ?? obj.dstPort ?? obj.dport)),
-      protocol: safeProto(_str(obj.protocol) || _str(obj.Protocol) || _str(obj.proto) || _str(obj.Proto)),
+      // `ip_proto` / `ipproto` are read by the KV lane; the agreement section of
+      // the spelling gate caught this lane not reading them.
+      protocol: safeProto(_str(obj.protocol) || _str(obj.Protocol) || _str(obj.proto) || _str(obj.Proto)
+        || _str(obj.ip_proto) || _str(obj.ipProto) || _str(obj.ipproto)),
       // `Action` and `eventAction` are spellings of `action`. `outcome`,
       // `result`, `verdict`, `disposition` and `status` are NOT — they are
       // different fields with their own meanings, and `status` is an HTTP code
@@ -3805,12 +3808,27 @@ export function parseJSON(line: string): NormalizedLog | null {
       action: _str(obj.action) || _str(obj.Action) || _str(obj.event_action)
         || _str(obj.eventAction) || _str(_nestedAction),
       // `user_name` and `UserName` were read and `userName` was not; `upn` was
-      // read and `UPN` was not. Case and separator siblings only — `account`,
-      // `login`, `subject` and `principal` stay out, for the reason the comment
-      // above gives: `account` may name a tenant, `subject` may be an email's
-      // subject line, and neither has an accepted sibling to be consistent with.
+      // read and `UPN` was not.
+      //
+      // `account`, `accountName`, `account_name` and `principal` were refused
+      // here one release ago, on the grounds that an account may name a tenant
+      // and that neither had an accepted sibling to be consistent with. The
+      // second half of that was simply wrong: the generic KV lane has always
+      // read `account`, `accountname` and `principal` into this same column, so
+      // the two lanes disagreed about the same logical key and a record's user
+      // depended on whether the vendor shipped JSON or key=value. The first
+      // half is not borne out either — every real corpus line using those keys
+      // carries a person or a service account (pfischer, svc_sql, root, jsmith,
+      // jdoe@EXAMPLE.COM), none a tenant. Aligned to the lane that had the
+      // precedent.
+      //
+      // `login`, `subject`, `userid` and `user_id` stay out, and stay out of
+      // BOTH lanes: neither lane reads them, `subject` may be an email's
+      // subject line, and an id is not a principal — the rule the comment above
+      // states, that a fabricated user is worse than an empty one.
       user: safeUser(_str(obj.user) || _str(obj.username) || _str(obj.userName) || _str(obj.Username)
-        || _str(obj.user_name) || _str(obj.UserName) || _str(_nestedUser) || _caseUser),
+        || _str(obj.user_name) || _str(obj.UserName) || _str(obj.account) || _str(obj.accountName)
+        || _str(obj.account_name) || _str(obj.principal) || _str(_nestedUser) || _caseUser),
       // Siblings of what is already read: `hostname` -> Hostname/HostName/
       // hostName/host_name, `computer` -> Computer/ComputerName/computerName,
       // `MachineName` -> machineName/machine_name.
