@@ -77,7 +77,7 @@
     "rules:names": "tsx --env-file-if-exists=.env tools/rule-name-collision-audit.mjs",
     "rules:evidence": "tsx tools/rule-evidence-overlap-audit.mjs",
     "rules:prose": "tsx --env-file-if-exists=.env tools/rule-prose-chain-audit.mjs",
-    "rules:pivots": "tsx tools/rule-pivot-audit.mjs",
+    "rules:pivots": "tsx --env-file-if-exists=.env tools/rule-pivot-audit.mjs",
     "rules:probe": "tsx --env-file-if-exists=.env tools/rule-firing-probe.ts",
     "agent:exe": "node --import tsx tools/prepare-agent-exe.mjs"
   },

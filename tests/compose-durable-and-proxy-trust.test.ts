@@ -1,6 +1,7 @@
 /**
- * In the Compose stack, backups and the durable ingest spool land on volumes,
- * and the TLS overlay trusts its one proxy.
+ * In BOTH Compose stacks, backups and the durable ingest spool land on volumes;
+ * the TLS overlay trusts its one proxy; and every object either stack creates
+ * carries an ownership marker.
  *
  * Three findings from one audit, all in deploy/:
  *   • M-08 — the app's BACKUP_DIR default, /var/lib/exsiem/backups, was neither
@@ -18,13 +19,34 @@
  *     runs with proxy:true, so the Secure flag follows X-Forwarded-Proto on
  *     its own. The comments in both files say exactly that.)
  *
- * Both compose files are PARSED, not grepped: an env entry has to resolve to a
+ * A later audit found the SAME M-08/M-09 pair still open one directory up
+ * (audit M-08, 2.1339.0): the root docker-compose.yml — the file README's
+ * Docker quick start brings up — runs NODE_ENV=production, which turns the
+ * durable spool on, and mounted only uploads and logs. It set neither
+ * BACKUP_DIR nor INGEST_SPOOL_DIR, so the spool resolved to <cwd>/.ingest-spool
+ * inside the container's writable layer (discarded on `up --force-recreate`,
+ * taking ACKNOWLEDGED events with it) and backups resolved to
+ * /var/lib/exsiem/backups, which the root image did not create, so the write
+ * preflight failed for the non-root `node` user. Section 5 holds the root
+ * topology to the same parsed contract as deploy/, because "the supported file
+ * is correct" was never an answer for the file the front door points at.
+ *
+ * Section 6 is audit L-06's half of the same manifests: uninstall.sh will not
+ * stop or delete a Compose object on a name match alone any more, so the
+ * objects OUR files create have to carry the `com.exsiem.stack` marker it
+ * looks for — otherwise tightening the uninstaller would simply have stopped
+ * it from removing our own stack.
+ *
+ * Every compose file is PARSED, not grepped: an env entry has to resolve to a
  * mount target of a declared volume, and the overlay's value has to be the one
  * Compose's merge (by key, override wins) would leave on the app service.
  *
  * Red-proof: drop the app_backups mount (2 fails), point INGEST_SPOOL_DIR
  * somewhere unmounted (2 fails), remove the mkdir from the Dockerfile
- * (2 fails), or delete the overlay's environment block (2 fails).
+ * (2 fails), delete the overlay's environment block (2 fails), drop either
+ * durable path from the ROOT compose (2 fails each), remove the root
+ * Dockerfile's /var/lib/exsiem mkdir (3 fails), or delete one `labels:
+ * *exsiem-owner` line (1 fail per object).
  *
  * Run: npx tsx tests/compose-durable-and-proxy-trust.test.ts
  */
@@ -106,6 +128,70 @@ const dep = read("DEPLOYMENT.md"), conf = read("docs/CONFIGURATION.md");
 ok(/`app_backups`/.test(dep) && /`ingest_spool`/.test(dep), "DEPLOYMENT.md names the app_backups and ingest_spool volumes");
 ok(/app_backups/.test(conf) && /ingest_spool/.test(conf), "docs/CONFIGURATION.md's Backups and Ingest spool entries name them");
 ok(/proxy: true/.test(dep) && /req\.ip/.test(dep), "DEPLOYMENT.md's Caddy paragraph states what the hop count governs (req.ip) and what it does not (the Secure cookie)");
+// The root topology's contract changed, so the guide that describes it has to
+// change with it — the volumes by name, and the settings that point at them.
+ok(/`exsiem_backups`/.test(dep) && /`exsiem_ingest_spool`/.test(dep), "DEPLOYMENT.md names the root stack's exsiem_backups and exsiem_ingest_spool volumes");
+ok(/BACKUP_DIR=\/var\/lib\/exsiem\/backups/.test(dep) && /INGEST_SPOOL_DIR=\/var\/lib\/exsiem\/ingest-spool/.test(dep), "…and the two settings the root stack now passes");
+ok(/exsiem_backups/.test(conf) && /exsiem_ingest_spool/.test(conf), "docs/CONFIGURATION.md's BACKUP_DIR and INGEST_SPOOL_DIR entries name them too");
+ok(/com\.exsiem\.stack/.test(dep), "DEPLOYMENT.md explains the ownership marker the uninstaller now requires (L-06)");
+
+// ── 5. the ROOT quick-start topology, held to the same contract (M-08) ──────
+console.log("\n── 5. the root quick-start stack persists backups and the spool too (M-08) ──");
+const root = load("docker-compose.yml");
+const rootApp = root.services.exsiem;
+const rootEnv = envMap(rootApp.environment);
+const rootMounts = new Map<string, string>();
+for (const v of rootApp.volumes as string[]) { const [src, target] = v.split(":"); rootMounts.set(target, src); }
+const rootDeclared = Object.keys(root.volumes ?? {});
+
+// The precondition that makes the two paths matter at all: production mode is
+// what switches the durable spool on when INGEST_SPOOL_ENABLED is unset.
+ok(rootEnv.get("NODE_ENV") === "production", `the root app runs in production mode (${rootEnv.get("NODE_ENV")}) — which is what enables the spool by default`);
+ok(!rootEnv.has("INGEST_SPOOL_ENABLED") || rootEnv.get("INGEST_SPOOL_ENABLED") === "true", "…and nothing in the file turns the spool back off");
+for (const [key, want] of [["BACKUP_DIR", "exsiem_backups"], ["INGEST_SPOOL_DIR", "exsiem_ingest_spool"]]) {
+  const p = rootEnv.get(key);
+  ok(!!p && p.startsWith("/var/lib/exsiem/"), `${key} is set and resolves under /var/lib/exsiem (${p ?? "unset — the container-layer default"})`);
+  const vol = p ? rootMounts.get(p) : undefined;
+  ok(vol === want, `…which is the mount target of the ${want} named volume (got ${vol ?? "no mount"})`);
+  ok(rootDeclared.includes(want), `…and ${want} is declared under top-level volumes`);
+}
+// A named volume mounted where the image has no directory is created root-owned
+// 0755 by Docker, so the non-root process cannot write it: without this the
+// mounts above would trade a lost spool for an EACCES backup.
+const rootDf = read("Dockerfile").replace(/\\\n\s*/g, " ");
+const rootMkdir = rootDf.match(/RUN mkdir -p ([^&]+)&&/);
+const rootMkdirPaths = rootMkdir ? rootMkdir[1].trim().split(/\s+/) : [];
+for (const p of ["/var/lib/exsiem/backups", "/var/lib/exsiem/ingest-spool"]) {
+  ok(rootMkdirPaths.includes(p), `the root image creates ${p}`);
+}
+const rootChownAt = rootDf.search(/chown -R node:node [^\n]*\/var\/lib\/exsiem/);
+const rootUserAt = rootDf.indexOf("USER node");
+ok(rootChownAt > 0, "chown -R node:node covers /var/lib/exsiem in the root image");
+ok(rootChownAt > 0 && rootUserAt > rootChownAt, "…and runs before USER node (a fresh named volume copies the image directory's ownership on first mount)");
+ok(/chmod 700 \/var\/lib\/exsiem\/backups \/var\/lib\/exsiem\/ingest-spool/.test(rootDf), "both are 0700 in the root image, as in deploy/Dockerfile");
+// The file used to call itself the "Full Production Stack" while DEPLOYMENT.md
+// listed it as the lab mode. One of the two had to stop being true.
+ok(!/Full Production Stack/.test(read("docker-compose.yml")), "the root file no longer calls itself the full production stack (it has no TLS terminator; DEPLOYMENT.md calls it the lab / quick-start mode)");
+
+// ── 6. ownership marker on everything our Compose files create (L-06) ───────
+console.log("\n── 6. every object our Compose files create carries the ownership marker (L-06) ──");
+const OWNER = "com.exsiem.stack";
+for (const file of ["docker-compose.yml", "deploy/docker-compose.yml", "deploy/docker-compose.tls.yml"]) {
+  const doc = load(file);
+  const marked = (o: any) => !!o && typeof o === "object" && !!o.labels && typeof o.labels === "object" && typeof o.labels[OWNER] === "string" && o.labels[OWNER].length > 0;
+  // A service that brings up a container of its own (image: or build:) must be
+  // marked. An override-only entry in the overlay merges onto a base service
+  // that already carries it, so it needs nothing.
+  const creating = Object.entries(doc.services ?? {}).filter(([, v]: any) => v && (v.image || v.build));
+  const unmarked = creating.filter(([, v]) => !marked(v)).map(([k]) => k);
+  ok(unmarked.length === 0, `${file}: every container-creating service is marked ${OWNER} (unmarked: ${unmarked.join(", ") || "none"})`);
+  const volsUnmarked = Object.entries(doc.volumes ?? {}).filter(([, v]) => !marked(v)).map(([k]) => k);
+  ok(volsUnmarked.length === 0, `${file}: every declared volume is marked (unmarked: ${volsUnmarked.join(", ") || "none"})`);
+  const netsUnmarked = Object.entries(doc.networks ?? {}).filter(([, v]) => !marked(v)).map(([k]) => k);
+  ok(netsUnmarked.length === 0, `${file}: every declared network is marked (unmarked: ${netsUnmarked.join(", ") || "none"})`);
+}
+ok(new RegExp(`EXSIEM_OWNER_LABEL="${OWNER.replace(/\./g, "\\.")}"`).test(read("uninstall.sh")),
+  `uninstall.sh looks for exactly this label (${OWNER}) — the marker and the reader must agree or neither works`);
 
 console.log(`\n═══════════════════════════════════════════════════\n  Compose durability + proxy trust: ${passed} passed, ${failed} failed\n═══════════════════════════════════════════════════`);
 if (failed) { for (const f of fails) console.log(`  - ${f}`); process.exit(1); }

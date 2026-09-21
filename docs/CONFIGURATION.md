@@ -57,7 +57,7 @@ than none because they look like protection: audit sealing logs
 | `DB_POOL_MAX` | `50` | Maximum open DB connections. Increase for higher EPS. For 500K+ EPS on dedicated hardware, set to 100. |
 | `DB_MAX_CONNECTIONS` | `100` | The server's `max_connections` **assumed** when the boot-time probe (`SHOW max_connections`) cannot run; a measured value always wins. Only the pool clamp reads it. Set it to match a server you have tuned *down* so the clamp sizes the pools against the real ceiling rather than an optimistic one. A value that does not parse falls back to the default. |
 | `DB_IDLE_TX_TIMEOUT_MS` | `60000` | `idle_in_transaction_session_timeout` applied to every pool (floor `5000`; the bulk COPY pool uses twice this). A session left idle inside an open transaction past it is terminated by PostgreSQL instead of holding locks and table bloat indefinitely. |
-| `DB_CLUSTER_NODE_COUNT` | `1` | Number of **application nodes** (independent processes/hosts) sharing one PostgreSQL server. Each node sizes its pools inside `usable max_connections × 0.85 ÷ nodes`, so two nodes can never jointly exhaust the server (B39-P1-01). In production, an explicitly declared multi-node topology that cannot fit the measured ceiling **refuses to start** rather than exhausting connection slots under load. Beyond a handful of nodes, front PostgreSQL with **PgBouncer** (transaction pooling) instead of slicing the ceiling thinner. |
+| `DB_CLUSTER_NODE_COUNT` | `1` | Number of **application nodes** (independent processes/hosts) sharing one PostgreSQL server. Each node sizes its pools inside `usable max_connections × 0.85 ÷ nodes`, so two nodes can never jointly exhaust the server (B39-P1-01). In production, an explicitly declared multi-node topology that cannot fit the measured ceiling **refuses to start** rather than exhausting connection slots under load. Beyond a handful of nodes, front PostgreSQL with **PgBouncer** (transaction pooling) instead of slicing the ceiling thinner. It is also the fleet's **authoritative pod count** for the one-time-artifact replay guard, which refuses a TOTP code / SAML assertion id / OIDC `jti` when its shared store fails unless the process is provably alone — so leaving it undeclared on a multi-node install is a security setting, not only a sizing one (2.1339.0 L-05). The Helm chart now renders it for you at every replica count, from `autoscaling.maxReplicas` when the HPA is in charge and `replicaCount` otherwise. |
 | `DB_POOL_MIN` | `2` | Minimum idle connections kept warm per worker (standard pg driver only, not Neon). |
 | `DB_IDLE_TIMEOUT` | `30000` | Milliseconds before idle connections are closed (standard pg driver only). |
 | `DATABASE_REPLICA_URL` | *(unset)* | Connection string of a streaming read replica. Replica-safe reads (dashboards, analytics, reports — the lag-tolerant ones) go there; unset, every query uses the primary. Reads fall back to the primary transparently while the replica is unhealthy. |
@@ -482,23 +482,51 @@ thousands of source addresses against a per-source rule, one tenant's password
 spray) grew the heap without limit and queued every other tenant's detections
 behind it. The wait is now bounded, aged and fair: one FIFO per tenant, freed
 slots rotate across tenants, and when a cap is hit the **arriving** key is
-refused — counted globally and per tenant, and logged (throttled) with the
-tenant and rule — rather than admitted to a queue that cannot drain. For a
-multi-event rule a refused check is late rather than lost: the next matching
-event's recount still sees the earlier rows. Single-event rules are also
+refused a **slot** — counted and logged (throttled) with the tenant and rule —
+rather than admitted to a queue that cannot drain. Single-event rules are also
 evaluated by the streaming matcher, which has its own bounded queue
 (`MAX_QUEUED_THRESHOLD_CHECKS`).
 
 | Variable | Default | Description |
 |---|---|---|
-| `THRESHOLD_WAITERS_MAX` | `5000` | Keys that may wait for a check slot, across all tenants, per worker. An arriving key beyond this is refused and counted. |
+| `THRESHOLD_WAITERS_MAX` | `5000` | Keys that may wait for a check slot, across all tenants, per worker. An arriving key beyond this is refused a slot and becomes a dirty recount (below). |
 | `THRESHOLD_WAITERS_PER_TENANT_MAX` | `1000` | Keys one tenant may have waiting. Bounds how far a flooding tenant can fill the global queue. |
-| `THRESHOLD_WAITER_MAX_AGE_MS` | `60000` | A key that has waited longer than this when it reaches the front is discarded (counted) instead of run: a recount that late is a stale answer, and it would hold a slot a live check needs. |
+| `THRESHOLD_WAITER_MAX_AGE_MS` | `60000` | A key that has waited longer than this when it reaches the front is taken out of the queue instead of run: a recount that late is a stale answer, and it would hold a slot a live check needs. It becomes a dirty recount, not a discard. |
+
+### Dirty recounts — overload defers detection work, it does not cancel it
+
+Being refused a slot used to end the check. The reasoning was that the next
+matching event would schedule the key afresh, which is true for a rule that
+keeps matching and false for the case that matters: the **last** event of a
+window, a one-off, the final burst of an exfiltration. There is no next event,
+so the recount that would have crossed the threshold never ran.
+
+A key that cannot be admitted — at a cap, or because its waiter aged out — is
+now recorded as a **dirty recount**: one obligation per rule/group key, holding
+the latest event as the window anchor, bounded globally and per tenant, and
+re-offered to the scheduler every 250 ms until it is evaluated. A flood of
+further events for the same key costs no extra memory; it only refreshes the
+anchor.
+
+| Variable | Default | Description |
+|---|---|---|
+| `THRESHOLD_DEFERRED_MAX` | `10000` | Distinct rule/group keys that may be owed a recount at once, per worker. `0` disables deferral entirely — overload then discards refused checks, as it did before. |
+| `THRESHOLD_DEFERRED_PER_TENANT_MAX` | `2000` | Keys one tenant may have owed. Bounds how much retained work a flooding tenant can buy itself. |
+| `THRESHOLD_DEFERRED_MAX_AGE_MS` | `900000` | How long a recount stays owed before it is abandoned. Measured from when the key first went dirty; new events do not reset it. Abandonment is counted as a lost detection. |
 
 `GET /api/system-status` carries `thresholdChecksActive`,
-`thresholdChecksWaiting`, `thresholdWaitersDropped` and
-`thresholdOldestWaitMs`; `thresholdWaitersDropped` moving is the alert, and
-`thresholdOldestWaitMs` is detection latency under load.
+`thresholdChecksWaiting`, `thresholdWaitersDropped`, `thresholdOldestWaitMs`,
+`thresholdRecountsPending`, `thresholdRecountsRedriven` and
+`thresholdOldestRecountMs`.
+
+**`thresholdWaitersDropped` is a detection-completeness SLO counter.** It now
+moves only when a threshold evaluation will *never* run — the obligation queue
+was full, or a recount was abandoned at its age bound — so any movement at all
+is a breach to alert on, not a tuning hint. `thresholdRecountsPending` and
+`thresholdOldestRecountMs` are the pressure gauges to watch before it does:
+they are detection *latency*, and a rising `thresholdOldestRecountMs` is the
+warning that the next thing to move is the SLO counter. `thresholdOldestWaitMs`
+remains in-the-moment latency under load.
 
 ## Offense Storm Breaker
 
@@ -802,7 +830,7 @@ row carries none of its own.
 
 | Variable | Default | Description |
 |---|---|---|
-| `BACKUP_DIR` | `/var/lib/exsiem/backups` | Directory the in-app Backup & Recovery dashboard writes backup files to. **Required first-run setting on a from-source install** — see below. In the Compose stack (`deploy/docker-compose.yml`) the default path is the `app_backups` named volume, pre-created for the runtime user by the image; leave it there, because moving it puts backups back inside the container. |
+| `BACKUP_DIR` | `/var/lib/exsiem/backups` | Directory the in-app Backup & Recovery dashboard writes backup files to. **Required first-run setting on a from-source install** — see below. **Both** Compose stacks set it to a named volume pre-created for the runtime user by their image — `app_backups` in `deploy/docker-compose.yml`, `exsiem_backups` in the root quick-start `docker-compose.yml` — so leave it there: moving it puts backups back inside the container's writable layer, where an image update discards them. The root stack used to set nothing at all, so the default path existed in neither the image nor a mount and the backup failed its write preflight (audit M-08). |
 | `OBJECT_STORAGE_ENDPOINT` | (none) | Object storage endpoint URL for cloud backups (local filesystem used if unset) |
 
 For self-hosted deployments, backups are written to the local filesystem. Cloud backup to GCS/S3 can be configured in Settings → Storage Backends.
@@ -1209,7 +1237,7 @@ so the shipper re-sends. Loss is counted in `exsiem_forward_buffer_dropped_total
 | Variable | Default | Description |
 |---|---|---|
 | `INGEST_SPOOL_ENABLED` | `true` in production, off elsewhere | `false` opts a production node out; `true` turns the spool on outside production (unset there keeps it off, so development and tests behave as before). Applies to the batch writer and to the ingest-node forward buffer alike. |
-| `INGEST_SPOOL_DIR` | `.ingest-spool` under the working directory | Where spool segments are written. Put it on a disk that survives a restart — the segments hold events that were already acknowledged to the sender. `deploy/docker-compose.yml` sets `/var/lib/exsiem/ingest-spool`, the `ingest_spool` named volume, so a recreate or image update no longer discards them with the container's writable layer; a bare-metal install spools under its install directory. |
+| `INGEST_SPOOL_DIR` | `.ingest-spool` under the working directory | Where spool segments are written. Put it on a disk that survives a restart — the segments hold events that were already acknowledged to the sender. **Both** Compose stacks set `/var/lib/exsiem/ingest-spool` on a named volume — `ingest_spool` in `deploy/docker-compose.yml`, `exsiem_ingest_spool` in the root quick-start `docker-compose.yml` — so a recreate or an image update no longer discards them with the container's writable layer. The root stack set nothing until 2.1340.0, and since it runs `NODE_ENV=production` (which turns the spool on) the default resolved to `/app/.ingest-spool` inside that layer: acknowledged events died on the next `up --force-recreate` (audit M-08). A bare-metal install spools under its install directory, which survives a restart, so it needs no value. |
 | `INGEST_SPOOL_MAX_DISK_MB` | `10240` | Disk the spool may occupy before the oldest segments are evicted (evictions are counted and reported). |
 | `INGEST_SPOOL_SEGMENT_MB` | `64` | Size at which a spool segment is rolled. |
 | `INGEST_SPOOL_FSYNC` | `os` | `always` fsyncs every append (durable through a power loss, at a throughput cost); `os` leaves it to the kernel's writeback. |
@@ -1807,7 +1835,8 @@ copy per download by writing the values into the MSI's Property table with
 | `EXSIEM_AGENT_DIST_DIR` | `./agent-dist` | Directory holding `ExSIEMAgent-<agent version>.msi` (+ `.sha256`). Populate it with `bash tools/fetch-agent-msi.sh`, which downloads the package for this checkout's agent version from the GitHub Release and verifies it, or `--from <file>` on an air-gapped host. `install.sh` and `exsiem-update` run the fetch best-effort. |
 | `EXSIEM_RELEASE_TOKEN` | _(unset)_ | GitHub token used by `tools/fetch-agent-msi.sh` to download the release asset. **Required when the repository is PRIVATE**: a private repo's release assets are not served from the public `/releases/download/` URL — GitHub answers 404 for an asset that exists, which is indistinguishable from "no release carries the MSI yet". Falls back to `GITHUB_TOKEN`, then to the git credential this host already clones the repository with, so a working install usually needs nothing set. Passed as an `Authorization` header, never in a URL. |
 | `EXSIEM_RELEASE_REPO` | `Arkus626/ExSIEM-fixed` | `owner/repo` whose GitHub Releases the fetch script downloads from. Set it for a fork or a private mirror. |
-| `EXSIEM_MSI_EXPECTED_SIGNER` | _(unset)_ | The **CN** of the code-signing certificate the MSI must be Authenticode-signed with. The `.sha256` sidecar comes from the same release as the package, so it proves the bytes arrived intact and nothing about who produced them; a signature from your own certificate is a second trust domain that release authority does not hold. Set this when CI signs the package (see below) and `tools/fetch-agent-msi.sh` caches it only if `osslsigncode verify` accepts the signature **and** that CN is the signer — fail-closed once set: a missing `osslsigncode` (`apt install osslsigncode`), an unsigned package or any other signer aborts, and nothing is cached. Unset, the sidecar check alone applies, as before. Applies to `--from` files too. |
+| `EXSIEM_MSI_EXPECTED_SIGNER` | _(unset)_ | The **CN** of the code-signing certificate the MSI must be Authenticode-signed with. The `.sha256` sidecar comes from the same release as the package, so it proves the bytes arrived intact and nothing about who produced them; a signature from your own certificate is a second trust domain that release authority does not hold. Set this when CI signs the package (see below) and `tools/fetch-agent-msi.sh` caches it only if `osslsigncode verify` accepts the signature **and** that CN is the signer — fail-closed once set: a missing `osslsigncode` (`apt install osslsigncode`), an unsigned package or any other signer aborts, and nothing is cached. **Required on the `--from` path** (2.1339.0 audit, M-07): a file handed to the script has no release behind it, so it must name a publisher as well as match a checksum. On the release-fetch path it stays optional; unset, the sidecar check alone applies and the Agents page reports `publisherVerified: false` with the reason. |
+| `EXSIEM_MSI_ALLOW_UNVERIFIED` | _(unset)_ | **Development only, and inert unless set to exactly `yes-i-am-developing-exsiem`.** The one way past the `--from` requirements above: with it, `tools/fetch-agent-msi.sh` caches a locally supplied MSI that has no `.sha256` sidecar and no `EXSIEM_MSI_EXPECTED_SIGNER`, printing `UNVERIFIED` as it does. A truthy value (`1`, `true`, `yes`) is **not** the token and changes nothing. Never set it on a server: the package it waves through installs a SYSTEM-level scheduled task on every Windows endpoint it reaches. |
 
 Two things can be missing on a server and the Agents page reports which:
 
@@ -1826,10 +1855,20 @@ certificate**: the repository secrets `MSI_SIGNING_PFX_BASE64` (the certificate
 and key as a base64-encoded PKCS#12) and `MSI_SIGNING_PFX_PASSWORD`, plus the
 repository variable `MSI_SIGNING_SUBJECT` — the exact signer subject the build
 must find on the result, or it fails (`.github/workflows/agent-msi.yml` explains
-each, and why no throwaway certificate is generated). Without them the build is
-**unsigned** and its job summary says so; sign the generic package yourself
-before a fleet rollout, then set `EXSIEM_MSI_EXPECTED_SIGNER` above so the server
-refuses anything else.
+each, and why no throwaway certificate is generated).
+
+Since 2.1339.0 (audit M-07) those three are **required to publish an MSI at
+all**. A push or pull-request build with no certificate is still built, verified
+and marked **unsigned** in its job summary — that lane exists to prove the
+`.wxs` compiles, and nobody installs its output. A run that would attach the
+package to a GitHub Release refuses instead: the MSI installs a SYSTEM-level
+scheduled task, and a `.sha256` from the same release authenticates nobody.
+**Until the signing material is configured, releases therefore publish with no
+MSI asset**, and `tools/fetch-agent-msi.sh` reports that no release carries one.
+That is the intended failure: no MSI rather than an unattributable one.
+
+Then set `EXSIEM_MSI_EXPECTED_SIGNER` above on each server, so it refuses
+anything else.
 
 A baked MSI is unsigned by construction either way: baking modifies the file.
 Use the **generic** package (`/downloads/agent/ExSIEMAgent.msi`) for fleet

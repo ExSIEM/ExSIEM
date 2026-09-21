@@ -306,10 +306,15 @@ off per agent in Configure if a host's software must change only through your ow
 change process.
 
 **On Linux, one line installs an agent** once you have an enrollment token
-(below), with no prior download:
+(below), with no prior download. It is **https**, and through the proxy rather
+than the app port: an installer piped into root's shell is the last place to
+accept a plaintext download, and on the recommended `--tls-self-signed` install
+port 5000 is loopback-only anyway, so the plain-HTTP form this line used to show
+could not even connect. The Agents page prints the exact command for your
+instance — copy it from there if you have set `PUBLIC_BASE_URL`.
 
 ```bash
-curl -fsSL http://YOUR-SERVER:5000/install-agent.sh | sudo bash -s -- --token exse_...
+curl -fsSL https://YOUR-SERVER/install-agent.sh | sudo bash -s -- --token exse_...
 ```
 
 **To put agents on a lot of endpoints**, do not repeat that per machine — each

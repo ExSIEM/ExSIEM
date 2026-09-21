@@ -523,25 +523,70 @@ PRESERVED_DOCKER_VOLUMES=()
 REMOVED_DOCKER_VOLUMES=()
 SKIPPED_DOCKER_VOLUMES=()
 COMPOSE_LABEL="com.docker.compose.project"
+# The ownership marker ExSIEM's own Compose files stamp on every container,
+# volume and network they create (see the `x-exsiem-owner` anchor at the top of
+# docker-compose.yml, deploy/docker-compose.yml and deploy/docker-compose.tls.yml).
+EXSIEM_OWNER_LABEL="com.exsiem.stack"
 
 _docker_ready() { command -v docker &>/dev/null && docker info &>/dev/null 2>&1; }
 
+# Does this Compose config file belong to ExSIEM?  A path recorded in the
+# com.docker.compose.project.config_files label is a real path on THIS host, so
+# it can be read rather than pattern-matched: ours declare the ownership label.
+# Read-only, and a path that no longer exists simply is not proof.
+_compose_config_is_exsiem() {
+    local configs="$1" cfg
+    local -a paths=()
+    [[ -n "$configs" ]] || return 1
+    IFS=',' read -ra paths <<< "$configs"
+    for cfg in "${paths[@]}"; do
+        [[ -n "$cfg" && -f "$cfg" ]] || continue
+        grep -qF -- "$EXSIEM_OWNER_LABEL" "$cfg" 2>/dev/null && return 0
+    done
+    return 1
+}
+
 # Is a Compose project ours?  $1 = project label, $2 = working_dir label,
-# $3 = config_files label (comma-separated absolute paths).
+# $3 = config_files label (comma-separated absolute paths), $4 = the value of
+# the $EXSIEM_OWNER_LABEL label the object carries, if any.
+#
+# A NAME IS NOT OWNERSHIP (audit L-06). This used to return success for any
+# project called exsiem, exsiem-* or exsiem_*, BEFORE it looked at a single
+# path — so an unrelated stack someone brought up with `-p exsiem-victim` from
+# /srv/unrelated on a shared Docker host was classified as ours, and
+# remove_docker_resources stopped its containers and (without --keep-data)
+# deleted its volumes. Every route to "ours" below is now either the marker our
+# own Compose files write, or a project name TOGETHER WITH a path that proves
+# the project is this installation. A stack we cannot prove is ours falls
+# through to the name sweep in remove_docker_resources, which lists it and
+# removes nothing without an explicit confirmation.
 is_exsiem_compose_project() {
-    local project="${1,,}" workdir="$2" configs="$3" here d
-    # The root docker-compose.yml run from a checkout: the project is the
-    # directory name (exsiem, exsiem-fixed, exsiem_fixed, …).
-    [[ "$project" == exsiem || "$project" == exsiem-* || "$project" == exsiem_* ]] && return 0
-    # Ran from inside the install directory, or beside this very uninstaller.
+    local project="${1,,}" workdir="$2" configs="$3" marker="${4:-}" here d
+    # Go templates print this for a label key the object does not carry.
+    [[ "$marker" == "<no value>" ]] && marker=""
+
+    # 1. The marker itself. Our Compose files put it on everything they create
+    #    and nothing else on the host writes it, so it needs no corroboration.
+    [[ -n "$marker" ]] && return 0
+
+    # 2. A verified path: run from inside the install directory, or from beside
+    #    this very uninstaller (the checkout being removed).
     here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
     for d in "$workdir" "$configs"; do
         [[ -n "$d" ]] || continue
         [[ "$d" == "${INSTALL_DIR%/}" || "$d" == "${INSTALL_DIR%/}/"* ]] && return 0
         [[ -n "$here" && "$here" != "/" && ( "$d" == "$here" || "$d" == "$here/"* ) ]] && return 0
     done
-    # The documented deploy/ directory. "deploy" is any directory's name, so it
-    # counts only when the path Compose recorded says ExSIEM.
+
+    # 3. An ExSIEM project name AND a config file on disk that is one of ours.
+    #    This is the upgrade path: a stack brought up from a checkout that
+    #    predates the marker, whose docker-compose.yml now carries it.
+    if [[ "$project" == exsiem || "$project" == exsiem-* || "$project" == exsiem_* ]]; then
+        _compose_config_is_exsiem "$configs" && return 0
+    fi
+
+    # 4. The documented deploy/ directory. "deploy" is any directory's name, so
+    #    it counts only when the path Compose recorded says ExSIEM.
     if [[ "$project" == deploy ]]; then
         [[ "${workdir,,}" == *exsiem* || "${configs,,}" == *exsiem* ]] && return 0
     fi
@@ -549,20 +594,21 @@ is_exsiem_compose_project() {
 }
 
 # Every Compose-labelled object of one kind, one per line:
-#   <id> TAB <name> TAB <project> TAB <working_dir> TAB <config_files>
+#   <id> TAB <name> TAB <project> TAB <working_dir> TAB <config_files> TAB <owner>
 # `docker inspect` is used for the labels because its .Labels is a map, so
 # `index` is the documented way to read one key; the ls formatters differ per
-# object kind.
+# object kind. The last field is $EXSIEM_OWNER_LABEL — "<no value>" on any
+# object that does not carry it, which is_exsiem_compose_project reads as absent.
 _compose_objects() {
     local kind="$1" ids
-    local L="$COMPOSE_LABEL"
-    local fmt_labels="{{index .Labels \"$L\"}}{{\"\\t\"}}{{index .Labels \"$L.working_dir\"}}{{\"\\t\"}}{{index .Labels \"$L.config_files\"}}"
+    local L="$COMPOSE_LABEL" O="$EXSIEM_OWNER_LABEL"
+    local fmt_labels="{{index .Labels \"$L\"}}{{\"\\t\"}}{{index .Labels \"$L.working_dir\"}}{{\"\\t\"}}{{index .Labels \"$L.config_files\"}}{{\"\\t\"}}{{index .Labels \"$O\"}}"
     case "$kind" in
         container)
             ids=$(docker ps -aq --filter "label=$L" 2>/dev/null) || return 0
             [[ -n "$ids" ]] || return 0
             # shellcheck disable=SC2086
-            docker inspect -f "{{.Id}}{{\"\\t\"}}{{.Name}}{{\"\\t\"}}{{index .Config.Labels \"$L\"}}{{\"\\t\"}}{{index .Config.Labels \"$L.working_dir\"}}{{\"\\t\"}}{{index .Config.Labels \"$L.config_files\"}}" $ids 2>/dev/null
+            docker inspect -f "{{.Id}}{{\"\\t\"}}{{.Name}}{{\"\\t\"}}{{index .Config.Labels \"$L\"}}{{\"\\t\"}}{{index .Config.Labels \"$L.working_dir\"}}{{\"\\t\"}}{{index .Config.Labels \"$L.config_files\"}}{{\"\\t\"}}{{index .Config.Labels \"$O\"}}" $ids 2>/dev/null
             ;;
         volume)
             ids=$(docker volume ls -q --filter "label=$L" 2>/dev/null) || return 0
@@ -583,22 +629,31 @@ remove_docker_resources() {
     _docker_ready || return 0
     print_info "Looking for ExSIEM Compose resources by label ($COMPOSE_LABEL)..."
 
-    local id name project workdir configs
+    local id name project workdir configs marker
     local -a our_containers=() our_volumes=() our_networks=() handled=()
 
-    while IFS=$'\t' read -r id name project workdir configs; do
+    # `handled` records what THIS sweep decided to remove, so the name sweep
+    # below does not offer the same object twice. An object we could not prove
+    # is ours is deliberately left out of it: that is the case its own comment
+    # describes ("a project the rules above did not recognise"), and after L-06
+    # it is the case that matters — an `exsiem-*` project we cannot prove is
+    # now reported to the operator with the manual command instead of being
+    # silently skipped, and still removed only on an explicit confirmation.
+    while IFS=$'\t' read -r id name project workdir configs marker; do
         [[ -n "$id" ]] || continue
-        handled+=("$id")
-        is_exsiem_compose_project "$project" "$workdir" "$configs" && our_containers+=("$id")
+        if is_exsiem_compose_project "$project" "$workdir" "$configs" "$marker"; then
+            handled+=("$id"); our_containers+=("$id")
+        fi
     done < <(_compose_objects container)
-    while IFS=$'\t' read -r id name project workdir configs; do
+    while IFS=$'\t' read -r id name project workdir configs marker; do
         [[ -n "$name" ]] || continue
-        handled+=("$name")
-        is_exsiem_compose_project "$project" "$workdir" "$configs" && our_volumes+=("$name")
+        if is_exsiem_compose_project "$project" "$workdir" "$configs" "$marker"; then
+            handled+=("$name"); our_volumes+=("$name")
+        fi
     done < <(_compose_objects volume)
-    while IFS=$'\t' read -r id name project workdir configs; do
+    while IFS=$'\t' read -r id name project workdir configs marker; do
         [[ -n "$id" ]] || continue
-        is_exsiem_compose_project "$project" "$workdir" "$configs" && our_networks+=("$id")
+        is_exsiem_compose_project "$project" "$workdir" "$configs" "$marker" && our_networks+=("$id")
     done < <(_compose_objects network)
 
     if [[ ${#our_containers[@]} -gt 0 ]]; then
@@ -1491,10 +1546,10 @@ verify_removal() {
     # ── Compose resources found by label ─────────────────────────────────────────
     if _docker_ready; then
         check_removed "Docker containers (ExSIEM Compose project)" \
-            "_compose_objects container | while IFS=\$'\\t' read -r i n p w c; do is_exsiem_compose_project \"\$p\" \"\$w\" \"\$c\" && exit 0; done; exit 1"
+            "_compose_objects container | while IFS=\$'\\t' read -r i n p w c m; do is_exsiem_compose_project \"\$p\" \"\$w\" \"\$c\" \"\$m\" && exit 0; done; exit 1"
         if [[ "$KEEP_DATA" == false ]]; then
             check_removed "Docker volumes (ExSIEM Compose project)" \
-                "_compose_objects volume | while IFS=\$'\\t' read -r i n p w c; do is_exsiem_compose_project \"\$p\" \"\$w\" \"\$c\" && exit 0; done; exit 1"
+                "_compose_objects volume | while IFS=\$'\\t' read -r i n p w c m; do is_exsiem_compose_project \"\$p\" \"\$w\" \"\$c\" \"\$m\" && exit 0; done; exit 1"
         fi
     fi
 

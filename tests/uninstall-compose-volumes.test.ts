@@ -22,9 +22,18 @@
  *   3. with KEEP_DATA=true no `docker volume rm` runs at all, containers still
  *      go, and the volumes kept are reported by name.
  *
+ * A NAME IS NOT OWNERSHIP (audit L-06). is_exsiem_compose_project used to
+ * return success for any project called exsiem, exsiem-* or exsiem_* BEFORE it
+ * read a single path, so a foreign stack brought up with `-p exsiem-victim`
+ * from /srv/unrelated on a shared Docker host was classified as ours and had
+ * its containers stopped and its volumes deleted. That project is now a
+ * fixture here (4), and ownership needs either the marker our own Compose files
+ * stamp (`com.exsiem.stack`, a sixth field on every _compose_objects row) or a
+ * name together with a path that proves the project is this installation.
+ *
  * Red-proof: put `docker volume rm $exsiem_volumes` back (2 fails), drop the
- * KEEP_DATA branch (3 fails), or accept project "deploy" unconditionally
- * (1 fail).
+ * KEEP_DATA branch (3 fails), accept project "deploy" unconditionally (1 fail),
+ * or restore the name-only `exsiem-*` shortcut (7 fails in 4 and 5).
  *
  * Run: npx tsx tests/uninstall-compose-volumes.test.ts
  */
@@ -44,22 +53,31 @@ const sandbox = mkdtempSync(join(tmpdir(), "exsiem-uninstall-docker-"));
 const shimDir = join(sandbox, "bin"); const logFile = join(sandbox, "docker.log"); const fixture = join(sandbox, "fixture.tsv");
 mkdirSync(shimDir);
 
-// kind  id  name  project  working_dir  config_files   (empty labels = not created by Compose)
+// kind  id  name  project  working_dir  config_files  com.exsiem.stack
+// (empty project/working_dir = not created by Compose; "<no value>" in the last
+// column is exactly what `docker inspect -f '{{index .Labels "…"}}'` prints for
+// a label the object does not carry, so the fixture uses it verbatim.)
 const T = "\t";
+const NONE = "<no value>";
 writeFileSync(fixture, [
-  ["container", "c1", "exsiem-app",          "deploy",       "/home/me/ExSIEM-fixed/deploy", "/home/me/ExSIEM-fixed/deploy/docker-compose.yml,/home/me/ExSIEM-fixed/deploy/docker-compose.tls.yml"],
-  ["container", "c2", "otherapp-web",        "otherapp",     "/srv/otherapp",                "/srv/otherapp/docker-compose.yml"],
-  ["container", "c3", "my-exsiem-notes-db",  "",             "",                             ""],
-  ["volume",    "-",  "deploy_postgres_data","deploy",       "/home/me/ExSIEM-fixed/deploy", "/home/me/ExSIEM-fixed/deploy/docker-compose.yml"],
-  ["volume",    "-",  "deploy_app_backups",  "deploy",       "/home/me/ExSIEM-fixed/deploy", "/home/me/ExSIEM-fixed/deploy/docker-compose.yml"],
-  ["volume",    "-",  "deploy_ingest_spool", "deploy",       "/home/me/ExSIEM-fixed/deploy", "/home/me/ExSIEM-fixed/deploy/docker-compose.yml"],
-  ["volume",    "-",  "exsiem-fixed_postgres_data", "exsiem-fixed", "/home/me/ExSIEM-fixed",  "/home/me/ExSIEM-fixed/docker-compose.yml"],
-  ["volume",    "-",  "opt_pgdata",          "opt",          "/opt/exsiem/deploy",           "/opt/exsiem/deploy/docker-compose.yml"],
-  ["volume",    "-",  "deploy_data",         "deploy",       "/srv/otherapp/deploy",         "/srv/otherapp/deploy/docker-compose.yml"],
-  ["volume",    "-",  "otherapp_data",       "otherapp",     "/srv/otherapp",                "/srv/otherapp/docker-compose.yml"],
-  ["volume",    "-",  "someone-elses-exsiem-notes", "",      "",                             ""],
-  ["network",   "n1", "deploy_exsiem-network", "deploy",     "/home/me/ExSIEM-fixed/deploy", "/home/me/ExSIEM-fixed/deploy/docker-compose.yml"],
-  ["network",   "n2", "otherapp_default",    "otherapp",     "/srv/otherapp",                "/srv/otherapp/docker-compose.yml"],
+  ["container", "c1", "exsiem-app",          "deploy",       "/home/me/ExSIEM-fixed/deploy", "/home/me/ExSIEM-fixed/deploy/docker-compose.yml,/home/me/ExSIEM-fixed/deploy/docker-compose.tls.yml", "production"],
+  ["container", "c2", "otherapp-web",        "otherapp",     "/srv/otherapp",                "/srv/otherapp/docker-compose.yml",             NONE],
+  ["container", "c3", "my-exsiem-notes-db",  "",             "",                             "",                                             NONE],
+  // The L-06 fixture: someone else's stack, brought up with `-p exsiem-victim`
+  // from a directory that has nothing to do with ExSIEM. It carries no marker.
+  ["container", "c4", "exsiem-victim-db",    "exsiem-victim","/srv/unrelated",               "/srv/unrelated/docker-compose.yml",            NONE],
+  ["volume",    "-",  "deploy_postgres_data","deploy",       "/home/me/ExSIEM-fixed/deploy", "/home/me/ExSIEM-fixed/deploy/docker-compose.yml", "production"],
+  ["volume",    "-",  "deploy_app_backups",  "deploy",       "/home/me/ExSIEM-fixed/deploy", "/home/me/ExSIEM-fixed/deploy/docker-compose.yml", "production"],
+  ["volume",    "-",  "deploy_ingest_spool", "deploy",       "/home/me/ExSIEM-fixed/deploy", "/home/me/ExSIEM-fixed/deploy/docker-compose.yml", "production"],
+  ["volume",    "-",  "exsiem-fixed_postgres_data", "exsiem-fixed", "/home/me/ExSIEM-fixed",  "/home/me/ExSIEM-fixed/docker-compose.yml",     "quickstart"],
+  ["volume",    "-",  "opt_pgdata",          "opt",          "/opt/exsiem/deploy",           "/opt/exsiem/deploy/docker-compose.yml",        NONE],
+  ["volume",    "-",  "deploy_data",         "deploy",       "/srv/otherapp/deploy",         "/srv/otherapp/deploy/docker-compose.yml",      NONE],
+  ["volume",    "-",  "otherapp_data",       "otherapp",     "/srv/otherapp",                "/srv/otherapp/docker-compose.yml",             NONE],
+  ["volume",    "-",  "someone-elses-exsiem-notes", "",      "",                             "",                                             NONE],
+  ["volume",    "-",  "exsiem-victim_data",  "exsiem-victim","/srv/unrelated",               "/srv/unrelated/docker-compose.yml",            NONE],
+  ["network",   "n1", "deploy_exsiem-network", "deploy",     "/home/me/ExSIEM-fixed/deploy", "/home/me/ExSIEM-fixed/deploy/docker-compose.yml", "production"],
+  ["network",   "n2", "otherapp_default",    "otherapp",     "/srv/otherapp",                "/srv/otherapp/docker-compose.yml",             NONE],
+  ["network",   "n3", "exsiem-victim_default", "exsiem-victim", "/srv/unrelated",            "/srv/unrelated/docker-compose.yml",            NONE],
 ].map((r) => r.join(T)).join("\n") + "\n");
 
 // The fake docker: records "$*" per call, answers ls/inspect from the fixture,
@@ -79,20 +97,20 @@ case "$1" in
     elif [[ "$*" == *"name=exsiem"* ]]; then named container | awk -F'\\t' '{print $2}'; fi ;;
   inspect)
     shift; [[ "$1" == "-f" ]] && shift 2
-    for id in "$@"; do rows container | awk -F'\\t' -v i="$id" '$2==i{printf "%s\\t/%s\\t%s\\t%s\\t%s\\n",$2,$3,$4,$5,$6}'; done ;;
+    for id in "$@"; do rows container | awk -F'\\t' -v i="$id" '$2==i{printf "%s\\t/%s\\t%s\\t%s\\t%s\\t%s\\n",$2,$3,$4,$5,$6,$7}'; done ;;
   volume)
     case "$2" in
       ls) if [[ "$*" == *"label=com.docker.compose.project"* ]]; then labelled volume | awk -F'\\t' '{print $3}'
           elif [[ "$*" == *"name=exsiem"* ]]; then named volume | awk -F'\\t' '{print $3}'; fi ;;
       inspect) shift 2; [[ "$1" == "-f" ]] && shift 2
-          for n in "$@"; do rows volume | awk -F'\\t' -v i="$n" '$3==i{printf "%s\\t%s\\t%s\\t%s\\t%s\\n",$3,$3,$4,$5,$6}'; done ;;
+          for n in "$@"; do rows volume | awk -F'\\t' -v i="$n" '$3==i{printf "%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n",$3,$3,$4,$5,$6,$7}'; done ;;
       rm) exit 0 ;;
     esac ;;
   network)
     case "$2" in
       ls) [[ "$*" == *"label="* ]] && labelled network | awk -F'\\t' '{print $2}' ;;
       inspect) shift 2; [[ "$1" == "-f" ]] && shift 2
-          for id in "$@"; do rows network | awk -F'\\t' -v i="$id" '$2==i{printf "%s\\t%s\\t%s\\t%s\\t%s\\n",$2,$3,$4,$5,$6}'; done ;;
+          for id in "$@"; do rows network | awk -F'\\t' -v i="$id" '$2==i{printf "%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n",$2,$3,$4,$5,$6,$7}'; done ;;
       rm) exit 0 ;;
     esac ;;
   stop|rm) exit 0 ;;
@@ -127,7 +145,7 @@ try {
   ok(full.calls.some((c) => /^volume inspect -f .*index \.Labels "com\.docker\.compose\.project"/.test(c)), "the project labels are read with docker inspect (a map, so `index` is the documented form)");
   const rmVols = removedVolumes(full.calls);
   for (const v of ["deploy_postgres_data", "deploy_app_backups", "deploy_ingest_spool", "exsiem-fixed_postgres_data", "opt_pgdata"]) {
-    ok(rmVols.includes(v), `removes ${v} (labelled with an ExSIEM project / run from the install dir)`);
+    ok(rmVols.includes(v), `removes ${v} (carries the ExSIEM marker / was run from the install dir)`);
   }
   ok(full.calls.some((c) => /^rm (\S+ )*c1( |$)/.test(c)), "removes the exsiem-app container (project deploy under an ExSIEM checkout)");
   ok(full.calls.some((c) => /^network rm (\S+ )*n1( |$)/.test(c)), "removes the project network");
@@ -153,7 +171,18 @@ try {
   ok(/PRESERVED=.*someone-elses-exsiem-notes/.test(keep.out), "…and so is the name-only match (it is not removed either)");
   ok(/Keeping .*deploy_postgres_data/.test(keep.out), "the operator is told what was kept");
 
-  console.log("\n── 4. the old mechanisms are gone from the source ──");
+  console.log("\n── 4. a NAME is not ownership: the foreign exsiem-victim project survives (L-06) ──");
+  ok(!rmVols.includes("exsiem-victim_data"), "a foreign project called exsiem-victim, from /srv/unrelated, keeps its volume");
+  ok(!full.calls.some((c) => /^rm (-f )?(\S+ )*c4( |$)/.test(c)), "…and its container is not removed");
+  ok(!full.calls.some((c) => /^stop (\S+ )*c4( |$)/.test(c)), "…and not even stopped");
+  ok(!full.calls.some((c) => /^network rm (\S+ )*n3( |$)/.test(c)), "…and its network is left alone");
+  ok(/exsiem-victim_data/.test(full.out) && /docker volume rm[^\n]*exsiem-victim_data/.test(full.out),
+    "…it is reported in the name-only list with the manual command, which is where an unprovable match belongs");
+  ok(/SKIPPED=[^\n]*exsiem-victim_data/.test(full.out), "…and counted as skipped, not removed");
+  ok(/\{\{index \.Labels \\"\$O\\"\}\}/.test(src) && /EXSIEM_OWNER_LABEL="com\.exsiem\.stack"/.test(src),
+    "the ownership marker is read off every Compose object (docker inspect, a sixth field)");
+
+  console.log("\n── 5. the old mechanisms are gone from the source ──");
   const stop = (src.match(/^stop_services\(\) \{\n([\s\S]*?)^\}/m) || ["", ""])[1];
   ok(/remove_docker_resources/.test(stop), "stop_services delegates to remove_docker_resources");
   ok(!/docker volume rm \$exsiem_volumes/.test(src), "no unconfirmed `docker volume rm` of a name-filtered list");
@@ -162,17 +191,38 @@ try {
   const mainBody = (src.match(/^main\(\) \{\n([\s\S]*?)^\}/m) || ["", ""])[1];
   ok(mainBody.indexOf("parse_uninstall_args") < mainBody.indexOf("stop_services"), "flags (--keep-data) are parsed before stop_services runs");
 
-  console.log("\n── 5. the project rule itself ──");
-  const rule = (project: string, workdir: string, configs = "", installDir = "/opt/exsiem") => spawnSync("bash", ["-c",
-    `source "$1" >/dev/null 2>&1 || true; INSTALL_DIR=${installDir}; is_exsiem_compose_project "$2" "$3" "$4"`, "_", UNINSTALL_SH, project, workdir, configs],
+  console.log("\n── 6. the project rule itself ──");
+  // The predicate is called directly, exactly as the auditor's isolated probe
+  // did (evidence/review-probes/deploy/uninstall-project-ownership-probe.sh).
+  const rule = (project: string, workdir: string, configs = "", marker = "", installDir = "/opt/exsiem") => spawnSync("bash", ["-c",
+    `source "$1" >/dev/null 2>&1 || true; INSTALL_DIR=${installDir}; is_exsiem_compose_project "$2" "$3" "$4" "$5"`,
+    "_", UNINSTALL_SH, project, workdir, configs, marker],
     { stdio: "ignore", encoding: "utf8" }).status === 0;
-  ok(rule("exsiem", "/anywhere"), "project exsiem → ours");
-  ok(rule("exsiem-fixed", "/home/me/ExSIEM-fixed"), "project exsiem-fixed (root compose from a checkout) → ours");
+
+  // This repository's own compose files are the on-disk config a real install
+  // would have; /srv/unrelated/docker-compose.yml does not exist here, which is
+  // precisely why a name alone cannot be proof.
+  const ROOT_COMPOSE = join(ROOT, "docker-compose.yml");
+  const DEPLOY_COMPOSE = join(ROOT, "deploy/docker-compose.yml");
+
+  ok(!rule("exsiem-victim", "/srv/unrelated", "/srv/unrelated/docker-compose.yml"),
+    "THE FINDING: project exsiem-victim from /srv/unrelated, no marker, no readable ExSIEM config → NOT ours");
+  ok(!rule("exsiem", "/anywhere"), "project exsiem with no path and no marker → not ours (a name is a guess)");
+  ok(!rule("exsiem-fixed", "/home/me/ExSIEM-fixed", "/home/me/ExSIEM-fixed/docker-compose.yml"),
+    "…and neither is exsiem-fixed when the config file it names is not on this host");
+  ok(rule("exsiem-victim", "/srv/unrelated", "/srv/unrelated/docker-compose.yml", "quickstart"),
+    "the marker alone settles it — that is what our own Compose files stamp");
+  ok(rule("exsiem-fixed", "/somewhere/else", ROOT_COMPOSE),
+    "an ExSIEM project name PLUS a config file on disk that declares the marker → ours (the pre-marker upgrade path)");
+  ok(rule("exsiem_fixed", "/somewhere/else", `${DEPLOY_COMPOSE},${join(ROOT, "deploy/docker-compose.tls.yml")}`),
+    "…the deploy/ pair counts the same way, and the underscore spelling is still recognised");
   ok(rule("deploy", "/home/me/ExSIEM-fixed/deploy"), "project deploy under an ExSIEM path → ours");
   ok(!rule("deploy", "/srv/otherapp/deploy"), "project deploy under an unrelated path → not ours");
-  ok(rule("stack", "/opt/exsiem/deploy", "", "/opt/exsiem"), "any project run from inside the install directory → ours");
+  ok(rule("stack", "/opt/exsiem/deploy", "", "", "/opt/exsiem"), "any project run from inside the install directory → ours");
   ok(!rule("otherapp", "/srv/otherapp"), "an unrelated project → not ours");
   ok(!rule("", ""), "no labels at all → not ours (that is the name sweep's job, confirmed)");
+  ok(!rule("exsiem", "/anywhere", "", "<no value>"),
+    "a literal `<no value>` from docker inspect is an ABSENT marker, not a present one");
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

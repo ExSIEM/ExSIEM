@@ -9,7 +9,7 @@ plain-HTTP quick-start stack on an untrusted network.
 
 | Mode | Command | TLS | Use for |
 |------|---------|-----|---------|
-| **Lab / quick start (HTTP)** | `docker compose up -d` (repo root) | none | local evaluation, an isolated VLAN |
+| **Lab / quick start (HTTP)** | `docker compose up -d` (repo root) | none | local evaluation, an isolated VLAN — it keeps its data (see below), it just has no TLS |
 | **Production (HTTPS, turnkey)** | `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d` | Caddy, automatic | real deployments |
 | **VM / bare-metal** | `sudo bash install.sh --tls-self-signed` (or `--tls-cert <crt> --tls-key <key>`) | nginx + a generated or your own cert; plain HTTP only with `--allow-plaintext`, lab only | non-Docker hosts (see steps below) |
 | **Kubernetes** | `helm upgrade --install exsiem deploy/helm/exsiem …` | your Ingress controller | clusters — bring your own PostgreSQL, see [Kubernetes (Helm)](#kubernetes-helm) |
@@ -46,7 +46,20 @@ internet client, because a Docker bridge address is private. Set `2` in
 
 ### Data that must outlive the containers
 
-Every named volume the stack declares is state you would miss: `postgres_data`,
+**The root quick-start stack persists the same two critical paths.** It declares
+`postgres_data`, `clickhouse_data`, `redis_data`, `exsiem_uploads`, `exsiem_logs`
+and — since 2.1340.0 — **`exsiem_backups`** (`BACKUP_DIR=/var/lib/exsiem/backups`)
+and **`exsiem_ingest_spool`** (`INGEST_SPOOL_DIR=/var/lib/exsiem/ingest-spool`).
+It runs `NODE_ENV=production`, which turns the durable ingest spool on, and it
+used to set neither path: the spool fell back to `/app/.ingest-spool` inside the
+container's writable layer, so `docker compose up --force-recreate` or an image
+update threw away events the node had **already acknowledged** to their sender,
+and backups resolved to a directory the image did not create, so the in-app
+backup failed its write preflight (audit M-08). `docker compose down` and
+`--force-recreate` keep both volumes; `down -v` (`bash scripts/quickstart.sh
+destroy`) deletes them, as it does every other volume in the stack.
+
+Every named volume the production stack declares is state you would miss: `postgres_data`,
 `clickhouse_data`, `redis_data`, `app_uploads`, `app_logs`, `cold_storage`,
 `frozen_storage`, **`app_backups`** (`/var/lib/exsiem/backups`, the in-app backup
 destination — `BACKUP_DIR` must stay there) and **`ingest_spool`**
@@ -62,7 +75,18 @@ documented `cd deploy && docker compose … up` produces `deploy_postgres_data`,
 `uninstall.sh` finds containers, volumes and networks by that Compose label rather
 than by name, removes the volumes unless `--keep-data` is given (with it no
 `docker volume rm` runs at all, and the summary lists what it kept), and only ever
-*lists* a volume that merely has "exsiem" in its name until you confirm it. The
+*lists* a volume that merely has "exsiem" in its name until you confirm it.
+
+**A name is not ownership.** Every object these Compose files create also carries
+`com.exsiem.stack`, a label nothing else on the host writes, and the uninstaller
+needs either that marker or a project name *together with* a path that proves the
+project is this installation — the install directory, the directory the
+uninstaller itself sits in, or a Compose config file on disk that declares the
+marker. It used to accept any project called `exsiem`, `exsiem-*` or `exsiem_*`
+before looking at a single path, so an unrelated stack someone had brought up
+with `-p exsiem-victim` on the same Docker host had its containers stopped and
+its volumes deleted (audit L-06). Anything the uninstaller cannot prove is ours
+is reported with the manual command and removed only if you type `yes`. The
 manual equivalent is `docker compose down -v` from the same directory, which
 deletes every volume above.
 

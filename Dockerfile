@@ -32,8 +32,19 @@ COPY VERSION ./VERSION
 # ingest spool at /app/.ingest-spool (on by default in production) cannot be
 # written, so acked events are lost on SIGTERM: the exact loss the spool exists
 # to prevent. deploy/Dockerfile already does this; the quick-start image did not.
+# /var/lib/exsiem/backups and /var/lib/exsiem/ingest-spool are where the root
+# docker-compose.yml points BACKUP_DIR and INGEST_SPOOL_DIR, each on its own
+# named volume. They have to exist in THIS image and belong to the runtime user:
+# Docker creates a missing mount point root-owned 0755, so a fresh volume would
+# be unwritable for `node` and the backup preflight would fail with EACCES —
+# swapping one half of audit M-08 for the other. A directory that exists here
+# hands its ownership to the fresh volume on first mount instead. 0700 because
+# a backup is an entire tenant in one file and the spool holds events this node
+# has already ACKNOWLEDGED to their sender. deploy/Dockerfile does the same.
 RUN mkdir -p /var/log/exsiem /app/logs /app/.ingest-spool /app/.exsiem-state /app/data /app/uploads \
-    && chown -R node:node /app /var/log/exsiem
+             /var/lib/exsiem/backups /var/lib/exsiem/ingest-spool \
+    && chown -R node:node /app /var/log/exsiem /var/lib/exsiem \
+    && chmod 700 /var/lib/exsiem/backups /var/lib/exsiem/ingest-spool
 EXPOSE 5000 5514/udp 5514/tcp 2055/udp 4739/udp
 USER node
 ENTRYPOINT ["dumb-init", "--"]

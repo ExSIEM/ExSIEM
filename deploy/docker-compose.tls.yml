@@ -14,6 +14,12 @@
 # app is never publicly reachable except through Caddy. We free nginx's public
 # 80/443 here so Caddy owns them.
 
+# Same ownership marker as the base stack — the overlay's own objects (the
+# Caddy container and its two volumes) must carry it too, or uninstall.sh would
+# leave them behind when it removes the stack they belong to (audit L-06).
+x-exsiem-owner: &exsiem-owner
+  com.exsiem.stack: "production"
+
 services:
   # Caddy is a real, network-facing proxy, so the app must trust exactly one
   # hop for req.ip to be the browser. The base stack sets TRUSTED_PROXY_HOPS=0
@@ -39,6 +45,7 @@ services:
   caddy:
     image: caddy:2-alpine
     container_name: exsiem-caddy
+    labels: *exsiem-owner
     restart: unless-stopped
     ports:
       - "80:80"
@@ -71,5 +78,7 @@ services:
 volumes:
   caddy_data:
     driver: local
+    labels: *exsiem-owner
   caddy_config:
     driver: local
+    labels: *exsiem-owner

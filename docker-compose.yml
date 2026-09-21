@@ -1,4 +1,4 @@
-# ExSIEM Full Production Stack
+# ExSIEM quick-start stack (plain HTTP — see DEPLOYMENT.md for the TLS topology)
 # Usage:
 #   Quick start:  docker compose up -d
 #   With .env:    cp .env.example .env && docker compose up -d
@@ -6,8 +6,34 @@
 #   Stop:         docker compose down
 #   Destroy data: docker compose down -v
 #
+# WHAT THIS STACK IS. The app runs in production mode (the image carries only
+# dist/ — there is no Vite dev server to fall back to), but there is no bundled
+# TLS terminator: the web port is published on 127.0.0.1 and nothing encrypts
+# it. That is why DEPLOYMENT.md lists this file as the lab / quick-start mode
+# and `deploy/docker-compose.yml` + `deploy/docker-compose.tls.yml` (Caddy, TLS
+# from first boot) as the production one. Calling this file the "full
+# production stack" is what it used to say, and it is what let a durability gap
+# sit here unnoticed (audit M-08).
+#
+# WHAT IT NOW KEEPS. Production mode turns the durable ingest spool ON by
+# default (server/batchLogWriter.ts), and an unset INGEST_SPOOL_DIR resolves to
+# <cwd>/.ingest-spool — inside the container's writable layer, which an image
+# update or `up --force-recreate` throws away along with events this node had
+# already ACKNOWLEDGED to their sender. Backups had the matching problem from
+# the other side: BACKUP_DIR unset resolves to /var/lib/exsiem/backups
+# (server/backupStorage.ts), a path the image did not create, so the in-app
+# backup failed its write preflight. Both paths are now set explicitly and
+# mounted on named volumes, exactly as deploy/docker-compose.yml does them.
+#
 # Scales from 50k EPS (single host) to 500k+ EPS (distributed ingest nodes)
 # Set CLICKHOUSE_URL in .env to enable ClickHouse for 500k+ EPS raw log storage
+
+# Every object this file creates carries this label. uninstall.sh requires it
+# (or a verified install/config path) before it will stop or delete a Compose
+# object: a project that merely happens to be named `exsiem-something` on a
+# shared Docker host is NOT ours, and used to be removed anyway (audit L-06).
+x-exsiem-owner: &exsiem-owner
+  com.exsiem.stack: "quickstart"
 
 services:
 
@@ -31,6 +57,7 @@ services:
       CLICKHOUSE_USER: exsiem
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    labels: *exsiem-owner
     ulimits:
       nofile:
         soft: 262144
@@ -70,6 +97,7 @@ services:
         -c wal_buffers=32MB
         -c synchronous_commit=${POSTGRES_SYNCHRONOUS_COMMIT:-on}
         -c max_connections=400
+    labels: *exsiem-owner
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-exsiem_user}"]
       interval: 10s
@@ -85,6 +113,7 @@ services:
     volumes:
       - redis_data:/data
     command: redis-server --requirepass ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env} --maxmemory 512mb --maxmemory-policy allkeys-lru --save ""
+    labels: *exsiem-owner
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -112,6 +141,7 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-exsiem_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-exsiem_db}
     command: ["node", "tools/db-push.cjs", "--force"]
+    labels: *exsiem-owner
 
   exsiem:
     build:
@@ -158,9 +188,25 @@ services:
       # gate and per-IP rate limits). If you place nginx/Caddy/Traefik in front,
       # set this to the number of trusted proxy hops (usually 1).
       TRUSTED_PROXY_HOPS: "0"
+      # Durable state, on named volumes (audit M-08). Both defaults are wrong
+      # for a container: the spool's is <cwd>/.ingest-spool — the writable layer
+      # a recreate discards, taking ACKNOWLEDGED events with it — and the
+      # backup's is /var/lib/exsiem/backups, a path the image did not create, so
+      # assertBackupDirWritable() failed its preflight before exporting a row.
+      # Keep both at the mount targets below; pointing either somewhere else in
+      # .env moves that data off its volume unless you mount your own path.
+      BACKUP_DIR: ${BACKUP_DIR:-/var/lib/exsiem/backups}
+      INGEST_SPOOL_DIR: /var/lib/exsiem/ingest-spool
+    labels: *exsiem-owner
     volumes:
       - exsiem_uploads:/app/uploads
       - exsiem_logs:/var/log/exsiem
+      # See BACKUP_DIR / INGEST_SPOOL_DIR above. The image pre-creates both for
+      # uid `node` at 0700, so a fresh named volume inherits that ownership on
+      # first mount; `docker compose down -v` (scripts/quickstart.sh destroy)
+      # deletes them, an ordinary `down` or an `up --force-recreate` does not.
+      - exsiem_backups:/var/lib/exsiem/backups
+      - exsiem_ingest_spool:/var/lib/exsiem/ingest-spool
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:5000/api/health"]
       interval: 15s
@@ -170,11 +216,23 @@ services:
 
 volumes:
   postgres_data:
+    labels: *exsiem-owner
   clickhouse_data:
+    labels: *exsiem-owner
   redis_data:
+    labels: *exsiem-owner
   exsiem_uploads:
+    labels: *exsiem-owner
   exsiem_logs:
+    labels: *exsiem-owner
+  # Acknowledged-but-not-yet-stored events, and the in-app backup destination.
+  # Losing either is losing data the product promised to keep (audit M-08).
+  exsiem_backups:
+    labels: *exsiem-owner
+  exsiem_ingest_spool:
+    labels: *exsiem-owner
 
 networks:
   default:
     name: exsiem-network
+    labels: *exsiem-owner

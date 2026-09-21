@@ -1,5 +1,12 @@
 # ExSIEM Deployment Guide
 
+> **The canonical deployment guide is [`../DEPLOYMENT.md`](../DEPLOYMENT.md)** at
+> the repository root: it has the four deployment modes side by side (lab Docker,
+> production Docker with TLS, VM/bare-metal, Kubernetes) and the persistence and
+> proxy-trust settings each of them needs. This document is the long-form Ubuntu
+> walkthrough — hardware sizing, the manual step-by-step install, nginx, backups
+> — and it assumes you have already picked a mode there.
+
 ---
 
 ## Hardware Requirements
@@ -166,11 +173,45 @@ systemctl status exsiem
 # View logs
 journalctl -u exsiem -f
 
-# Application URL
-http://YOUR_SERVER_IP
+# Application URL — HTTPS, because --tls-self-signed was used above
+https://YOUR_SERVER_IP
 
 # First visit will prompt you to create an admin account
 ```
+
+`--tls-self-signed` is a TLS install: nginx listens on 443, redirects port 80 to
+it, and the app sets `COOKIE_SECURE=true`. **The address is `https://`** — this
+guide used to send you to `http://YOUR_SERVER_IP` right after the command that
+turned HTTPS on, which reads as "TLS did not work" and invites an operator to
+turn it off (audit L-02). The installer prints the same `https://` URL when it
+finishes; `tests/tls-guide-advertises-https.test.ts` now fails the build if any
+installation guide advertises a plain-HTTP address after a TLS install command.
+
+**The certificate is self-signed, so the first visit warns.** That warning is
+expected exactly once per browser and it is not a reason to fall back to HTTP —
+a self-signed certificate still encrypts the first admin's password; plain HTTP
+does not. Check the fingerprint the installer printed before you accept it.
+
+**Replace it with a real certificate when you have one.** Three ways, any time:
+
+- **System Health → TLS Certificate** in the UI — paste the new certificate and
+  key. One click if the installer ran with `--enable-cert-ui`; otherwise the
+  page hands you a single root command to run.
+- **Re-run the installer** with `--tls-cert <fullchain.pem> --tls-key <privkey.pem>`.
+  Re-running is safe: it preserves the database and `.env`.
+- **Let's Encrypt**, once DNS points at this host: `certbot --nginx -d <fqdn>`
+  works on the nginx site the installer wrote.
+
+**Endpoint agents verify the server certificate and will refuse a self-signed
+one** until you either pin it (`SERVER_FINGERPRINT=<sha256>` in the agent's
+environment, `serverFingerprint` in its config), install `/etc/exsiem/tls/server.crt`
+in the endpoint's trust store, or replace the certificate. `install-agent.sh`
+does not pin it for you.
+
+Plain HTTP exists only as `--allow-plaintext`, and only for a lab: logins,
+session cookies, API keys and every log record cross the network in clear. The
+installer refuses to run a standalone or manager install without one of the
+three transport flags.
 
 ---
 

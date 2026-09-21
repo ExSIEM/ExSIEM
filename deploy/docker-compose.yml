@@ -1,5 +1,13 @@
 version: '3.8'
 
+# Every container, volume and network this stack creates carries this label.
+# uninstall.sh requires it (or a verified install/config path) before it stops
+# or deletes a Compose object: a project that merely happens to be named
+# `exsiem-something` on a shared Docker host is NOT ours, and used to be
+# classified as ours and removed anyway (audit L-06).
+x-exsiem-owner: &exsiem-owner
+  com.exsiem.stack: "production"
+
 services:
   # One-shot schema migration (audit F-001): the production image carries only
   # dist/ and production deps — no drizzle-kit/schema/migrations — so a fresh
@@ -7,6 +15,7 @@ services:
   # builder stage (full source + dev deps) to push the schema and apply the
   # supplemental SQL migrations; the app waits for successful completion.
   migrate:
+    labels: *exsiem-owner
     build:
       context: ../
       dockerfile: deploy/Dockerfile
@@ -30,6 +39,7 @@ services:
 
   # Main application service
   exsiem:
+    labels: *exsiem-owner
     build:
       context: ../
       dockerfile: deploy/Dockerfile
@@ -142,6 +152,7 @@ services:
 
   # PostgreSQL database
   postgres:
+    labels: *exsiem-owner
     image: postgres:16-alpine
     container_name: exsiem-db
     restart: unless-stopped
@@ -178,6 +189,7 @@ services:
   # internal network as http://clickhouse:8123. Config/users are mounted from the
   # repo's docker/clickhouse/ (paths are relative to this file, i.e. ../docker/...).
   clickhouse:
+    labels: *exsiem-owner
     image: clickhouse/clickhouse-server:24.3-alpine
     container_name: exsiem-clickhouse
     restart: unless-stopped
@@ -216,6 +228,7 @@ services:
 
   # Redis for session storage and caching (optional)
   redis:
+    labels: *exsiem-owner
     image: redis:7-alpine
     container_name: exsiem-redis
     restart: unless-stopped
@@ -232,6 +245,7 @@ services:
 
   # Nginx reverse proxy
   nginx:
+    labels: *exsiem-owner
     image: nginx:alpine
     container_name: exsiem-nginx
     restart: unless-stopped
@@ -266,6 +280,7 @@ services:
 
   # AI Model Service (separate container for model inference)
   ai-service:
+    labels: *exsiem-owner
     build:
       context: ../
       dockerfile: deploy/Dockerfile.ai-service
@@ -300,28 +315,39 @@ services:
 
 volumes:
   postgres_data:
+    labels: *exsiem-owner
     driver: local
   clickhouse_data:
+    labels: *exsiem-owner
     driver: local
   redis_data:
+    labels: *exsiem-owner
     driver: local
   app_uploads:
+    labels: *exsiem-owner
     driver: local
   app_logs:
+    labels: *exsiem-owner
     driver: local
   cold_storage:
+    labels: *exsiem-owner
     driver: local
   frozen_storage:
+    labels: *exsiem-owner
     driver: local
   app_backups:
+    labels: *exsiem-owner
     driver: local
   ingest_spool:
+    labels: *exsiem-owner
     driver: local
   ai_models:
+    labels: *exsiem-owner
     driver: local
 
 networks:
   exsiem-network:
+    labels: *exsiem-owner
     driver: bridge
     ipam:
       driver: default
