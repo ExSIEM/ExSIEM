@@ -4394,7 +4394,8 @@ function parseJSON(line: string): NormalizedLog | null {
       || _str(obj.sourceIp) || _str(obj.srcIp) || _str(obj.clientIp) || _str(obj.remote_ip)
       || _str(obj.caller_ip) || _str(obj.remoteAddress) || _str(obj.remote_address);
     const _caseUser = _str(obj.User) || _str(obj.userEmail) || _str(obj.UserEmail) || _str(obj.user_email)
-      || _str(obj.userPrincipalName) || _str(obj.UserPrincipalName) || _str(obj.upn)
+      || _str(obj.userPrincipalName) || _str(obj.UserPrincipalName)
+      || _str(obj.user_principal_name) || _str(obj.upn) || _str(obj.UPN)
       || (typeof obj?.actor === "string" ? obj.actor : undefined);
     const _nestedAction = obj?.event?.action ?? obj?.event?.outcome ?? obj?.action;
     return {
@@ -4406,11 +4407,39 @@ function parseJSON(line: string): NormalizedLog | null {
       sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _caseSrcIp || _nestedSrcIp),
       destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip)
         || _str(obj.destinationIp) || _str(obj.dstIp) || _str(obj.destIp) || _nestedDstIp),
-      port: safePort(typeof obj.port === "number" ? obj.port : safePort(obj.port ?? obj.dst_port ?? obj.dest_port)),
-      protocol: safeProto(_str(obj.protocol) || _str(obj.proto)),
-      action: _str(obj.action) || _str(obj.event_action) || _str(_nestedAction),
-      user: safeUser(_str(obj.user) || _str(obj.username) || _str(obj.user_name) || _str(obj.UserName) || _str(_nestedUser) || _caseUser),
-      hostname: _str(obj.hostname) || _str(obj.host) || _str(obj.computer) || _str(obj.MachineName),
+      // The schema carries ONE port and it is the destination, so every spelling
+      // here is a destination spelling. `dport` is the iptables/CEF short form.
+      port: safePort(typeof obj.port === "number" ? obj.port
+        : safePort(obj.port ?? obj.Port ?? obj.dst_port ?? obj.dest_port ?? obj.destination_port
+          ?? obj.destinationPort ?? obj.DestinationPort ?? obj.dstPort ?? obj.dport)),
+      protocol: safeProto(_str(obj.protocol) || _str(obj.Protocol) || _str(obj.proto) || _str(obj.Proto)),
+      // `Action` and `eventAction` are spellings of `action`. `outcome`,
+      // `result`, `verdict`, `disposition` and `status` are NOT — they are
+      // different fields with their own meanings, and `status` is an HTTP code
+      // as often as it is a verdict, so reading them here would invent one.
+      action: _str(obj.action) || _str(obj.Action) || _str(obj.event_action)
+        || _str(obj.eventAction) || _str(_nestedAction),
+      // `user_name` and `UserName` were read and `userName` was not; `upn` was
+      // read and `UPN` was not. Case and separator siblings only — `account`,
+      // `login`, `subject` and `principal` stay out, for the reason the comment
+      // above gives: `account` may name a tenant, `subject` may be an email's
+      // subject line, and neither has an accepted sibling to be consistent with.
+      user: safeUser(_str(obj.user) || _str(obj.username) || _str(obj.userName) || _str(obj.Username)
+        || _str(obj.user_name) || _str(obj.UserName) || _str(_nestedUser) || _caseUser),
+      // Siblings of what is already read: `hostname` -> Hostname/HostName/
+      // hostName/host_name, `computer` -> Computer/ComputerName/computerName,
+      // `MachineName` -> machineName/machine_name.
+      //
+      // Bare `Host` is deliberately NOT added even though lowercase `host` is
+      // read here. In a JSON web log `Host` is the HTTP Host header, which names
+      // the DESTINATION the client asked for, not the machine that wrote the
+      // line — the exact confusion the asset-column work had to undo for
+      // WatchGuard, squid and postfix. The lowercase key already carries that
+      // exposure; widening it to a second spelling would double it for nothing.
+      hostname: _str(obj.hostname) || _str(obj.Hostname) || _str(obj.HostName) || _str(obj.hostName)
+        || _str(obj.host_name) || _str(obj.host)
+        || _str(obj.computer) || _str(obj.Computer) || _str(obj.ComputerName) || _str(obj.computerName) || _str(obj.computer_name)
+        || _str(obj.MachineName) || _str(obj.machineName) || _str(obj.machine_name),
       rawLine: line,
       parserUsed: "json",
     };

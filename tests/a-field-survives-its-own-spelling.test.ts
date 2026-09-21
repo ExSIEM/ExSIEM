@@ -1,6 +1,6 @@
 /**
  * The generic JSON fallback accepted a key in one naming convention and dropped
- * its sibling.
+ * its sibling — in every column, not just the addresses.
  *
  * The fallback's key lists grew one spelling at a time, so they were ragged in
  * both directions — and the canonical name was among the casualties:
@@ -26,7 +26,7 @@
  * real. Section 3 pins what is still refused, so "make the sweep pass" can
  * never become the reason to accept an ambiguous key.
  *
- * Usage: npx tsx tests/a-peer-address-survives-its-own-spelling.test.ts
+ * Usage: npx tsx tests/a-field-survives-its-own-spelling.test.ts
  */
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localhost:5432/t";
 process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || "0".repeat(64);
@@ -45,7 +45,7 @@ const IP = "203.0.113.77";
 const probe = (extra: Record<string, unknown>) =>
   parseLogLine(JSON.stringify({ some_unique_marker_xyz: "v", ...extra, note: "t" })) as any;
 
-console.log("\na peer address survives its own spelling\n");
+console.log("\na field survives its own spelling\n");
 
 // ── 0. The probe really is answered by the fallback ──────────────────────────
 {
@@ -130,6 +130,60 @@ for (const k of STILL_REFUSED) {
     `5: …and result 18 does not read as permitted (got ${JSON.stringify(mdb?.action)})`);
 }
 
+// ── 6. The other four columns had the same raggedness ───────────────────────
+//
+// The address lists were not special; every key list in the fallback grew one
+// spelling at a time. Measured the same way: `user_name` and `UserName` were
+// read and `userName` was not; `upn` was read and `UPN` was not; `action` was
+// read and `Action` was not; `protocol` was read and `Protocol` was not;
+// `MachineName` was read and `machineName` was not; and `port` accepted three
+// spellings out of nine.
+const SIBLINGS: Array<[string, string, string | number]> = [
+  ["user", "userName", "alice"], ["user", "Username", "alice"],
+  ["user", "user_principal_name", "alice"], ["user", "UPN", "alice"],
+  ["user", "user_name", "alice"], ["user", "UserName", "alice"], ["user", "upn", "alice"],
+  ["action", "Action", "block"], ["action", "eventAction", "block"], ["action", "event_action", "block"],
+  ["protocol", "Protocol", "tcp"], ["protocol", "Proto", "tcp"], ["protocol", "proto", "tcp"],
+  ["hostname", "Hostname", "web-01"], ["hostname", "HostName", "web-01"], ["hostname", "hostName", "web-01"],
+  ["hostname", "host_name", "web-01"], ["hostname", "Computer", "web-01"],
+  ["hostname", "ComputerName", "web-01"], ["hostname", "computerName", "web-01"],
+  ["hostname", "computer_name", "web-01"], ["hostname", "machineName", "web-01"],
+  ["hostname", "machine_name", "web-01"], ["hostname", "MachineName", "web-01"],
+  ["port", "Port", 4443], ["port", "destination_port", 4443], ["port", "destinationPort", 4443],
+  ["port", "DestinationPort", 4443], ["port", "dstPort", 4443], ["port", "dport", 4443],
+  ["port", "dst_port", 4443], ["port", "dest_port", 4443],
+];
+for (const [col, key, val] of SIBLINGS) {
+  const r = probe({ [key]: val });
+  ok(String(r?.[col]) === String(val),
+    `6: \`${key}\` reaches ${col} (got ${JSON.stringify(r?.[col])})`);
+}
+
+// ── 7. And what must NOT be read into those columns ─────────────────────────
+//
+// The rule is "siblings of spellings already accepted", not "anything that
+// sounds close". These are DIFFERENT fields, and reading them would invent a
+// value rather than report one.
+const NOT_SIBLINGS: Array<[string, string, string | number, string]> = [
+  ["action", "status", 403, "an HTTP status is not a verdict"],
+  ["action", "result", "ok", "`result` is its own field, with its own vocabulary"],
+  ["action", "outcome", "success", "so is `outcome`"],
+  ["action", "verdict", "clean", "and `verdict`"],
+  ["user", "account", "acme-corp", "an account may name a tenant, not a person"],
+  ["user", "subject", "Re: invoice", "a subject may be an email's subject line"],
+  ["user", "principal", "svc", "no accepted sibling to be consistent with"],
+  ["user", "login", "alice", "likewise"],
+  // `host` is read here already; `Host` is not, on purpose. In a JSON web log
+  // it is the HTTP Host header — the destination the client asked for, not the
+  // machine that wrote the line.
+  ["hostname", "Host", "attacker.example", "an HTTP Host header names the destination, not the emitter"],
+];
+for (const [col, key, val, why] of NOT_SIBLINGS) {
+  const r = probe({ [key]: val });
+  ok(String(r?.[col]) !== String(val),
+    `7: \`${key}\` is NOT read into ${col} — ${why} (got ${JSON.stringify(r?.[col])})`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); fails.forEach((f) => console.log(`  - ${f}`)); process.exit(1); }
-console.log("\n✅ an address is read whichever way the vendor spelled its key");
+console.log("\n✅ a field is read whichever way the vendor spelled its key");
