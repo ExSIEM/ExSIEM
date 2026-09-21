@@ -127,3 +127,20 @@ export function jsonFallbackFields(obj: any): JsonFallbackFields {
   const action = obj?.event?.action ?? obj?.event?.outcome ?? obj?.action;
   return { srcIp, dstIp, user, caseSrcIp, caseUser, action };
 }
+
+// ── The key=value lane's synonyms ────────────────────────────────────────────
+// parseLogLine's key=value harvest (server/logParsers.ts) reads these lists.
+// They live beside the JSON lane's reads so the two lanes are extended in one
+// place: the fallback lanes disagreed about the same logical key more than
+// once, and each time the fix reached one encoding and not the other.
+export const KV_LANE_USER_KEYS = ["user", "username", "user_name", "usr", "suser", "account", "accountname", "principal", "upn",
+  "user_principal_name", "account_name"];
+export const KV_LANE_SRC_IP_KEYS = ["src_ip", "srcip", "src", "source_ip", "sourceip", "client_ip", "clientip", "remote_addr", "remoteip",
+  // Read by the JSON lane and not here, so the same logical key survived one
+  // encoding and not the other.
+  "remote_ip", "caller_ip", "callerip", "ip_address", "ipaddress"];
+export const KV_LANE_DST_IP_KEYS = ["dst_ip", "dstip", "dst", "dest_ip", "destination_ip", "destip", "target_ip", "server_ip"];
+export const KV_LANE_DST_PORT_KEYS = ["dst_port", "dstport", "dport", "dpt", "destination_port", "destport", "server_port",
+  // `destport` and `dst_port` were read and `dest_port` was not.
+  "dest_port", "destinationport"];
+export const KV_LANE_PROTO_KEYS = ["proto", "protocol", "ip_proto", "ipproto", "transport"];

@@ -17,7 +17,8 @@
  * its pins follow the code here. Underscore-prefixed on purpose: the
  * parser-count consistency gate counts `function parse[A-Z]` definitions.
  */
-import { NormalizedLog, safeIp, safePort, safeUser } from "./common";
+import { NormalizedLog, USER_PROSE_STOPWORDS, normalizeAction, safeIp, safePort, safeProto, safeUser } from "./common";
+import { KV_LANE_DST_IP_KEYS, KV_LANE_DST_PORT_KEYS, KV_LANE_PROTO_KEYS, KV_LANE_SRC_IP_KEYS, KV_LANE_USER_KEYS } from "./jsonFallbackFields";
 
 export function _parseKvGenericFallback(text: string, raw?: string): NormalizedLog | null {
   if ((text.match(/\b\w+=/g) || []).length < 2) return null;
@@ -120,3 +121,95 @@ export function _parseKvGenericFallback(text: string, raw?: string): NormalizedL
 
 /** Parsers that mean "nobody claimed this" — reaching one is a fallthrough, not
  *  a vendor identification. */
+
+/**
+ * The key=value backfill parseLogLine runs on every non-JSON record after the
+ * vendor parser: it fills ONLY the fields the parser left empty, from the
+ * record's own `key=value` / `key: value` pairs, through safeIp/safeUser/
+ * safePort so a malformed value is dropped rather than written through as a
+ * bogus grouping key. Moved here verbatim from server/logParsers.ts (module-
+ * size ratchet); each rule's history is in the comments below.
+ */
+export function harvestKvBackfill(line: string, result: NormalizedLog): void {
+  // The value class accepted an OPENING quote and then forbade whitespace, so
+  // a quoted value was cut at its first space — and this backfill is what
+  // fills the user column for every non-JSON record whose parser left it
+  // empty. `user_name="John Doe"` arrived as "John": a principal that joins
+  // to nothing, splits a threshold window, and reads as a different person.
+  //
+  // Whitespace still ends an UNQUOTED value, which is load-bearing — without
+  // it `user=jdoe action=login` would file "jdoe action=login" — so spaces
+  // are admitted only where the record delimited the value itself and
+  // therefore said where it ends. The same helper harvests IPs and ports,
+  // where the bare branch is the only one that ever matches, so those are
+  // untouched by construction.
+  const kv = (keys: string[]): string | undefined => {
+    for (const k of keys) {
+      const m = new RegExp(`(?:^|[\\s,;(\\[])${k}\\s*[=:]\\s*(?:"([^"\\n]{1,128})"|([^\\s",;)\\]]+))`, "i").exec(line);
+      const v = m?.[1] ?? m?.[2];
+      if (v) return v;
+    }
+    return undefined;
+  };
+  if (!result.user) {
+    const u = safeUser(kv(KV_LANE_USER_KEYS));
+    if (u) result.user = u;
+  }
+  // Space-separated principal, e.g. CUPS' `Sent 3 pages … for user alice`.
+  // Kept separate from the `key=value` harvest above and much tighter, because
+  // "user" followed by a space is also ordinary English: "no user found",
+  // "the user was notified". A stopword guard rejects those rather than
+  // writing `found` in as a grouping key — a wrong `user` is worse than an
+  // absent one, since it splits a threshold window instead of leaving it empty.
+  if (!result.user) {
+    const m = /(?:^|[\s,;(\[])(?:for\s+)?user(?:name)?\s+([A-Za-z0-9._\\@-]{2,64})(?=[,;)\]\s]|$)/i.exec(line);
+    const cand = m?.[1];
+    // The stop-list is shared with the generic syslog parser's own harvest of
+    // this shape (server/parsers/common.ts). It used to be a separate copy
+    // here, missing "directory" among others, so a word stopped there still
+    // arrived through this path: "for the user directory service" wrote
+    // `directory` into the user column of a record that names no principal.
+    if (cand && !USER_PROSE_STOPWORDS.test(cand)) {
+      const u = safeUser(cand);
+      if (u) result.user = u;
+    }
+  }
+  if (!result.sourceIp) {
+    const ip = safeIp(kv(KV_LANE_SRC_IP_KEYS));
+    if (ip) result.sourceIp = ip;
+  }
+  if (!result.destinationIp) {
+    const ip = safeIp(kv(KV_LANE_DST_IP_KEYS));
+    if (ip) result.destinationIp = ip;
+  }
+  if (result.port == null) {
+    const pt = safePort(kv(KV_LANE_DST_PORT_KEYS));
+    if (pt != null) result.port = pt;
+  }
+  if (!result.protocol) {
+    const pr = safeProto(kv(KV_LANE_PROTO_KEYS));
+    if (pr) result.protocol = pr;
+  }
+  if (!result.hostname) {
+    const h = kv(["hostname", "host_name", "dvchost", "dvc", "computername", "device_name", "devname"]);
+    // …unless the parser already said this token is the REMOTE PEER. auditd
+    // writes `hostname=` for the party that connected, not for the machine
+    // being connected to, and files it as `sourceHostname` for that reason.
+    // Without this the backfill put it straight back into the asset column —
+    // and because it runs ahead of the syslog-header fill below, the server
+    // actually named in the header never got the chance. A vendor that means
+    // its own device by `hostname=` sets no sourceHostname and is unaffected.
+    // …and never when the candidate is the record's own SOURCE ADDRESS. On
+    // auditd's PAM records `hostname=` and `addr=` are both the peer and carry
+    // the same value, so the asset column came out holding the attacker's IP —
+    // identical to sourceIp, which is the tell. A machine is not the address
+    // that connected to it, whoever wrote the field.
+    const peer = (result.fields as Record<string, unknown> | undefined)?.sourceHostname;
+    const isPeer = (peer != null && String(peer) === h) || (result.sourceIp != null && String(result.sourceIp) === h);
+    if (h && h.length <= 253 && !isPeer) result.hostname = h;
+  }
+  if (!result.action) {
+    const a = kv(["action", "act", "disposition", "verdict", "outcome"]);
+    if (a) result.action = normalizeAction(a);
+  }
+}
