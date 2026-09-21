@@ -22,22 +22,28 @@
  *      the cursor, an absent tool disables the collector quietly, and a
  *      throwing exec never escapes the poll;
  *   6. the wiring: require, config, pushable keys, rebuild, installer,
- *      self-protection, capability catalog, docs, CI.
+ *      self-protection, capability catalog, docs, CI;
+ *   7. on macOS itself (the macos lane of platform-gates.yml): log(1) accepts
+ *      the command the collector builds, and the collector reads the real
+ *      unified log with its real exec.
  *
  * Run:  npx tsx tests/agent-oslog-collection.test.ts
  */
+import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGENT_CAPABILITIES } from "../shared/agentCapabilities";
+import { onlyOn } from "./_platform";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const requireCjs = createRequire(import.meta.url);
 const oslog = requireCjs("../agent/exsiem-oslog.js");
 const {
   createOsLog, sanitizeUnits, validCursor, buildJournalCommand, buildUnitCommand,
-  buildMacCommand, parseNdjson, normalizeJournal, normalizeMac, DEFAULT_UNITS, PRIORITY_LEVELS,
+  buildMacCommand, parseNdjson, normalizeJournal, normalizeMac, DEFAULT_UNITS, PRIORITY_LEVELS, DEFAULT_MAC_PREDICATE,
+  macLocalTime, sanitizeMacPredicate,
 } = oslog;
 
 let passed = 0; let failed = 0; const failures: string[] = [];
@@ -82,10 +88,20 @@ async function main() {
   {
     const cmd = buildMacCommand({ sinceMs: Date.parse("2026-09-18T07:00:00Z"), predicate: 'process == "sshd"', maxEvents: 200 });
     ok(/log show --style ndjson/.test(cmd), "the unified log is read as NDJSON, so the fields survive");
-    ok(/--start "2026-09-18 07:00:00"/.test(cmd), "…from a closed start time taken from the last entry seen");
+    // `log show` reads a bare --start in LOCAL time; the builder must format
+    // the window with local getters, whatever zone this machine is in.
+    const sinceMs = Date.parse("2026-09-18T07:00:00Z");
+    ok(cmd.includes(`--start "${macLocalTime(sinceMs)}"`), "…from a closed start time taken from the last entry seen, in local time");
+    ok(macLocalTime(sinceMs) === new Date(sinceMs).toISOString().replace("T", " ").replace(/\.\d+Z$/, "") || new Date().getTimezoneOffset() !== 0,
+      "…which equals the UTC clock only when this machine runs on UTC");
     ok(/tail -n 200/.test(cmd), "…bounded to the per-poll cap");
-    ok(!/["`$\\]/.test(cmd.split("--predicate")[1] ?? ""),
-      "…and the predicate is stripped of quotes, backticks and substitutions before it reaches a shell");
+    const pred = cmd.split("--predicate '")[1]?.split("' --info")[0] ?? "";
+    ok(pred === 'process == "sshd"', `…and the predicate keeps its double quotes — NSPredicate string literals need them (got ${JSON.stringify(pred)})`);
+    ok(!pred.includes("'"), "…while a single quote, the one character that could end the shell's quoting, is removed");
+    ok(sanitizeMacPredicate("process == 'x' OR eventType == \"logEvent\"\n AND messageType == \"Error\"") === 'process == x OR eventType == "logEvent"  AND messageType == "Error"',
+      "…and newlines cannot smuggle a second command line into the predicate");
+    ok(sanitizeMacPredicate(DEFAULT_MAC_PREDICATE) === DEFAULT_MAC_PREDICATE,
+      "the default predicate reaches log show exactly as written — every process and subsystem name still quoted");
     ok(/--info/.test(cmd), "…including informational entries, where the authentication lines live");
   }
 
@@ -226,7 +242,8 @@ async function main() {
       eq(c.poll(), 1, "the next window re-reads with an overlap and ships only what is genuinely new");
       eq(emitted.length, 2, "…so the overlap does not duplicate");
       ok(calls.some((x) => /log show --style ndjson --start/.test(x)), "…using a closed time window");
-      ok(calls.every((x) => !/["`$]/.test(x.split("--predicate")[1] ?? "")), "…with the predicate stripped of shell metacharacters");
+      ok(calls.every((x) => !(x.split("--predicate '")[1]?.split("' --info")[0] ?? "").includes("'")),
+        "…with the predicate free of the one character that could end the shell's single quotes");
     }
 
     // No tool: quiet, and no interval's worth of work.
@@ -320,6 +337,58 @@ async function main() {
     ok(/journald/i.test(readme), "README mentions journald collection");
     const ci = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8");
     ok(/npx tsx tests\/agent-oslog-collection\.test\.ts/.test(ci), "CI runs this gate");
+  }
+
+  section("7. the real unified log: does log(1) accept the command the collector builds?");
+  if (onlyOn("darwin", "log show driven by the collector's own command, over the runner's own log")) {
+    const run = (cmd: string): { ok: boolean; out: string; err: string } => {
+      try {
+        return { ok: true, out: execSync(cmd, { encoding: "utf8", timeout: 120_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }), err: "" };
+      } catch (e) {
+        const x = e as { stdout?: string; stderr?: string; message?: string };
+        return { ok: false, out: String(x.stdout ?? ""), err: String(x.stderr || x.message || "") };
+      }
+    };
+    ok(/\/log$/.test(run("command -v log 2>/dev/null || echo ''").out.trim()),
+      "`command -v log`, the probe start() runs, finds the unified log tool");
+
+    // The command ends in `2>/dev/null | tail -n N`, which turns a predicate
+    // log(1) rejects into an empty, exit-0 answer — the collector cannot tell a
+    // bad predicate from a quiet host. So ask log(1) itself, with the default
+    // predicate exactly as buildMacCommand sends it (double quotes kept).
+    const sinceMs = Date.now() - 120_000;
+    const full = buildMacCommand({ sinceMs, predicate: DEFAULT_MAC_PREDICATE, maxEvents: 100 });
+    const bare = full.replace(/\s*2>\/dev\/null\s*\|\s*tail -n \d+\s*$/, "");
+    ok(bare !== full, "the pipe suffix was recognised and removed for the direct call");
+    const direct = run(bare);
+    ok(direct.ok, `log(1) accepts the default predicate as the collector sends it — ${direct.ok ? "exit 0" : (direct.err.trim().split("\n")[0] || "non-zero exit")}: ${bare.slice(0, 200)}`);
+
+    // A predicate every host matches, so the end-to-end path is proven on
+    // records that exist.
+    const broad = 'eventType == "logEvent"';
+    const wide = run(buildMacCommand({ sinceMs, predicate: broad, maxEvents: 100 }));
+    const records = parseNdjson(wide.out, 100).map(normalizeMac).filter(Boolean);
+    ok(records.length > 0, `the last two minutes of the runner's own log came back as NDJSON the collector reads (${records.length} record(s))`);
+    if (records.length) {
+      ok(records.every((r: any) => Number.isFinite(Date.parse(r.timestamp))),
+        `…every record's timestamp parses (first: ${records[0].timestamp})`);
+      ok(records.some((r: any) => typeof r.identifier === "string" && r.identifier.length > 0),
+        `…and process names come off the image path (e.g. ${records.find((r: any) => r.identifier)?.identifier})`);
+    }
+
+    // The collector itself, with its real exec, against the real host.
+    const emitted: any[] = [];
+    const c = createOsLog({
+      platform: "darwin", macPredicate: broad, maxEventsPerPoll: 100, execTimeoutMs: 120_000,
+      log: () => {}, emit: (e: any) => emitted.push(e), readState: () => "", writeState: () => {},
+    });
+    eq(c.start(), true, "createOsLog on the real macOS reports the tool available");
+    let threw: string | null = null;
+    let shipped = -1;
+    try { shipped = c.poll(); } catch (e) { threw = String((e as Error).message); }
+    ok(threw === null, `poll() against the real log does not throw (${threw ?? "ok"})`);
+    ok(shipped > 0 && emitted.length === shipped, `…and shipped what the last minute held (${shipped} event(s))`);
+    ok(emitted.length > 0 && emitted.every((e) => e.source === "macos-unified-log"), "…each sourced as the unified log");
   }
 
   console.log("\n═══════════════════════════════════════════════════");

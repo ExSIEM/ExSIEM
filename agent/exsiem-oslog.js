@@ -110,10 +110,30 @@ function buildUnitCommand(opts) {
   return `${parts.join(" ")} 2>/dev/null`;
 }
 
+/** `log show` reads a bare `--start "YYYY-MM-DD HH:MM:SS"` in the machine's
+ *  LOCAL time, so the window is formatted with local getters. It used to be
+ *  the UTC clock, which on any Mac west of UTC put the start of the window in
+ *  the future and collected nothing. */
+function macLocalTime(ms) {
+  const d = new Date(ms);
+  const p2 = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+}
+
+/** The predicate is pasted inside single quotes, where the shell treats every
+ *  character but `'` literally — so `'` is the one character removed. Double
+ *  quotes stay: NSPredicate string literals need them, and stripping them
+ *  turned the default predicate into `process == sshd`, which `log show`
+ *  refuses ("Unable to parse the format string"), so the collector never
+ *  returned a record on a real Mac. */
+function sanitizeMacPredicate(predicate) {
+  return String(predicate ?? DEFAULT_MAC_PREDICATE).replace(/'/g, "").replace(/[\r\n]+/g, " ");
+}
+
 /** macOS `log show` over a closed time window, newest-last. */
 function buildMacCommand(opts) {
-  const start = new Date(opts.sinceMs).toISOString().replace("T", " ").replace(/\.\d+Z$/, "");
-  const predicate = String(opts.predicate ?? DEFAULT_MAC_PREDICATE).replace(/["`$\\]/g, "");
+  const start = macLocalTime(opts.sinceMs);
+  const predicate = sanitizeMacPredicate(opts.predicate);
   return `log show --style ndjson --start "${start}" --predicate '${predicate}' --info 2>/dev/null | tail -n ${opts.maxEvents}`;
 }
 
@@ -412,6 +432,8 @@ module.exports = {
   DEFAULT_UNITS,
   DEFAULT_PRIORITY,
   DEFAULT_MAC_PREDICATE,
+  macLocalTime,
+  sanitizeMacPredicate,
   DEFAULT_MAX_PER_POLL,
   DEFAULT_MAX_PER_SEC,
   PRIORITY_LEVELS,
