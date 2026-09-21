@@ -879,10 +879,15 @@ function testRecordedProcTree() {
     const kinds = mine.map((f: any) => `${f.check}:${f.metadata.kind ?? f.metadata.where ?? f.metadata.value ?? f.metadata.tracerComm}`).sort();
     assertEq(kinds, ["fileless:exe", "fileless:map", "ld-preload:process", "ptrace-scope:0", "ptrace:injector"],
       "the recorded tree yields the memfd exe, the memfd mapping, the process LD_PRELOAD, the tracer and the Yama posture — through the real fs");
+    // The tree's symlinks are real. Windows resolves a POSIX-absolute target
+    // against the current drive ("D:\\memfd:stage"), which is the runner's
+    // filesystem talking, not the collector — the /proc checks never run
+    // there. Compare the path as /proc would spell it on every platform.
+    const asProc = (s: unknown) => String(s ?? "").replace(/^[A-Za-z]:/, "").replace(/\\/g, "/");
     const exe = mine.find((f: any) => f.check === "fileless" && f.metadata.kind === "exe");
-    assertEq({ pid: exe?.metadata.pid, exe: exe?.metadata.exe, target: exe?.metadata.target }, { pid: 700, exe: "/memfd:stage (deleted)", target: "/memfd:stage" }, "a dangling exe symlink is read as /proc gives it");
+    assertEq({ pid: exe?.metadata.pid, exe: asProc(exe?.metadata.exe), target: asProc(exe?.metadata.target) }, { pid: 700, exe: "/memfd:stage (deleted)", target: "/memfd:stage" }, "a dangling exe symlink is read as /proc gives it");
     const pt = mine.find((f: any) => f.check === "ptrace");
-    assertEq({ pid: pt?.metadata.pid, tracerPid: pt?.metadata.tracerPid, tracerExe: pt?.metadata.tracerExe }, { pid: 701, tracerPid: 702, tracerExe: "/tmp/injector" }, "the tracer's exe is read through a real symlink");
+    assertEq({ pid: pt?.metadata.pid, tracerPid: pt?.metadata.tracerPid, tracerExe: asProc(pt?.metadata.tracerExe) }, { pid: 701, tracerPid: 702, tracerExe: "/tmp/injector" }, "the tracer's exe is read through a real symlink");
     assert(!mine.some((f: any) => f.metadata.pid === 706 && f.metadata.kind === "map"), "a mapping past the read cap of a huge maps file is not seen (partial view, never a stall)");
     assertEq(result.procScan.scanned, fifo ? 7 : 7, "every process directory with a comm is scanned; the empty (exited) one is not");
     if (fifo) assert(!warnings.some((w) => /environ/.test(w)), "the FIFO is refused quietly, not reported as a collector failure");
