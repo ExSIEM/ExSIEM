@@ -72,12 +72,17 @@ function makeHarness(opts: {
   now?: () => number;
   hashFile?: (p: string) => string;
   runtimeFiles?: string[];
+  installDir?: string;
 } = {}): Harness {
   const store: Record<string, string> = { ...(opts.files || {}) };
   const warnings: string[] = [];
   const join = (rel: string) => `${INSTALL}/${rel}`;
+  // The module joins installDir and each runtime file with path.join, which
+  // on the Windows lane spells the result with backslashes; the store is
+  // keyed with forward slashes, so every injected call normalises its path.
+  const key = (p: string) => p.replace(/\\/g, "/");
   const sp = createSelfProtect({
-    installDir: INSTALL,
+    installDir: opts.installDir || INSTALL,
     runtimeFiles: opts.runtimeFiles || RUNTIME,
     baselinePath: BASELINE,
     cleanMarkerPath: CLEAN,
@@ -86,12 +91,12 @@ function makeHarness(opts: {
     isUpgradeInProgress: opts.upgrade,
     serviceManaged: opts.managed,
     log: (m: string) => warnings.push(m),
-    hashFile: opts.hashFile || ((p: string) => { if (p in store) return sha256(store[p]); throw new Error(`ENOENT ${p}`); }),
-    readFile: (p: string) => { if (p in store) return store[p]; throw new Error(`ENOENT ${p}`); },
-    writeFile: (p: string, c: string) => { store[p] = c; },
-    existsSync: (p: string) => p in store,
-    rm: (p: string) => { delete store[p]; },
-    statSync: (p: string) => { if (p in store) return { size: store[p].length }; throw new Error(`ENOENT ${p}`); },
+    hashFile: opts.hashFile ? ((p: string) => opts.hashFile!(key(p))) : ((p: string) => { const k = key(p); if (k in store) return sha256(store[k]); throw new Error(`ENOENT ${p}`); }),
+    readFile: (p: string) => { const k = key(p); if (k in store) return store[k]; throw new Error(`ENOENT ${p}`); },
+    writeFile: (p: string, c: string) => { store[key(p)] = c; },
+    existsSync: (p: string) => key(p) in store,
+    rm: (p: string) => { delete store[key(p)]; },
+    statSync: (p: string) => { const k = key(p); if (k in store) return { size: store[k].length }; throw new Error(`ENOENT ${p}`); },
     readdir: () => [],
   });
   return { sp, store, warnings, join };
@@ -138,6 +143,16 @@ function testPureHelpers() {
 // ── Section 2: runtime integrity ──────────────────────────────────────────────
 function testRuntimeIntegrity() {
   section("Runtime integrity: first-run silent, modified/added/removed, re-baseline");
+
+  // The module spells each runtime path with path.join; on the Windows lane
+  // that is backslashes, and this harness must still find its files. A
+  // backslash-spelled install dir reproduces that on any platform.
+  {
+    const w = makeHarness({ files: seedFiles(), installDir: "\\opt\\exsiem" });
+    w.sp.ensureBaseline();
+    assertEq(Object.keys(w.sp._baseline().runtime).length, RUNTIME.length,
+      "the harness serves the paths the module spells on Windows (backslashes) — every runtime file is hashed");
+  }
 
   const h = makeHarness({ files: seedFiles() });
   h.sp.ensureBaseline();
