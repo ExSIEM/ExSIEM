@@ -28,12 +28,19 @@
 
 import { request as httpRequest } from "http";
 import { request as httpsRequest } from "https";
-import { resolveInstallerBaseUrl, InstallerBaseUrlError, type ResolvedInstallerBaseUrl } from "./installerBaseUrl";
+import {
+  resolveInstallerBaseUrl,
+  InstallerBaseUrlError,
+  ownRoutableAddresses,
+  networkSegments,
+  type OwnAddress,
+  type ResolvedInstallerBaseUrl,
+} from "./installerBaseUrl";
 
 export type ReachabilityState = "ok" | "warn" | "fail" | "unknown";
 
 export interface ReachabilityFinding {
-  id: "address" | "bound" | "agents";
+  id: "address" | "bound" | "networks" | "agents";
   state: ReachabilityState;
   /** One line an operator can act on. */
   summary: string;
@@ -102,7 +109,13 @@ export interface AgentContactEvidence {
 export async function checkReachability(
   req: Parameters<typeof resolveInstallerBaseUrl>[0],
   agentEvidence: AgentContactEvidence,
-  opts: { probe?: (url: string) => Promise<{ ok: boolean; status?: number; detail: string }> } = {},
+  opts: {
+    probe?: (url: string) => Promise<{ ok: boolean; status?: number; detail: string }>;
+    /** Test seam only: this host's addresses. A split across two networks
+     *  cannot be produced on a CI runner with one NIC, and a check that only
+     *  runs on the machine that already has the fault is not a check. */
+    own?: OwnAddress[];
+  } = {},
 ): Promise<ReachabilityReport> {
   const findings: ReachabilityFinding[] = [];
   const run = opts.probe ?? probe;
@@ -149,6 +162,37 @@ export async function checkReachability(
       remedy: health.ok
         ? undefined
         : "Check that ExSIEM is bound to 0.0.0.0 (HOST in .env), that the port is right, and that this host's own firewall allows it — e.g. `sudo ufw allow 5000/tcp`.",
+    });
+  }
+
+  // A SPLIT THIS HOST CAN SEE AND AN OPERATOR USUALLY CANNOT.
+  //
+  // Only one address can be advertised. If this machine sits on two networks,
+  // everything on the other one is handed an address it cannot route to, and
+  // the failure is silent at every layer an operator would think to check: the
+  // service is up, the port is open, the local probe above passes, and the
+  // endpoint just never appears. Reported from a live install exactly this way
+  // — a wired LAN address and a Wi-Fi address behind a second NAT router, no
+  // route between them, and hours spent looking at ExSIEM.
+  //
+  // This is a WARNING and never a failure. Two networks is a perfectly ordinary
+  // deployment; whether they route to each other is a fact about routers this
+  // host cannot see. Naming the split is the whole contribution.
+  const segments = networkSegments(opts.own ?? ownRoutableAddresses());
+  if (segments.size > 1) {
+    const advertised = resolved ? new URL(resolved.url).hostname : null;
+    const lines = [...segments.entries()].map(([net, addrs]) => {
+      const carries = advertised && addrs.some((a) => a.address === advertised);
+      return `${net} — ${addrs.map((a) => `${a.address} (${a.iface})`).join(", ")}${carries ? "  ← the address endpoints are given" : ""}`;
+    });
+    findings.push({
+      id: "networks",
+      state: "warn",
+      summary: `This host is on ${segments.size} networks, and endpoints can only be given an address on one of them.`,
+      evidence: `${lines.join("\n")}\n\nAnything that can reach only one of these networks cannot reach ExSIEM unless the two route to each other — which this host has no way to check.`,
+      remedy: advertised
+        ? `If your endpoints are not on the network carrying ${advertised}, set PUBLIC_BASE_URL in .env to an address they can reach, or take the unused interface down.`
+        : "Set PUBLIC_BASE_URL in .env to the address your endpoints can reach.",
     });
   }
 

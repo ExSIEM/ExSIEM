@@ -643,8 +643,8 @@ Without it, each surface resolves an address per request. That used to mean the 
 | 1 | An address typed for one download | The **Change** control in the Agents page install dialog, or `baseUrl` in the body of `POST /api/agents/fleet-installer`. Honoured verbatim — including a loopback address, which is correct for an agent watching the ExSIEM host itself. The per-agent `GET` accepts `?baseUrl=` only from the UI's own request (it must carry `X-Requested-With`), and the unauthenticated `/install-agent.sh` accepts none at all: that address becomes a root-level download URL on every endpoint that runs the file, so it must not be settable by a link someone can be sent. |
 | 2 | `PUBLIC_BASE_URL` | The durable answer. Skips every guess below. |
 | 3 | The request's own host | Used only when another machine could dial it — a reverse proxy's `X-Forwarded-Host`, or an administrator already browsing by IP or hostname. |
-| 4 | This host's DNS name | `os.hostname()` and the PTR records of this host's own addresses, each **forward-confirmed** to resolve back to an address this machine holds. Preferred over a raw address because it survives a DHCP lease change. |
-| 5 | This host's LAN address | A routable IPv4 from a real interface; container and VM bridges (`docker0`, `virbr0`, `vEthernet`) and link-local `169.254.x` rank below one. |
+| 4 | This host's LAN address | A routable IPv4 from a real interface. **An address needs no resolver**, which is why it is chosen before a name: it either routes from where the endpoint is standing or it does not, with nothing in between that can differ between this machine and that one. Container and VM bridges (`docker0`, `virbr0`, `vEthernet`) and link-local `169.254.x` rank below a physical NIC, and on a host with several, the one the **routing table** uses to leave the network is offered first. |
+| 5 | This host's DNS name | `os.hostname()` and the PTR records of this host's own addresses, each confirmed with `dns.resolve4` — a real DNS server, not `/etc/hosts` or mDNS. **Offered, not chosen automatically.** A name survives a DHCP lease change and is the better address once DNS is known to serve it fleet-wide, but only you can know that: this host previously advertised `http://jstump-ubuntu.lan:5000` to a fleet that could not resolve it, because the check used `getaddrinfo` and the name was local to the SIEM. Pick it from the install dialog in one click. |
 
 If none of those yields an address — a host with nothing but loopback — the download is **refused** with the reason rather than producing a file no endpoint can use.
 
@@ -662,6 +662,17 @@ Two consequences worth knowing:
 - The address is not a credential, so an already-downloaded installer can be re-pointed rather than regenerated: `--url https://siem.example.com` (Linux `.sh`, macOS `.command`, `ExSIEMAgent.exe`), `-Url https://siem.example.com` (Windows `.ps1`), or `EXSIEM_URL` in the environment. `tlsVerify` is derived from the address in force, so re-pointing an HTTP-generated installer at HTTPS verifies the certificate.
 
 On a multi-homed host — several NICs, a VPN, an overlay — steps 4 and 5 can only pick the address that *looks* best from inside the machine. Set `PUBLIC_BASE_URL` and the question does not arise.
+
+That guess used to be made on the **interface name in alphabetical order**, which is how `enp3s0` came to beat `wlp3s0` for no reason beyond the spelling. It is now made by asking the kernel which source address it would use to leave this network — a `connect()`ed UDP socket that sends no packet and contacts nothing. Better, and still a guess: the address this host reaches the internet from is not necessarily the address your endpoints reach *it* at, and they differ on a box whose default route is a VPN while the fleet sits on the LAN.
+
+**System Health → Reachability** reports the split directly. When this host holds addresses on more than one network it lists each one, in CIDR, with the interface, and marks which network carries the address agents are being given:
+
+```
+192.168.1.0/24  — 192.168.1.133 (enp3s0)  ← the address endpoints are given
+192.168.12.0/24 — 192.168.12.191 (wlp3s0)
+```
+
+It is a **warning**, never a failure — two networks is an ordinary deployment, and whether they route to one another is a fact about routers this host cannot see. It is reported because nothing else reports it: the service is up, the port is open, the local probe passes, and an agent on the wrong side of the split simply never appears. If your endpoints are not on the marked network, set `PUBLIC_BASE_URL` to an address they can reach, or take the unused interface down (`nmcli radio wifi off` on a server that is also wired).
 
 ### Installs and updates never hinge on a browser download
 

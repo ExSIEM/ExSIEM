@@ -32,7 +32,9 @@
  *      administrator already browsing by IP or name)
  *   4. this host's routable LAN address — an address needs no resolver, so it
  *      is the one thing this host can offer that does not depend on what some
- *      other machine's DNS happens to know
+ *      other machine's DNS happens to know. On a host with more than one NIC,
+ *      the routing table picks which (see defaultRouteAddress); it used to be
+ *      alphabetical order on the interface name.
  *   5. this host's DNS name, when a real DNS server serves it — offered, and
  *      pickable, but not chosen automatically (see resolvableHostNames)
  *
@@ -43,6 +45,7 @@
 import type { Request } from "express";
 import { networkInterfaces, hostname } from "os";
 import { promises as dnsPromises } from "dns";
+import { createSocket } from "dgram";
 import { classifyHost, type OriginClass } from "@shared/deploymentOrigin";
 
 export type BaseUrlSource = "override" | "PUBLIC_BASE_URL" | "request" | "dns-name" | "interface";
@@ -116,11 +119,17 @@ export function toBaseUrl(raw: string | null | undefined): string | null {
 // hand out 172.17.0.1.
 const VIRTUAL_IFACE = /^(docker|br-|veth|virbr|vmnet|vboxnet|tun|tap|utun|wg|zt|tailscale|nebula|lxcbr|cni|flannel|kube|Hyper-V|vEthernet|Loopback Pseudo)/i;
 
-interface OwnAddress {
+export interface OwnAddress {
   address: string;
   iface: string;
   originClass: OriginClass;
   rank: number;
+  /** Dotted-quad netmask, when the platform reported one. Used to tell two
+   *  addresses on the SAME network from two addresses on networks that cannot
+   *  see each other — see networkSegments. */
+  netmask?: string;
+  /** This is the address the kernel leaves the network from. See rankOwnAddressesByRoute. */
+  viaDefaultRoute?: boolean;
 }
 
 /**
@@ -147,10 +156,137 @@ export function ownRoutableAddresses(): OwnAddress[] {
       // config pins them to an address this host loses the moment DHCP works.
       const linkLocal = a.address.startsWith("169.254.");
       const rank = linkLocal ? 3 : VIRTUAL_IFACE.test(iface) ? 2 : originClass === "public" ? 0 : 1;
-      out.push({ address: a.address, iface, originClass, rank });
+      out.push({ address: a.address, iface, originClass, rank, netmask: a.netmask || undefined });
     }
   }
   return out.sort((x, y) => x.rank - y.rank || x.iface.localeCompare(y.iface) || x.address.localeCompare(y.address));
+}
+
+/**
+ * The source address the kernel would use to leave this network — the address
+ * on the default-route interface.
+ *
+ * WHY THIS EXISTS. The ranking above breaks ties with
+ * `iface.localeCompare(...)`, which is alphabetical order dressed up as a
+ * decision. On a host with one NIC it never matters. On a host with two it
+ * decides which network the entire fleet is told to dial, and it decides it by
+ * SPELLING: `enp3s0` beats `wlp3s0` because "e" sorts before "w".
+ *
+ * That is not hypothetical. Reported from a live install: one machine holding
+ * 192.168.1.133 (wired, the LAN the agents are on) and 192.168.12.191 (Wi-Fi,
+ * behind a second NAT router with no route back to the first). Half the fleet
+ * is unreachable whichever one is advertised, and alphabetical order picked the
+ * right one by luck. Nothing in the code made it right.
+ *
+ * The kernel already knows the answer and asking costs nothing: `connect()` on
+ * a UDP socket sends no packet — it only asks the routing table to select a
+ * source address for that destination — and the socket then reports it. The
+ * destinations below are never contacted, and no DNS is involved (both are
+ * literals).
+ *
+ * THE HONEST LIMIT. "The address this host reaches the internet from" is not
+ * the same question as "the address an agent reaches this host at", and on a
+ * box whose default route is a VPN or a cellular dongle while the fleet sits on
+ * a LAN, they differ. This is a better guess, not proof — it comes from the
+ * routing table instead of a string comparison. Every other address is still
+ * offered, and an operator who knows their network still overrides it.
+ *
+ * Returns null when there is no default route at all, in which case the
+ * ordering is exactly what it was before.
+ */
+export function defaultRouteAddress(timeoutMs = 400): Promise<string | null> {
+  // Two destinations, so a route that blackholes one specific address still
+  // answers. Nothing is ever sent to either.
+  const probes = ["1.1.1.1", "8.8.8.8"];
+  return new Promise<string | null>((resolve) => {
+    let settled = false;
+    let pending = probes.length;
+    const finish = (v: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    timer.unref?.();
+
+    const oneFailed = () => { if (--pending <= 0) finish(null); };
+
+    for (const dest of probes) {
+      let sock: ReturnType<typeof createSocket>;
+      try { sock = createSocket("udp4"); } catch { oneFailed(); continue; }
+      const close = () => { try { sock.close(); } catch { /* already closed */ } };
+      sock.on("error", () => { close(); oneFailed(); });
+      try {
+        sock.connect(53, dest, () => {
+          let addr: string | null = null;
+          try { addr = sock.address().address || null; } catch { addr = null; }
+          close();
+          // 0.0.0.0 means the kernel declined to commit to a source address.
+          if (addr && addr !== "0.0.0.0") finish(addr);
+          else oneFailed();
+        });
+      } catch { close(); oneFailed(); }
+    }
+    if (probes.length === 0) finish(null);
+  });
+}
+
+/**
+ * Put the default-route address first, and mark it so the operator sees why.
+ *
+ * Pure on purpose. The promotion is the part that can regress, and a gate that
+ * needs a second NIC to run is a gate that never runs — so the routing probe is
+ * separated from the decision it feeds.
+ *
+ * A link-local (169.254.x) address is never promoted, even when it IS the route
+ * the kernel picks: DHCP having failed does not make it a good thing to bake
+ * into a fleet's configuration.
+ */
+export function rankOwnAddressesByRoute(own: OwnAddress[], routeAddress: string | null): OwnAddress[] {
+  if (!routeAddress) return own;
+  const hit = own.find((a) => a.address === routeAddress);
+  if (!hit) return own;                 // the route leaves via an address we do not offer
+  if (hit.rank === 3) return own;       // link-local: routable today, gone when DHCP recovers
+  return [{ ...hit, viaDefaultRoute: true }, ...own.filter((a) => a !== hit)];
+}
+
+/**
+ * Group this host's addresses by the network each one is on.
+ *
+ * A machine with an address on two networks can only ever advertise ONE of
+ * them, and an agent on the other side of the split sees nothing at all — not a
+ * refused connection, not a TLS error, just silence. That is precisely the shape
+ * that cost a live install an afternoon: the SIEM held 192.168.1.133 on the LAN
+ * and 192.168.12.191 on a hotspot behind its own NAT, with no route between
+ * them, and every symptom pointed at ExSIEM rather than at the network.
+ *
+ * This host cannot know whether the two networks route to one another — that is
+ * a fact about routers it cannot see. What it CAN do is notice the split and
+ * say so, which is the difference between an operator checking their routing in
+ * a minute and an operator reinstalling the agent for the fourth time.
+ *
+ * An address whose netmask the platform did not report is placed in its own
+ * segment keyed by the address itself, so it is never silently merged into
+ * another.
+ */
+export function networkSegments(own: OwnAddress[]): Map<string, OwnAddress[]> {
+  const octets = (s: string) => s.split(".").map((n) => Number(n));
+  const segments = new Map<string, OwnAddress[]>();
+  for (const a of own) {
+    let key = `unknown:${a.address}`;
+    const ip = octets(a.address);
+    const mask = a.netmask ? octets(a.netmask) : null;
+    if (mask && ip.length === 4 && mask.length === 4 && ip.every(Number.isFinite) && mask.every(Number.isFinite)) {
+      const net = ip.map((v, i) => v & mask[i]).join(".");
+      const bits = mask.reduce((acc, v) => acc + ((v >>> 0).toString(2).match(/1/g)?.length ?? 0), 0);
+      key = `${net}/${bits}`;
+    }
+    const bucket = segments.get(key);
+    if (bucket) bucket.push(a);
+    else segments.set(key, [a]);
+  }
+  return segments;
 }
 
 /** Give up on a resolver rather than hang a download behind it. */
@@ -263,7 +399,7 @@ export async function installerAddressCandidates(proto: string, port: string): P
   const key = `${proto}|${port}`;
   if (cache && cache.key === key && Date.now() - cache.at < CACHE_MS) return cache.candidates;
 
-  const own = ownRoutableAddresses();
+  const own = rankOwnAddressesByRoute(ownRoutableAddresses(), await defaultRouteAddress());
   const authority = (host: string) => (port ? `${host}:${port}` : host);
   const candidates: InstallerAddressCandidate[] = [];
 
@@ -289,7 +425,7 @@ export async function installerAddressCandidates(proto: string, port: string): P
     candidates.push({
       url: `${proto}://${authority(a.address)}`,
       kind: "interface",
-      detail: `${a.originClass === "public" ? "Public" : "LAN"} address on interface ${a.iface} — needs no DNS`,
+      detail: `${a.originClass === "public" ? "Public" : "LAN"} address on interface ${a.iface}${a.viaDefaultRoute ? ", which is how this host reaches the rest of the network" : ""} — needs no DNS`,
     });
   }
   for (const name of await resolvableHostNames(own)) {

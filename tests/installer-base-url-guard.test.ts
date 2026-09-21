@@ -45,6 +45,8 @@ const {
   InstallerBaseUrlError,
   toBaseUrl,
   ownRoutableAddresses,
+  rankOwnAddressesByRoute,
+  defaultRouteAddress,
 } = await import("../server/lib/installerBaseUrl");
 const { generateInstaller } = await import("../server/agentInstaller");
 
@@ -476,6 +478,81 @@ console.log("\n=== the setting that makes it permanent is documented where insta
       return /agent/i.test(text.slice(Math.max(0, at - 500), at + 500));
     });
     ok(tied, `${doc} ties PUBLIC_BASE_URL to agents, not only to the mobile app`);
+  }
+}
+
+console.log("\n=== with two NICs, the routing table decides which address the fleet is told to dial ===");
+{
+  // The shape that was reported: one machine on the LAN the agents live on and
+  // on a second network behind its own NAT router, with no route between them.
+  // The interface names are the real ones, and they are the point — the old
+  // tie-break was `iface.localeCompare`, under which "enp3s0" wins over
+  // "wlp3s0" for no reason other than the alphabet.
+  const wired = { address: "192.168.1.133", iface: "enp3s0", originClass: "private-lan" as const, rank: 1 };
+  const wifi  = { address: "192.168.12.191", iface: "wlp3s0", originClass: "private-lan" as const, rank: 1 };
+
+  // Alphabetical order and the routing table AGREE here, so this case cannot
+  // tell the two apart. It is asserted anyway: the promotion must not reorder
+  // a list that was already right.
+  const agreeing = rankOwnAddressesByRoute([wired, wifi], "192.168.1.133");
+  ok(agreeing[0].address === "192.168.1.133", "the default-route address is offered first");
+  ok(agreeing[0].viaDefaultRoute === true, "…and is marked, so the dialog can say why it was picked");
+
+  // THE CASE THAT MATTERS. Same two networks, opposite routing — the machine
+  // reaches the world through Wi-Fi. Alphabetical order still answers
+  // "enp3s0", and every agent on the Wi-Fi network is then handed an address
+  // nothing on their side can reach.
+  const disagreeing = rankOwnAddressesByRoute([wired, wifi], "192.168.12.191");
+  ok(disagreeing[0].address === "192.168.12.191",
+    "when the alphabet and the routing table disagree, the routing table wins");
+  ok(disagreeing.length === 2 && disagreeing[1].address === "192.168.1.133",
+    "the other address is still offered, one click away, for an operator who knows better");
+  ok(disagreeing.filter((a) => a.viaDefaultRoute).length === 1,
+    "exactly one address is marked as the routed one");
+
+  // DHCP having failed does not make 169.254.x a good thing to bake into a
+  // fleet's config, even when it is genuinely the route out.
+  const linkLocal = { address: "169.254.7.7", iface: "enp3s0", originClass: "private-lan" as const, rank: 3 };
+  const withLL = rankOwnAddressesByRoute([wifi, linkLocal], "169.254.7.7");
+  ok(withLL[0].address === "192.168.12.191",
+    "a link-local address is not promoted even when the kernel routes through it");
+
+  // A default route through an address this host does not offer (a tunnel whose
+  // address was filtered out) must not corrupt the list.
+  const unknown = rankOwnAddressesByRoute([wired, wifi], "10.8.0.6");
+  ok(unknown.length === 2 && unknown[0].address === "192.168.1.133",
+    "a route through an address we do not offer leaves the order untouched");
+
+  // No default route at all — a lab bench, an air-gapped install — behaves
+  // exactly as it did before this existed.
+  const none = rankOwnAddressesByRoute([wired, wifi], null);
+  ok(none.length === 2 && none[0] === wired && !none[0].viaDefaultRoute,
+    "with no default route the ordering is unchanged and nothing is marked");
+}
+
+console.log("\n=== the routing probe answers with an address this host actually holds ===");
+{
+  // It sends nothing and contacts nothing; it asks the kernel which source
+  // address it would choose. On a host with no route out it must say so rather
+  // than inventing one, and it must never take longer than its timeout — this
+  // sits in front of an installer download.
+  const started = Date.now();
+  const addr = await defaultRouteAddress(1000);
+  const took = Date.now() - started;
+  ok(took < 3000, `the probe returned in ${took}ms, well inside a download's patience`);
+  ok(addr === null || /^\d+\.\d+\.\d+\.\d+$/.test(addr), "it answers with an IPv4 address or with null");
+  if (addr) {
+    const own = ownRoutableAddresses();
+    // Deliberately NOT asserted as "this address is offerable": a container or
+    // a VPN can genuinely route out through an address ownRoutableAddresses
+    // filters, and an assertion that fails on a correct machine gets deleted.
+    // What IS asserted is that the probe reports a real interface address —
+    // never loopback, which would be the old defect in a new place.
+    console.log(`  (routes out via ${addr}; offerable: ${own.map((a) => a.address).join(", ") || "none"})`);
+    ok(!addr.startsWith("127.") && addr !== "0.0.0.0",
+      "the routing probe never reports loopback or the unspecified address");
+  } else {
+    ok(true, "no default route here — the ranking falls back, which is the documented behaviour");
   }
 }
 

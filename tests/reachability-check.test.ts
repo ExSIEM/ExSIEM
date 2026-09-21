@@ -157,6 +157,55 @@ console.log("\n=== it is wired where an operator will find it ===");
   ok(/cannot prove/i.test(page), "…and repeating the limit on the page, where the operator is");
 }
 
+console.log("\n=== a host on two networks is told so, because nothing else will tell it ===");
+{
+  // The live install's actual shape: the LAN the agents are on, and a hotspot
+  // behind its own NAT with no route back. Everything a operator would check
+  // looks healthy — service up, port open, local probe green — and the agents
+  // on the far side simply never appear.
+  const SPLIT = [
+    { address: "192.168.1.133", iface: "enp3s0", originClass: "private-lan" as const, rank: 1, netmask: "255.255.255.0" },
+    { address: "192.168.12.191", iface: "wlp3s0", originClass: "private-lan" as const, rank: 1, netmask: "255.255.255.0" },
+  ];
+  process.env.PUBLIC_BASE_URL = "https://192.168.1.133:5000";
+  // Fresh agent contact and a green probe, deliberately: every OTHER finding in
+  // this report is "ok", so if the split does not register the report reads
+  // clean while half a fleet is unreachable. That is the state this exists for.
+  const HEALTHY = { total: 3, lastSeen: new Date() };
+  const r = await checkReachability(fakeReq("192.168.1.133:5000"), HEALTHY, { probe: answers, own: SPLIT });
+  const net = find(r, "networks");
+  ok(net, "the split is reported as its own finding");
+  ok(net?.state === "warn",
+    "…as a warning, never a failure — two networks is ordinary, and whether they route is not knowable from here");
+  ok(/192\.168\.1\.0\/24/.test(net?.evidence ?? "") && /192\.168\.12\.0\/24/.test(net?.evidence ?? ""),
+    "…naming both networks in CIDR, so an operator can compare them to their endpoints at a glance");
+  ok(/192\.168\.12\.191/.test(net?.evidence ?? "") && /wlp3s0/.test(net?.evidence ?? ""),
+    "…and the address and interface on the side that is NOT being advertised");
+  ok(/←|given/.test(net?.evidence ?? ""), "…marking which of them endpoints actually receive");
+  ok(/PUBLIC_BASE_URL/.test(net?.remedy ?? ""), "…with the setting that overrides the choice");
+
+  // The health probe passed and the address is routable, so without this
+  // finding the whole report reads green while half the fleet is unreachable.
+  ok(r.findings.filter((f: any) => f.id !== "networks").every((f: any) => f.state === "ok"),
+    "every other finding is green — the split is the only thing wrong");
+  ok(r.worst === "warn", "…and that alone is enough to stop the report reading as healthy");
+
+  // One network, which is nearly every install: no finding, no noise. A check
+  // that fires on every healthy host is a check people learn to ignore.
+  const ONE = [SPLIT[0]];
+  const q = await checkReachability(fakeReq("192.168.1.133:5000"), HEALTHY, { probe: answers, own: ONE });
+  ok(!find(q, "networks"), "a single-homed host raises nothing");
+
+  // Two addresses on the SAME network (an alias, a second DHCP lease) is not a
+  // split — both are reachable from the same place.
+  const ALIAS = [
+    SPLIT[0],
+    { address: "192.168.1.200", iface: "enp3s0:1", originClass: "private-lan" as const, rank: 1, netmask: "255.255.255.0" },
+  ];
+  const a = await checkReachability(fakeReq("192.168.1.133:5000"), HEALTHY, { probe: answers, own: ALIAS });
+  ok(!find(a, "networks"), "two addresses on one network are not a split, and are not reported as one");
+}
+
 if (savedBase === undefined) delete process.env.PUBLIC_BASE_URL;
 else process.env.PUBLIC_BASE_URL = savedBase;
 

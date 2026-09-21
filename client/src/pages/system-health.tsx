@@ -25,7 +25,7 @@ import {
  * rather than collapsing it into one green tick.
  */
 interface ReachabilityFinding {
-  id: "address" | "bound" | "agents";
+  id: "address" | "bound" | "networks" | "agents";
   state: "ok" | "warn" | "fail" | "unknown";
   summary: string;
   evidence: string;
@@ -303,8 +303,11 @@ export default function SystemHealthPage() {
                   <div className="min-w-0 space-y-1">
                     <p className="text-sm font-medium">{f.summary}</p>
                     {/* The evidence is shown, not summarised away: it is what
-                        separates "we proved this" from "we assume this". */}
-                    <p className="text-xs text-muted-foreground">{f.evidence}</p>
+                        separates "we proved this" from "we assume this".
+                        whitespace-pre-line, because the multi-network finding
+                        lists one line per network and a collapsed list of
+                        subnets is unreadable — which is the entire point of it. */}
+                    <p className="text-xs text-muted-foreground whitespace-pre-line">{f.evidence}</p>
                     {f.remedy && <p className="text-xs text-cyan-600 dark:text-cyan-400">{f.remedy}</p>}
                   </div>
                 </div>
