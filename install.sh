@@ -3238,7 +3238,28 @@ init_database() {
     # --force auto-approves sequence/table drop-recreate statements that drizzle-kit
     # flags as destructive when pushing to a partially-initialized or re-used database.
     # Use || to capture exit code — "cmd; rc=$?" silently drops rc under set -e.
-    print_status "Applying schema via drizzle-kit (this can take ~30-60s)..."
+    # THE BUDGET IS NOT 30-60 SECONDS, AND SAYING SO COST AN UPGRADE.
+    #
+    # drizzle-kit push first INTROSPECTS: it reads every table, column, index,
+    # constraint and sequence in the database before it computes a single
+    # statement. That work scales with the schema — ExSIEM ships 145 tables —
+    # and with the disk under it. "~30-60s" was measured on an empty database
+    # on fast storage, and the 300s ceiling was set to match that belief.
+    #
+    # Observed on a real install: the spinner ran the full 300 seconds and
+    # printed its completion tick (`[✓] Pulling schema from database...`) at
+    # the moment `timeout` killed it. It was not hung. It was nearly done, and
+    # the budget was simply too small — so the upgrade aborted on a healthy
+    # database, having applied nothing.
+    #
+    # A generous ceiling costs nothing when the step succeeds quickly: `timeout`
+    # returns as soon as the command does. It is still bounded, because a real
+    # hang (a lock held by another connection) must not wedge an install
+    # forever. Raise it for a very large database, or lower it in CI, with
+    # EXSIEM_DB_PUSH_TIMEOUT_SECS.
+    local _dk_timeout="${EXSIEM_DB_PUSH_TIMEOUT_SECS:-1800}"
+    [[ "$_dk_timeout" =~ ^[0-9]+$ ]] || _dk_timeout=1800
+    print_status "Applying schema via drizzle-kit (introspects ${DB_NAME} first; minutes on a populated database, up to ${_dk_timeout}s)..."
     local _dk_rc=0
     # Redirect runs as this root shell, not the sudo'd user — /tmp log writable; intentional.
     # shellcheck disable=SC2024
@@ -3246,14 +3267,25 @@ init_database() {
         PATH="$INSTALL_DIR/node_modules/.bin:$PATH" \
         PGPASSFILE="$pgpass_file" \
         DATABASE_URL="$db_url" \
-        timeout 300 npx drizzle-kit push --force >/tmp/drizzle-push.log 2>&1 || _dk_rc=$?
+        timeout "$_dk_timeout" npx drizzle-kit push --force >/tmp/drizzle-push.log 2>&1 || _dk_rc=$?
     cat /tmp/drizzle-push.log
     if [[ $_dk_rc -ne 0 ]]; then
-        print_error "drizzle-kit push failed (exit $_dk_rc)$( [[ $_dk_rc -eq 124 ]] && echo ' — TIMED OUT after 300s' )"
+        print_error "drizzle-kit push failed (exit $_dk_rc)$( [[ $_dk_rc -eq 124 ]] && echo " — TIMED OUT after ${_dk_timeout}s" )"
         print_error "  DATABASE_URL : ${_redacted_url}"
         print_error "  resolved DB  : host=${DB_HOST} port=${DB_PORT} db=${DB_NAME} user=${DB_USER}"
         print_error "  pg_isready   : $(pg_isready -h "${DB_HOST}" -p "${DB_PORT}" 2>&1)"
         print_error "  Drizzle log  : /tmp/drizzle-push.log"
+        if [[ $_dk_rc -eq 124 ]]; then
+            # A timeout is a budget, not a verdict. Say which, and how to widen it.
+            print_error ""
+            print_error "  A timeout here usually means the database is large, not broken — if the log"
+            print_error "  above ends at 'Pulling schema from database', it was still introspecting."
+            print_error "  Nothing was applied, so your schema is exactly as it was. Re-run with a"
+            print_error "  bigger budget:"
+            print_error "    sudo EXSIEM_DB_PUSH_TIMEOUT_SECS=5400 bash install.sh <the flags you used>"
+            print_error "  Or run the step on its own first, with no ceiling at all, and watch it:"
+            print_error "    cd ${INSTALL_DIR} && sudo -u ${SERVICE_USER} npm run db:migrate"
+        fi
         exit 1
     fi
     print_success "Schema applied"

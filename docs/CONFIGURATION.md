@@ -134,6 +134,7 @@ INGEST_FAST_COMMIT=true   # ~7.6% faster ingest; loses up to ~0.5s of logs on an
 | `SSL_KEY_PATH` | `/etc/exsiem/tls/server.key` | The matching private key. |
 | `BEHIND_PROXY_HTTPS` | `false` | `true` states that a reverse proxy terminates TLS in front of the app, which silences the production plain-HTTP warning when neither `SSL_CERT_PATH` nor `COOKIE_SECURE=true` says so. |
 | `HTTPS_ENABLED` | *(unset)* | Any value counts as "HTTPS configured" for the same warning. |
+| `EXSIEM_DB_PUSH_TIMEOUT_SECS` | `1800` | Ceiling on the installer's schema step. `drizzle-kit push` **introspects the whole database** — every table, column, index and constraint — before it computes a statement, and that scales with the schema (145 tables) and the disk under it. The old fixed 300s was measured on an empty database and aborted a real upgrade that was seconds from finishing. Raise it for a very large database; lower it in CI. A non-numeric or negative value falls back to the default rather than meaning "no timeout", because an unbounded push wedges the installer on a lock. |
 
 ### Single sign-on from the environment
 
