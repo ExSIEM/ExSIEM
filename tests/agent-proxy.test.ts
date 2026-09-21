@@ -28,6 +28,7 @@ import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { RUNTIME_JS } from "../server/agentInstaller";
+import { removeDirWhenFree, waitForExit } from "./_platform";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -159,6 +160,9 @@ async function bootAgent(env: Record<string, string>, managerPort: number, dir: 
   child.stderr.on("data", (d) => { out += d.toString(); });
   await new Promise((r) => setTimeout(r, waitMs));
   try { child.kill("SIGKILL"); } catch {}
+  // Windows keeps the agent's working directory busy until the process is
+  // actually gone; the caller removes that directory right after this.
+  await waitForExit(child);
   return out;
 }
 
@@ -195,7 +199,7 @@ async function bootAgent(env: Record<string, string>, managerPort: number, dir: 
     ok(/Egress\s*:\s*direct/.test(direct), "…and the banner says so");
   } finally {
     await proxy.close(); await manager.close();
-    rmSync(dir, { recursive: true, force: true });
+    await removeDirWhenFree(dir);
   }
 }
 
