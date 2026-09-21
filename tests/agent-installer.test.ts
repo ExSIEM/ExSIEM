@@ -31,6 +31,19 @@ async function main() {
   const ps = win.body.toString("utf8");
 
   assert(win.filename.endsWith(".ps1"), "windows-ps1: filename is a .ps1");
+  // Windows PowerShell 5.1 reads a BOM-less script as ANSI and parses the smart
+  // quote an em-dash decodes to as a string terminator — the Windows lane's
+  // first parse of this script failed on it. BOM first, ASCII dashes always.
+  const winBytes = Buffer.isBuffer(win.body) ? win.body : Buffer.from(String(win.body), "utf8");
+  assert(winBytes[0] === 0xef && winBytes[1] === 0xbb && winBytes[2] === 0xbf, "windows-ps1: the script starts with a UTF-8 byte-order mark, so Windows PowerShell 5.1 reads it as UTF-8");
+  const winText = winBytes.toString("utf8").replace(/^\uFEFF/, "");
+  assert(!/[\u2013\u2014\u2018\u2019\u201c\u201d]/.test(winText), "windows-ps1: no dash or quotation mark outside ASCII anywhere in the script, so a copy that lost the mark still parses");
+  assert(winText.startsWith("# ExSIEM endpoint agent installer (Windows)"), "windows-ps1: the header comment follows the mark");
+  const { windowsPowerShellText } = await import("../server/agentInstaller");
+  assert(windowsPowerShellText("throw \"a \u2014 b\"").toString("utf8") === "\uFEFFthrow \"a - b\"", "the dash is rewritten, not just the mark added");
+  let refused = false;
+  try { windowsPowerShellText("Write-Host \u201chello\u201d"); } catch { refused = true; }
+  assert(refused, "a smart quotation mark is refused at generation time rather than translated into a real quote");
   assert(ps.includes(opts.apiKey), "windows: embeds the API key");
   assert(ps.includes(opts.baseUrl), "windows: embeds the server URL");
 

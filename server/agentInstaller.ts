@@ -880,7 +880,26 @@ Register-ScheduledTask -TaskName "ExSIEM Agent" -Action $action -Trigger $trigge
 Start-ScheduledTask -TaskName "ExSIEM Agent"
 Write-Host "ExSIEM agent installed and started (scheduled task 'ExSIEM Agent')."
 `;
-  return { filename: installerFilename("windows-ps1"), contentType: "application/octet-stream", body: Buffer.from(body, "utf8") };
+  return { filename: installerFilename("windows-ps1"), contentType: "application/octet-stream", body: windowsPowerShellText(body) };
+}
+
+/**
+ * Windows PowerShell 5.1 — the PowerShell every Windows ships with — reads a
+ * script that carries no byte-order mark as ANSI, and its parser treats the
+ * smart quote that an em-dash's UTF-8 bytes decode to (0x94 in cp1252 is U+201D)
+ * as a string terminator. The Windows lane's first parse of these installers
+ * failed on exactly that: every `throw "… — refusing …"` ended its string at
+ * the dash. So the script goes out with a UTF-8 BOM, which 5.1 honours, and
+ * with ASCII dashes, so a copy that lost the mark (pasted into a console,
+ * re-saved by an editor) still parses. A quotation mark outside ASCII is
+ * refused outright rather than translated: translated, it would open or close
+ * a string exactly as 5.1 would read it.
+ */
+export function windowsPowerShellText(script: string): Buffer {
+  const ascii = script.replace(/[\u2013\u2014]/g, "-");
+  const smart = /[\u2018\u2019\u201c\u201d]/.exec(ascii);
+  if (smart) throw new Error(`a Windows PowerShell installer must not contain the quotation mark ${JSON.stringify(smart[0])}: Windows PowerShell 5.1 parses it as a quote`);
+  return Buffer.from("\uFEFF" + ascii, "utf8");
 }
 
 // ── Docker ────────────────────────────────────────────────────────────────────
