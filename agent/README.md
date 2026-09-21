@@ -2209,9 +2209,9 @@ Remove-Item -Recurse -Force "C:\ExSIEM-Agent"
 - On Linux, UDP port 514 requires root or `CAP_NET_BIND_SERVICE`
 - Use port 5514 as an alternative and configure senders accordingly
 
-**Windows: wmic errors**
-- wmic is deprecated in Windows 11. The agent falls back gracefully.
-- If WMI is unavailable, process monitoring will be silently skipped.
+**Windows: system facts (processes, disk, CPU) and wmic**
+- The agent no longer depends on `wmic`, which is deprecated and absent from Windows 11 24H2 and Windows Server 2025. The process list and the fixed-disk usage come from PowerShell's `Get-CimInstance` (`Win32_Process`, `Win32_LogicalDisk`), with `wmic` as the fallback on an older build where PowerShell is blocked; CPU load is read from the process's own tick counters and starts no process at all.
+- When neither source answers, the fact is reported as unknown (0%, or an empty process list) and the agent prints one `[winsys]` line per fact per boot on stderr naming both failures — it is never skipped silently. An empty process list also silences the process monitor and the SCA `p:` rules, so treat that line as an alert.
 - Windows Event Log collection requires the agent to run as Administrator.
 
 ---

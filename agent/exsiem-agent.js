@@ -41,6 +41,7 @@ const { createContainerMonitor } = require("./exsiem-container");
 const { createLiveQuery, verifyQueryEd25519 } = require("./exsiem-livequery");
 const { createSelfUpdate, isSupervised, isEd25519PublicKey, signingKeyIdOf, describeEd25519Failure } = require("./exsiem-selfupdate");
 const { evaluateOfferedKey } = require("./exsiem-keypin");
+const { createWinSys } = require("./exsiem-winsys");
 const { applyProxy, describeProxy } = require("./exsiem-proxy");
 const { watchdogTick } = require("./exsiem-watchdog");
 const { collectFile, quarantineFile, restoreFile, quarantineDir } = require("./exsiem-files");
@@ -1588,12 +1589,9 @@ const stats = {
 function getCpuPercent() {
   try {
     if (PLATFORM === "win32") {
-      const out = execSync(
-        "wmic cpu get loadpercentage /value",
-        { encoding: "utf8", timeout: 3000 },
-      );
-      const m = out.match(/LoadPercentage=(\d+)/);
-      return m ? parseInt(m[1], 10) : 0;
+      // The busy share of os.cpus()'s tick counters since the previous call —
+      // no wmic (absent from Windows 11 24H2 / Server 2025), no process at all.
+      return winSys().cpuPercent();
     } else if (PLATFORM === "linux") {
       // Read /proc/stat twice with 500ms gap for accurate CPU %
       const read = () => {
@@ -1625,6 +1623,10 @@ function getCpuPercent() {
   }
 }
 let cpuCacheA = null;
+// Windows system facts (processes, fixed disks, CPU) without wmic; built on
+// first use so a Linux agent never touches it.
+let winSysInstance = null;
+function winSys() { return winSysInstance || (winSysInstance = createWinSys()); }
 
 function getRamPercent() {
   const total = os.totalmem();
@@ -1635,30 +1637,11 @@ function getRamPercent() {
 function getDiskPercent() {
   try {
     if (PLATFORM === "win32") {
-      const out = execSync(
-        "wmic logicaldisk get size,freespace,caption /format:csv",
-        { encoding: "utf8", timeout: 3000 },
-      );
-      const lines = out.trim().split("\n").filter((l) => l.includes(","));
-      let totalSize = 0, totalFree = 0;
-      // `wmic ... /format:csv` prepends a Node column and emits properties
-      // ALPHABETICALLY (Node,Caption,FreeSpace,Size), NOT in request order. The
-      // old code read free space from parts[1] (the Caption column, e.g. "C:") →
-      // parseInt("C:")=NaN → totalFree stayed 0 → disk always reported 100%,
-      // tripping the server SLA path and quarantining every Windows agent. Locate
-      // the FreeSpace/Size columns by header name (default to the alphabetical
-      // positions) so a column-order change can't silently mis-read them.
-      let freeIdx = 2, sizeIdx = 3;
-      for (const line of lines) {
-        const parts = line.split(",").map((s) => s.trim());
-        const fi = parts.indexOf("FreeSpace"), si = parts.indexOf("Size");
-        if (fi >= 0 && si >= 0) { freeIdx = fi; sizeIdx = si; continue; } // header row
-        if (parts.length > Math.max(freeIdx, sizeIdx)) {
-          totalFree += parseInt(parts[freeIdx], 10) || 0;
-          totalSize += parseInt(parts[sizeIdx], 10) || 0;
-        }
-      }
-      return totalSize > 0 ? Math.round(((totalSize - totalFree) / totalSize) * 100) : 0;
+      // The fixed disks through Get-CimInstance (wmic as the fallback, and one
+      // warning when neither answers) — see exsiem-winsys.js. wmic's CSV once
+      // read free space from the Caption column and reported every Windows
+      // host as full; the parser that fixed it lives there now, for the fallback.
+      return winSys().diskPercent();
     } else {
       const out = execSync("df / --output=pcent 2>/dev/null || df / | tail -1", {
         encoding: "utf8",
@@ -1731,7 +1714,7 @@ function watchAuthLogs() {
     // failedlogin database) are shipped through syslog forwarding instead.
     authLogPaths.push("/var/log/syslog", "/var/log/auth.log", "/var/log/messages", "/var/log/secure");
   } else if (PLATFORM === "win32") {
-    // Windows: use wmic to get security events
+    // Windows: the Event Log watcher (wevtutil), not a file tail
     startWindowsEventWatcher();
     return;
   }
@@ -2174,19 +2157,10 @@ function listProcesses() {
   const processList = [];
   try {
     if (PLATFORM === "win32") {
-      const out = execSync(
-        "wmic process get processid,commandline /format:csv 2>nul",
-        { encoding: "utf8", timeout: 5000 },
-      );
-      const lines = out.trim().split("\n").slice(1);
-      for (const line of lines) {
-        const parts = line.split(",");
-        if (parts.length >= 3) {
-          const pid = parseInt(parts[parts.length - 1], 10);
-          const cmd = parts.slice(1, -1).join(",").trim();
-          if (pid) processList.push({ pid, cmd });
-        }
-      }
+      // Win32_Process through Get-CimInstance, wmic as the fallback; when
+      // neither answers the list is empty and exsiem-winsys.js has said so
+      // once on stderr — it used to be empty silently on any build without wmic.
+      for (const p of winSys().listProcesses()) processList.push(p);
     } else {
       const out = execSync("ps -e -o pid=,cmd= --no-headers 2>/dev/null || ps -eo pid,command", {
         encoding: "utf8",
@@ -2199,7 +2173,7 @@ function listProcesses() {
       }
     }
   } catch {
-    // Non-fatal — ps/wmic may not be available in restricted environments
+    // Non-fatal — ps may not be available in restricted environments.
   }
   return processList;
 }
@@ -3843,7 +3817,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js",
   "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js",
   "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
-  "exsiem-keypin.js",
+  "exsiem-keypin.js", "exsiem-winsys.js",
   "exsiem-livequery.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js",
   "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js",
   "exsiem-identity.js",

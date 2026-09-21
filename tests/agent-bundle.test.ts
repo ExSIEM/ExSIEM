@@ -26,6 +26,7 @@ import os from "os";
 import path from "path";
 import { createRequire } from "module";
 import { redact as serverRedact, SECRET_NAME_PATTERN as SERVER_NAMES } from "../tools/exsiem-issue-report.mjs";
+import { onlyOn } from "./_platform";
 
 const require_ = createRequire(import.meta.url);
 const agent = require_("../agent/exsiem-agent-collect.js");
@@ -302,9 +303,14 @@ console.log("\n═══ agent support bundle ═══\n");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-tar-"));
   const gzPath = path.join(dir, "t.tar.gz");
   fs.writeFileSync(gzPath, require_("zlib").gzipSync(tar));
+  // On Windows the `tar` first on a Git-bash PATH is MSYS GNU tar, which reads
+  // the "C:" of an absolute path as a remote host; the system tar — bsdtar in
+  // System32 — is the one an administrator has.
+  const tarBin = process.platform === "win32" && process.env.SystemRoot
+    ? path.join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
   let listed = "";
   try {
-    listed = require_("child_process").execFileSync("tar", ["-tzf", gzPath], { encoding: "utf8", timeout: 20000 });
+    listed = require_("child_process").execFileSync(tarBin, ["-tzf", gzPath], { encoding: "utf8", timeout: 20000 });
   } catch (e: any) { listed = `FAILED: ${e?.message}`; }
   check("6i the system tar can list it", listed.includes("bundle/00-README.txt"), listed.slice(0, 200));
   check("6j and both entries are present", listed.includes("bundle/diagnostics/os.txt"), listed.slice(0, 200));
@@ -313,13 +319,19 @@ console.log("\n═══ agent support bundle ═══\n");
 }
 
 // ── 7. The diagnostic registry is read-only ──────────────────────────────────
-// Same bar as the platform bundle. These run on a customer's endpoint.
+// Same bar as the platform bundle. These run on a customer's endpoint. Both
+// registries are held to it from this one runner (the third argument), so a
+// Windows entry cannot only be checked on the Windows lane.
 {
-  const registry = agent.commandRegistry("/opt/exsiem-agent");
-  check("7a the registry is populated", registry.length >= 10, `${registry.length}`);
+  // `format` as a COMMAND (format C:), not wmic's /format:list switch nor
+  // PowerShell's Format-List — the word-boundary version flagged both.
+  const FORMAT_CMD = /(^|[\s;&|"'(])format(\.com|\.exe)?(\s|$)/i;
+  check("7h the format heuristic catches the command", FORMAT_CMD.test("format C: /q") && FORMAT_CMD.test("echo y | format.com D:"));
+  check("7h …not wmic's /format:list switch", !FORMAT_CMD.test("wmic logicaldisk get DeviceID /format:list"));
+  check("7h …nor the Format-List cmdlet", !FORMAT_CMD.test("Get-CimInstance Win32_ComputerSystem | Format-List"));
 
   const DESTRUCTIVE = [
-    /\brm\s/, /\brmdir\b/, /\bdel\s/, /\bmv\s/, /\bdd\s/, /\bmkfs/, /\bformat\b/, /\bshred\b/,
+    /\brm\s/, /\brmdir\b/, /\bdel\s/, /\bmv\s/, /\bdd\s/, /\bmkfs/, FORMAT_CMD, /\bshred\b/,
     /\bchmod\s/, /\bchown\s/, /\bkill\b/, /\bpkill\b/, /\btaskkill\b/, /\breboot\b/, /\bshutdown\b/,
     /systemctl\s+(start|stop|restart|reload|enable|disable|mask)/,
     /\bsc\s+(create|delete|start|stop|config)\s/,
@@ -328,24 +340,51 @@ console.log("\n═══ agent support bundle ═══\n");
     /\breg\s+(add|delete|import)/i,
     />>/,
   ];
-  for (const entry of registry) {
-    for (const pattern of DESTRUCTIVE) {
-      check(`7b ${entry.name} is read-only`, !pattern.test(entry.cmd),
-        `matched ${pattern} in: ${entry.cmd.slice(0, 110)}`);
+  const registries: Array<[string, any[]]> = [
+    ["linux", agent.commandRegistry("/opt/exsiem-agent", 24, "linux")],
+    ["win32", agent.commandRegistry("C:\\Program Files\\ExSIEM Agent", 24, "win32")],
+  ];
+  for (const [platform, registry] of registries) {
+    check(`7a the ${platform} registry is populated`, registry.length >= 10, `${registry.length}`);
+    for (const entry of registry) {
+      for (const pattern of DESTRUCTIVE) {
+        check(`7b ${platform} ${entry.name} is read-only`, !pattern.test(entry.cmd),
+          `matched ${pattern} in: ${entry.cmd.slice(0, 110)}`);
+      }
+      check(`7c ${platform} ${entry.name} declares why it exists`, typeof entry.why === "string" && entry.why.length > 10, entry.why);
+      // wmic is deprecated and absent from Windows 11 24H2 and Server 2025:
+      // a diagnostic that shells out to it prints "not recognized" exactly
+      // where an operator needs the memory and disk figures.
+      check(`7g ${platform} ${entry.name} does not shell out to wmic`, !/\bwmic\b/i.test(entry.cmd), entry.cmd.slice(0, 110));
     }
-    check(`7c ${entry.name} declares why it exists`, typeof entry.why === "string" && entry.why.length > 10, entry.why);
+    const names = registry.map((e: any) => e.name);
+    eq(`7d ${platform}: no duplicate output files`, new Set(names).size, names.length);
+    check(`7f ${platform}: every entry carries a command`, registry.every((e: any) => typeof e.cmd === "string" && e.cmd.length > 0));
   }
-  const names = registry.map((e: any) => e.name);
-  eq("7d no duplicate output files", new Set(names).size, names.length);
 
   // auditd rules are LISTED, never added — the agent's own exec/FIM telemetry
   // depends on them and a collector must not change what it is measuring.
-  const auditEntry = registry.find((e: any) => e.name === "auditd");
+  const auditEntry = registries[0][1].find((e: any) => e.name === "auditd");
   check("7e auditd rules are listed, not modified",
-    !auditEntry || /auditctl -l/.test(auditEntry.cmd), auditEntry?.cmd);
+    !!auditEntry && /auditctl -l/.test(auditEntry.cmd), auditEntry?.cmd);
 
-  // Both platform registries must be produced without throwing.
-  check("7f a registry is produced for this platform", registry.every((e: any) => typeof e.cmd === "string" && e.cmd.length > 0));
+  // The registry the bundle itself uses is the host's.
+  const host = agent.commandRegistry(process.cwd(), 24);
+  eq("7i without a platform argument the registry is the host's",
+    host.map((e: any) => e.cmd).join("\n"),
+    agent.commandRegistry(process.cwd(), 24, process.platform === "win32" ? "win32" : "linux").map((e: any) => e.cmd).join("\n"));
+
+  // On the Windows lane the two entries that used to go through wmic run for
+  // real, on a build that no longer ships it.
+  if (onlyOn("win32", "the Windows registry's memory-cpu and disk commands run against the real host")) {
+    const win = agent.commandRegistry(process.cwd(), 24, "win32");
+    for (const [name, marker] of [["memory-cpu", "TotalPhysicalMemory"], ["disk", "DeviceID"]] as const) {
+      const entry = win.find((e: any) => e.name === name);
+      const res = entry ? agent.runCommand(entry.cmd, { timeoutMs: 60_000 }) : { ok: false, output: "(no entry)" };
+      check(`7w ${name} runs on this Windows host`, res.ok, res.output.replace(/\s+/g, " ").slice(0, 200));
+      check(`7w …and prints ${marker}`, res.output.includes(marker), res.output.replace(/\s+/g, " ").slice(0, 200));
+    }
+  }
 }
 
 // ── 8. Identity travels without identifying ──────────────────────────────────

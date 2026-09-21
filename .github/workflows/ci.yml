@@ -652,6 +652,8 @@ jobs:
         run: npx tsx tests/support-bundle.test.ts
       - name: Agent support bundle (the agent's duplicated redactor must not drift from the server's)
         run: npx tsx tests/agent-bundle.test.ts
+      - name: Agent Windows system facts without wmic (Get-CimInstance first, wmic second, one warning when neither answers; parsers on recorded output)
+        run: npx tsx tests/agent-winsys.test.ts
       - name: Release hygiene (no interpreter caches or build-host artifacts in the tree or tracked)
         run: npx tsx tests/release-hygiene.test.ts
       # deploy/helm/exsiem: every .Values path a template reads is declared and

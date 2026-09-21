@@ -395,17 +395,22 @@ async function probeConnectivity(managerUrl) {
 // ── Per-OS diagnostics ───────────────────────────────────────────────────────
 // Read-only and self-terminating, same as the platform registry.
 
-function commandRegistry(installDir, hours) {
+function commandRegistry(installDir, hours, platform) {
   // B42-P3-01: --hours now actually narrows the collected window. It is bound
   // to a positive integer at the parse site, and applied here to the log-window
   // commands (journald on Linux); other diagnostics are point-in-time state
   // where a window has no meaning.
   const sinceH = Math.max(1, Math.min(8760, Math.floor(Number(hours)) || 24));
-  if (IS_WINDOWS) {
+  // `platform` lets the gate hold BOTH registries to the read-only bar from
+  // one runner; the bundle itself always asks for the host it runs on.
+  if (platform ? platform === "win32" : IS_WINDOWS) {
     return [
       { name: "os", cmd: "ver & systeminfo | findstr /B /C:\"OS Name\" /C:\"OS Version\" /C:\"System Type\"", why: "Windows edition and build" },
-      { name: "memory-cpu", cmd: "wmic computersystem get TotalPhysicalMemory,NumberOfLogicalProcessors /format:list", why: "CPU and RAM" },
-      { name: "disk", cmd: "wmic logicaldisk get DeviceID,FreeSpace,Size /format:list", why: "free disk — a full disk stops the spool" },
+      // Get-CimInstance, not wmic: wmic is deprecated and absent from Windows 11
+      // 24H2 and Server 2025, where it printed "not recognized" in place of the
+      // two figures an operator opens the bundle for.
+      { name: "memory-cpu", cmd: "powershell -NoProfile -NonInteractive -Command \"Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory,NumberOfLogicalProcessors | ConvertTo-Csv -NoTypeInformation; Get-CimInstance Win32_OperatingSystem | Select-Object FreePhysicalMemory,TotalVisibleMemorySize | ConvertTo-Csv -NoTypeInformation\"", why: "CPU count, RAM and free RAM" },
+      { name: "disk", cmd: "powershell -NoProfile -NonInteractive -Command \"Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID,DriveType,FreeSpace,Size | ConvertTo-Csv -NoTypeInformation\"", why: "free disk — a full disk stops the spool" },
       { name: "processes", cmd: "tasklist /FO TABLE", why: "is the agent process actually running" },
       { name: "agent-service", cmd: "sc query ExSIEMAgent & sc qc ExSIEMAgent", why: "the agent's Windows service state and configuration" },
       { name: "listening-ports", cmd: "netstat -ano | findstr LISTENING", why: "the syslog listener, and port conflicts" },

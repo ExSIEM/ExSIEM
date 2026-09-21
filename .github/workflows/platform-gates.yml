@@ -145,6 +145,8 @@ jobs:
         run: npx tsx tests/agent-proxy.test.ts
       - name: 'Support bundle: tar written by hand is readable by the system tar; runCommand is bounded'
         run: npx tsx tests/agent-bundle.test.ts
+      - name: 'Windows system facts: Get-CimInstance answers for processes, fixed disks and CPU on a real host that no longer ships wmic'
+        run: npx tsx tests/agent-winsys.test.ts
       - name: 'Spool queue on real temp files: ordering, corruption, drop accounting'
         run: npx tsx tests/agent-queue.test.ts
       - name: 'Capability catalog agrees with the agent and the installers'

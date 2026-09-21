@@ -538,20 +538,17 @@ function createLiveQuery(options = {}) {
 
 // ── Defaults (used when the agent doesn't inject collectors) ────────────────────
 
+let winSysInstance = null;
 function defaultListProcesses() {
   const { execSync } = require("child_process");
   const list = [];
   try {
     if (process.platform === "win32") {
-      const out = execSync("wmic process get processid,commandline /format:csv 2>nul", { encoding: "utf8", timeout: 5000 });
-      for (const line of out.trim().split("\n").slice(1)) {
-        const parts = line.split(",");
-        if (parts.length >= 3) {
-          const pid = parseInt(parts[parts.length - 1], 10);
-          const cmd = parts.slice(1, -1).join(",").trim();
-          if (pid) list.push({ pid, cmd });
-        }
-      }
+      // Get-CimInstance first, wmic second, one warning when neither answers
+      // (exsiem-winsys.js) — the agent injects its own lister; this default
+      // is for a host that runs the module on its own.
+      if (!winSysInstance) winSysInstance = require("./exsiem-winsys").createWinSys();
+      for (const p of winSysInstance.listProcesses()) list.push(p);
     } else {
       const out = execSync("ps -e -o pid=,cmd= --no-headers 2>/dev/null || ps -eo pid,command", { encoding: "utf8", timeout: 5000 });
       for (const line of out.trim().split("\n")) {
