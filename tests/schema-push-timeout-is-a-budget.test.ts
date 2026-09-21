@@ -107,7 +107,14 @@ console.log("\n=== when it does fire, it says it is a budget and not a verdict =
 {
   // The real failure branch, run with a `timeout` that always reports 124.
   const lines = script.split("\n");
-  const from = lines.findIndex((l) => l.includes("drizzle-kit push failed (exit $_dk_rc)"));
+  // Anchored on the VARIABLE, not on the prose: the message text changed once
+  // already (when the step moved to db-push.cjs), and this finder silently
+  // returned -1, walked off the end of the array and CRASHED the file — which
+  // exits before the summary line, so a `grep passed,` read it as silence. A
+  // gate that cannot report is worse than one that fails.
+  const from = lines.findIndex((l) => /print_error "[^"]*failed \(exit \$_dk_rc\)/.test(l));
+  ok(from >= 0, "found the schema step's failure branch in install.sh");
+  if (from < 0) throw new Error("schema-push failure branch not found — install.sh changed shape");
   let depth = 1, to = from;
   for (let i = from; i < lines.length; i++) {
     const t = lines[i].trim();
