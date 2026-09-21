@@ -204,8 +204,10 @@ import { cachedIngestLookup } from './ingestAuthCache';
 import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
 import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans, detectCollectorDistro, attrsToObject } from './otlpIngest';
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from './otlpProtobuf';
+import { sendOtlpAck } from './lib/ingestAckContract';
 import { startOtlpGrpcServer } from './otlpGrpc';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig, ensureTenantSamlStrategy } from './samlAuth';
+import { refuseIfMfaPolicyUnavailable } from './sessionAssurance';
 import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus, ssoCallbackPath } from './ssoConfig';
 import { registerSsoLoginRoutes } from './ssoLogin';
 import { registerPasskeyRoutes } from './passkeys';
@@ -253,7 +255,7 @@ import { buildAgentVersionManifest, buildAgentSeaManifest } from './agentVersion
 import { genericExeIfReady as seaExeIfReady, ensureGenericWindowsExe } from './agentExe';
 import { buildAgentAddonsManifest, ADDON_DOWNLOADABLES } from './agentAddons';
 import { assembleDetectionRuleBlock, validateDetectionRule, VALID_SEVERITIES as AGENT_DETECTION_SEVERITIES } from './predetect';
-import { subscribeLiveLogs, liveSubscriberCount, withSseSessionCheck, sessionUserId } from './liveLogBus';
+import { subscribeLiveLogs, liveSubscriberCount, withSseSessionCheck, sessionUserId, platformSseAuth, revalidatingSseTick } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedAiSecurityRules } from './aiSecurityRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
@@ -8617,7 +8619,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // is cross-tenant operational data, so it is admin-gated (matching the JSON
   // /api/metrics route) — not exposed to every authenticated user, which would let any
   // tenant's viewer infer other tenants' aggregate ingestion volume in real time.
-  app.get('/api/stream/ingest-metrics', isAuthenticated, requireAdmin, (req, res) => {
+  app.get('/api/stream/ingest-metrics', isAuthenticated, requireAdmin, (req: any, res) => {
     res.set({
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -8664,8 +8666,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
     };
 
+    // requireAdmin ran ONCE, at connect, on a request that then stays open for
+    // hours — so revalidate (audit L-01; liveLogBus.ts holds the reasoning).
+    const sseAuth = platformSseAuth(req, "admin", (id: string) => storage.getUser(id) as any, DEFAULT_TENANT_ID, effectiveRoleFor);
+    const dropStream = () => { routeLog.warn("ingest-metrics stream closed: session revoked, user deleted/suspended/re-tenanted, or no longer an admin"); cleanup(); try { res.end(); } catch { /* already closing */ } };
     send();
-    const interval = setInterval(send, 2000);
+    const interval = setInterval(revalidatingSseTick(sseAuth, send, dropStream), 2000);
     let cleaned = false;
     const cleanup = () => { if (cleaned) return; cleaned = true; clearInterval(interval); };
     req.on('close', cleanup);
@@ -15913,6 +15919,8 @@ Be specific, actionable, and concise. Use security terminology.`;
         // were invisible to the SIEM's own new-IP / brute-force detection).
         recordLoginEvent({ sub: undefined, email: undefined }, false, req, `saml: ${err?.message ?? "authentication failed"}`)
           .catch((e: any) => routeLog.warn(`SAML failure login-event record failed: ${e?.message ?? String(e)}`));
+        // Identity resolved, TENANT MFA POLICY read did not: a retryable 503, never a session minted on a policy we could not read (audit M-01).
+        if (refuseIfMfaPolicyUnavailable(err, res)) return;
         return res.redirect("/?error=saml_failed");
       }
       // Regenerate the session on login to prevent session fixation — a
@@ -20308,12 +20316,8 @@ Be specific, actionable, and concise. Use security terminology.`;
         );
         const distro = detectCollectorDistro(firstResource);
         const result = await processIngestedLogs(withIp, tenantId, batchId, distro ?? "otlp");
-        // ExportLogsServiceResponse: empty partialSuccess = full success; report
-        // any records the noise filter dropped via rejectedLogRecords.
-        const partialSuccess = result.dropped > 0
-          ? { rejectedLogRecords: String(result.dropped), errorMessage: "records dropped by ExSIEM noise filter" }
-          : {};
-        return res.status(200).json({ partialSuccess });
+        // Backpressure loss is a retryable 503, noise-filter loss a deliberate 200 partialSuccess — lib/ingestAckContract.ts says why (audit M-03).
+        return sendOtlpAck(res, result, "logs", (m) => routeLog.warn(`${m} (tenant ${tenantId})`));
       } catch (error: any) {
         routeLog.error(`[OTLP] log ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
         res.status(500).json({ message: "OTLP log ingestion failed" });
@@ -20364,10 +20368,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         const batchId = randomUUID();
         const withIp = entries.map((e) => ({ ...e, sourceIp: e.sourceIp ?? req.ip }));
         const result = await processIngestedLogs(withIp, tenantId, batchId, "otlp");
-        const partialSuccess = result.dropped > 0
-          ? { rejectedDataPoints: String(result.dropped), errorMessage: "data points dropped by ExSIEM noise filter" }
-          : {};
-        return res.status(200).json({ partialSuccess });
+        return sendOtlpAck(res, result, "metrics", (m) => routeLog.warn(`${m} (tenant ${tenantId})`)); // same split as /v1/logs (audit M-03)
       } catch (error: any) {
         routeLog.error(`[OTLP] metrics ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
         res.status(500).json({ message: "OTLP metrics ingestion failed" });
@@ -20417,10 +20418,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         const batchId = randomUUID();
         const withIp = entries.map((e) => ({ ...e, sourceIp: e.sourceIp ?? req.ip }));
         const result = await processIngestedLogs(withIp, tenantId, batchId, "otlp");
-        const partialSuccess = result.dropped > 0
-          ? { rejectedSpans: String(result.dropped), errorMessage: "spans dropped by ExSIEM noise filter" }
-          : {};
-        return res.status(200).json({ partialSuccess });
+        return sendOtlpAck(res, result, "traces", (m) => routeLog.warn(`${m} (tenant ${tenantId})`)); // same split as /v1/logs (audit M-03)
       } catch (error: any) {
         routeLog.error(`[OTLP] traces ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
         res.status(500).json({ message: "OTLP traces ingestion failed" });

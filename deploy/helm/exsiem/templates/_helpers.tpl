@@ -85,6 +85,35 @@ exist — otherwise every pod runs every singleton engine
 {{- end }}
 
 {{/*
+The most pods this release can run at once: the fixed replica count, or the
+autoscaler's ceiling when it is in charge.
+
+Two things downstream need an AUTHORITATIVE answer rather than an inferred one,
+and neither could get it before (audit 2.1339.0 L-05):
+
+  · server/authReplayGuard.ts falls back to a PER-PROCESS one-time-artifact map
+    when the shared replay store fails, and only when the process can prove it
+    is alone. Omitted topology defaulted to "standalone, one node", so a chart
+    install with config.clusterWorkers: "1" and replicaCount: 2 gave every pod
+    the defaults that satisfy that proof — and during a replay-store outage the
+    same TOTP code, SAML assertion id or OIDC jti could be accepted once PER POD.
+  · server/db.ts divides the PostgreSQL connection ceiling by the declared node
+    count (B39-P1-01). Undeclared, two pods each size their pools against the
+    WHOLE 85% budget and jointly oversubscribe the server. docs/DEPLOYMENT.md
+    already tells bare-metal operators to set DB_CLUSTER_NODE_COUNT on every
+    node; the chart simply never did it for them.
+
+The autoscaler's MAXIMUM is the honest number for both: a budget that only fits
+at minReplicas is a budget that fails at the moment of scale-out. If the declared
+topology cannot fit the database ceiling, production now refuses to start and
+names the max_connections it needs — which is the failure the connection-budget
+work chose over exhaustion under load.
+*/}}
+{{- define "exsiem.maxPods" -}}
+{{- if .Values.autoscaling.enabled }}{{ max (int .Values.autoscaling.maxReplicas) 1 }}{{- else }}{{ max (int .Values.replicaCount) 1 }}{{- end }}
+{{- end }}
+
+{{/*
 Data directory (persistence.mountPath without a trailing slash).
 */}}
 {{- define "exsiem.dataDir" -}}

@@ -11,6 +11,7 @@
 import { EventEmitter } from "events";
 import type { Response } from "express";
 import { createChildLogger } from "./logger";
+import { roleAtLeast, type Role } from "./rbac";
 
 const busLog = createChildLogger("live-log-bus");
 
@@ -73,7 +74,25 @@ export interface SseAuth {
   // session-existence behavior (and its tests) are unchanged when omitted.
   tenantId?: string;
   defaultTenantId?: string;
-  getUser?: (id: string) => Promise<{ id?: string; isActive?: boolean | null; tenantId?: string | null } | null | undefined>;
+  getUser?: (id: string) => Promise<{ id?: string; isActive?: boolean | null; tenantId?: string | null; role?: string | null } | null | undefined>;
+  /**
+   * The minimum role the stream needs to STAY open. Session existence is not
+   * enough for a privileged stream: demoting a superadmin does not revoke their
+   * session, so `/api/system/update/stream` would keep showing the platform's
+   * self-update output to someone who can no longer trigger one (audit L-01).
+   * Requires `getUser` — the role is re-read from the database, never from the
+   * connect-time principal, which is exactly the value that went stale.
+   */
+  requiredRole?: Role;
+  /**
+   * The connect-time request's own clamp, applied to the CURRENT database role.
+   * `effectiveRoleFor` reads `req.user.role` plus the tenant-switch headers, so
+   * a switched MSSP request is clamped to analyst; a stream opened under such a
+   * request must keep being judged that way. Callers pass a closure over the
+   * connect-time request so the clamp is rbac.ts's, not a second copy of it.
+   * Omitted, the database role is used as-is.
+   */
+  effectiveRoleOf?: (dbRole: string | null | undefined) => Role;
 }
 
 /** True when a live SSE stream must be dropped given the user's CURRENT db state vs
@@ -93,6 +112,23 @@ export function sseUserStateInvalid(
   const currentTenant = dbUser.tenantId || defaultTenantId;
   if (connectTenantId && currentTenant !== connectTenantId) return true; // re-tenanted
   return false;
+}
+
+/**
+ * True when a live stream may no longer hold its privilege, given the user's
+ * CURRENT database row. Pure + exported so the policy is unit-testable without a
+ * store or a DB. A missing role reads as `viewer` — the same fail-closed default
+ * `effectiveRoleFor` uses — so a NULL column cannot hold a superadmin stream open.
+ */
+export function sseRoleInvalid(
+  auth: Pick<SseAuth, "requiredRole" | "effectiveRoleOf"> | undefined,
+  dbUser: { role?: string | null } | null | undefined,
+): boolean {
+  const required = auth?.requiredRole;
+  if (!required) return false;
+  const raw = dbUser?.role ?? undefined;
+  const effective = auth?.effectiveRoleOf ? auth.effectiveRoleOf(raw) : ((raw ?? "viewer") as Role);
+  return !roleAtLeast(effective, required);
 }
 
 /** Re-check an SSE stream's backing session, then branch. Calls onValid when the
@@ -118,10 +154,15 @@ export function withSseSessionCheck(auth: SseAuth | undefined, onValid: () => vo
     // user's CURRENT active-status + tenant from the DB when the caller wired it in,
     // so a suspended / re-tenanted user (whose session was NOT revoked) is dropped
     // instead of streaming stale-privilege / cross-tenant live data until disconnect.
-    if (auth!.getUser && auth!.userId && auth!.tenantId) {
+    // `tenantId` is what a tenant-scoped stream binds to; a PLATFORM stream
+    // (update output, platform-wide ingest metrics) has no tenant of its own but
+    // still needs the deleted/suspended and role-loss re-checks, so a declared
+    // requiredRole is an equally good reason to run them.
+    if (auth!.getUser && auth!.userId && (auth!.tenantId || auth!.requiredRole)) {
       auth!.getUser(auth!.userId)
         .then((dbUser) => {
           if (sseUserStateInvalid(auth!.tenantId, dbUser, auth!.defaultTenantId || "default")) onInvalid();
+          else if (sseRoleInvalid(auth, dbUser)) onInvalid();
           else onValid();
         })
         .catch(() => { onValid(); });                     // db blip → keep open
@@ -129,6 +170,56 @@ export function withSseSessionCheck(auth: SseAuth | undefined, onValid: () => vo
     }
     onValid();
   });
+}
+
+/**
+ * The revalidation context for a PLATFORM stream — one that is gated on a role
+ * rather than scoped to a tenant (`/api/system/update/stream`,
+ * `/api/stream/ingest-metrics`). Built here so the two of them cannot drift
+ * apart, and so nothing about it comes from the client:
+ *
+ *   • the signed session id and the session store, straight off the request;
+ *   • the user id passport (or the native login) put in the session;
+ *   • the connect-time tenant, so a re-tenanted user is dropped;
+ *   • the role floor the route's middleware enforced at connect, re-checked
+ *     against the user's CURRENT database row — and clamped by rbac.ts's own
+ *     `effectiveRoleFor` under the connect-time request, so a switched MSSP
+ *     request keeps being judged the way it was admitted.
+ *
+ * `getUser` and `defaultTenantId` are parameters rather than imports: this
+ * module is on the ingest hot path and must not pull the storage layer in.
+ */
+export function platformSseAuth(
+  req: any,
+  requiredRole: Role,
+  getUser: (id: string) => Promise<any>,
+  defaultTenantId: string,
+  effectiveRoleFor: (req: any) => Role,
+): SseAuth {
+  return {
+    sessionId: req?.sessionID,
+    userId: sessionUserId(req?.session) ?? req?.user?.id,
+    sessionStore: req?.sessionStore,
+    tenantId: req?.user?.tenantId || defaultTenantId,
+    defaultTenantId,
+    getUser,
+    requiredRole,
+    effectiveRoleOf: (dbRole) => effectiveRoleFor({ ...req, user: { ...(req?.user ?? {}), role: dbRole ?? undefined } }),
+  };
+}
+
+/**
+ * An interval callback that does the stream's work, and every `everyNth` tick
+ * revalidates first — the shape the threat-map stream established, so a 2 s
+ * telemetry feed costs one session-store read every ~10 s rather than five a
+ * second. `onDrop` is called when the stream may no longer continue.
+ */
+export function revalidatingSseTick(auth: SseAuth, onTick: () => void, onDrop: () => void, everyNth = 5): () => void {
+  let ticks = 0;
+  return () => {
+    if (++ticks % everyNth !== 0) { onTick(); return; }
+    withSseSessionCheck(auth, onTick, onDrop);
+  };
 }
 
 // Per-tenant SSE connection cap (the WS layer caps at 50/tenant; the SSE layer had

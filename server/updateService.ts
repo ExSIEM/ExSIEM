@@ -12,6 +12,9 @@ import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
 import { apiLimiter } from "./security";
 import { requireAdmin, requireSuperAdmin, effectiveRoleFor } from "./rbac";
+import { withSseSessionCheck, platformSseAuth } from "./liveLogBus";
+import { storage } from "./storage";
+import { DEFAULT_TENANT_ID } from "@shared/schema";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("update-service");
@@ -796,7 +799,35 @@ export function registerUpdateRoutes(app: Express): void {
     // zero bytes, idle-timeout proxies cut it, and EventSource reconnected in a loop.
     res.flushHeaders?.();
     res.write(`: connected\n\n`);
-    const heartbeat = setInterval(() => { if (!res.writableEnded) res.write(`: ping\n\n`); }, 15_000);
+
+    // `isAuthenticated, requireSuperAdmin` runs ONCE, at connect — and this is a
+    // single long-lived request, so nothing re-ran it (audit L-01). Logging the
+    // user out, deleting or suspending them, moving them to another tenant, or
+    // DEMOTING them left this stream — privileged self-update output: filesystem
+    // paths, remote URLs and build output for the whole platform — flowing until
+    // the browser closed it. The live-log and threat-map streams already
+    // revalidate through withSseSessionCheck; this is the same helper, with the
+    // role clause it needs: a demotion does not revoke a session, so session
+    // existence alone would not have caught the case that matters most here.
+    //
+    // Everything platformSseAuth captures is SERVER-derived: the signed session
+    // id, the session store, the user id passport put in the session, and the
+    // connect-time request's own tenant-switch clamp re-run against the CURRENT
+    // database role — never a value the client can set.
+    const sseAuth = platformSseAuth(req, "superadmin", (id: string) => storage.getUser(id) as any, DEFAULT_TENANT_ID, effectiveRoleFor);
+    const dropStream = (why: string) => {
+      log.warn(`update stream closed: ${why}`);
+      cleanup();
+      try { res.end(); } catch { /* already closing */ }
+    };
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded) return;
+      withSseSessionCheck(
+        sseAuth,
+        () => { if (!res.writableEnded) res.write(`: ping\n\n`); },
+        () => dropStream("the session was revoked, or the user was deleted, suspended, re-tenanted or is no longer superadmin"),
+      );
+    }, 15_000);
     heartbeat.unref?.();
 
     const sendLine = (line: string) => {

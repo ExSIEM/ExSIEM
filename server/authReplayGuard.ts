@@ -79,6 +79,24 @@ export interface ReplayGuardTopology {
   mode: string;
   /** DB_CLUSTER_NODE_COUNT: an explicitly declared multi-node topology. */
   declaredNodeCount: number;
+  /**
+   * This process is running under a container orchestrator that owns how many
+   * copies of it exist (audit 2.1339.0 L-05). Optional so the three fields above
+   * keep their meaning on a bare-metal or Compose install, where absent is the
+   * honest answer.
+   */
+  orchestrated?: boolean;
+}
+
+/**
+ * True when the platform, not this process, decides how many copies run.
+ * `KUBERNETES_SERVICE_HOST` is injected into EVERY pod by kubelet, so it is not
+ * something an operator has to remember to set — which is the whole point: the
+ * topology declarations ARE something they have to remember, and L-05 is what
+ * happens when they do not.
+ */
+export function runningUnderOrchestrator(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !!(env.KUBERNETES_SERVICE_HOST || env.KUBERNETES_PORT);
 }
 
 /** The running process's topology, from the same sources the server sizes itself by. */
@@ -87,6 +105,7 @@ export function currentReplayGuardTopology(env: NodeJS.ProcessEnv = process.env)
     workerCount: RESOLVED_WORKER_COUNT,
     mode: String(env.EXSIEM_MODE || "standalone").trim().toLowerCase(),
     declaredNodeCount: Math.max(1, parseInt(env.DB_CLUSTER_NODE_COUNT ?? "1", 10) || 1),
+    orchestrated: runningUnderOrchestrator(env),
   };
 }
 
@@ -98,11 +117,25 @@ export function currentReplayGuardTopology(env: NodeJS.ProcessEnv = process.env)
  *   • standalone mode — a manager or ingest node shares its session store, and so its
  *     logins, with the other nodes of the fleet;
  *   • no declared multi-node database topology, for the same reason.
+ *   • not under a container orchestrator — see below.
  * Anything else is "not verified", which means fail closed. Production auto-scales to
  * os.cpus() workers unless CLUSTER_WORKERS=1 is set, so a default production install
  * is NOT single-worker and gets no fallback.
+ *
+ * The orchestrator clause closes audit 2.1339.0 L-05. The three declarations above are
+ * things an operator has to SET; omitted, they defaulted to "standalone, one node",
+ * which is an inference dressed as a proof. A Helm install with
+ * `config.clusterWorkers: "1"` and `replicaCount: 2` rendered neither of them, so every
+ * pod in a multi-pod fleet satisfied the test and, during a replay-store outage, each
+ * one could accept the same TOTP code, SAML assertion id or OIDC jti once. Under
+ * Kubernetes a process cannot prove it is alone even at `replicas: 1`: a RollingUpdate
+ * with `maxSurge: 1` — what this chart picks for a ReadWriteMany volume — deliberately
+ * runs the new pod beside the old one. So orchestrated processes never infer the proof;
+ * they fail closed, and the chart now also renders DB_CLUSTER_NODE_COUNT so the fleet
+ * size is declared rather than guessed either way.
  */
 export function isVerifiedSingleWorker(t: ReplayGuardTopology): boolean {
+  if (t.orchestrated) return false;
   return t.workerCount === 1 && t.mode === "standalone" && t.declaredNodeCount <= 1;
 }
 
@@ -192,7 +225,8 @@ export async function claimOnce(key: string, ttlMs: number): Promise<boolean> {
     }
     log.error(
       `shared replay store unavailable (${e?.message ?? String(e)}) — refusing the one-time artifact: ` +
-      `${topology.workerCount} worker(s), mode ${topology.mode}, ${topology.declaredNodeCount} node(s) declared, ` +
+      `${topology.workerCount} worker(s), mode ${topology.mode}, ${topology.declaredNodeCount} node(s) declared` +
+      `${topology.orchestrated ? ", running under a container orchestrator (pod count is not this process's to know, and a rolling update overlaps pods even at one replica)" : ""}, ` +
       `so a per-process guard could not block a replay against a sibling. Restore auth_replay_guard to restore logins.`,
     );
     reportSharedStoreFailure(key, e, true);

@@ -22,6 +22,10 @@
  * and answers with the matching Export*ServiceResponse (JSON {partialSuccess:{}}
  * or an empty protobuf message = full success), so exporters report success.
  *
+ * Full success means the records were QUEUED. When enqueue refuses them the
+ * answer is 503 + Retry-After, not a full-success message with an internal
+ * counter nobody sees (audit 2.1339.0 M-03) — see the export handler below.
+ *
  * Self-contained: no external dependency, only Node's http. Binds loopback by
  * default (like the syslog forwarder) — a non-loopback bind is opt-in and warned.
  *
@@ -1003,9 +1007,15 @@ function createOtlpReceiver(deps) {
         return;
       }
 
+      let notHeld = 0;
+      let lastReason = "";
       for (const entry of entries) {
         try {
-          enqueue(toEvent(entry, remote));
+          // enqueue() returns undefined normally; an explicit `false` is read as
+          // a refusal too, so a future back-pressure return value cannot become
+          // a silent success here.
+          const held = enqueue(toEvent(entry, remote));
+          if (held === false) { notHeld++; lastReason = "the agent queue refused the event"; continue; }
           stats[signal]++;
           // Parity with the syslog forwarder: run OTLP *log* lines through local
           // detection too. Metrics/traces carry synthetic summary messages, so
@@ -1013,9 +1023,37 @@ function createOtlpReceiver(deps) {
           if (signal === "logs" && typeof feedDetectionLog === "function" && entry.message) {
             feedDetectionLog(entry.message, `otlp:${entry.source}`);
           }
-        } catch {
-          stats.rejected++;
+        } catch (e) {
+          notHeld++;
+          lastReason = (e && e.message) || String(e);
         }
+      }
+
+      // An enqueue that threw meant the record was NOT queued and will never be
+      // forwarded — and this used to increment a counter that reached the agent's
+      // stdout and nowhere else, then answer the OTLP FULL-SUCCESS message
+      // (audit M-03). The exporter advanced past data the agent had dropped.
+      //
+      // OTLP's retryable answer is a non-2xx status, not a 200 partialSuccess
+      // (partialSuccess means "rejected on purpose; a retry will not help"), so
+      // unheld work gets 503 + Retry-After with the real count and reason. Every
+      // OTLP exporter retries 503 and honours Retry-After. The protobuf lane
+      // answers with the same status: the agent has a protobuf DECODER only, and
+      // the spec allows a non-2xx to carry any body — exporters key on the code.
+      if (notHeld > 0) {
+        stats.rejected += notHeld;
+        log(`REFUSED ${notHeld}/${entries.length} OTLP ${signal} record(s): not queued (${lastReason}) — answering 503 so the exporter re-sends`);
+        res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "5" });
+        res.end(JSON.stringify({
+          code: 14, // gRPC UNAVAILABLE, the status OTLP maps a retryable refusal to
+          message:
+            `The ExSIEM agent did not queue ${notHeld} of ${entries.length} ${signal} record(s) (${lastReason}). ` +
+            `This is not a filtering decision — re-send this export.`,
+          retryable: true,
+          rejected: notHeld,
+          accepted: entries.length - notHeld,
+        }));
+        return;
       }
 
       // Respond with the matching Export*ServiceResponse. Full success is an

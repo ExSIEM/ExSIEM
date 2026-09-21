@@ -10,6 +10,12 @@
 # needed. Above 1, CLUSTER_LEADER_ELECTION is switched on automatically so the
 # singleton engines (retention, tiering, SOAR scheduler, UEBA, …) run on exactly
 # one pod — see docs/HA_AND_RECOVERY.md §3. Ignored when autoscaling.enabled.
+#
+# It also DECLARES the fleet size: the ConfigMap renders DB_CLUSTER_NODE_COUNT
+# from this (or autoscaling.maxReplicas), so each pod budgets its PostgreSQL
+# pools inside its slice of the ceiling instead of against the whole of it — and
+# a production pod whose declared topology cannot fit refuses to start and says
+# what max_connections it needs. See the chart README, "Replicas and HA".
 replicaCount: 1
 
 image:
@@ -129,6 +135,8 @@ config:
   # Node cluster workers per pod. `auto` reads os.cpus(), which inside a pod is
   # the HOST's core count — 8 workers under a 1-CPU limit. Set it to match
   # resources.limits.cpu; 2 gives one API worker and one ingest worker.
+  # Setting 1 no longer makes a pod look like a replay-safe singleton: the
+  # ConfigMap declares the pod count, and a pod never infers that it is alone.
   clusterWorkers: "2"
   # Force CLUSTER_LEADER_ELECTION=true. Switched on automatically when
   # replicaCount > 1 or autoscaling is enabled.

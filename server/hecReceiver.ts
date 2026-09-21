@@ -40,6 +40,7 @@ import { createChildLogger } from "./logger";
 import { processIngestedLogs, authorizeIngestApiKey, type IngestableLog } from "./routes";
 import { classifyBody, eventToLog, extractHecToken, rawLineToLog } from "./hecFormats";
 import { cachedIngestLookup } from "./ingestAuthCache";
+import { hecAckOutcome, HEC_CODE_SERVER_BUSY } from "./lib/ingestAckContract";
 
 const log = createChildLogger("hec");
 
@@ -100,13 +101,16 @@ function rawBodyText(req: Request): string {
   return "";
 }
 
-// Splunk HEC response codes we emit (subset of the documented set).
+// Splunk HEC response codes we emit (subset of the documented set). `success`
+// and the retryable `serverBusy` are built by lib/ingestAckContract.ts, which
+// decides between them from what the pipeline actually held.
 const HEC = {
   success: { text: "Success", code: 0 },
   noData: { text: "No data", code: 5 },
   invalidToken: { text: "Invalid token", code: 4 },
   tokenRequired: { text: "Token is required", code: 2 },
   invalidData: { text: "Invalid data format", code: 6 },
+  serverBusy: { text: "Server is busy", code: HEC_CODE_SERVER_BUSY },
 };
 
 /** Resolve the presented HEC token to a tenant, mirroring /api/logs/ingest.
@@ -178,9 +182,24 @@ export function registerHecRoutes(app: Express): void {
       return res.status(413).json({ text: `Too many events (${logs.length}); cap is ${MAX_EVENTS_PER_REQUEST}`, code: 6 });
     }
     const result = await processIngestedLogs(logs, tenantId, randomUUID(), "splunk_hec");
-    // HEC's envelope has no per-event accounting; return Splunk's success shape
-    // plus ExSIEM's accepted/dropped counts as an extension.
-    return res.json({ ...HEC.success, accepted: result.accepted, dropped: result.dropped });
+    // HEC's envelope has no per-event accounting, so the batch gets ONE verdict
+    // — and it used to be `{code: 0}` at HTTP 200 whatever the pipeline did with
+    // the events (audit M-02). A Splunk sender reads that as "indexed" and
+    // advances; the writer having shed every event was visible only on a metric
+    // the sender never sees. The common durability contract now decides:
+    // backpressure loss is Splunk's own `code 9 / server is busy` at 503 with
+    // Retry-After — what a real indexer answers when its queues block, and what
+    // every HEC client already retries — while a policy drop (noise filter) is
+    // still a success, because re-sending judged noise is not a fix.
+    const outcome = hecAckOutcome(result);
+    if (outcome.retryAfterSeconds) res.set("Retry-After", String(outcome.retryAfterSeconds));
+    if (outcome.status !== 200) {
+      log.warn(
+        `HEC batch refused for tenant ${tenantId}: ${result.backpressureDropped} of ${result.total} event(s) not retained ` +
+        `(accepted ${result.accepted}, policy-dropped ${result.policyDropped}) — answering ${outcome.status} code ${outcome.body.code}`,
+      );
+    }
+    return res.status(outcome.status).json(outcome.body);
   };
 
   const eventHandler = async (req: Request, res: Response) => {

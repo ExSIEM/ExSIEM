@@ -26,15 +26,32 @@
  *   • SSO session stepped up in ExSIEM (mfaVerified)           → passes
  *   • no tenant policy, and every exempt path                  → passes
  *
+ * The 2.1339.0 audit (M-01) came back at the same predicate from the other
+ * side: it is honest about "required" and "not required" and silently turned
+ * "I could not tell" into "not required". `lookupTenantMfaRequired` caught every
+ * exception from the tenant-policy read and answered `false`, and all four
+ * federated paths — env OIDC, env SAML, stored OIDC, stored SAML — serialised
+ * that false into the session or the principal. A partial datastore failure in
+ * which identity resolution still succeeded therefore handed a password-only
+ * federated login ordinary access in an MFA-required tenant. The policy now has
+ * three states (`required | not-required | unavailable`), `requireTenantMfaPolicy`
+ * THROWS on the third, and every federated path refuses retryably BEFORE a
+ * session exists. The cases below drive that with a real unreachable store.
+ *
  * RED-PROOF: in server/auth.ts delete the `evaluateMfaGate` call in the
  * valid-token passport branch and the two SSO step-up/setup cases go red;
  * restore the old `tenantMfaRequired && !dbUser.mfaEnabled` check in the
- * native branch and the passkey case goes red.
+ * native branch and the passkey case goes red. For the M-01 block: make
+ * `lookupTenantMfaPolicy` return "not-required" from its catch and every
+ * fail-closed case goes red.
  *
  * Usage: npx tsx tests/session-mfa-assurance.test.ts
  */
 process.env.SESSION_SECRET ||= "f3a9c1e7b2d4068a5c7e9f1b3d5a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a";
-process.env.DATABASE_URL ||= "postgresql://gate:gate@127.0.0.1:1/session_mfa_gate_import_only";
+// The M-01 block below drives the REAL tenant-policy read against a store that
+// cannot answer, so this is pinned (not `||=`): an outer DATABASE_URL pointing at
+// a live database would turn the fail-closed cases into a live lookup.
+process.env.DATABASE_URL = "postgresql://gate:gate@127.0.0.1:1/session_mfa_gate_unreachable";
 process.env.AUTH_USER_CACHE_TTL_MS = "0"; // every request re-reads the stubbed user
 process.env.EXSIEM_OFFLINE = "true";
 process.env.LOG_LEVEL ||= "error"; // the unreachable placeholder database logs every failed statement; only the verdicts matter here
@@ -166,6 +183,80 @@ console.log("\n=== exempt paths (an unsatisfied session must still reach them) =
   ok(verdict(stepUpPost) === "pass", `…while POST /api/auth/mfa-step-up, the way to satisfy it, stays exempt for writes — got ${verdict(stepUpPost)}`);
 }
 
+console.log("\n=== M-01: the policy has three states and the third is not 'no' ===");
+{
+  const {
+    lookupTenantMfaPolicy, requireTenantMfaPolicy, MfaPolicyUnavailableError, isMfaPolicyUnavailable,
+    tenantMfaRequiredFor, evaluateMfaGate,
+  } = await import("../server/sessionAssurance");
+
+  // The auditor's probe, now an assertion: a real read against an unreachable
+  // store. DATABASE_URL points at a closed loopback port, so the query fails the
+  // way a dropped table / revoked grant / half-dead pool fails.
+  const policy = await lookupTenantMfaPolicy("t1");
+  ok(policy === "unavailable", `an unreadable tenant policy is "unavailable", not false — got ${policy}`);
+  ok((await lookupTenantMfaPolicy(null)) === "not-required", "no tenant id at all is 'not-required' (nothing to read)");
+
+  let thrown: any = null;
+  try { await requireTenantMfaPolicy("t1"); } catch (e) { thrown = e; }
+  ok(thrown instanceof MfaPolicyUnavailableError, `requireTenantMfaPolicy THROWS on an unreadable policy — got ${thrown?.name ?? "no throw"}`);
+  ok(isMfaPolicyUnavailable(thrown) === true, "…and isMfaPolicyUnavailable recognises it");
+  ok(thrown?.status === 503 && thrown?.retryable === true && thrown?.retryAfterSeconds > 0,
+    `…carrying the retryable contract (status ${thrown?.status}, retryable ${thrown?.retryable}, retry-after ${thrown?.retryAfterSeconds})`);
+  ok(isMfaPolicyUnavailable(new Error("something else")) === false, "an unrelated error is not mistaken for it");
+
+  // Last line of defence: if an "unavailable" ever reached a session or a
+  // principal, the gate must read it as REQUIRED, never as absent.
+  ok(tenantMfaRequiredFor({ session: { tenantMfaPolicy: "unavailable" } }) === true,
+    "a session whose recorded policy is 'unavailable' is treated as MFA-REQUIRED");
+  ok(tenantMfaRequiredFor({ session: {}, user: { tenantMfaPolicy: "unavailable" } }) === true,
+    "…and so is a federated principal carrying it");
+  ok(tenantMfaRequiredFor({ session: {} }) === false, "a session with no policy at all still means no policy (no new false positive)");
+  const unavailableGate = evaluateMfaGate(
+    { session: { tenantMfaPolicy: "unavailable", loginAt: now }, path: "/api/offenses", method: "GET",
+      user: { id: "u-enrolled", mfaAssurance: { satisfied: false, method: "none" } } },
+    USERS["u-enrolled"],
+  );
+  ok((unavailableGate as any)?.mfaStepUpRequired === true,
+    "…so a password-only federated session under an unavailable policy is stepped up, not admitted");
+}
+
+console.log("\n=== M-01: identity resolves, the policy read fails, NO session is minted ===");
+{
+  // The auditor's requested regression, driven through the real stored-SSO
+  // completion: a fully resolved user (identity succeeded) plus a policy store
+  // that cannot answer. The old code logged the session in FIRST and then
+  // swallowed the failed read, leaving the requirement unset on a live session.
+  const { completeSsoLogin } = await import("../server/ssoLogin");
+  const calls: string[] = [];
+  const req: any = {
+    ip: "127.0.0.1", headers: {}, get: () => undefined, sessionID: "sid-1",
+    session: {
+      regenerate: (cb: any) => { calls.push("regenerate"); cb(null); },
+      save: (cb: any) => cb?.(null),
+    },
+    logIn: (_u: any, cb: any) => { calls.push("logIn"); cb(null); },
+  };
+  let status = 0, body: any = null, redirected: string | null = null;
+  const headers: Record<string, string> = {};
+  const res: any = {
+    headersSent: false,
+    set(k: string, v: string) { headers[String(k).toLowerCase()] = v; return this; },
+    status(c: number) { status = c; return this; },
+    json(b: any) { body = b; this.headersSent = true; return this; },
+    redirect(u: string) { redirected = u; this.headersSent = true; return this; },
+  };
+  await completeSsoLogin(req, res, { id: "u-enrolled", email: "e@x.test", tenantId: "t1" } as any,
+    { id: "cfg-1", protocol: "oidc", tenantId: "t1" } as any);
+
+  ok(calls.length === 0, `no session is minted: regenerate/logIn were never called — got [${calls.join(", ")}]`);
+  ok(redirected === null, `…and the browser is not redirected to a signed-in page — got ${redirected ?? "no redirect"}`);
+  ok(status === 503, `the sender is refused RETRYABLY (503) — got ${status}`);
+  ok(headers["retry-after"] !== undefined, `…with a Retry-After header — got ${headers["retry-after"] ?? "none"}`);
+  ok(body?.code === "mfa_policy_unavailable" && body?.retryable === true,
+    `…and a body that names the real cause — got ${JSON.stringify(body)}`);
+}
+
 console.log("\n=== source: one predicate, both branches ===");
 {
   const auth = readFileSync(join(ROOT, "server/auth.ts"), "utf8").replace(/\/\/[^\n]*/g, "");
@@ -173,6 +264,49 @@ console.log("\n=== source: one predicate, both branches ===");
   ok(calls >= 3, `isAuthenticated calls evaluateMfaGate on the native, valid-token and refresh paths (${calls} calls)`);
   ok(!/tenantMfaRequired && !dbUser\.mfaEnabled/.test(auth), "the old enrolment-only inline check is gone from auth.ts");
   ok(!/mfaSetupRequired: true/.test(auth), "auth.ts no longer builds the MFA verdict itself (sessionAssurance.ts owns the shapes)");
+
+  // M-01: no path may collapse an unreadable policy into `false`.
+  for (const f of ["server/auth.ts", "server/samlAuth.ts", "server/ssoLogin.ts", "server/sessionAssurance.ts"]) {
+    const src = readFileSync(join(ROOT, f), "utf8");
+    ok(!/lookupTenantMfaRequired/.test(src), `${f}: the fail-open boolean lookup is gone`);
+  }
+  for (const f of ["server/auth.ts", "server/samlAuth.ts", "server/ssoLogin.ts"]) {
+    const src = readFileSync(join(ROOT, f), "utf8").replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    ok(/await requireTenantMfaPolicy\(/.test(src), `${f}: resolves the policy through the centralized three-state function`);
+  }
+  {
+    // The stored-SSO completion no longer runs its own tenants query, and the
+    // policy is resolved BEFORE the session is regenerated — the ordering is
+    // the whole fix, so pin the ordering and not just the call.
+    const sso = readFileSync(join(ROOT, "server/ssoLogin.ts"), "utf8").replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    ok(!/tenants\.mfaRequired/.test(sso), "ssoLogin.ts has no direct tenant-policy query left (one centralized path, not two)");
+    const iPolicy = sso.indexOf("requireTenantMfaPolicy(");
+    const iRegen = sso.indexOf("req.session.regenerate(");
+    ok(iPolicy > -1 && iRegen > -1 && iPolicy < iRegen,
+      `completeSsoLogin resolves the policy BEFORE session.regenerate (policy@${iPolicy}, regenerate@${iRegen})`);
+  }
+  {
+    // Every federated callback answers the protocol's retryable refusal.
+    const surfaces: Array<[string, string]> = [
+      ["server/auth.ts", "the env OIDC callback"],
+      ["server/ssoLogin.ts", "the stored SSO callback"],
+    ];
+    for (const [f, what] of surfaces) {
+      const src = readFileSync(join(ROOT, f), "utf8");
+      ok(/isMfaPolicyUnavailable\(/.test(src) && /Retry-After/.test(src) && /503/.test(src),
+        `${what} maps an unavailable policy to 503 + Retry-After (${f})`);
+    }
+    const rt = readFileSync(join(ROOT, "server/routes.ts"), "utf8");
+    const samlCb = rt.slice(rt.indexOf('app.post("/api/auth/saml/callback"'), rt.indexOf('app.get("/api/auth/saml/metadata"'));
+    ok(/if \(refuseIfMfaPolicyUnavailable\(err, res\)\) return;/.test(samlCb),
+      "the env SAML callback refuses an unavailable policy BEFORE its redirect, through the shared refusal");
+    // …and that shared refusal is the 503 + Retry-After, in one place for all
+    // four federated callbacks rather than four copies of the same paragraph.
+    const sa = readFileSync(join(ROOT, "server/sessionAssurance.ts"), "utf8");
+    const refusal = sa.slice(sa.indexOf("export function refuseIfMfaPolicyUnavailable"), sa.indexOf("export function refuseIfMfaPolicyUnavailable") + 900);
+    ok(/status\(503\)/.test(refusal) && /Retry-After/.test(refusal) && /mfa_policy_unavailable/.test(refusal),
+      "…which is a 503 with Retry-After and a code that names the real cause");
+  }
 
   const sa = readFileSync(join(ROOT, "server/sessionAssurance.ts"), "utf8").replace(/\/\/[^\n]*/g, "");
   ok(/isMfaExemptPath\(fullPath, req\?\.method\)/.test(sa), "the gate hands the request METHOD to the exemption, so a read-only carve-out cannot cover a write");

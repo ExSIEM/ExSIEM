@@ -10,7 +10,7 @@ import { randomUUID, createHash } from "crypto";
 import { XMLParser } from "fast-xml-parser";
 import { createChildLogger } from "./logger";
 import { claimOnce } from "./authReplayGuard";
-import { assuranceForSamlProfile, lookupTenantMfaRequired } from "./sessionAssurance";
+import { assuranceForSamlProfile, requireTenantMfaPolicy } from "./sessionAssurance";
 import { isEmailDomainAllowed, resolveProvisionedRole, samlClaim, ssoCallbackUrl, type SsoConfig } from "./ssoConfig";
 import {
   ENV_SAML_LINK_CONFIG_ID, bindableSubject, findLinkedUserId, recordSsoLink,
@@ -391,7 +391,11 @@ export function registerSamlStrategy(opts?: {
         // to an env-configured SAML login; completeSsoLogin stamps it for a
         // stored config as before.
         const mfaAssurance = assuranceForSamlProfile(profile);
-        const tenantMfaRequired = await lookupTenantMfaRequired((row as any).tenantId || provisioning?.tenantId || DEFAULT_TENANT_ID);
+        // THROWS MfaPolicyUnavailableError when the policy could not be read
+        // (audit M-01): `done(err)` below refuses the assertion and the
+        // callback route answers 503 + Retry-After. A policy we cannot read is
+        // never silently "not required".
+        const tenantMfaRequired = await requireTenantMfaPolicy((row as any).tenantId || provisioning?.tenantId || DEFAULT_TENANT_ID);
         // The principal is serialized VERBATIM into the sessions table
         // (passport.serializeUser is the identity function). Role/tenant are
         // re-read per request anyway, so the session needs the envelope only —

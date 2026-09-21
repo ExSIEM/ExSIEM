@@ -14,7 +14,7 @@ import { auditLog, securityLog, performanceLog, errorLog } from "./logger";
 import { SecurityEvents, authLimiter } from "./security";
 import { apiKeyEffectiveRole } from "./rbac";
 import { PLACEHOLDER_CREDENTIAL_RE } from "./securityHardening";
-import { evaluateMfaGate, assuranceForOidcClaims, lookupTenantMfaRequired } from "./sessionAssurance";
+import { evaluateMfaGate, assuranceForOidcClaims, requireTenantMfaPolicy, isMfaPolicyUnavailable } from "./sessionAssurance";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 
 // Fail fast at module load when SESSION_SECRET is missing, too short, or an
@@ -419,7 +419,11 @@ export async function setupAuth(app: Express) {
       // the way the native and per-tenant SSO paths do, so the requirement
       // never applied to an env-configured OIDC login at all.
       user.mfaAssurance = assuranceForOidcClaims(claims);
-      user.tenantMfaRequired = await lookupTenantMfaRequired(user.tenantId || DEFAULT_TENANT_ID);
+      // THROWS MfaPolicyUnavailableError when the policy could not be read
+      // (audit M-01). The catch below turns it into a verified(err) and
+      // /api/callback answers 503 + Retry-After: no session is minted on a
+      // guess that MFA is not required.
+      user.tenantMfaRequired = await requireTenantMfaPolicy(user.tenantId || DEFAULT_TENANT_ID);
 
       // Log successful authentication
       auditLog(
@@ -532,6 +536,19 @@ export async function setupAuth(app: Express) {
     passport.authenticate(`oidc:${authDomain}`, async (err: any, user: any, info: any) => {
       if (err || !user) {
         await recordLoginEvent(info || {}, false, req, err?.message || 'Authentication failed');
+        // A tenant MFA policy that could not be READ is not an authentication
+        // failure and must not loop the browser back through /api/login: the
+        // identity resolved, the SECURITY POLICY did not (audit M-01). Say so
+        // with the protocol's retryable answer and mint nothing.
+        if (isMfaPolicyUnavailable(err)) {
+          authLog.error(`[Auth] OIDC login refused: tenant MFA policy unavailable — ${err?.message ?? String(err)}`);
+          res.set("Retry-After", "5");
+          return res.status(503).json({
+            message: "Sign-in is temporarily unavailable: this tenant's multi-factor policy could not be read, and ExSIEM will not issue a session without it. Try again shortly.",
+            code: "mfa_policy_unavailable",
+            retryable: true,
+          });
+        }
         return res.redirect("/api/login");
       }
 

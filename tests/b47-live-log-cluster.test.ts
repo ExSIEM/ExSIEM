@@ -126,8 +126,50 @@ if (!cluster.isPrimary) {
   const liveLogSubsByWorker = new Map<number, string[]>();
   const fork = (role: string) => cluster.fork({ ROLE: role, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "" });
 
+  /**
+   * Tell every live worker the union of the OTHER workers' subscribed tenants —
+   * the same rule cluster.ts applies, asserted at source above.
+   *
+   * Hoisted out of the message handler so the run can REPEAT it once all three
+   * workers are up. A worker only ever hears this fan-out while it is listening,
+   * and the publisher is forked second: if it finished booting after the last
+   * subscriber registered, it missed the only broadcast and then correctly
+   * reported that nobody was watching. That is a fork-ordering race in this
+   * harness, not a bus defect, and it is what made the gate fail intermittently
+   * on a loaded machine.
+   */
+  const broadcastSubs = () => {
+    for (const id in cluster.workers) {
+      const w = cluster.workers[id];
+      if (!w) continue;
+      const others = new Set<string>();
+      for (const [wid, tenants] of liveLogSubsByWorker) {
+        if (wid === w.id) continue;
+        for (const t of tenants) others.add(t);
+      }
+      try { w.send({ type: "LIVE_LOG_SUBSCRIBERS", tenants: Array.from(others) }); } catch { /* worker gone */ }
+    }
+  };
+
   const results: Record<string, any> = {};
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /**
+   * Wait for a condition instead of for a wall-clock guess.
+   *
+   * Every step below used to be a fixed sleep, the first of them 4 s for three
+   * forked workers to boot tsx, import the bus and report READY. That is
+   * generous on an idle machine and not generous at all on a loaded one: on a
+   * 4-core box under a parallel lint/test run (load ~8) the fork window is
+   * missed and this gate reports "subscriber on another worker received the
+   * event exactly once (got 0)" — a delivery failure that is really a stopwatch
+   * failure, and one that sends whoever reads it hunting through liveLogBus.ts.
+   * Polling keeps every assertion below identical and only removes the guess.
+   */
+  const until = async (cond: () => boolean, ms: number) => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) { if (cond()) return true; await wait(100); }
+    return cond();
+  };
 
   cluster.on("message", (worker, msg: any) => {
     if (msg?.type === "LIVE_LOG_PUBLISH") {
@@ -139,19 +181,11 @@ if (!cluster.isPrimary) {
     }
     if (msg?.type === "LIVE_LOG_SUBSCRIBERS" && Array.isArray(msg.tenants)) {
       liveLogSubsByWorker.set(worker.id, msg.tenants.map(String));
-      for (const id in cluster.workers) {
-        const w = cluster.workers[id];
-        if (!w) continue;
-        const others = new Set<string>();
-        for (const [wid, tenants] of liveLogSubsByWorker) {
-          if (wid === w.id) continue;
-          for (const t of tenants) others.add(t);
-        }
-        try { w.send({ type: "LIVE_LOG_SUBSCRIBERS", tenants: Array.from(others) }); } catch {}
-      }
+      broadcastSubs();
       return;
     }
     if (msg?.type === "READY") results[`ready:${msg.role}`] = true;
+    if (msg?.type === "PUBLISHED") results["published"] = true;
     if (msg?.type === "COUNT") results[`count:${msg.role}`] = msg.received;
     if (msg?.type === "WATCHING") results[`watch:${msg.role}`] = msg;
   });
@@ -161,7 +195,13 @@ if (!cluster.isPrimary) {
     const sub = fork("subscriber");
     const pub = fork("publisher");
     const subAlso = fork("subscriber");   // second viewer, on its own worker
-    await wait(4000);
+    // Both subscriber workers must have REGISTERED their subscription with the
+    // primary, not merely booted: the publisher learns who is watching from the
+    // LIVE_LOG_SUBSCRIBERS fan-out the primary sends after that registration.
+    await until(() => !!results["ready:subscriber"] && !!results["ready:publisher"] && liveLogSubsByWorker.size >= 2, 60_000);
+    // Re-send it now that everyone is listening (see broadcastSubs).
+    broadcastSubs();
+    await wait(300);
 
     if (!results["ready:subscriber"] || !results["ready:publisher"]) {
       console.log("  ⚠️  workers did not report ready — skipping the behavioural section");
@@ -170,23 +210,25 @@ if (!cluster.isPrimary) {
       // The publisher must SEE that someone elsewhere is watching, or it would
       // short-circuit and the relay would never fire.
       pub.send({ type: "ASK_WATCHING", tenantId: TENANT });
-      await wait(600);
+      await until(() => results["watch:publisher"] !== undefined, 20_000);
       ok(results["watch:publisher"]?.tenant === true,
         "the publishing worker knows a subscriber exists on another worker");
       ok(results["watch:publisher"]?.any === true,
         "…and hasAnyLiveLogSubscribers is true cluster-wide");
 
       pub.send({ type: "PUBLISH", tenantId: TENANT });
-      await wait(1200);
+      await until(() => results["published"] === true, 20_000);
+      await wait(300); // the relayed entry still has to cross the primary to the subscribers
       for (const w of [sub, subAlso]) w.send({ type: "REPORT" });
-      await wait(800);
+      await until(() => results["count:subscriber"] !== undefined, 20_000);
       ok(results["count:subscriber"] === 1,
         `a subscriber on another worker received the event exactly once (got ${results["count:subscriber"]})`);
 
       // A tenant nobody subscribes to must not be relayed at all.
       results["count:subscriber"] = undefined;
+      results["watch:publisher"] = undefined;
       pub.send({ type: "ASK_WATCHING", tenantId: OTHER });
-      await wait(600);
+      await until(() => results["watch:publisher"] !== undefined, 20_000);
       ok(results["watch:publisher"]?.tenant === false,
         "a tenant with no subscriber anywhere is not reported as watched");
 

@@ -114,6 +114,23 @@ Every pod adds `config.clusterWorkers × ~4` PostgreSQL connections; set
 `DB_MAX_CONNECTIONS` (in `config.extra`) to the real `max_connections` so the
 per-worker pools are budgeted against it (§6).
 
+The ConfigMap declares the fleet size for you: **`DB_CLUSTER_NODE_COUNT`** is
+rendered at every replica count from the most pods the release can run —
+`autoscaling.maxReplicas` when the HPA is in charge, `replicaCount` otherwise.
+Two things read it and neither may be left to guess:
+
+- Each pod sizes its connection pools inside `max_connections × 0.85 ÷ nodes`,
+  so two pods cannot jointly oversubscribe the server (§6). **If the declared
+  topology cannot fit the ceiling, a production pod refuses to start and names
+  the `max_connections` it needs** — raise it (or lower `config.clusterWorkers`,
+  or front PostgreSQL with PgBouncer) rather than letting the fleet exhaust the
+  server under load.
+- The one-time-artifact replay guard (TOTP codes, SAML assertion ids, OIDC
+  `jti`) refuses an artifact when its shared store fails, unless the process is
+  provably alone. It never treats a pod as alone: Kubernetes injects
+  `KUBERNETES_SERVICE_HOST`, and a rolling update runs the new pod beside the
+  old one even at one replica.
+
 ## Values
 
 | Key | Default | Description |

@@ -18,6 +18,16 @@ data:
   {{- end }}
   CLUSTER_WORKERS: {{ .Values.config.clusterWorkers | quote }}
   CLUSTER_LEADER_ELECTION: {{ include "exsiem.leaderElection" . | quote }}
+  {{- /*
+  ALWAYS rendered, at every replica count — the point is that the pod is never
+  left to INFER its topology (audit L-05). One pod declares one node, which is
+  the truth; two pods declare two, which both the replay guard and the database
+  connection budget need to hear rather than assume. See exsiem.maxPods.
+  EXSIEM_MODE is deliberately NOT rendered with it: "manager" changes how the
+  node registers and reports itself, and the node count alone already denies a
+  multi-pod install the singleton proof.
+  */}}
+  DB_CLUSTER_NODE_COUNT: {{ include "exsiem.maxPods" . | quote }}
   {{- with .Values.config.ingestQueueMode }}
   INGEST_QUEUE_MODE: {{ . | quote }}
   {{- end }}

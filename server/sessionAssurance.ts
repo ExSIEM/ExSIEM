@@ -237,24 +237,102 @@ export function assuranceForSamlProfile(profile: any, env: NodeJS.ProcessEnv = p
 // ── Tenant policy at login time ───────────────────────────────────────────────
 
 /**
- * The tenant's `mfaRequired` flag, read at LOGIN so the session (or the
- * federated principal) carries it and no request has to. A read failure is
- * `false` with a warning — the same answer every existing login path gives a
- * missing row (`?.mfaRequired || false`); an admin enabling the policy revokes
- * the tenant's sessions, so a stale false never outlives the next login.
+ * The tenant's MFA policy has THREE states, not two (audit 2.1339.0 M-01).
+ *
+ * The read used to catch every exception and answer `false`, with the reasoning
+ * that a missing row answers false too. But a missing row and an unreadable
+ * table are different facts: the first says "this tenant does not require MFA",
+ * the second says "I could not tell". Collapsing the second into the first is a
+ * fail-OPEN, and it is reachable exactly where it hurts — a partial datastore
+ * failure (a dropped `tenants` table, a revoked SELECT grant, a pool that
+ * answers the session/user reads and times out on this one) in which identity
+ * resolution still succeeds. A password-only federated session then received
+ * ordinary access in an MFA-required tenant, because the centralized gate can
+ * only see the `false` it was handed.
+ *
+ * So the lookup names what it knows, and `requireTenantMfaPolicy` below is what
+ * every login path calls: it refuses to mint a session on `unavailable` rather
+ * than guessing. The gate keeps its single predicate — this widens its
+ * vocabulary, it does not fork it (the 2.1319.0 H-01 contract).
+ *
  * Lazy import keeps this module free of the database at load time, so the
  * classifiers above can be exercised without one.
  */
-export async function lookupTenantMfaRequired(tenantId: string | null | undefined): Promise<boolean> {
-  if (!tenantId) return false;
+export type TenantMfaPolicy = "required" | "not-required" | "unavailable";
+
+/**
+ * Thrown by `requireTenantMfaPolicy` when the policy could not be read. Every
+ * federated callback turns this into a RETRYABLE refusal (503 + Retry-After)
+ * BEFORE a session exists — the sign-in fails and can be repeated, which is the
+ * honest answer to "the store that holds your security policy is down".
+ */
+export class MfaPolicyUnavailableError extends Error {
+  readonly code = "mfa_policy_unavailable";
+  readonly status = 503 as const;
+  readonly retryable = true as const;
+  readonly retryAfterSeconds = 5 as const;
+  readonly tenantId: string | null;
+  constructor(tenantId: string | null | undefined, cause?: unknown) {
+    super(
+      `Tenant MFA policy is unavailable for ${tenantId ?? "(no tenant)"}; refusing to issue a session ` +
+      `rather than assuming MFA is not required${cause ? ` (${(cause as any)?.message ?? String(cause)})` : ""}`,
+    );
+    this.name = "MfaPolicyUnavailableError";
+    this.tenantId = tenantId ?? null;
+  }
+}
+
+/**
+ * The one retryable refusal every federated callback answers with. Written here
+ * so the four of them (env OIDC, env SAML, stored OIDC, stored SAML) cannot
+ * drift into four different explanations of the same condition. Returns true
+ * when it answered, so a caller reads as
+ * `if (refuseIfMfaPolicyUnavailable(err, res)) return;`.
+ */
+export function refuseIfMfaPolicyUnavailable(err: unknown, res: any): boolean {
+  if (!isMfaPolicyUnavailable(err)) return false;
+  res.set("Retry-After", String(new MfaPolicyUnavailableError(null).retryAfterSeconds));
+  res.status(503).json({
+    message: "Sign-in is temporarily unavailable: this tenant's multi-factor policy could not be read, and ExSIEM will not issue a session without it. Try again shortly.",
+    code: "mfa_policy_unavailable",
+    retryable: true,
+  });
+  return true;
+}
+
+/** True for the error above, however it was re-wrapped on the way out of passport. */
+export function isMfaPolicyUnavailable(e: unknown): boolean {
+  if (!e) return false;
+  if (e instanceof MfaPolicyUnavailableError) return true;
+  return (e as any)?.code === "mfa_policy_unavailable";
+}
+
+/**
+ * Read the tenant's `mfaRequired` flag and say which of the three answers it is.
+ * A missing row is `not-required` (the tenant genuinely declares nothing); any
+ * read failure is `unavailable`.
+ */
+export async function lookupTenantMfaPolicy(tenantId: string | null | undefined): Promise<TenantMfaPolicy> {
+  if (!tenantId) return "not-required";
   try {
     const [{ db }, { tenants }, { eq }] = await Promise.all([import("./db"), import("@shared/schema"), import("drizzle-orm")]);
     const [row] = await db.select({ mfaRequired: tenants.mfaRequired }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-    return (row as any)?.mfaRequired === true;
+    return (row as any)?.mfaRequired === true ? "required" : "not-required";
   } catch (e: any) {
-    log.warn(`tenant MFA policy lookup failed for ${tenantId}: ${e?.message ?? String(e)}`);
-    return false;
+    log.warn(`tenant MFA policy lookup failed for ${tenantId}: ${e?.message ?? String(e)} — refusing the login (fail closed)`);
+    return "unavailable";
   }
+}
+
+/**
+ * The boolean every federated login path stamps on its session/principal — or a
+ * throw. There is deliberately NO overload that returns `false` on an
+ * unavailable policy: a caller cannot fail open by forgetting a branch.
+ */
+export async function requireTenantMfaPolicy(tenantId: string | null | undefined): Promise<boolean> {
+  const policy = await lookupTenantMfaPolicy(tenantId);
+  if (policy === "unavailable") throw new MfaPolicyUnavailableError(tenantId);
+  return policy === "required";
 }
 
 // ── The predicate ─────────────────────────────────────────────────────────────
@@ -298,11 +376,23 @@ function federatedPrincipal(req: any): any | undefined {
   return req?.user ?? req?.session?.passport?.user;
 }
 
-/** Does the tenant policy apply to this session? Session flag first, then the federated principal's login-time copy. */
+/**
+ * Does the tenant policy apply to this session? Session flag first, then the
+ * federated principal's login-time copy.
+ *
+ * The third state is handled here too, and it resolves to REQUIRED. No login
+ * path stamps `tenantMfaPolicy: "unavailable"` today — `requireTenantMfaPolicy`
+ * refuses the callback before a session exists — but the gate is the last place
+ * the question is asked, and "I could not tell" must never read as "no" on
+ * either side of that refusal (audit M-01).
+ */
 export function tenantMfaRequiredFor(req: any): boolean {
   const s = req?.session ?? {};
+  if (s.tenantMfaPolicy === "unavailable") return true;
   if (typeof s.tenantMfaRequired === "boolean") return s.tenantMfaRequired;
-  return federatedPrincipal(req)?.tenantMfaRequired === true;
+  const principal = federatedPrincipal(req);
+  if (principal?.tenantMfaPolicy === "unavailable") return true;
+  return principal?.tenantMfaRequired === true;
 }
 
 /** Has THIS session proven a second factor (see the module comment for the three clauses)? */

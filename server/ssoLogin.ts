@@ -48,7 +48,7 @@ import { Strategy as OidcStrategy } from "openid-client/passport";
 import { createHash, randomUUID } from "crypto";
 import { eq } from "drizzle-orm";
 import { db } from "./db";
-import { users, tenants, DEFAULT_TENANT_ID } from "@shared/schema";
+import { users, DEFAULT_TENANT_ID } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { auditLog, SecurityEvents } from "./security";
 import { recordLoginEvent, recordSessionCreation } from "./auth";
@@ -63,7 +63,7 @@ import { ensureTenantSamlStrategy } from "./samlAuth";
 import {
   bindableSubject, findLinkedUserId, recordSsoLink, linkedLoginRefusal, emailAutoLinkRefusal,
 } from "./ssoIdentityLinks";
-import { assuranceForOidcClaims, type MfaAssurance } from "./sessionAssurance";
+import { assuranceForOidcClaims, isMfaPolicyUnavailable, requireTenantMfaPolicy, type MfaAssurance } from "./sessionAssurance";
 
 const log = createChildLogger("sso-login");
 
@@ -303,10 +303,39 @@ function loginFailed(req: Request, res: Response, cfg: SsoConfig, reason: string
 }
 
 /**
+ * The tenant's MFA policy could not be READ (audit M-01). The identity resolved
+ * — this is not an authentication failure and must not look like one, because a
+ * `/login?error=sso_failed` redirect invites the operator to re-check the IdP
+ * while the real fault is the policy store. Answer the protocol's retryable
+ * refusal and mint nothing: a sign-in that cannot establish whether a second
+ * factor is required does not get to skip it.
+ */
+function ssoPolicyUnavailable(req: Request, res: Response, cfg: SsoConfig, err: unknown): void {
+  const reason = (err as any)?.message ?? String(err);
+  log.error(`per-tenant ${cfg.protocol.toUpperCase()} login refused: tenant MFA policy unavailable — ${reason}`, { configId: cfg.id, tenantId: cfg.tenantId });
+  auditLog(SecurityEvents.LOGIN_FAILURE, {
+    method: cfg.protocol, ssoConfigId: cfg.id, tenantId: cfg.tenantId, reason: "mfa_policy_unavailable",
+  }, req);
+  recordLoginEvent({ sub: undefined, email: undefined }, false, req, `${cfg.protocol}: mfa policy unavailable`)
+    .catch((e: any) => log.warn(`login-event record failed: ${e?.message ?? String(e)}`));
+  res.set("Retry-After", "5");
+  res.status(503).json({
+    message: "Sign-in is temporarily unavailable: this organization's multi-factor policy could not be read, and ExSIEM will not issue a session without it. Try again shortly.",
+    code: "mfa_policy_unavailable",
+    retryable: true,
+  });
+}
+
+/**
  * Regenerate the session (fixation), log the principal in, stamp the tenant
  * MFA flag the way the native login does, record the login event and the
  * session-audit row (which applies the max-concurrent-sessions cap), then
  * redirect home. Identical for SAML and OIDC.
+ *
+ * Exported so tests/session-mfa-assurance.test.ts can drive the real thing with
+ * a resolved identity and an unreadable policy store, and prove that no session
+ * is minted (audit M-01) — a source regex could not tell the ORDER of the
+ * policy read and `req.session.regenerate` apart.
  *
  * `mfaVerified` is stamped from ONE source: the assurance the verify attached
  * to the principal after classifying the IdP's signed claims/assertion
@@ -314,7 +343,23 @@ function loginFailed(req: Request, res: Response, cfg: SsoConfig, reason: string
  * federated session satisfied otherwise — a password-only IdP context leaves
  * the flag unset and isAuthenticated steps the session up.
  */
-function completeSsoLogin(req: any, res: Response, user: any, cfg: SsoConfig): void {
+export async function completeSsoLogin(req: any, res: Response, user: any, cfg: SsoConfig): Promise<void> {
+  const tenantId: string = user.tenantId || cfg.tenantId || DEFAULT_TENANT_ID;
+  // Resolve the tenant MFA policy BEFORE a session exists, through the SAME
+  // centralized function every other login path uses (audit M-01). This used to
+  // be a direct `tenants` query AFTER req.logIn, wrapped in a catch that left
+  // `req.session.tenantMfaRequired` unset — so a policy the store could not
+  // answer for became "no policy" on an already-minted session, and the gate,
+  // seeing neither a true session flag nor a true principal flag, let a
+  // password-only federated login through in an MFA-required tenant.
+  let tenantMfaRequired: boolean;
+  try {
+    tenantMfaRequired = await requireTenantMfaPolicy(tenantId);
+  } catch (e: any) {
+    if (isMfaPolicyUnavailable(e)) return ssoPolicyUnavailable(req, res, cfg, e);
+    log.error(`SSO tenant MFA policy resolution failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+    return ssoPolicyUnavailable(req, res, cfg, e);
+  }
   req.session.regenerate((regenErr: any) => {
     if (regenErr) {
       log.error(`SSO session regenerate failed: ${regenErr?.message ?? String(regenErr)}`, { stack: regenErr?.stack });
@@ -325,13 +370,7 @@ function completeSsoLogin(req: any, res: Response, user: any, cfg: SsoConfig): v
         log.error(`SSO session login failed: ${loginErr?.message ?? String(loginErr)}`, { stack: loginErr?.stack });
         return res.redirect("/login?error=sso_session");
       }
-      const tenantId: string = user.tenantId || cfg.tenantId || DEFAULT_TENANT_ID;
-      try {
-        const [row] = await db.select({ mfaRequired: tenants.mfaRequired }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-        req.session.tenantMfaRequired = (row as any)?.mfaRequired || false;
-      } catch (e: any) {
-        log.warn(`tenant MFA flag lookup failed: ${e?.message ?? String(e)}`);
-      }
+      req.session.tenantMfaRequired = tenantMfaRequired;
       const upstreamMfa: MfaAssurance | undefined = user.mfaAssurance;
       if (upstreamMfa?.satisfied === true) {
         req.session.mfaVerified = true;
@@ -445,9 +484,16 @@ export function registerSsoLoginRoutes(app: Express, deps: { authLimiter: Reques
     }
     passport.authenticate(name, (err: any, user: any, info: any) => {
       if (err || !user) {
+        // A stored SAML verify resolves the policy itself (samlAuth.ts) and
+        // surfaces an unreadable one as this error. It is not an authentication
+        // failure — answer retryably instead of redirecting to a login error.
+        if (isMfaPolicyUnavailable(err)) return ssoPolicyUnavailable(req, res, cfg, err);
         return loginFailed(req, res, cfg, err?.message ?? info?.message ?? "authentication failed");
       }
-      completeSsoLogin(req, res, user, cfg);
+      void completeSsoLogin(req, res, user, cfg).catch((e: any) => {
+        log.error(`SSO login completion failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+        if (!res.headersSent) res.redirect("/login?error=sso_session");
+      });
     })(req, res, next);
   };
   app.get("/api/auth/sso/:configId/callback", authLimiter, callback("GET"));
