@@ -3,6 +3,32 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1336.0] - 2026-09-21
+
+### Agents: Ed25519 signing of manifests and actions
+- The server derives one Ed25519 pair from `FIELD_ENCRYPTION_KEY` (else `SESSION_SECRET`) under the label `exsiem-agent-signing-ed25519-v1`; only the public half leaves the server (`GET /api/agents/signing-key`, the register/heartbeat answers, `GET /api/agents/manifest-key`, and every generated installer's `serverSigningKey`). The seed is deliberately independent of `AGENT_MANIFEST_SIGNING_KEY`, which sits on every endpoint as `UPDATE_VERIFY_TOKEN`.
+- Upgrade and add-on manifests carry `signatureEd25519` and `signingKeyId` beside the HMAC; pending actions carry `sigEd25519` over the canonical `agentId|actionType|params|createdAt|ttlSecs`, computed at delivery so a redelivery is identical.
+- The agent pins the key as `serverSigningKey` in `agent-config.json`: baked in by Linux, macOS, Windows script and `.exe`, `.deb` and Docker installers; otherwise pinned from the first register/heartbeat answer (trust-on-first-use, said once). A pinned key never changes from a remote source: a different offered key → `agent-tamper` `signing-key-mismatch`; a config push carrying it → `agent-tamper` `remote-signing-key`. With a key pinned, an unsigned, foreign or tampered manifest is refused (`verify-failed / bad-signature`) and an action that does not verify or was signed for another agent is refused before the permission check and reported as a failed result. With no key pinned yet the previous rules stand.
+- The self-updater sweeps stale `.old-<n>` images left by a Windows swap.
+- New gate `tests/agent-signing-ed25519.test.ts` (100 assertions, three real agent processes against a mock server); `agent-exe-build` pins the exe bake; security-regression 908.
+
+### Vulnerability pipeline: ten defects
+- dpkg inventory reported binary package names; distribution advisories are keyed on the source package (`libssl3` → `openssl`, `libc6` → `glibc`). The agent now reports `source`/`sourceVersion` when they differ, the scanner queries the source at its version, collapses one source's binaries into one query, and names the finding by the source. Removed-but-not-purged packages are no longer reported as installed.
+- rpm dropped the epoch (`1:3.0.7-24.el9` vs `3.0.7-25.el9`), so a patched host compared lower forever; the epoch is emitted when present with the source RPM.
+- Windows `Get-Package` parsing dropped every line but the last (CRLF); Alpine had no collector while three documents listed it as assessed (`/lib/apk/db/installed` is read now).
+- `mapOsToEcosystem` took the first digit anywhere in the Debian OS string (the kernel release made trixie `Debian:6`); `extractFixedIn` returned another release's fixed version from a multi-release USN; the 200-advisory detail cap discarded the whole scan (now 1,000 per scan, partial results recorded, nothing resolved until complete); NVD was fetched as one unpaged request of 200, oldest first (now paged at 2,000 up to 10,000); two scans of one host in flight duplicated findings (serialised per tenant/host/source).
+- `POST /api/agents/inventory` kept 2,000 packages and dropped the rest silently; the cap is 6,000 and an overflow is recorded as `packagesTruncated`.
+- Gates: vuln-scanner 73 → 100, nvd-software-matching 86 → 94, agent-package-inventory (new) 42, vulnerability-alerts hermetic under `EXSIEM_OFFLINE`, security-regression 907. Not exercised here: rpm, apk, Windows or macOS hosts, and any live OSV/NVD/MSRC response (egress is blocked). To confirm with egress: whether OSV answers `Ubuntu:22.04` or only `Ubuntu:22.04:LTS`.
+
+### Agent contract: rollout retry and verifier proof
+- A staged rollout no longer fails a member because enqueueing its update threw; the member stays pending with the attempt recorded in its row, is re-dispatched next tick, and fails for real after three attempts with the last error. An action created before the member write failed is recalled. `agent-staged-rollout` 80 → 115.
+- `POST /api/ais/verify-peer` requires the verifier to sign the request with its own key over `verifierInstanceId|verify_peer|sha256({nonce, peerInstanceId})|verifierTimestamp`, checked before the peer is looked up; the SDK's `verifyPeer()` signs. `agent-identity` 89 → 106, `ais-http-surface` 10 → 15.
+
+### Lint, module size, docs
+- `agent/**/*.js` is in the ESLint scope and the lint ratchet (CommonJS, Node globals, no type information); twenty agent modules cleaned of dead stores, the agent core cleared. `tests/lint-ratchet.test.ts` pins the scope.
+- The 3,700-line generic JSON dispatcher `parseJSON` moves from `server/logParsers.ts` to `server/parsers/jsonDispatch.ts` with exactly the imports it uses; the module-size baseline records the smaller file.
+- `agent/README.md`, `README.md`, `docs/CONFIGURATION.md`, `docs/AGENT_IDENTITY_SERVICE.md` and the API documents describe the signing key, the source-package matching, the KB → CVE mapping and the verifier proof.
+
 ## [2.1335.0] - 2026-09-21
 
 ### Fixed
