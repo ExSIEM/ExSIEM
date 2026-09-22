@@ -120,6 +120,39 @@ console.log("\n=== 3. the reference matches the live route table, both direction
     `the OpenAPI spec and the Markdown describe the same paths${specOnly.length || docOnly.length ? ` — spec-only ${specOnly.length}, markdown-only ${docOnly.length}` : ` (${specPaths.size})`}`);
 }
 
+console.log("\n=== 4. no description in the document is a hand edit ===");
+{
+  // WHAT THIS REPRODUCES. Four curated descriptions were written straight into
+  // docs/API_DOCUMENTATION.md — a file whose own header says it is generated —
+  // instead of into the generator's OVERRIDES map. They survived until the next
+  // regeneration, which silently replaced them with the heuristic's output
+  // ("Per-tenant forwarder authentication mode and legacy-window inventory
+  // (superadmin)" became "List forwarder auth inventorys"). Sections 1-3 compare
+  // WHICH endpoints the document lists; nothing compared what it SAYS about
+  // them, so the loss was invisible.
+  //
+  // This drives the same summaryFor() the generator writes with — not a retyped
+  // copy of it — so a hand edit is a mismatch, and a curated summary added to
+  // OVERRIDES is not.
+  const { summaryFor, OVERRIDES } = await import("../scripts/api-summaries");
+  const rows = [...doc.matchAll(/^\|\s*`([A-Z]+)`\s*\|\s*`([^`]+)`\s*\|\s*(.*?)\s*\|\s*$/gm)]
+    .map((m) => ({ method: m[1], path: m[2], described: m[3] }));
+  ok(rows.length > 900, `read ${rows.length} description rows out of the document`);
+
+  const drifted = rows.filter((r) => r.described !== summaryFor(r.method, r.path));
+  ok(drifted.length === 0,
+    `every description is the one the generator produces${drifted.length
+      ? ` — ${drifted.length} hand-edited, e.g. ` + drifted.slice(0, 3)
+          .map((r) => `${r.method} ${r.path}: "${r.described}" vs generator "${summaryFor(r.method, r.path)}"`).join("; ")
+      : ""}`);
+
+  // A curated summary is only worth curating if the map is where it lives. An
+  // emptied OVERRIDES would let the check above pass trivially against a
+  // document of pure heuristic output.
+  ok(Object.keys(OVERRIDES).length >= 15,
+    `the curated map is where curated summaries live (${Object.keys(OVERRIDES).length} entries)`);
+}
+
 console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} passed, ${failed} failed`);
 if (failures.length) for (const f of failures) console.log(`  - ${f}`);
 process.exit(failed > 0 ? 1 : 0);

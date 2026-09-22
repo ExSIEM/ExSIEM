@@ -32,6 +32,7 @@ import { readFileSync, writeFileSync } from "fs";
 import { resolve, join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { scanSource, type Route } from "./routeSourceScan";
+import { summaryFor } from "./api-summaries";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -69,55 +70,8 @@ async function loadInventory(): Promise<{ routes: Route[]; provenance: Provenanc
   }
 }
 
-// ── 2. Heuristic summaries (+ curated overrides for key endpoints) ─────────
-const OVERRIDES: Record<string, string> = {
-  "POST /api/auth/login": "Log in with email + password; returns a session cookie",
-  "POST /api/auth/register": "Create the first admin account (bootstrap)",
-  "GET /api/auth/user": "Get the current authenticated user",
-  "POST /api/auth/accept-eula": "Record EULA acceptance for the current user",
-  "GET /api/health": "Liveness/readiness probe (no auth)",
-  "GET /api/mobile/install-config": "Public base URL and origin guidance for mobile install",
-  "GET /api/meta/api-docs": "Version identity of the published API artifacts vs the running build",
-  "GET /api/meta/routes": "List every API route the server serves (admin)",
-  "POST /api/siem/logs/ingest": "Ingest a single structured log event",
-  "POST /api/siem/logs/ingest/batch": "Ingest a batch of log events ({\"logs\":[…]})",
-  "GET /api/siem/logs": "Search/filter security logs (superadmin: all tenants; ?tenantId to scope)",
-  "GET /api/siem/log-sources": "List log ingestion sources",
-  "GET /api/exql/syntax": "Full ExQL syntax reference and examples",
-  "POST /api/exql/execute": "Execute an ExQL query",
-  "GET /api/ai/harness/metrics": "AI harness 24h metrics (inferences, escalations, self-heal recoveries)",
-};
-
-function humanResource(seg: string): string {
-  return seg.replace(/-/g, " ").replace(/s$/, "");
-}
-
-function summaryFor(method: string, path: string): string {
-  const key = `${method} ${path}`;
-  if (OVERRIDES[key]) return OVERRIDES[key];
-  const segs = path.split("/").filter(Boolean); // ['api', ...]
-  const tail = segs[segs.length - 1];
-  const isParam = tail?.startsWith(":");
-  const resource = humanResource(segs[segs.length - (isParam ? 2 : 1)] ?? "resource");
-  const lastAction = !isParam && segs.length > 3 ? humanResource(tail) : "";
-  switch (method) {
-    case "GET":
-      if (isParam) return `Get ${resource} by ${tail!.slice(1)}`;
-      if (lastAction && !["api"].includes(lastAction)) return `Get ${resource} ${lastAction}`.trim();
-      return `List ${resource}s`;
-    case "POST":
-      if (lastAction) return `${cap(lastAction)} ${resource}`.trim();
-      return `Create ${resource}`;
-    case "PUT":
-    case "PATCH":
-      return `Update ${resource}${isParam ? "" : ""}`;
-    case "DELETE":
-      return `Delete ${resource}${isParam ? ` by ${tail!.slice(1)}` : ""}`;
-    default:
-      return `${method} ${path}`;
-  }
-}
-function cap(s: string) { return s.charAt(0).toUpperCase() + s.slice(1); }
+// ── 2. Summaries live in their own module so a test can read the same
+//    function the generator writes with (see scripts/api-summaries.ts).
 
 // Endpoints reachable without a session.
 const PUBLIC = new Set([

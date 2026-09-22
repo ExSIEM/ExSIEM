@@ -1,0 +1,78 @@
+/**
+ * The one-line description each documented endpoint carries.
+ *
+ * WHY ITS OWN MODULE. These summaries used to live inside the generator, which
+ * meant the only readable copy of them was its OUTPUT — and four curated
+ * descriptions were duly hand-written straight into docs/API_DOCUMENTATION.md,
+ * a file whose own first line says it is generated. The next regeneration
+ * replaced them with the heuristic's "List forwarder auth inventorys" and
+ * nothing noticed, because no check compared the document's descriptions with
+ * the ones the generator would produce.
+ *
+ * Splitting the summaries out makes that comparison possible without booting
+ * the app: scripts/generate-openapi.ts writes them, and
+ * tests/api-reference-matches-routes.test.ts reads the SAME function and
+ * requires every row in the published document to match it. A curated summary
+ * therefore belongs in OVERRIDES below, never in the document.
+ *
+ * #StumpIndustriesLLC;)
+ */
+
+export const OVERRIDES: Record<string, string> = {
+  "POST /api/auth/login": "Log in with email + password; returns a session cookie",
+  "POST /api/auth/register": "Create the first admin account (bootstrap)",
+  "GET /api/auth/user": "Get the current authenticated user",
+  "POST /api/auth/accept-eula": "Record EULA acceptance for the current user",
+  "GET /api/health": "Liveness/readiness probe (no auth)",
+  "GET /api/mobile/install-config": "Public base URL and origin guidance for mobile install",
+  "GET /api/meta/api-docs": "Version identity of the published API artifacts vs the running build",
+  "GET /api/meta/routes": "List every API route the server serves (admin)",
+  "POST /api/siem/logs/ingest": "Ingest a single structured log event",
+  "POST /api/siem/logs/ingest/batch": "Ingest a batch of log events ({\"logs\":[…]})",
+  "GET /api/siem/logs": "Search/filter security logs (superadmin: all tenants; ?tenantId to scope)",
+  "GET /api/siem/log-sources": "List log ingestion sources",
+  "GET /api/exql/syntax": "Full ExQL syntax reference and examples",
+  "POST /api/exql/execute": "Execute an ExQL query",
+  "GET /api/ai/harness/metrics": "AI harness 24h metrics (inferences, escalations, self-heal recoveries)",
+  "POST /api/cases/take-next": "Claim the highest-scoring unassigned open case (FOR UPDATE SKIP LOCKED) and return it already assigned",
+  // These four used to live as HAND EDITS in docs/API_DOCUMENTATION.md, which is
+  // a generated file: the next regeneration silently replaced them with the
+  // heuristic's "List forwarder auth inventorys". A curated summary belongs
+  // HERE, where regenerating preserves it — the document is an output.
+  "GET /api/admin/forwarder-auth-inventory": "Per-tenant forwarder authentication mode and legacy-window inventory (superadmin)",
+  "GET /api/agents/signing-key": "Get the server's agent signing public key ({publicKey, keyId, algorithm: \"ed25519\"}); agent-authenticated",
+  "POST /api/auth/mfa-step-up": "Prove the second factor for the current session (tenant MFA step-up)",
+  "POST /api/tenants/:id/forwarder-legacy-window": "Grant a dated legacy window (identifier-only forwarder ingest, max 90 days)",
+  "DELETE /api/tenants/:id/forwarder-legacy-window": "Close a legacy window early",
+};
+
+export function humanResource(seg: string): string {
+  return seg.replace(/-/g, " ").replace(/s$/, "");
+}
+
+export function summaryFor(method: string, path: string): string {
+  const key = `${method} ${path}`;
+  if (OVERRIDES[key]) return OVERRIDES[key];
+  const segs = path.split("/").filter(Boolean); // ['api', ...]
+  const tail = segs[segs.length - 1];
+  const isParam = tail?.startsWith(":");
+  const resource = humanResource(segs[segs.length - (isParam ? 2 : 1)] ?? "resource");
+  const lastAction = !isParam && segs.length > 3 ? humanResource(tail) : "";
+  switch (method) {
+    case "GET":
+      if (isParam) return `Get ${resource} by ${tail!.slice(1)}`;
+      if (lastAction && !["api"].includes(lastAction)) return `Get ${resource} ${lastAction}`.trim();
+      return `List ${resource}s`;
+    case "POST":
+      if (lastAction) return `${cap(lastAction)} ${resource}`.trim();
+      return `Create ${resource}`;
+    case "PUT":
+    case "PATCH":
+      return `Update ${resource}${isParam ? "" : ""}`;
+    case "DELETE":
+      return `Delete ${resource}${isParam ? ` by ${tail!.slice(1)}` : ""}`;
+    default:
+      return `${method} ${path}`;
+  }
+}
+function cap(s: string) { return s.charAt(0).toUpperCase() + s.slice(1); }

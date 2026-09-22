@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
@@ -29,6 +29,8 @@ import {
   Filter,
   Zap,
   Settings2,
+  Inbox,
+  Keyboard,
   ExternalLink as ExternalLinkIcon,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -691,6 +693,49 @@ function BulkActionsDialog({
   );
 }
 
+// ─── Keyboard shortcuts ───────────────────────────────────────────────────────
+
+/**
+ * The keys, written down where an analyst can find them. A shortcut nobody is
+ * told about is a shortcut nobody uses, and the whole point of these is that the
+ * triage loop stops costing mouse trips.
+ */
+const SHORTCUTS: ReadonlyArray<readonly [string, string]> = [
+  ["t", "Take the next case — claims the highest-scoring unassigned case and opens it"],
+  ["j / ↓", "Move down the queue"],
+  ["k / ↑", "Move up the queue"],
+  ["Enter", "Open the case under the cursor"],
+  ["a", "Assign the case under the cursor to me"],
+  ["x", "Select the case under the cursor (for bulk actions)"],
+  ["/", "Jump to search"],
+  ["Esc", "Clear the cursor and the selection"],
+  ["?", "This list"],
+];
+
+function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Keyboard className="h-4 w-4" /> Keyboard shortcuts
+          </DialogTitle>
+        </DialogHeader>
+        <div className="space-y-1.5">
+          {SHORTCUTS.map(([key, what]) => (
+            <div key={key} className="flex items-start gap-3 text-sm">
+              <kbd className="min-w-[3.5rem] shrink-0 rounded border bg-muted px-1.5 py-0.5 text-center font-mono text-xs">
+                {key}
+              </kbd>
+              <span className="text-muted-foreground">{what}</span>
+            </div>
+          ))}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // ─── Main Cases Page ──────────────────────────────────────────────────────────
 
 export default function Cases() {
@@ -710,6 +755,56 @@ export default function Cases() {
   const [bulkOpen, setBulkOpen] = useState(false);
   const [slaSettingsOpen, setSlaSettingsOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // Which row the keyboard is on. -1 = nothing focused yet, so the first `j`
+  // lands on the top of the queue, which is the case that should be worked next.
+  const [cursor, setCursor] = useState(-1);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef<Array<HTMLTableRowElement | null>>([]);
+
+  // ── Take next ───────────────────────────────────────────────────────────
+  // One action for "give me the next thing to work on": the server claims the
+  // highest-scoring unassigned open case atomically and hands it back already
+  // assigned. Replaces read-the-queue → pick → open → find assignment → choose
+  // yourself → confirm, every case, all day.
+  const takeNext = useMutation({
+    mutationFn: async () => apiJson("/api/cases/take-next", "POST"),
+    onSuccess: (data: any) => {
+      if (!data?.taken) {
+        toast({ title: "Queue is clear", description: "Nothing unassigned is waiting." });
+        return;
+      }
+      // Deliberate fire-and-forget: the refetch is a display refresh, and the
+      // navigation below does not wait on it.
+      void queryClient.invalidateQueries({ queryKey: ["/api/cases"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/cases/stats/summary"] });
+      toast({
+        title: `Took “${data.taken.title}”`,
+        description: `Triage score ${data.taken.triageScore ?? 0} — it is yours and open.`,
+      });
+      // Straight into the work. The point of one action is that it ends with
+      // the case in front of you, not with a refreshed list to click again.
+      setLocation(`/cases/${data.taken.id}`);
+    },
+    onError: (err: any) =>
+      toast({ title: "Could not take the next case", description: String(err?.message ?? err), variant: "destructive" }),
+  });
+
+  // Claim the case under the cursor without leaving the queue. `take-next`
+  // answers "what should I work on"; this answers "that one, and I am on it" —
+  // which is the other half of the loop, and used to be three clicks and a
+  // dialog.
+  const assignToMe = useMutation({
+    mutationFn: async (id: string) =>
+      apiJson(`/api/cases/${id}`, "PATCH", { assignedTo: myUserId }),
+    onSuccess: (_d, id) => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/cases"] });          // display refresh
+      void queryClient.invalidateQueries({ queryKey: ["/api/cases/stats/summary"] });
+      toast({ title: "Assigned to you", description: `Case ${String(id).slice(0, 8)}… is yours.` });
+    },
+    onError: (err: any) =>
+      toast({ title: "Assign failed", description: String(err?.message ?? err), variant: "destructive" }),
+  });
 
   // Live queue: any case event for this tenant refreshes the list and stats
   // immediately — the 30s poll stays as the fallback for a dropped socket.
@@ -828,6 +923,101 @@ export default function Cases() {
     }
   };
 
+  // ── Eyes on glass: the whole loop without the mouse ────────────────────────
+  // An analyst working a queue does the same five things all day — move down,
+  // open, claim, mark, search. Every one of those as a mouse trip is a second of
+  // their own mean-time-to-acknowledge, which this product then scores them on.
+  // So they are keys, the same ones every triage tool uses (j/k from mutt and
+  // Gmail, / for search, ? for help), and the row under the cursor is visibly
+  // focused so "eyes on glass" means looking at one place, not hunting a pointer.
+  const openCursor = useCallback((idx: number) => {
+    const c = casesData[idx];
+    if (c) setLocation(`/cases/${c.id}`);
+  }, [casesData, setLocation]);
+
+  // A page or filter change re-renders a different set of rows under the same
+  // index; leaving the cursor where it was would silently point it at a
+  // different case, and `a` would then claim one the analyst never looked at.
+  useEffect(() => { setCursor(-1); }, [casePage, debouncedSearch, statusFilter, priorityFilter, queueTab]);
+
+  // Keep the focused row on screen. A cursor that scrolls off is a cursor that
+  // acts on something invisible.
+  useEffect(() => {
+    if (cursor < 0) return;
+    rowRefs.current[cursor]?.scrollIntoView({ block: "nearest" });
+  }, [cursor]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // Never steal a keystroke from something being typed into, and never from
+      // a modal — a dialog owns the keyboard while it is open.
+      const t = e.target as HTMLElement | null;
+      const tag = t?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || t?.isContentEditable) {
+        if (e.key === "Escape") (t as HTMLElement).blur();
+        return;
+      }
+      if (createOpen || bulkOpen || slaSettingsOpen || shortcutsOpen) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const last = casesData.length - 1;
+      switch (e.key) {
+        case "j":
+        case "ArrowDown":
+          e.preventDefault();
+          setCursor((i) => Math.min(last, i + 1));
+          return;
+        case "k":
+        case "ArrowUp":
+          e.preventDefault();
+          setCursor((i) => Math.max(0, i - 1));
+          return;
+        case "Enter":
+          if (cursor >= 0) { e.preventDefault(); openCursor(cursor); }
+          return;
+        case "t":
+          e.preventDefault();
+          if (!takeNext.isPending) takeNext.mutate();
+          return;
+        case "a": {
+          if (cursor < 0) return;
+          e.preventDefault();
+          const c = casesData[cursor];
+          if (!c || !myUserId) return;
+          if (c.assignedTo === myUserId) {
+            toast({ title: "Already yours", description: c.title });
+            return;
+          }
+          assignToMe.mutate(c.id);
+          return;
+        }
+        case "x": {
+          if (cursor < 0) return;
+          e.preventDefault();
+          const c = casesData[cursor];
+          if (c) toggleSelect(c.id);
+          return;
+        }
+        case "/":
+          e.preventDefault();
+          searchRef.current?.focus();
+          return;
+        case "?":
+          e.preventDefault();
+          setShortcutsOpen(true);
+          return;
+        case "Escape":
+          setCursor(-1);
+          setSelected(new Set());
+          return;
+        default:
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [casesData, cursor, myUserId, createOpen, bulkOpen, slaSettingsOpen, shortcutsOpen,
+      openCursor, takeNext, assignToMe, toast]);
+
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
@@ -880,6 +1070,29 @@ export default function Cases() {
               <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
                 <CardTitle className="text-lg">Cases</CardTitle>
                 <div className="flex items-center gap-2 flex-wrap">
+                  <Button
+                    size="sm"
+                    onClick={() => takeNext.mutate()}
+                    disabled={takeNext.isPending}
+                    data-testid="button-take-next"
+                    aria-label="Take the next case (t)"
+                    title="Claim the highest-scoring unassigned case and open it — shortcut: t"
+                  >
+                    {takeNext.isPending
+                      ? <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+                      : <Inbox className="mr-1 h-4 w-4" />}
+                    Take next
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShortcutsOpen(true)}
+                    aria-label="Keyboard shortcuts"
+                    title="Keyboard shortcuts (?)"
+                    data-testid="button-shortcuts"
+                  >
+                    <Keyboard className="h-4 w-4" />
+                  </Button>
                   {selected.size > 0 && (
                     <Button
                       variant="outline"
@@ -935,10 +1148,12 @@ export default function Cases() {
                 <div className="relative flex-1">
                   <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                   <Input
-                    placeholder="Search by ID, title, or description…"
+                    ref={searchRef}
+                    placeholder="Search by ID, title, or description…   (press / )"
                     className="pl-8"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
+                    data-testid="input-case-search"
                   />
                 </div>
 
@@ -1024,11 +1239,17 @@ export default function Cases() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {casesData.map((c) => (
+                      {casesData.map((c, idx) => (
                         <TableRow
                           key={c.id}
-                          className="cursor-pointer hover:bg-muted/50"
-                          onClick={() => setLocation(`/cases/${c.id}`)}
+                          ref={(el) => { rowRefs.current[idx] = el; }}
+                          data-testid={`case-row-${idx}`}
+                          data-focused={cursor === idx ? "true" : undefined}
+                          className={cn(
+                            "cursor-pointer hover:bg-muted/50",
+                            cursor === idx && "bg-primary/10 ring-1 ring-inset ring-primary/40",
+                          )}
+                          onClick={() => { setCursor(idx); setLocation(`/cases/${c.id}`); }}
                         >
                           <TableCell onClick={(e) => e.stopPropagation()}>
                             <Checkbox
@@ -1177,6 +1398,8 @@ export default function Cases() {
           open={slaSettingsOpen}
           onClose={() => setSlaSettingsOpen(false)}
         />
+
+        <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       </div>
     </RoleGuard>
   );

@@ -7057,6 +7057,35 @@ Escalation only ever comes from the background sweep, never from your own edits
 — raising a case's severity and then being told the platform escalated it is
 how a notification channel gets muted.
 
+### 7. Work it without the mouse
+
+Ordering the queue correctly only helps if getting into the work is cheap. The
+old loop was six interactions per case — read the queue, pick a row, open it,
+find assignment, choose yourself, confirm — and all six land inside the
+analyst's own mean-time-to-acknowledge.
+
+**Take next** (the button, or press `t`) is the whole loop in one action: the
+server claims the highest-scoring *unassigned, not-yet-closed* case in your
+workspace, assigns it to you, and opens it. Two analysts pressing it at the same
+moment get two different cases — the claim is a single locking statement
+(`FOR UPDATE SKIP LOCKED`), so nobody silently starts work somebody else already
+owns. An empty queue says so; it is not an error.
+
+Everything else on the queue is a key, so eyes stay on the screen:
+
+| Key | What it does |
+|---|---|
+| `t` | Take the next case — claim the top of the queue and open it |
+| `j` / `k` (or `↓` / `↑`) | Move down / up the queue; the focused row is highlighted |
+| `Enter` | Open the focused case |
+| `a` | Assign the focused case to me, without leaving the queue |
+| `x` | Select the focused case for a bulk action |
+| `/` | Jump to search |
+| `Esc` | Clear the cursor and the selection |
+| `?` | Show this list |
+
+Keys are ignored while you are typing in a field or a dialog is open.
+
 ---
 
 ## Soak Testing — `generate_seclogs`

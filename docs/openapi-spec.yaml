@@ -467,11 +467,6 @@ paths:
           description: Not found
         500:
           description: Server error
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
       security:
         -
           cookieAuth: []
@@ -1841,22 +1836,6 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
-  /api/agents/signing-key:
-    get:
-      tags:
-        - agents
-      summary: Get the server's agent signing public key
-      operationId: get_api_agents_signing_key
-      responses:
-        200:
-          description: '{ publicKey (base64 SPKI Ed25519), keyId (first 8 hex of sha256 over the DER), algorithm: "ed25519" }'
-        401:
-          description: Authentication required (agent Bearer key)
-        503:
-          description: No signing key (server has no master secret)
-      security:
-        -
-          apiKeyAuth: []
   /api/agents/queries/{queryId}/result:
     post:
       tags:
@@ -2172,6 +2151,30 @@ paths:
           application/json:
             schema:
               type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/agents/signing-key:
+    get:
+      tags:
+        - agents
+      summary: "Get the server's agent signing public key ({publicKey, keyId, algorithm: \"ed25519\"}); agent-authenticated"
+      operationId: get_api_agents_signing_key
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
       security:
         -
           cookieAuth: []
@@ -7418,6 +7421,35 @@ paths:
           description: Not found
         500:
           description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/cases/take-next:
+    post:
+      tags:
+        - cases
+      summary: Claim the highest-scoring unassigned open case (FOR UPDATE SKIP LOCKED) and return it already assigned
+      operationId: post_api_cases_take_next
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
       security:
         -
           cookieAuth: []
@@ -30654,12 +30686,12 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
-  /api/tenants/{id}/forwarder-secret:
-    post:
+  /api/tenants/{id}/forwarder-legacy-window:
+    delete:
       tags:
         - tenants
-      summary: Forwarder secret forwarder secret
-      operationId: post_api_tenants_id_forwarder_secret
+      summary: Close a legacy window early
+      operationId: delete_api_tenants_id_forwarder_legacy_window
       responses:
         200:
           description: Success
@@ -30681,21 +30713,15 @@ paths:
           schema:
             type: string
           description: id identifier
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
       security:
         -
           cookieAuth: []
         -
           apiKeyAuth: []
-  /api/tenants/{id}/forwarder-legacy-window:
     post:
       tags:
         - tenants
-      summary: Grant a dated legacy window for identifier-only forwarder ingest (max 90 days)
+      summary: "Grant a dated legacy window (identifier-only forwarder ingest, max 90 days)"
       operationId: post_api_tenants_id_forwarder_legacy_window
       responses:
         200:
@@ -30728,11 +30754,12 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
-    delete:
+  /api/tenants/{id}/forwarder-secret:
+    post:
       tags:
         - tenants
-      summary: Close a forwarder legacy window early
-      operationId: delete_api_tenants_id_forwarder_legacy_window
+      summary: Forwarder secret forwarder secret
+      operationId: post_api_tenants_id_forwarder_secret
       responses:
         200:
           description: Success

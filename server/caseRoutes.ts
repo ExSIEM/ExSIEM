@@ -780,6 +780,36 @@ export function _resetCaseTablesForTests(): void { _caseTablesReady = null; }
 
 // ─── Route registration ───────────────────────────────────────────────────────
 
+/**
+ * Claim the highest-scoring unassigned open case for one analyst, atomically.
+ *
+ * Exported so tests/case-take-next.test.ts drives THIS statement rather than a
+ * retyped copy of it — a concurrency guarantee asserted against a paraphrase is
+ * a guarantee about the paraphrase.
+ *
+ * Returns null when nothing is waiting, which is an ordinary outcome.
+ */
+export async function takeNextCaseRow(
+  tenantId: string,
+  userId: string,
+): Promise<{ id: string; title: string; triage_score: number } | null> {
+  const taken = await db.execute(sql`
+    UPDATE cases SET assigned_to = ${userId}, updated_at = NOW()
+     WHERE id = (
+       SELECT id FROM cases
+        WHERE tenant_id = ${tenantId}
+          AND assigned_to IS NULL
+          AND status NOT IN ('resolved', 'closed')
+        ORDER BY triage_score DESC, created_at DESC
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+     )
+     RETURNING id, title, triage_score
+  `);
+  return ((taken.rows ?? []) as Array<{ id: string; title: string; triage_score: number }>)[0] ?? null;
+}
+
+
 export function registerCaseRoutes(app: any) {
   const ensureTablesOnce = ensureCaseTables;
 
@@ -1054,6 +1084,59 @@ export function registerCaseRoutes(app: any) {
     }
     return null;
   }
+
+  // ── POST /api/cases/take-next ───────────────────────────────────────────
+  //
+  // "Give me the next thing to work on", as ONE call.
+  //
+  // Without it the triage loop is: read the queue, decide which row, open it,
+  // find assignment, pick yourself, confirm, start. Six interactions before any
+  // investigation happens, repeated for every case, all day — and every one of
+  // those seconds lands in the analyst's own mean-time-to-acknowledge, which is
+  // a number this product scores them on. A platform that grades people on
+  // latency it imposes is grading its own UI.
+  //
+  // Now: one action takes the highest-scoring unassigned open case and hands it
+  // over, already yours.
+  //
+  // FOR UPDATE SKIP LOCKED is the whole trick and it is not decoration. Two
+  // analysts pressing this at the same moment must get DIFFERENT cases; a plain
+  // `SELECT … LIMIT 1` then `UPDATE` gives them both the same row and one of
+  // them silently steals it from the other. SKIP LOCKED makes the second
+  // transaction step over the row the first has locked and take the next one
+  // down the queue, which is exactly the shift-handover behaviour wanted.
+  app.post("/api/cases/take-next", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const tenantId: string = req.tenantId;
+      const userId: string = req.user?.claims?.sub ?? req.user?.id;
+      if (!userId) return res.status(400).json({ error: "No user id on the session" });
+      await ensureCaseTables();
+
+      const row = await takeNextCaseRow(tenantId, userId);
+
+      // An empty queue is a SUCCESS, not an error — "nothing is waiting" is the
+      // answer an analyst wants at the end of a shift, and a 404 would render
+      // as a failure toast.
+      if (!row) return res.json({ taken: null, reason: "no unassigned open case is waiting" });
+
+      await logActivity(row.id, tenantId, "assignment",
+        `Took the next case from the queue (triage score ${row.triage_score})`,
+        userId, "", userId);
+      await rescoreCases([row.id]);
+
+      const [full] = await db.select().from(cases)
+        .where(and(eq(cases.id, row.id), eq(cases.tenantId, tenantId))).limit(1);
+      auditLog(SecurityEvents.CASE_ASSIGNED, {
+        caseId: row.id, caseTitle: row.title, assignedTo: userId, previousAssignee: null,
+        description: `Case ${row.id} taken from the queue`,
+      }, req);
+      emitCaseEvent("updated", tenantId, full);
+      res.json({ taken: full });
+    } catch (error: any) {
+      caseLog.error(`POST /api/cases/take-next failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
 
   // ── POST /api/cases ───────────────────────────────────────────────────────
   app.post("/api/cases", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {

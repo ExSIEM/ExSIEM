@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1341.0 · 1166 endpoints · generated from the live route table.
+> Version 2.1341.0 · 1167 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -8,12 +8,12 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 
 ## Contents
 - [_debug](#_debug) (1)
-- [admin](#admin) (4)
+- [admin](#admin) (5)
 - [agent-detection-rules](#agent-detection-rules) (4)
 - [agent-enrollment-tokens](#agent-enrollment-tokens) (3)
 - [agent-groups](#agent-groups) (4)
 - [agent-version](#agent-version) (1)
-- [agents](#agents) (47)
+- [agents](#agents) (48)
 - [ai](#ai) (20)
 - [ai-agent](#ai-agent) (7)
 - [ai-analyses](#ai-analyses) (2)
@@ -29,7 +29,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [attack-chains](#attack-chains) (5)
 - [attack-paths](#attack-paths) (6)
 - [audit-events](#audit-events) (1)
-- [auth](#auth) (37)
+- [auth](#auth) (38)
 - [azure-collectors](#azure-collectors) (6)
 - [backup](#backup) (1)
 - [backups](#backups) (8)
@@ -40,7 +40,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [breach-assessments](#breach-assessments) (6)
 - [breach-likelihood](#breach-likelihood) (3)
 - [calculated-roi-metrics](#calculated-roi-metrics) (1)
-- [cases](#cases) (24)
+- [cases](#cases) (25)
 - [causality](#causality) (2)
 - [chart](#chart) (1)
 - [clickhouse](#clickhouse) (3)
@@ -163,7 +163,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [system-security](#system-security) (5)
 - [system-settings](#system-settings) (1)
 - [system-status](#system-status) (1)
-- [tenants](#tenants) (9)
+- [tenants](#tenants) (11)
 - [themes](#themes) (5)
 - [threat-actors](#threat-actors) (3)
 - [threat-hunts](#threat-hunts) (14)
@@ -592,6 +592,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/cases/:id/ticket` | Ticket ticket |
 | `GET` | `/api/cases/deleted` | List deleteds |
 | `GET` | `/api/cases/stats/summary` | Get summary summary |
+| `POST` | `/api/cases/take-next` | Claim the highest-scoring unassigned open case (FOR UPDATE SKIP LOCKED) and return it already assigned |
 
 ## causality
 
@@ -2009,9 +2010,9 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/tenants` | Create tenant |
 | `GET` | `/api/tenants/:id` | Get tenant by id |
 | `PATCH` | `/api/tenants/:id` | Update tenant |
-| `POST` | `/api/tenants/:id/forwarder-secret` | Forwarder secret forwarder secret |
-| `POST` | `/api/tenants/:id/forwarder-legacy-window` | Grant a dated legacy window (identifier-only forwarder ingest, max 90 days) |
 | `DELETE` | `/api/tenants/:id/forwarder-legacy-window` | Close a legacy window early |
+| `POST` | `/api/tenants/:id/forwarder-legacy-window` | Grant a dated legacy window (identifier-only forwarder ingest, max 90 days) |
+| `POST` | `/api/tenants/:id/forwarder-secret` | Forwarder secret forwarder secret |
 | `POST` | `/api/tenants/:id/rotate-agent-id` | Rotate agent id rotate agent id |
 | `GET` | `/api/tenants/current` | List currents |
 | `GET` | `/api/tenants/health` | List healths |
