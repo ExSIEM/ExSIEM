@@ -208,6 +208,18 @@ export function scoreCase(input: CaseTriageInput): CaseTriageResult {
 }
 
 /**
+ * Bands in order, lowest first. Escalation compares POSITIONS in this list
+ * rather than raw scores: "climbed a band" is a statement an analyst can act
+ * on, where "went from 61 to 63" is not.
+ */
+export const BAND_ORDER: readonly CasePriority[] = ["low", "medium", "high", "critical"];
+
+/** How far up BAND_ORDER a score sits. */
+export function bandRank(score: number): number {
+  return BAND_ORDER.indexOf(bandForScore(score));
+}
+
+/**
  * The band a score falls in, for a case nobody has prioritised by hand. Used
  * for the queue badge so the colour an analyst sees and the number agree.
  */

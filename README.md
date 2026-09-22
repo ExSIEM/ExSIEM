@@ -7031,6 +7031,32 @@ Scores refresh on every write to a case and once a minute in the background, so
 the clock-driven half does not go stale. `?sort=created` on the list restores
 the old newest-first order.
 
+**Escalation is automatic, and there is nothing to switch on.** When a case
+climbs a band on its own — its SLA ran down, nobody picked it up, its offense
+got worse — the platform, on its own:
+
+- **marks it**, raising the case to that band so the queue badge agrees,
+- **records it** on the case timeline with the factors that carried it over, so
+  the escalation is part of the chain of custody rather than a notification
+  somebody deleted,
+- **tells you**, one digest per tenant per sweep through whatever integrations
+  you have connected (Slack, Teams, email), and pushes a live event so an open
+  queue reorders itself.
+
+Three rules keep that from becoming noise:
+
+- It fires on the **crossing**, once. A case that sits at 80 for a week is one
+  message, not ten thousand.
+- **Cooling off is not news.** A case that drops back down says nothing, and can
+  escalate again later if it climbs again.
+- It **never overrules a person**. A case whose priority an analyst has set is
+  held in that band, so it never becomes an escalation candidate and the
+  platform stays quiet about a case a human has already judged.
+
+Escalation only ever comes from the background sweep, never from your own edits
+— raising a case's severity and then being told the platform escalated it is
+how a notification channel gets muted.
+
 ---
 
 ## Soak Testing — `generate_seclogs`

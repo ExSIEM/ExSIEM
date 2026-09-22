@@ -142,7 +142,70 @@ async function main(): Promise<void> {
   ok(afterById.get(closedCritical)!.triage_score === 0,
     "…and the closed case was not, so the batch budget goes to the queue people actually work");
 
-  console.log("\n=== 5. nothing is left behind ===");
+  console.log("\n=== 5. escalation fires on the climb, once, and never over a person ===");
+  {
+    const escCount = async (id: string) => Number((await rows(sql`
+      SELECT count(*)::int AS n FROM case_activities WHERE case_id = ${id} AND activity_type = 'escalation'`))[0]?.n ?? -1);
+
+    // A quiet case: medium, owned, plenty of runway. Scored, no escalation.
+    const climber = await mk({ title: "climbs on its own", severity: "high", assigned: OWNER, slaHours: 48 });
+    await rescoreStaleBatch(new Date(), 500);
+    const settled = Number((await rows(sql`SELECT triage_score FROM cases WHERE id = ${climber}`))[0]?.triage_score ?? -1);
+    ok(settled < 50, `it starts below the high band  [${settled}]`);
+    ok(await escCount(climber) === 0, "…and nothing escalated, because it did not climb into one");
+
+    // Its SLA runs out and nobody picked it up. This is the whole feature: the
+    // platform noticing, with no one having touched the case.
+    await db.execute(sql`UPDATE cases SET sla_deadline = NOW() - INTERVAL '3 hours', assigned_to = NULL WHERE id = ${climber}`);
+    await rescoreStaleBatch(new Date(), 500);
+    const climbed = (await rows(sql`SELECT triage_score, priority, priority_pinned FROM cases WHERE id = ${climber}`))[0];
+    ok(climbed.triage_score >= 50, `its score climbed into the high band unaided  [${climbed.triage_score}]`);
+    ok(await escCount(climber) === 1, "…and exactly one escalation was recorded on the timeline");
+    ok(climbed.priority === "high" || climbed.priority === "critical",
+      `…the case was marked ${climbed.priority}, so the queue's badge agrees without an analyst doing anything`);
+    const entry = (await rows(sql`
+      SELECT content, old_value, new_value FROM case_activities
+       WHERE case_id = ${climber} AND activity_type = 'escalation' LIMIT 1`))[0];
+    ok(/triage score \d+/.test(String(entry.content)) && String(entry.content).includes("SLA"),
+      `…and the record says WHY, not just that it happened  [${String(entry.content).slice(0, 80)}…]`);
+    ok(entry.new_value === climbed.priority, "…with the band it moved to recorded as the new value");
+
+    // The latch. Sweeping again changes nothing, which is what keeps this from
+    // being a notification every minute for as long as the case is open.
+    await rescoreStaleBatch(new Date(), 500);
+    ok(await escCount(climber) === 1, "a second sweep with nothing changed escalates nothing — the crossing is latched");
+
+    // Cooling off is not news, and must not block a later climb.
+    await db.execute(sql`UPDATE cases SET sla_deadline = NOW() + INTERVAL '48 hours', assigned_to = ${OWNER} WHERE id = ${climber}`);
+    await rescoreStaleBatch(new Date(), 500);
+    ok(await escCount(climber) === 1, "…and a case that cools back down records no escalation for going DOWN");
+
+    // AN ANALYST'S JUDGEMENT KEEPS THE PLATFORM QUIET. This is the property
+    // worth pinning, and it is the CLAMP that provides it rather than the
+    // `priority_pinned = false` guard on the priority write: a pinned case's
+    // score is held inside that analyst's band, so the band escalation computes
+    // can never disagree with the priority they set, and a case pinned below
+    // `high` never becomes an escalation candidate at all. (Written first as
+    // "automation did not overwrite the priority", that assertion could not
+    // fail — the overwrite is unreachable, so removing the guard left it green.
+    // The guard stays as a second line; this asserts the first.)
+    const pinned = await mk({ title: "analyst said medium", severity: "critical", assigned: null,
+      slaHours: -5, priority: "medium", pinned: true });
+    await rescoreStaleBatch(new Date(), 500);
+    const after = (await rows(sql`SELECT priority, priority_pinned, triage_score FROM cases WHERE id = ${pinned}`))[0];
+    const unpinnedTwin = await mk({ title: "same case, nobody judged it", severity: "critical", assigned: null, slaHours: -5 });
+    await rescoreStaleBatch(new Date(), 500);
+    const twin = (await rows(sql`SELECT priority, triage_score FROM cases WHERE id = ${unpinnedTwin}`))[0];
+    ok(twin.triage_score >= 50 && (await escCount(unpinnedTwin)) === 1,
+      `the identical case nobody judged escalates on its own  [${twin.triage_score}, ${twin.priority}]`);
+    ok(after.triage_score <= 49,
+      `…while the analyst's medium holds the same facts inside the medium band  [${after.triage_score}]`);
+    ok(await escCount(pinned) === 0,
+      "…so it never became an escalation candidate, and the platform stayed quiet about a case a human already judged");
+    ok(after.priority === "medium", `…with their priority untouched  [${after.priority}]`);
+  }
+
+  console.log("\n=== 6. nothing is left behind ===");
   await purgeTenantVia(exec, TENANT);
   const left = await rows(sql`SELECT count(*)::int AS n FROM cases WHERE tenant_id = ${TENANT}`);
   ok(Number(left[0]?.n ?? -1) === 0, "every case this gate created is gone");

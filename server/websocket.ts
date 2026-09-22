@@ -790,6 +790,12 @@ class WebSocketManager {
     this.broadcastToChannel(tenantId, "cases", "case:sla-breached", kase);
   }
 
+  /** A case climbed into a higher triage band on its own — see server/caseTriage.ts. */
+  notifyCaseEscalated(tenantId: string, kase: any) {
+    this.broadcastToTenant(tenantId, "case:escalated", kase);
+    this.broadcastToChannel(tenantId, "cases", "case:escalated", kase);
+  }
+
   getConnectionCount(): number {
     return this.wss?.clients.size || 0;
   }
