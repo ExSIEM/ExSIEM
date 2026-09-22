@@ -209,7 +209,10 @@ console.log("\n=== the house tag is present, and stays out of the two places it 
   };
   const sources = [...walk("server"), ...walk("shared"), ...walk("client/src"), ...walk("agent")];
   const tagged = sources.filter((f) => read(f).includes(BRAND_HASHTAG));
-  ok(tagged.length >= 150, `the tag is carried through the source headers (${tagged.length} files)`);
+  // DOCUMENTATION, and it says so: the hashtag lives in comment headers by
+  // design, so this assertion is ABOUT the comments. Stripping them is meant
+  // to break it; that is the subject, not a defect.
+  ok(tagged.length >= 150, `documentation: the tag is carried in the source header comments (${tagged.length} files)`);
   ok(read("client/src/components/BrandFooter.tsx").includes("BRAND_HASHTAG"),
     "…and rendered in the UI footer from the constant, not re-typed");
   ok(/log\(`\$\{BRAND_PRODUCT\} — \$\{BRAND_VENDOR\} \$\{BRAND_HASHTAG\}`\)/.test(read("server/index.ts")),

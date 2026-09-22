@@ -15,6 +15,7 @@ import { readFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { readRouteSource } from "./_route-source";
+import { stripComments } from "./_strip-comments";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -43,7 +44,17 @@ ok(/pgTable\("agent_health_policies"/.test(schema), "agent_health_policies table
 ok(/pgTable\("agents"/.test(schema), "agents (fleet) table defined in schema.ts");
 // Sigma rules are stored AS correlation rules — there is intentionally no
 // sigma_rules table; the API lists sigma-imported correlation rules.
-ok(/\/api\/sigma\/rules/.test(read("server/routes/productionSiem.ts")), "sigma rules exposed via /api/sigma/rules (correlation-rule backed, no missing table)");
+// The route is registered on a router MOUNTED at /api, so the code spells it
+// `router.get("/sigma/rules", …)` and the string `/api/sigma/rules` appears
+// only in the comment above it. The old pattern matched that comment: delete
+// the route and this stayed green; delete the comment and it went red for a
+// route that still worked. Anchored on the registration itself, with its
+// guards, on comment-stripped source.
+{
+  const siem = stripComments(read("server/routes/productionSiem.ts"));
+  ok(/router\.get\("\/sigma\/rules",\s*isAuthenticated,\s*enforceTenantIsolation/.test(siem),
+    "sigma rules exposed via /api/sigma/rules (correlation-rule backed, no missing table)");
+}
 
 // ── 2. Every security category the agent EMITS must be server-handled ─────────
 // A category that is neither a telemetry-allow category (persisted directly)

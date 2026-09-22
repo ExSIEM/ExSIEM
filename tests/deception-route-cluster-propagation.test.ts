@@ -48,6 +48,7 @@ import { dirname, join } from "path";
 import { fork, type ChildProcess } from "child_process";
 import { writeFileSync, mkdtempSync } from "fs";
 import { tmpdir } from "os";
+import { stripComments } from "./_strip-comments";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
@@ -98,7 +99,19 @@ ok(/activeRoutes\.clear\(\);/.test(de),
   "the reload REBUILDS from the DB, so a worker that missed a message still converges");
 {
   // The reload must not re-run DDL/seeding — those are boot-only.
-  const reload = de.slice(de.indexOf("export async function reloadActiveRoutes("), de.indexOf("// Worker side:"));
+  //
+  // The slice used to END at the COMMENT `// Worker side:`. Strip the comments
+  // and that indexOf returns -1, so the "function body" became everything to
+  // the end of the file and the two negative checks below started reading code
+  // they were never about. A boundary that only exists in prose is not a
+  // boundary: it now ends at the next top-level statement, on comment-stripped
+  // source, so the slice is the function and nothing else.
+  const deCode = stripComments(de);
+  const from = deCode.indexOf("export async function reloadActiveRoutes(");
+  const rest = deCode.slice(from);
+  const reload = rest.slice(0, rest.indexOf("\n}\n") + 2);
+  ok(from >= 0 && reload.length > 200 && reload.length < rest.length,
+    `the reload function was sliced by its own braces, not by a comment  [${reload.length} chars]`);
   ok(!/CREATE TABLE/.test(reload) && !/initDeceptionEngine/.test(reload),
     "the reload does ONLY the route load — not the DDL/seeding initDeceptionEngine also performs");
   ok(/\.from\(honeypots\)[\s\S]{0,200}eq\(honeypots\.isActive, true\)/.test(reload),
@@ -112,7 +125,11 @@ ok(/if \(msg\?\.type === "DECEPTION_ROUTES_INVALIDATE"\) \{/.test(cl),
   const blk = cl.slice(cl.indexOf('if (msg?.type === "DECEPTION_ROUTES_INVALIDATE") {'), cl.indexOf('if (msg?.type === "WORKER_STATS")'));
   ok(/for \(const id in cluster\.workers\)/.test(blk), "…relaying to every live worker");
   ok(/w\.process\.pid !== worker\.process\.pid/.test(blk), "…except the sender, which already applied it");
-  ok(/catch \{ \/\* worker dying \*\/ \}/.test(blk), "…tolerating a worker that is going away");
+  // Anchored on the try/catch AROUND the send, on comment-stripped source. The
+  // old pattern was the block comment inside the catch — delete the sentence and
+  // it went red with the guard intact; delete the guard and it stayed green.
+  ok(/try \{ w\.send\(\{ type: "DECEPTION_ROUTES_INVALIDATE" \}\); \}\s*catch\s*\{/.test(stripComments(blk)),
+    "…tolerating a worker that is going away");
 }
 
 console.log("\n=== behavioural: real child processes over real IPC ===");

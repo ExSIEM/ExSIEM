@@ -56,7 +56,7 @@ console.log("\n=== a selected tenant scopes every route, not just the one that w
   ok(!/export function tenantPredicate\(/.test(siem),
     "the role-only predicate is deleted — leaving it available is the next route's XTEN-001");
   ok(/assertTenantAccess\(\) in server\/security\.ts/.test(siem),
-    "…and the new helper cites the rule it is re-stating, so the two cannot drift apart silently");
+    "documentation: the new helper cites the rule it is re-stating, so the two cannot drift apart silently");
 
   // The rule itself, at the source: a role is not a workspace.
   const security = read("server/security.ts");

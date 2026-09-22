@@ -27,11 +27,15 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { stripComments } from "./_strip-comments";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BOOT  = readFileSync(join(__dirname, "../server/bootTimezone.ts"), "utf8");
 const INDEX = readFileSync(join(__dirname, "../server/index.ts"), "utf8");
-const EXQL  = readFileSync(join(__dirname, "../server/exqlEngine.ts"), "utf8");
+// Comments stripped: the upper-bound assertion below used to require the
+// trailing `// implicit upper bound` comment as part of its pattern, so
+// deleting the explanation broke it and deleting the CODE did not.
+const EXQL  = stripComments(readFileSync(join(__dirname, "../server/exqlEngine.ts"), "utf8"));
 const DB    = readFileSync(join(__dirname, "../server/db.ts"), "utf8");
 
 let passed = 0, failed = 0;
@@ -62,8 +66,15 @@ ok(/TZ_WAS_OVERRIDDEN/.test(INDEX) && /timezone pinned to UTC/i.test(INDEX),
 
 // The coupling this protects: if ExQL ever drops the upper bound, the hazard
 // changes shape, and whoever removes it should see this test.
-ok(/end = new Date\(\);\s*\/\/ implicit upper bound/.test(EXQL),
-   "exqlEngine still applies an upper time bound (the read side of the coupling)");
+//
+// Anchored on the two statements TOGETHER, in the relative-range branch, on
+// comment-stripped source. The old pattern was
+// `/end = new Date\(\);\s*\/\/ implicit upper bound/` — half of it was the
+// explanatory comment, so deleting the sentence turned this red while the bound
+// still worked, and the assertion said nothing about the bound being in the
+// branch that needs it.
+ok(/start = new Date\(Date\.now\(\) - ms\);\s*end = new Date\(\);/.test(EXQL),
+   "exqlEngine still applies an upper time bound in the relative-range branch (the read side of the coupling)");
 ok(/lte\(securityLogs\.timestamp, parsed\.timeRange\.end\)/.test(EXQL),
    "that bound is compared against securityLogs.timestamp");
 

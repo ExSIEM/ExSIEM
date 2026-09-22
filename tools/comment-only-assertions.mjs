@@ -207,11 +207,43 @@ function failuresOf(cwd, file) {
 // that ci.yml gives its own step, every child crashed and every run was empty.
 /** An assertion whose own message says it is pinning an explanation rather than
  *  a behaviour. Those are legitimate: the comment is what is under test. */
-const DOC_GATE = /\b(document(s|ed|ing)?|recorded?|records|written down|says why|say why|noted?|explains?|explained|spelled out|is named at|named at the|rationale|reason(?:ing)? is|so it is not (?:re-)?derived|not left for|states? (?:why|that|the)|left to be rediscovered)\b/i;
+// `documentation:` as an explicit opt-in prefix, because the heuristic below is
+// a guess and an author saying outright "this assertion is about the comment" is
+// not. Everything after it is the same word-list as before.
+const DOC_GATE = /^\s*documentation:|\b(documentation|document(s|ed|ing)?|recorded?|records|written down|says why|say why|noted?|explains?|explained|spelled out|is named in|is named at|named at the|are named in|rationale|reason(?:ing)? is|so it is not (?:re-)?derived|not left for|states? (?:why|that|the)|left to be rediscovered)\b/i;
+
+/**
+ * Suites whose SUBJECT is the tree or the tooling, not the product — so a
+ * comment-stripped copy is a different input by construction and any difference
+ * is the experiment's, not a finding.
+ *
+ * "Comments carry no behaviour" is the premise of this whole tool, and for
+ * product code it holds. It does NOT hold for tools that read the tree:
+ *
+ *   · lint-ratchet.test.ts runs ESLint over the stripped copy. `eslint-disable`
+ *     comments are directives, not prose — deleting them changes what ESLint
+ *     reports, so the ratchet's count differs and the suite fails for a reason
+ *     that has nothing to do with an assertion being satisfied by a sentence.
+ *   · route-scope-ratchet.test.ts compares an allowlist against what it finds in
+ *     the tree; the stripped copy is not the tree the allowlist was written for.
+ *
+ * Both were reported as comment-only findings and are not. Naming them here,
+ * with the reason, is the difference between a known limit and a ghost the next
+ * session spends an hour chasing.
+ */
+const TREE_SENSITIVE = new Map([
+  ["lint-ratchet.test.ts", "runs ESLint over the stripped copy, where eslint-disable DIRECTIVES are gone — a real change in input, not prose"],
+  ["route-scope-ratchet.test.ts", "compares an allowlist against the tree it is scanning; the stripped copy is a different tree"],
+]);
 
 const report = [];
 const unmeasured = [];
 for (const f of files) {
+  if (TREE_SENSITIVE.has(f)) {
+    unmeasured.push({ file: f, why: `not covered: ${TREE_SENSITIVE.get(f)}`, tail: "" });
+    console.log(`NOT COVERED  ${f} — ${TREE_SENSITIVE.get(f)}`);
+    continue;
+  }
   const base = failuresOf(ROOT, f);
   if (base.crashed) {
     unmeasured.push({ file: f, why: `crashes at HEAD (exit ${base.code}) before any comparison`, tail: base.tail.split("\n").slice(-8).join("\n") });

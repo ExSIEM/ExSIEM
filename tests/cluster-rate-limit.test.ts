@@ -329,7 +329,7 @@ console.log("\n=== the wire is bounded, and says so ===");
 
   const src = read("server/clusterRateLimiter.ts");
   ok(/fall back to the exact\s*\*?\s*local check/.test(src),
-    "…and the degradation past the cap (per-worker counting) is named, not hidden");
+    "documentation: the degradation past the cap (per-worker counting) is named in the source, not hidden");
 }
 
 console.log("\n=== windows are aligned so counts from different workers are comparable ===");
@@ -368,7 +368,7 @@ console.log("\n=== the false rationale that kept this bug alive is gone ===");
   ok(!/Worker count is small \(4 typically\)/.test(quotas),
     "…nor that the worker count is 4 when the shipped default cap is 8");
   ok(/SO_REUSEPORT/.test(quotas) && /CLUSTER_WORKERS_MAX/.test(quotas),
-    "…and the real mechanism and the real default are named");
+    "documentation: the real mechanism and the real default are named in the source");
 }
 
 console.log("\n=== the sync is wired end to end ===");

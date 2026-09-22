@@ -32,6 +32,7 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { relativeTime } from "../client/src/lib/relativeTime";
+import { stripComments } from "./_strip-comments";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -43,6 +44,9 @@ const ok = (cond: any, msg: string) => {
 };
 
 const page = read("client/src/pages/soar-playbooks.tsx");
+// A comment-stripped copy, for assertions whose subject is CODE. Matching a
+// try/catch by the sentence inside it pins the sentence, not the guard.
+const pageCode = stripComments(page);
 
 console.log("\n=== the list renders dense rows, not the old stacked cards ===");
 ok(/data-testid="playbook-row"/.test(page), "each playbook renders a row carrying data-testid=playbook-row");
@@ -68,7 +72,13 @@ ok(/data-testid=\{`density-\$\{mode\}`\}/.test(page) &&
   "both density modes are selectable controls, each with a stable test id");
 ok(/aria-pressed=\{density === mode\}/.test(page), "the active mode is exposed to assistive tech");
 ok(/localStorage\.setItem\("soar-density"/.test(page), "the choice is persisted");
-ok(/catch\s*\{[^}]*storage unavailable/.test(page) && /try \{ return localStorage\.getItem\("soar-density"\)/.test(page),
+// Both halves anchored on the try/catch AROUND each storage call, on
+// comment-stripped source. The old pattern was `/catch\s*\{[^}]*storage
+// unavailable/` — the only thing distinguishing that catch from any other was
+// the COMMENT inside it, so deleting the sentence broke the assertion and
+// deleting the try/catch did not.
+ok(/try \{ return localStorage\.getItem\("soar-density"\)[\s\S]{0,120}?\}\s*catch\s*\{/.test(pageCode)
+   && /try \{ localStorage\.setItem\("soar-density", density\); \}\s*catch\s*\{/.test(pageCode),
   "…and both the read and the write tolerate storage throwing (private mode, sandboxed embeds)");
 
 console.log("\n=== the health strip states a number AND what it means ===");
