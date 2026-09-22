@@ -133,6 +133,18 @@ if (uncovered.length) {
 const env = { ...process.env, SESSION_SECRET: process.env.SESSION_SECRET || randomBytes(48).toString("hex") };
 const TIMEOUT = parseInt(flag("--timeout", "1800000"), 10) || 1_800_000;
 
+/** `… 27 passed, 1 failed` — a run's own verdict, whatever name precedes it. */
+const SUMMARY_LINE = /\b(\d+)\s+passed,\s*(\d+)\s+failed\b/;
+/** The LAST verdict a run printed, or null when it printed none. */
+function verdictOf(text) {
+  let last = null;
+  for (const ln of text.split("\n")) {
+    const m = SUMMARY_LINE.exec(ln);
+    if (m) last = { passed: Number(m[1]), failed: Number(m[2]) };
+  }
+  return last;
+}
+
 // The import-only DATABASE_URL, applied ONLY on a retry (see below).
 //
 // SCOPE, precisely: the CI gate (tests/comment-only-assertions.test.ts) already
@@ -171,9 +183,19 @@ function failuresOf(cwd, file) {
   const msgs = new Set();
   for (const ln of text.split("\n")) {
     const m = /^\s*(?:❌|✗\s*FAIL:?|FAIL:)\s*(.+?)\s*$/.exec(ln);
-    if (m) msgs.add(m[1]);
+    // A suite's own verdict is not one of its findings. Nearly every suite here
+    // ends with `${failed === 0 ? "✅" : "❌"} name: N passed, M failed`, and the
+    // ❌ form matched the pattern above — so each file with a real finding was
+    // reported with ONE EXTRA, its own summary line, present in the stripped run
+    // and absent from the clean one. The debt number came out inflated (the safe
+    // direction, but wrong), and anyone fixing a file would have chased a ghost
+    // that only disappears when the LAST real finding does.
+    if (m && !SUMMARY_LINE.test(m[1])) msgs.add(m[1]);
   }
-  return { msgs, code: r.status, crashed: r.status !== 0 && msgs.size === 0, tail: text.slice(-1500) };
+  // `crashed` still keys on the RAW match set, not the filtered one: a run that
+  // printed a verdict got far enough to have one, so it did not crash.
+  const printedAnything = SUMMARY_LINE.test(text) || msgs.size > 0;
+  return { msgs, verdict: verdictOf(text), code: r.status, crashed: r.status !== 0 && !printedAnything, tail: text.slice(-1500) };
 }
 
 // A file this run could not measure is UNMEASURED, never zero. The first
@@ -203,6 +225,23 @@ for (const f of files) {
     continue;
   }
   const onlyComments = [...cut.msgs].filter((m) => !base.msgs.has(m));
+  // A finding the tool cannot NAME is still a finding. Some suites print their
+  // failures in a shape the pattern above does not match, so the only evidence
+  // that stripping the comments broke something is the verdict itself getting
+  // worse. reachability-check.test.ts is exactly that: 43/0 at HEAD, 42/1
+  // stripped, and not one nameable line between them. Filtering the summary out
+  // of the findings list (it is a verdict, not an assertion) would otherwise
+  // have turned that file from "1 finding" into "clean" — trading an inflated
+  // count for a hidden one, which is the worse error.
+  const worse = base.verdict && cut.verdict && cut.verdict.failed > base.verdict.failed;
+  if (!onlyComments.length && worse) {
+    const n = cut.verdict.failed - base.verdict.failed;
+    const msg = `${n} assertion(s) fail with comments stripped and the run does not name them (HEAD ${base.verdict.passed}/${base.verdict.failed}, stripped ${cut.verdict.passed}/${cut.verdict.failed}) — run it in the scratch tree to see which`;
+    console.log(`\n${f}: 1 behaviour claim(s) verified by a COMMENT, not by code (+ 0 documentation gate(s), which say so in their own message)`);
+    console.log(`   • ${msg}`);
+    report.push({ file: f, count: 1, documentation: 0, assertions: [msg], documentationAssertions: [], unnamed: true });
+    continue;
+  }
   if (onlyComments.length) {
     // Split by what the assertion CLAIMS. A gate whose own message says it is
     // pinning an explanation ("…is documented at the parser", "…and the
