@@ -1,9 +1,9 @@
 {
-  "total": 3430,
+  "total": 3429,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 419,
     "@typescript-eslint/no-misused-promises": 1952,
-    "@typescript-eslint/no-unused-vars": 876,
+    "@typescript-eslint/no-unused-vars": 875,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
     "no-case-declarations": 2,
@@ -396,7 +396,6 @@
     "tests/review-round2-findings.test.ts": 2,
     "tests/review-round5-findings.test.ts": 1,
     "tests/saved-search-alert-and-cache.test.ts": 1,
-    "tests/security-regression.test.ts": 1,
     "tests/sigma-dead-rule-guard.test.ts": 1,
     "tests/soar-dryrun-redaction.test.ts": 1,
     "tests/soar-step-params-alias.test.ts": 1,

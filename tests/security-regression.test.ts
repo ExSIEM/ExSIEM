@@ -19,6 +19,7 @@ import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlp
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "../server/otlpProtobuf";
 import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseLogLine } from "../server/logParsers";
+import { normalizeAction } from "../server/parsers/common";
 import { isSafeRegexShape } from "../server/customParserEngine";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -15267,8 +15268,10 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 755. A rule written against an unchecked assumption fired for nothing ───
 {
-  const raw = readParserSource();
-  const lp = stripComments(raw);
+  // `raw` (the parser corpus) and `lp` (the same corpus with comments stripped)
+  // are gone with the assertions that read them: every parser claim in this
+  // block now RUNS the parser instead of grepping its source, so neither the
+  // text nor a stripped copy of it is evidence for anything here any more.
   const rules = readRuleSource();
   // "Endpoint Security Product Blocked Malware" was written to read the
   // platform's own normalization rather than a vendor allowlist — the right
@@ -15278,13 +15281,9 @@ function goCaseWords(src: string, probe: string): string[] {
   // CrowdStrike and Microsoft Defender, and it was absent; `ransomware` was
   // present and no parser emits it. The rule matched none of the five biggest
   // EDR products.
-  // De-anchored before the check: a bulk sweep added leading `\\b` to bare short
-  // literals across the library so they cannot match mid-word, and these four
-  // assertions are about VOCABULARY -- which tokens the rule keys on -- not
-  // about anchoring. `\\bfilecreate` still keys on filecreate.
-  // Raw FILE text here, not an unescaped condition value: the source spells the
-  // anchor `\\b`, so the strip needs both backslashes.
-  const rulesV = rules.replace(/\\\\b/g, "");
+  // (The de-anchoring step this block used to do is gone with the assertion that
+  // needed it: `rulesV` was still being computed and read by nothing, and its
+  // four-line explanation described a check that no longer exists.)
   // This pinned the alternation VERBATIM, which made it an assertion about
   // spelling rather than about vocabulary — the thing the note above says it is
   // for. Once parseLogLine folds category separators, the rule has to accept
@@ -15301,33 +15300,65 @@ function goCaseWords(src: string, probe: string): string[] {
     try { return new RegExp(v.startsWith("(?i)") ? v.slice(4) : v, v.startsWith("(?i)") ? "i" : ""); }
     catch { return null; }
   })();
-  ok(/that assumption was never checked/.test(rules)
-     && epCatRe !== null
+  // The comment conjunct that used to lead this (`/that assumption was never
+  // checked/.test(rules)`) matched a SENTENCE in pack01, not code. Deleting the
+  // explanation would have turned this red while the rule kept working, and
+  // keeping the explanation would have carried a third of the assertion on its
+  // own. The rule's own regex, run against the tokens, is the whole claim.
+  ok(epCatRe !== null
      && ["malware", "ransomware", "edr", "endpoint", "endpoint_security",
          "endpoint_protection", "antivirus"].every((t) => epCatRe!.test(t)),
     "outOfBoxRules: the endpoint-malware rule lists the categories the parsers actually emit");
-  // The widening is broader than the rule's title; that trade-off is stated in
-  // the rule rather than left for a reader to discover.
+  // DOCUMENTATION GATE, and it says so: this one asserts the rule CARRIES the
+  // note, because a trade-off a reader has to rediscover is the defect. It
+  // claims nothing about behaviour, so a comment satisfying it is correct.
   ok(/TRADE-OFF, stated rather than hidden/.test(rules),
-    "…and says plainly that `endpoint` + a block verdict can also match a device-control block");
+    "documentation: the rule states in its own text that `endpoint` + a block verdict can also match a device-control block");
 
-  // Four verdicts that never reached the canonical buckets.
-  ok(/it is a SENTENCE \("Prevention, process killed\."\), not a verdict/.test(raw),
-    "crowdstrike: the sensor's disposition SENTENCE is folded to a verdict");
-  ok(/`mitigated` is SentinelOne's word for it/.test(raw)
-     && /mitigate\|mitigated/.test(lp),
-    "sentinelone: a mitigation reaches the quarantine bucket");
-  ok(/normalizeAction's anchored vocabulary does not recognise/.test(raw)
-     && /cleanedup\|cleaned\.up\|cleanup/.test(lp),
-    "sophos: `CleanedUp` from the Event:: token reaches the quarantine bucket");
-  ok(/Trellix ePO\/ENS emits PascalCase/.test(raw)
-     && /obj\.ThreatName/.test(lp) && /obj\.ThreatActionTaken/.test(lp),
-    "trellix: an ePO Endpoint Security detection is parsed instead of falling to generic JSON");
+  // ── Four verdicts that never reached the canonical buckets ────────────────
+  //
+  // These five assertions used to be source greps for the COMMENTS that explain
+  // each fix — `/it is a SENTENCE \("Prevention, process killed\."\), not a
+  // verdict/` and the like — while their messages claimed behaviour
+  // ("…is folded to a verdict"). Comments carry no behaviour: deleting the
+  // implementation and keeping the sentence left every one of them green. They
+  // now RUN the parsers, which is what the messages were always claiming.
+  const parsed = (obj: any): any => parseLogLine(JSON.stringify(obj));
 
-  // Certificate-lifecycle vocabulary is not a CA's marker.
-  ok(/shared certificate-lifecycle vocabulary, not\s*\n?\s*\/\/ Sectigo's/.test(raw)
-     && /!obj\.sectigo && obj\.vendor !== "sectigo"/.test(lp),
-    "sectigo: an AppViewX record no longer mis-attributes the certificate authority");
+  const csPrevent = parsed({
+    "#event_simpleName": "DetectionSummaryEvent", ComputerName: "FIN-03", UserName: "jdoe",
+    FileName: "evil.exe", DetectName: "Malicious File", SeverityName: "Critical",
+    LocalIP: "10.1.1.9", PatternDispositionDescription: "Prevention, process killed.",
+  });
+  ok(csPrevent?.parserUsed === "parseCrowdStrikeLogscaleJson" && csPrevent?.action === "block",
+    `crowdstrike: the sensor's disposition SENTENCE is folded to a verdict  [${csPrevent?.action}]`);
+  ok(parsed({ "#event_simpleName": "DetectionSummaryEvent", ComputerName: "FIN-03",
+              PatternDispositionDescription: "Quarantined file." })?.action === "quarantine"
+     && parsed({ "#event_simpleName": "DetectionSummaryEvent", ComputerName: "FIN-03",
+              PatternDispositionDescription: "Detection, allowed to continue." })?.action === "detect",
+    "…and a quarantine and a detect-only land in their own buckets, not all in one");
+
+  const s1 = parsed({ agentDetectionInfo: { machineName: "FIN-03" },
+                      threatInfo: { threatName: "trojan.x", mitigationStatus: "mitigated" } });
+  ok(s1?.action === "quarantine",
+    `sentinelone: a mitigation reaches the quarantine bucket  [${s1?.action}]`);
+  ok(normalizeAction("CleanedUp") === "quarantine" && normalizeAction("cleaned up") === "quarantine",
+    `sophos: \`CleanedUp\` from the Event:: token reaches the quarantine bucket  [${normalizeAction("CleanedUp")}]`);
+
+  const epo = parsed({ ThreatName: "Generic.Trojan", TargetHostName: "WKS-12",
+                       ThreatSeverity: "High", ThreatActionTaken: "Quarantined",
+                       AnalyzerName: "EPO_Agent" });
+  ok(epo?.parserUsed === "parseTrellixJson" && epo?.category === "endpoint_protection"
+     && epo?.action === "quarantine",
+    `trellix: an ePO Endpoint Security detection is parsed instead of falling to generic JSON  [${epo?.parserUsed}/${epo?.category}]`);
+
+  // Certificate-lifecycle vocabulary is not a CA's marker. Two records with the
+  // SAME certificate fields, differing only in whether Sectigo is named.
+  const certFields = { commonName: "portal.acme.com", event: "certificate_issued", validTo: "2027-01-01" };
+  const appviewx = parsed({ ...certFields, certId: "CID-991", workflowName: "Issue-Standard" });
+  const sectigo = parsed({ ...certFields, sectigo: true, template: "SSL" });
+  ok(appviewx?.parserUsed !== "parseSectigoJson" && sectigo?.parserUsed === "parseSectigoJson",
+    `sectigo: an AppViewX record no longer mis-attributes the certificate authority  [appviewx→${appviewx?.parserUsed}, sectigo→${sectigo?.parserUsed}]`);
   const fx = read("tests/fixtures/parser-corpus/coverage_synth_gates.json");
   ok(!/commonName\\":\\"v1\\",\\"daysToExpiry\\":\\"v1\\",\\"workflowName/.test(fx)
      && /portal\.acme\.com/.test(fx),

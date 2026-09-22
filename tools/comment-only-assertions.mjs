@@ -132,9 +132,41 @@ if (uncovered.length) {
 // than letting every auth-touching import fail for an avoidable reason.
 const env = { ...process.env, SESSION_SECRET: process.env.SESSION_SECRET || randomBytes(48).toString("hex") };
 const TIMEOUT = parseInt(flag("--timeout", "1800000"), 10) || 1_800_000;
+
+// The import-only DATABASE_URL, applied ONLY on a retry (see below).
+//
+// SCOPE, precisely: the CI gate (tests/comment-only-assertions.test.ts) already
+// passes this dummy down when it invokes this tool, so the ratcheted lane has
+// always measured security-regression.test.ts correctly. What did NOT work is
+// the USAGE block at the top of this file — running the tool straight from a
+// shell with no DATABASE_URL exported, which is how anyone investigating a
+// finding runs it. The largest source-assertion suite in the repo then reported
+// UNMEASURED, and the note further down named the cause without acting on it.
+//
+// Deliberately not in the base env. A DATABASE_URL that is merely SET makes
+// requireLiveDb() answer "there is a database here", so a genuinely DB-backed
+// test would stop skipping and start failing against a server that is not
+// listening. Those files would go from measured-and-clean to UNMEASURED, which
+// is a silent loss of coverage. Applying it only to a child that already died
+// asking for it keeps both behaviours — and leaves an exported DATABASE_URL
+// (a real one, on a developer's machine) entirely alone.
+const IMPORT_ONLY_DB_URL = "postgres://ci:ci@localhost:5432/ci_import_only";
+const NEEDS_DB_URL = /DATABASE_URL must be set/;
+const retryEnv = { ...env, DATABASE_URL: IMPORT_ONLY_DB_URL };
+/** Which files needed the dummy, so the report can say so rather than imply a plain run. */
+const neededDbUrl = new Set();
+
 /** Failure messages a run reported, as a Set. Tests print "  ❌ msg", "✗ FAIL: msg" or "  FAIL msg". */
 function failuresOf(cwd, file) {
-  const r = spawnSync("npx", ["tsx", join("tests", file)], { cwd, env, encoding: "utf8", timeout: TIMEOUT, maxBuffer: 256 * 1024 * 1024 });
+  let r = spawnSync("npx", ["tsx", join("tests", file)], { cwd, env, encoding: "utf8", timeout: TIMEOUT, maxBuffer: 256 * 1024 * 1024 });
+  // Without this, a direct CLI run recorded security-regression.test.ts as
+  // "crashes at HEAD" and measured nothing — while the gate that calls this
+  // tool measured it fine, because IT supplies the dummy. Two ways to run the
+  // same scan that disagree about whether the biggest suite is measurable.
+  if (r.status !== 0 && NEEDS_DB_URL.test(`${r.stdout ?? ""}${r.stderr ?? ""}`) && !process.env.DATABASE_URL) {
+    neededDbUrl.add(file);
+    r = spawnSync("npx", ["tsx", join("tests", file)], { cwd, env: retryEnv, encoding: "utf8", timeout: TIMEOUT, maxBuffer: 256 * 1024 * 1024 });
+  }
   const text = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   const msgs = new Set();
   for (const ln of text.split("\n")) {
