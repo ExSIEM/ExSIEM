@@ -31,6 +31,7 @@ import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { SLA_BREACHED_SQL } from "./caseRoutes";
 import { sendNotificationToAllIntegrations } from "./integrationService";
+import { rescoreStaleBatch, RESCORE_BATCH } from "./caseTriage";
 
 const sweepLog = createChildLogger("case-sla-sweeper");
 
@@ -128,11 +129,19 @@ export function startCaseSlaSweeper(): void {
   sweepTimer = setInterval(() => {
     if (sweepInFlight) return; // a slow pass must not stack another behind it
     sweepInFlight = true;
+    // The triage score shares this tick because it shares this tick's reason to
+    // exist: half of it is the clock (SLA runway, staleness, age), so a stored
+    // score with nothing refreshing it would drift until someone edited the
+    // case — the same "only reconciled when a human wanders past" failure the
+    // breach flag had before this sweeper existed. Latch breaches FIRST, then
+    // rescore: a case that just breached should be scored as breached this
+    // tick, not next one.
     sweepCaseSlaBreaches()
+      .then(() => rescoreStaleBatch())
       .catch((err: any) => sweepLog.error(`Case SLA sweep failed: ${err?.message ?? String(err)}`, { stack: err?.stack }))
       .finally(() => { sweepInFlight = false; });
   }, SWEEP_INTERVAL_MS);
-  sweepLog.info(`Case SLA sweeper started (every ${SWEEP_INTERVAL_MS / 1000}s, ≤${MAX_FLIPS_PER_SWEEP} latches/pass)`);
+  sweepLog.info(`Case SLA sweeper started (every ${SWEEP_INTERVAL_MS / 1000}s, ≤${MAX_FLIPS_PER_SWEEP} latches and ≤${RESCORE_BATCH} triage rescores/pass)`);
 }
 
 export function stopCaseSlaSweeper(): void {

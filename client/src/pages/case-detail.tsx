@@ -109,6 +109,10 @@ interface CaseDetail {
   tags?: string[];
   slaDeadline?: string;
   slaBreached: boolean;
+  /** Triage score 0-100 and the arithmetic behind it (server/caseTriageScore.ts). */
+  triageScore?: number;
+  triageFactors?: Array<{ key: string; label: string; points: number; detail: string }>;
+  priorityPinned?: boolean;
   resolutionNotes?: string;
   closedAt?: string;
   evidenceCount: number;
@@ -185,6 +189,61 @@ interface PlaybookOption {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+/**
+ * Why this case is where it is in the queue.
+ *
+ * Shown open rather than behind a hover, because on the detail page the
+ * question is not "what is the number" but "do I agree with it" — and an
+ * analyst who disagrees is exactly the person who should be able to see the
+ * reasoning and then set the priority by hand, which holds the score to the
+ * band they chose.
+ */
+function TriageBreakdown({ score, factors, pinned }: {
+  score?: number;
+  factors?: Array<{ key: string; label: string; points: number; detail: string }>;
+  pinned?: boolean;
+}) {
+  const n = score ?? 0;
+  const band =
+    n >= 75 ? "border-red-300 bg-red-50 dark:bg-red-950/30"
+    : n >= 50 ? "border-orange-300 bg-orange-50 dark:bg-orange-950/30"
+    : n >= 25 ? "border-yellow-300 bg-yellow-50 dark:bg-yellow-950/30"
+    : "border-blue-300 bg-blue-50 dark:bg-blue-950/30";
+  const rows = factors ?? [];
+  return (
+    <div className={`rounded-md border p-3 ${band}`} data-testid="triage-breakdown">
+      <div className="flex items-baseline gap-2">
+        <span className="font-mono text-2xl font-bold tabular-nums">{n}</span>
+        <span className="text-xs text-muted-foreground">/ 100 triage score</span>
+        {pinned && (
+          <span className="ml-auto text-[10px] uppercase tracking-wide text-muted-foreground">
+            priority set by hand
+          </span>
+        )}
+      </div>
+      {rows.length === 0 ? (
+        <p className="mt-2 text-xs text-muted-foreground">
+          Not scored yet — the next sweep will score it.
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-1 text-xs">
+          {rows.map((f) => (
+            <li key={f.key} className="flex gap-2">
+              <span className={`w-8 shrink-0 text-right font-mono tabular-nums ${f.points < 0 ? "text-blue-600 dark:text-blue-400" : "text-foreground"}`}>
+                {f.points > 0 ? `+${f.points}` : f.points}
+              </span>
+              <span>
+                <span className="font-medium">{f.label}</span>
+                <span className="text-muted-foreground"> — {f.detail}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 function PriorityBadge({ priority }: { priority: string }) {
   const map: Record<string, string> = {
@@ -1220,6 +1279,13 @@ export default function CaseDetailPage() {
                 <p className="text-sm text-muted-foreground max-w-2xl">{caseData.description}</p>
               )}
               <SlaTimer deadline={caseData.slaDeadline} breached={caseData.slaBreached} />
+            </div>
+            <div className="w-full sm:w-72 shrink-0">
+              <TriageBreakdown
+                score={caseData.triageScore}
+                factors={caseData.triageFactors}
+                pinned={caseData.priorityPinned}
+              />
             </div>
             <div className="text-xs text-muted-foreground shrink-0 text-right space-y-0.5">
               <div>Case ID: <span className="font-mono">{caseData.id.slice(0, 12)}…</span></div>

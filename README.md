@@ -7000,6 +7000,37 @@ Navigate to **AI Analyst** and type a natural language query:
 - *"Show me all critical alerts from the last 24 hours"*
 - *"What accounts were targeted in the ransomware scenario?"*
 
+### 6. Work the case queue from the top
+
+**Cases** is ordered by a **triage score**, 0-100, highest first — not by when the
+case arrived. Start at the top and work down; that is the whole design.
+
+The score is two halves, because both are real and either one alone makes a
+queue people learn to ignore:
+
+| | What it reads | Worth |
+|---|---|---|
+| **Threat** | severity, the linked offense's own risk score, evidence volume (log-scaled, so one noisy source cannot own the queue), IOC count | up to 60 |
+| **Workflow** | SLA runway and breach, nobody assigned, no activity for days, age | up to 40 |
+
+So a **medium twenty minutes from breaching its SLA with no owner outranks a
+high nobody has to touch today** — which is the ordering a chronological list
+gets exactly backwards.
+
+**Every score shows its arithmetic.** Hover a score in the queue, or open the
+case, and you get the factors that produced it with their points; they sum to
+the number. A score you cannot interrogate is one you either ignore or trust
+blindly, and both are worse than no score.
+
+**You still win.** Set a case's **Priority** by hand and the score is held to
+that band — critical 75-100, high 50-74, medium 25-49, low 0-24 — in *both*
+directions, so marking something low genuinely quiets it and the queue shows it
+as set by hand. Until someone sets it, the priority column is ignored entirely.
+
+Scores refresh on every write to a case and once a minute in the background, so
+the clock-driven half does not go stale. `?sort=created` on the list restores
+the old newest-first order.
+
 ---
 
 ## Soak Testing — `generate_seclogs`

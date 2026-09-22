@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import { localInputToIso } from "@/lib/dates";
@@ -57,6 +58,12 @@ interface Case {
   closedAt?: string;
   evidenceCount: number;
   activityCount: number;
+  /** Triage score, 0-100, higher first. Computed server-side — see server/caseTriageScore.ts. */
+  triageScore?: number;
+  /** The arithmetic behind it: [{key,label,points,detail}], summing to the score. */
+  triageFactors?: Array<{ key: string; label: string; points: number; detail: string }>;
+  /** True once a human set `priority` by hand, which holds the score to that band. */
+  priorityPinned?: boolean;
   createdBy?: string;
   createdAt: string;
   updatedAt: string;
@@ -93,6 +100,57 @@ function PriorityBadge({ priority }: { priority: string }) {
     <Badge variant="outline" className={map[priority] ?? ""}>
       {priority.charAt(0).toUpperCase() + priority.slice(1)}
     </Badge>
+  );
+}
+
+/**
+ * The triage score, with the reasons behind it.
+ *
+ * The breakdown is not a nicety: a number that silently reorders an analyst's
+ * work and cannot be interrogated gets ignored or, worse, trusted blindly. Every
+ * factor the server used is listed with its points, and they sum to the number
+ * shown — including a negative row when a manual priority held the case down.
+ */
+function TriageScore({ c }: { c: Case }) {
+  const score = c.triageScore ?? 0;
+  const band =
+    score >= 75 ? "text-red-700 dark:text-red-300 bg-red-100 dark:bg-red-900/40 border-red-300"
+    : score >= 50 ? "text-orange-700 dark:text-orange-300 bg-orange-100 dark:bg-orange-900/40 border-orange-300"
+    : score >= 25 ? "text-yellow-700 dark:text-yellow-300 bg-yellow-100 dark:bg-yellow-900/40 border-yellow-300"
+    : "text-blue-700 dark:text-blue-300 bg-blue-100 dark:bg-blue-900/40 border-blue-300";
+  const factors = c.triageFactors ?? [];
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          className={`inline-flex min-w-[2.5rem] justify-center rounded border px-1.5 py-0.5 font-mono text-sm font-semibold tabular-nums ${band}`}
+          data-testid={`triage-score-${c.id}`}
+          aria-label={`Triage score ${score} of 100`}
+        >
+          {score}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="right" className="max-w-xs">
+        <div className="mb-1 font-semibold">Triage score {score}/100</div>
+        {factors.length === 0 ? (
+          <div className="text-xs text-muted-foreground">Not scored yet — the next sweep will score it.</div>
+        ) : (
+          <ul className="space-y-0.5 text-xs">
+            {factors.map((f) => (
+              <li key={f.key} className="flex gap-2">
+                <span className={`w-8 shrink-0 text-right font-mono tabular-nums ${f.points < 0 ? "text-blue-400" : ""}`}>
+                  {f.points > 0 ? `+${f.points}` : f.points}
+                </span>
+                <span>
+                  <span className="font-medium">{f.label}</span>
+                  <span className="text-muted-foreground"> — {f.detail}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -950,6 +1008,9 @@ export default function Cases() {
                             aria-label="Select all cases"
                           />
                         </TableHead>
+                        <TableHead className="w-16" title="Triage score, 0-100 — the order this queue is in. Hover a score for the reasons behind it.">
+                          Score
+                        </TableHead>
                         <TableHead className="w-28">ID</TableHead>
                         <TableHead>Title</TableHead>
                         <TableHead className="w-24">Priority</TableHead>
@@ -976,6 +1037,9 @@ export default function Cases() {
                               aria-label={`Select case ${c.title}`}
                             />
                           </TableCell>
+                          <TableCell>
+                            <TriageScore c={c} />
+                          </TableCell>
                           <TableCell className="font-mono text-xs text-muted-foreground">
                             {c.id.slice(0, 8)}…
                           </TableCell>
@@ -1001,6 +1065,11 @@ export default function Cases() {
                           </TableCell>
                           <TableCell>
                             <PriorityBadge priority={c.priority} />
+                            {c.priorityPinned && (
+                              <div className="mt-0.5 text-[10px] text-muted-foreground" title="Set by an analyst — the triage score is held to this band">
+                                set by hand
+                              </div>
+                            )}
                           </TableCell>
                           <TableCell>
                             <StatusBadge status={c.status} />

@@ -16,6 +16,7 @@ import { ObjectStorageService, parseObjectPath, objectStorageClient, pipeObjectT
 import { requireAnalyst, requireAdmin } from "./rbac";
 import { escapeLike } from "./storage";
 import { listTicketLinksForCase, publicTicketLink, isTicketProvider } from "./ticketLinks";
+import { rescoreCases } from "./caseTriage";
 
 const caseLog = createChildLogger("case-routes");
 
@@ -58,6 +59,20 @@ export const cases = pgTable("cases", {
   closedBy: varchar("closed_by"),
   evidenceCount: integer("evidence_count").default(0),
   activityCount: integer("activity_count").default(0),
+  // ── Triage score (server/caseTriageScore.ts) ────────────────────────────
+  // 0-100, higher = work this first. STORED rather than computed on read
+  // because it is the queue's ORDER BY: computing it in the API layer would
+  // mean fetching every case in the tenant to sort a page of 100.
+  triageScore: integer("triage_score").notNull().default(0),
+  // The arithmetic behind the number — [{key,label,points,detail}]. Stored
+  // beside it so the breakdown an analyst reads is the one that produced the
+  // score, not a re-derivation from inputs that have since moved.
+  triageFactors: jsonb("triage_factors").default([]),
+  triageScoredAt: timestamp("triage_scored_at"),
+  // Set the moment a human writes `priority` by hand. Until then the column
+  // holds its 'medium' default on every case ever created, so scoring it
+  // would clamp the whole backlog into the medium band on first sweep.
+  priorityPinned: boolean("priority_pinned").notNull().default(false),
   createdBy: varchar("created_by").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
@@ -66,6 +81,10 @@ export const cases = pgTable("cases", {
   index("idx_cases_status").on(table.status),
   index("idx_cases_priority").on(table.priority),
   index("idx_cases_assigned_to").on(table.assignedTo),
+  // The queue's own index: the default list is tenant + (often) status,
+  // ordered by score. Without the trailing created_at the planner cannot walk
+  // it for the tiebreak and falls back to scan-then-sort.
+  index("idx_cases_tenant_triage").on(table.tenantId, table.status, table.triageScore, table.createdAt),
 ]);
 
 export const caseActivities = pgTable("case_activities", {
@@ -526,6 +545,10 @@ export async function ensureCaseTables(): Promise<void> {
         closed_by VARCHAR,
         evidence_count INTEGER DEFAULT 0,
         activity_count INTEGER DEFAULT 0,
+        triage_score INTEGER NOT NULL DEFAULT 0,
+        triage_factors JSONB DEFAULT '[]',
+        triage_scored_at TIMESTAMP,
+        priority_pinned BOOLEAN NOT NULL DEFAULT false,
         created_by VARCHAR REFERENCES users(id),
         created_at TIMESTAMP DEFAULT NOW(),
         updated_at TIMESTAMP DEFAULT NOW()
@@ -660,6 +683,10 @@ export async function ensureCaseTables(): Promise<void> {
       closed_by: "VARCHAR",
       evidence_count: "INTEGER DEFAULT 0",
       activity_count: "INTEGER DEFAULT 0",
+      triage_score: "INTEGER NOT NULL DEFAULT 0",
+      triage_factors: "JSONB DEFAULT '[]'",
+      triage_scored_at: "TIMESTAMP",
+      priority_pinned: "BOOLEAN NOT NULL DEFAULT false",
       created_by: "VARCHAR",
       created_at: "TIMESTAMP DEFAULT NOW()",
       updated_at: "TIMESTAMP DEFAULT NOW()",
@@ -732,6 +759,10 @@ export async function ensureCaseTables(): Promise<void> {
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_status ON cases(status)`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_priority ON cases(priority)`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_assigned_to ON cases(assigned_to)`);
+    // The triage queue's ORDER BY. DESC on the score because that is the
+    // direction the queue reads, and a DESC index cannot be walked backwards
+    // for free on a composite key.
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_tenant_triage ON cases(tenant_id, status, triage_score DESC, created_at DESC)`);
     // The SLA sweeper, the stats tile and the ?sla=breached filter all share
     // one predicate; without this partial index it was a sequential scan of
     // every case, once a minute, on the leader.
@@ -926,9 +957,21 @@ export function registerCaseRoutes(app: any) {
       // Page + FILTERED total in parallel so the client can paginate through the
       // whole result set (previously only a slice was returned, with no total, so
       // the UI could never page past the first 100 cases).
+      // THE QUEUE'S ORDER. Default is the triage score, descending — this list
+      // is a work queue, and `created_at DESC` answered "what happened last?"
+      // rather than "what should I do next?", which put a fresh low above a
+      // medium twenty minutes from breaching. created_at remains the tiebreak
+      // (oldest-first within a score would starve nothing, but newest-first
+      // matches what the column header says), and `?sort=created` restores the
+      // old order for anyone who wants the chronological view back.
+      const sortMode = req.query.sort === "created" ? "created" : "triage";
+      const ordering = sortMode === "created"
+        ? [desc(cases.createdAt), desc(cases.id)]
+        : [desc(cases.triageScore), desc(cases.createdAt), desc(cases.id)];
+
       const [rows, totalRows] = await Promise.all([
         db.select().from(cases).where(whereExpr)
-          .orderBy(desc(cases.createdAt), desc(cases.id))
+          .orderBy(...ordering)
           .limit(limit).offset(offset),
         db.select({ n: sql<number>`count(*)::int` }).from(cases).where(whereExpr),
       ]);
@@ -1080,6 +1123,16 @@ export function registerCaseRoutes(app: any) {
 
       await logActivity(id, tenantId, "note", `Case created: ${title}`, userId);
 
+      // Score it before it is read back, so a case never appears in the queue
+      // at 0 — the sweeper would fix it within the minute, but a brand-new
+      // critical sitting at the bottom of a triage queue for that minute is
+      // precisely the case that minute matters for. A priority supplied at
+      // creation is a human's judgement, so it pins the same way an edit does.
+      if (priority !== undefined) {
+        await db.update(cases).set({ priorityPinned: true }).where(eq(cases.id, id));
+      }
+      await rescoreCases([id]);
+
       const created = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
       auditLog(SecurityEvents.CASE_CREATED, {
         caseId: id, caseTitle: title, severity: severity ?? "medium", priority: priority ?? "medium",
@@ -1156,6 +1209,13 @@ export function registerCaseRoutes(app: any) {
           ? { ...ev, attachment: { id: a.id, originalName: a.originalName, mimeType: a.mimeType, fileSize: a.fileSize } }
           : ev;
       });
+
+      // Opening a case is the natural moment to refresh its score: half of it is
+      // the clock, and this is one row. Rescoring here rather than computing a
+      // separate live number for the detail view keeps ONE score in the system —
+      // a detail page that disagreed with the queue it was opened from would be
+      // read as a bug in both.
+      await rescoreCases([id]);
 
       // Re-fetch case after potential SLA update
       const refreshed = await db.select().from(cases)
@@ -1324,7 +1384,15 @@ export function registerCaseRoutes(app: any) {
       const updates: Record<string, any> = { updatedAt: new Date() };
       if (title !== undefined) updates.title = title;
       if (description !== undefined) updates.description = description;
-      if (priority !== undefined) updates.priority = priority;
+      if (priority !== undefined) {
+        updates.priority = priority;
+        // A human has now stated a priority, so the triage score is held to
+        // that band from here on (server/caseTriageScore.ts). The flag is what
+        // separates a deliberate judgement from the column's 'medium' default,
+        // which every case ever created carries — scoring the default would
+        // clamp the entire backlog into 25-49 the first time the sweeper ran.
+        updates.priorityPinned = true;
+      }
       if (severity !== undefined) updates.severity = severity;
       if (category !== undefined) updates.category = category;
       // Same shape POST enforces: a string array, never arbitrary JSON into the
@@ -1404,6 +1472,13 @@ export function registerCaseRoutes(app: any) {
           `SLA breached — deadline ${new Date(breachedDeadline!).toISOString()} passed with the case still ${updates.slaBreached ? statusToCheck : prev.status}`,
           userId, "false", "true");
       }
+
+      // Rescore before reading the row back, so the response carries the score
+      // for the case as it is NOW rather than as it was before this edit — an
+      // analyst who lowers a priority and sees the old number assumes the
+      // control did nothing. Best-effort by construction: a scoring failure
+      // leaves a stale number in a queue, never a failed write.
+      await rescoreCases([id]);
 
       const updated = await db.select().from(cases)
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
@@ -2146,6 +2221,10 @@ export function registerCaseRoutes(app: any) {
       await logActivity(id, tenantId, "assignment",
         `Case ${assignedTo ? `assigned to ${assignedTo}` : "unassigned"}`,
         userId, prev.assignedTo ?? "", assignedTo ?? "");
+
+      // Taking or dropping ownership moves the score by the `unassigned` factor,
+      // so the row the assigner gets back is scored for who owns it now.
+      await rescoreCases([id]);
 
       const updated = await db.select().from(cases)
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
