@@ -31,7 +31,7 @@
  *   npx tsx tests/schema-push-timeout-is-a-budget.test.ts
  */
 import { execFileSync } from "child_process";
-import { mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync } from "fs";
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";

@@ -120,7 +120,7 @@ gh_token() {
   _cred_timeout=""
   command -v timeout >/dev/null 2>&1 && _cred_timeout="timeout 15"
   printf 'protocol=https\nhost=github.com\n\n' \
-    | GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/true SSH_ASKPASS=/bin/true DISPLAY= \
+    | GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/true SSH_ASKPASS=/bin/true DISPLAY='' \
       $_cred_timeout git credential fill 2>/dev/null \
     | sed -n 's/^password=//p' | head -1
 }
