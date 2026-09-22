@@ -17,6 +17,7 @@ import { requireAnalyst, requireAdmin } from "./rbac";
 import { escapeLike } from "./storage";
 import { listTicketLinksForCase, publicTicketLink, isTicketProvider } from "./ticketLinks";
 import { rescoreCases } from "./caseTriage";
+import { creditAnalystAction } from "./socGamificationRoutes";
 
 const caseLog = createChildLogger("case-routes");
 
@@ -1582,6 +1583,13 @@ export function registerCaseRoutes(app: any) {
           resolutionNotes: updated[0]?.resolutionNotes ?? null,
           actorUserId: userId ?? null,
         });
+        // Credit the analyst who closed it. Fire-and-forget and self-verifying:
+        // creditAnalystAction re-reads the case's own record (closed_by, or a
+        // status_change timeline row naming this user) before awarding anything,
+        // and a second call for the same case awards nothing. This is the whole
+        // reason the gamification exists — before it, a full day of case work
+        // moved no counter, because nothing ever called the scoring path.
+        creditAnalystAction(tenantId, userId, "case_resolved", id);
       }
       res.json(updated[0]);
     } catch (error: any) {

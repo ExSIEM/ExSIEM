@@ -11,6 +11,7 @@
  */
 import { db } from "./db";
 import { sql } from "drizzle-orm";
+import { creditAnalystAction } from "./socGamificationRoutes";
 
 export interface AlertFeedbackInput {
   tenantId: string;
@@ -37,7 +38,7 @@ export async function recordAlertFeedback(input: AlertFeedbackInput): Promise<Al
   });
   // Status, metadata and the FP counter move together, in one transaction, so
   // the stats read below can never see a half-applied feedback.
-  return db.transaction(async (tx: typeof db) => {
+  const result = await db.transaction(async (tx: typeof db) => {
     const updated: any = await tx.execute(sql`
       UPDATE alerts
          SET status = ${status},
@@ -64,6 +65,20 @@ export async function recordAlertFeedback(input: AlertFeedbackInput): Promise<Al
     `);
     return { found: true, status, correlationRuleId: ruleId };
   });
+
+  // Credit the verdict — AFTER the transaction commits, because the award
+  // re-reads the alert's own row and the note this just wrote. Both feedback
+  // routes come through here, so wiring it once covers both.
+  //
+  // A verdict is the most valuable thing an analyst gives a detection pipeline
+  // and it was worth nothing: the scoring endpoint that could have paid for it
+  // had no caller anywhere in the product.
+  if (result.found) {
+    creditAnalystAction(input.tenantId, input.userId,
+      input.isFalsePositive ? "false_positive_identified" : "true_positive_found",
+      input.alertId);
+  }
+  return result;
 }
 
 export interface CorrelationRuleStats {

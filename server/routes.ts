@@ -13,6 +13,7 @@ const reportPdfCache = new Map<string, { buf: Buffer; at: number }>();
 const REPORT_PDF_TTL_MS = 60 * 60 * 1000;
 const REPORT_PDF_CACHE_MAX = 50;
 import { recordAlertFeedback, correlationRuleStats } from "./alertFeedback";
+import { creditAnalystAction } from "./socGamificationRoutes";
 import { validatePasswordStrength } from "./passwordPolicy";
 import { probeObjectStore } from "./objectStoreProbe";
 import express from "express";
@@ -13591,10 +13592,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (updateData.severity === "critical" || updateData.severity === "high") {
         const tenantId: string = (existingOffense as any).tenantId;
         autoCreateCaseForOffense(id, tenantId, updateData.severity).catch((err: any) =>
-          routeLog.warn(`Auto case creation failed on escalation for offense ${id}: ${err?.message ?? String(err)}`, { stack: err?.stack })
-        );
+          routeLog.warn(`Auto case creation failed on escalation for offense ${id}: ${err?.message ?? String(err)}`, { stack: err?.stack }));
       }
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, changes: Object.keys(updateData) }, req);
+      // Credit the resolver — verified against the offense's own record and deduped; see creditAnalystAction.
+      if (updateData.status === "resolved" || updateData.status === "closed") creditAnalystAction((existingOffense as any).tenantId, req.user?.id ?? req.user?.claims?.sub, "offense_resolved", id);
       CacheService.getInstance().delete('query', `offenses:${(existingOffense as any).tenantId}`);
       CacheService.getInstance().delete('query', `offenses:counts:${(existingOffense as any).tenantId}`);
       res.json(offense);

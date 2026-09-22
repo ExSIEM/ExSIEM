@@ -49,6 +49,7 @@ import { dispatchContainment, recordContainmentLease } from "./containmentDispat
 import { resolveCaseIdForSoarTrigger, recordPlaybookRunOnCase, createCaseFromSoarAction } from "./caseRoutes";
 import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
 import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf } from "./soarExecutionSurface";
+import { creditAnalystAction } from "./socGamificationRoutes";
 
 // ── Playbook-step action_config secret hygiene ───────────────────────────────
 // A step's action_config (jsonb) routinely carries live secrets — a ticketing/IdP
@@ -2384,6 +2385,15 @@ async function runPlaybookSteps(
     }
   } catch (caseErr: any) {
     slog.warn(`Case-timeline record failed for execution ${execution.id}: ${caseErr?.message ?? String(caseErr)}`);
+  }
+
+  // Credit whoever ran it. verifyClaim checks the execution's own row
+  // (status completed, triggered_by or approved_by = this user), so an
+  // automatically-triggered run — triggered_by NULL — credits nobody, which is
+  // right: nobody did it.
+  if (finalStatus === "completed") {
+    creditAnalystAction((execution as any).tenantId, (execution as any).triggeredBy,
+      "playbook_executed", execution.id);
   }
 
   return {

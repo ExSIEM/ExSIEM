@@ -51,6 +51,7 @@ import { readFileSync } from "fs";
 import crypto from "crypto";
 import pg from "pg";
 import { requireLiveDbConnection } from "./_require-live-db";
+import { stripComments } from "./_strip-comments";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL || "";
@@ -177,14 +178,22 @@ ok(l1.status === 200 && l2.status === 200, `both analysts log in (${l1.status}/$
 const REC = "/api/soc-metrics/record";
 const score = async (s: ReturnType<typeof session>) => (await s("/api/soc-metrics/me")).json?.metrics?.score ?? -1;
 /** The durable audit event is written asynchronously after the PATCH answers; allow it a moment. */
-async function claimUntil(s: ReturnType<typeof session>, body: any, want: number, tries = 25) {
-  let last: any = null;
+/**
+ * Wait for a fire-and-forget credit to land in the ledger.
+ *
+ * Returns the row, or null if it never appears. Polling a durable row is the
+ * deterministic form of this wait — sleeping a fixed interval and reading once
+ * passes on a fast machine and fails in CI.
+ */
+async function ledgerUntil(userId: string, action: string, entityId: string, tries = 40): Promise<{ points: number; evidence: string } | null> {
   for (let i = 0; i < tries; i++) {
-    last = await s(REC, { body });
-    if (last.status === want) return last;
-    await new Promise((r) => setTimeout(r, 200));
+    const r = await client.query(
+      `SELECT points, evidence FROM soc_scored_actions WHERE tenant_id = $1 AND user_id = $2 AND action = $3 AND entity_id = $4`,
+      [TENANT, userId, action, entityId]);
+    if (r.rowCount) return { points: Number(r.rows[0].points), evidence: String(r.rows[0].evidence ?? "") };
+    await new Promise((res) => setTimeout(res, 200));
   }
-  return last;
+  return null;
 }
 
 try {
@@ -216,18 +225,29 @@ try {
   const ghost = await u1(REC, { body: { action: "offense_resolved", entityId: crypto.randomUUID() } });
   ok(ghost.status === 404, `a non-existent offense is 404 (got ${ghost.status})`);
 
-  console.log("\n── 4. the caller resolves it for real, then claims ──");
+  console.log("\n── 4. resolving it for real pays by itself — no claim needed ──");
+  // The PATCH route now credits the resolver directly (creditAnalystAction), so
+  // the points arrive from doing the work rather than from asking for them.
+  // Before that wiring, POST /record was the only way a point could ever be
+  // awarded and nothing in the product called it: a resolved offense was worth
+  // nothing unless somebody hand-made an HTTP request.
   const patched = await u1(`/api/offenses/${offense}`, { method: "PATCH", body: { status: "resolved" } });
   ok(patched.status === 200 && patched.json?.status === "resolved", `PATCH /api/offenses/:id resolves it (got ${patched.status})`);
-  const claim = await claimUntil(u1, { action: "offense_resolved", entityId: offense, metadata: { mttrMinutes: 99999 } }, 200);
-  ok(claim.status === 200, `the verified claim is honoured (got ${claim.status}: ${claim.json?.reason ?? ""})`);
-  ok(claim.json?.pointsEarned === 40, `15 catalogue points + 25 derived fast-MTTR bonus = 40, body mttrMinutes 99999 ignored (got ${claim.json?.pointsEarned})`);
-  ok(/audit event|assigned_to/.test(claim.json?.verified?.evidence ?? ""), `evidence names the record consulted (${claim.json?.verified?.evidence})`);
-  ok(claim.json?.newScore === s0 + 40, `newScore is ${s0 + 40} (got ${claim.json?.newScore})`);
+  // The credit is fire-and-forget (an investigation must never fail because a
+  // leaderboard did), so poll the ledger rather than assuming it has landed.
+  const paid = await ledgerUntil(u1Id, "offense_resolved", offense);
+  ok(paid !== null, `the resolve credited itself, with no claim  [${paid ? `${paid.points} pts, "${paid.evidence}"` : "NOTHING — the work path awarded nothing"}]`);
+  ok(paid?.points === 15, `…the catalogue's 15 points are in the ledger (got ${paid?.points})`);
+  ok(/audit event|assigned_to/.test(paid?.evidence ?? ""), `…and the evidence names the record consulted (${paid?.evidence})`);
+  ok((await score(u1)) === s0 + 40,
+    `…the score carries 15 + the 25 derived fast-MTTR bonus (expected ${s0 + 40}, got ${await score(u1)})`);
 
   console.log("\n── 5. duplicates and colleagues ──");
-  const dup = await u1(REC, { body: { action: "offense_resolved", entityId: offense } });
-  ok(dup.status === 409 && dup.json?.pointsEarned === 0, `claiming the same offense again is 409 with 0 points (got ${dup.status})`);
+  // Including the analyst claiming work the platform already paid them for: the
+  // ledger is keyed on (tenant, user, action, entity), so the second award is a
+  // no-op however it arrives, and a body mttrMinutes of 99999 changes nothing.
+  const dup = await u1(REC, { body: { action: "offense_resolved", entityId: offense, metadata: { mttrMinutes: 99999 } } });
+  ok(dup.status === 409 && dup.json?.pointsEarned === 0, `claiming work the product already credited is 409 with 0 points (got ${dup.status})`);
   ok((await score(u1)) === s0 + 40, `score did not move on the duplicate (${s0 + 40})`);
   const s2 = await score(u2);
   const mate = await u2(REC, { body: { action: "offense_resolved", entityId: offense } });
@@ -265,11 +285,24 @@ try {
   ok(u2Ledger.rows[0].n === 0, "nothing in the ledger for the colleague");
 
   console.log("\n── 8. the handler never takes points from the body ──");
-  const src = readFileSync(join(root, "server", "socGamificationRoutes.ts"), "utf8");
+  // Comments stripped: a prose mention of verifyClaim would otherwise satisfy
+  // an assertion about calling it.
+  const src = stripComments(readFileSync(join(root, "server", "socGamificationRoutes.ts"), "utf8"));
   const start = src.indexOf('app.post("/api/soc-metrics/record"');
-  const handler = src.slice(start, src.indexOf("app.", start + 10));
+  const handler = src.slice(start, src.indexOf("  app.", start + 10));
   ok(start > 0 && !/body\.points|metadata\.points|metadata\?\.mttrMinutes|body\.mttrMinutes/.test(handler), "no points or MTTR are read from the request body");
-  ok(/verifyClaim\(/.test(handler) && /socScoredActions/.test(handler), "the handler verifies the claim and writes the ledger");
+  // The ledger write moved into awardVerifiedAction() when the product's own
+  // work paths started crediting directly — the route verifies and delegates,
+  // and the award is what writes soc_scored_actions. Both halves are asserted
+  // where they now live, rather than file-wide, which would pass even if the
+  // route stopped verifying.
+  ok(start > 0 && /verifyClaim\(/.test(handler) && /awardVerifiedAction\(/.test(handler),
+    "the route verifies the claim and delegates to the single award path");
+  const awardStart = src.indexOf("export async function awardVerifiedAction(");
+  const awardEnd = src.indexOf("\nexport ", awardStart + 10);
+  const award = src.slice(awardStart, awardEnd > 0 ? awardEnd : awardStart + 8000);
+  ok(awardStart > 0 && /socScoredActions/.test(award) && /onConflictDoNothing/.test(award),
+    "…and the award writes the dedup ledger, so the same work cannot be paid twice");
 } finally {
   cleanupProc();
   await cleanup();

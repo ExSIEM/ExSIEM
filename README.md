@@ -7086,6 +7086,40 @@ Everything else on the queue is a key, so eyes stay on the screen:
 
 Keys are ignored while you are typing in a field or a dialog is open.
 
+### 8. The scoreboard keeps itself
+
+ExSIEM scores analysts — points, ranks, badges, streaks, a leaderboard and a
+team summary — and the point of that is to make people faster, not to decorate a
+page. So **the work paths award the points themselves**. There is no button to
+press and nothing to remember:
+
+| Finish this | and this is credited, to whoever did it |
+|---|---|
+| Resolve or close a **case** | `case_resolved` — 15 |
+| Resolve or close an **offense** | `offense_resolved` — 15, plus a speed bonus under 30 min (10) or under 5 min (25) |
+| Conclude a **threat hunt** | `threat_hunt_completed` — 12 |
+| Complete a **SOAR playbook run** you triggered or approved | `playbook_executed` — 3 |
+| Submit a **false-positive** verdict on an alert | `false_positive_identified` — 3 |
+| Submit a **true-positive** verdict on an alert | `true_positive_found` — 8 |
+
+Three properties make that safe to leave switched on:
+
+- **Nothing is taken on trust.** Every award re-reads the product's own record —
+  the case's `closed_by` or its chain-of-custody timeline, the offense's audit
+  event, the hunt's assignee, the execution's trigger — and credits only the
+  person that record names. Closing something an automation closed earns
+  nothing.
+- **The same work is never paid twice.** Each (analyst, action, entity) is
+  written to a ledger; a repeat is a no-op, so a retried request or a second
+  cluster worker cannot inflate a score.
+- **Scoring never breaks the work.** The credit is fire-and-forget: an
+  investigation is never rejected because a leaderboard failed.
+
+MTTR comes from each entity's own timestamps, never from a request body, and the
+streak is derived from consecutive days of *verified* activity.
+`POST /api/soc-metrics/record` still exists for an explicit claim, and goes
+through exactly the same verification.
+
 ---
 
 ## Soak Testing — `generate_seclogs`
@@ -7918,7 +7952,7 @@ is honest — and the docs say so in the same words.
 | **Executive & Risk** | Risk score summary, breach impact assessments, board-ready reports |
 | **Zero Trust** | Posture assessment, gap identification, remediation roadmap |
 | **Supply Chain** | Software dependency risk scanning, allowlist management |
-| **SOC Gamification** | Analyst performance scoring, achievements, leaderboard |
+| **SOC Gamification** | Analyst performance scoring, achievements, leaderboard — awarded automatically by the work paths themselves (see below), never self-reported |
 | **Federated Search** | Cross-instance search across multiple ExSIEM deployments |
 | **Fleet** | Multi-node health monitoring, EPS trends, storage status |
 | **System Health** (`/system-health`) | Nine operational probes with a three-way verdict — verified / not verified / not configured — maintenance-alert acknowledgement and muting, on-demand re-run, paste-to-install TLS certificate |
@@ -9755,7 +9789,7 @@ Windows hosts report the security updates the Windows Update Agent says are miss
 | `GET` | `/api/soc-metrics/team-summary` | Team performance summary |
 | `GET` | `/api/soc-metrics/achievements` | All available achievements |
 | `GET` | `/api/soc-metrics/achievements/earned` | My earned achievements |
-| `POST` | `/api/soc-metrics/record` | Record a SOC action (internal use) |
+| `POST` | `/api/soc-metrics/record` | Claim a verified action explicitly (the product credits the six auto-credited actions by itself) |
 
 ---
 

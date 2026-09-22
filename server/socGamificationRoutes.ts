@@ -35,6 +35,10 @@ export const socAnalystMetrics = pgTable("soc_analyst_metrics", {
   falseNegatives: integer("false_negatives").default(0),
   offensesCreated: integer("offenses_created").default(0),
   offensesResolved: integer("offenses_resolved").default(0),
+  // Cases brought to resolved/closed. Cases are the unit of work an analyst
+  // actually spends a shift on, and until this column existed a full day of
+  // case work moved no counter and earned no point.
+  casesResolved: integer("cases_resolved").default(0),
   playbooksExecuted: integer("playbooks_executed").default(0),
   meanTimeToAcknowledge: real("mean_time_to_acknowledge").default(0),
   meanTimeToResolve: real("mean_time_to_resolve").default(0),
@@ -125,6 +129,7 @@ export interface AnalystMetrics {
   falseNegatives: number;
   offensesCreated: number;
   offensesResolved: number;
+  casesResolved: number;
   playbooksExecuted: number;
   meanTimeToAcknowledge: number;
   meanTimeToResolve: number;
@@ -195,6 +200,7 @@ type AnalystAction =
   | "alert_correctly_closed"
   | "false_positive_identified"
   | "offense_resolved"
+  | "case_resolved"
   | "offense_created_from_hunt"
   | "mttr_under_30min"
   | "mttr_under_5min"
@@ -208,6 +214,9 @@ const ACTION_POINTS: Record<AnalystAction, number> = {
   alert_correctly_closed: 5,
   false_positive_identified: 3,
   offense_resolved: 15,
+  // Equal to an offense: both are an investigation carried to a conclusion, and
+  // a case is the one an analyst is usually judged on.
+  case_resolved: 15,
   offense_created_from_hunt: 20,
   mttr_under_30min: 10,
   mttr_under_5min: 25,
@@ -311,6 +320,15 @@ export const ALL_ACHIEVEMENTS: Achievement[] = [
     category: "milestone",
   },
   {
+    id: "case_closed",
+    achievementId: "case_closed",
+    achievementName: "Case Closed",
+    description: "Brought 25 cases to a conclusion",
+    iconEmoji: "🗂️",
+    requirement: "25 cases resolved",
+    category: "milestone",
+  },
+  {
     id: "ioc_hunter",
     achievementId: "ioc_hunter",
     achievementName: "IOC Hunter",
@@ -332,6 +350,7 @@ function checkAchievements(metrics: AnalystMetrics): string[] {
   if (!earnedIds.has("playbook_maestro") && metrics.playbooksExecuted >= 100) earned.push("playbook_maestro");
   if (!earnedIds.has("hunt_master") && metrics.threatHuntsCompleted >= 10) earned.push("hunt_master");
   if (!earnedIds.has("the_closer") && metrics.offensesResolved >= 100) earned.push("the_closer");
+  if (!earnedIds.has("case_closed") && metrics.casesResolved >= 25) earned.push("case_closed");
 
   return earned;
 }
@@ -354,6 +373,7 @@ export async function ensureTables(): Promise<void> {
       false_negatives integer DEFAULT 0,
       offenses_created integer DEFAULT 0,
       offenses_resolved integer DEFAULT 0,
+      cases_resolved integer DEFAULT 0,
       playbooks_executed integer DEFAULT 0,
       mean_time_to_acknowledge real DEFAULT 0,
       mean_time_to_resolve real DEFAULT 0,
@@ -371,6 +391,7 @@ export async function ensureTables(): Promise<void> {
   // Add the new counters to already-existing tables (upgrade path).
   await db.execute(sql`ALTER TABLE soc_analyst_metrics ADD COLUMN IF NOT EXISTS false_positives_identified integer DEFAULT 0`).catch(() => {});
   await db.execute(sql`ALTER TABLE soc_analyst_metrics ADD COLUMN IF NOT EXISTS mttr_sample_count integer DEFAULT 0`).catch(() => {});
+  await db.execute(sql`ALTER TABLE soc_analyst_metrics ADD COLUMN IF NOT EXISTS cases_resolved integer DEFAULT 0`).catch(() => {});
 
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS soc_achievements (
@@ -528,6 +549,7 @@ function rowToMetrics(row: any): AnalystMetrics {
     falseNegatives: row.falseNegatives ?? 0,
     offensesCreated: row.offensesCreated ?? 0,
     offensesResolved: row.offensesResolved ?? 0,
+    casesResolved: row.casesResolved ?? 0,
     playbooksExecuted: row.playbooksExecuted ?? 0,
     meanTimeToAcknowledge: row.meanTimeToAcknowledge ?? 0,
     meanTimeToResolve: row.meanTimeToResolve ?? 0,
@@ -607,7 +629,7 @@ async function purgeSeededDemoAnalysts(tenantId: string): Promise<void> {
 type ClaimableAction = Exclude<AnalystAction, "mttr_under_30min" | "mttr_under_5min" | "streak_day">;
 const CLAIMABLE_ACTIONS: ReadonlySet<string> = new Set<ClaimableAction>([
   "alert_triaged", "alert_correctly_closed", "false_positive_identified", "true_positive_found",
-  "offense_resolved", "offense_created_from_hunt", "threat_hunt_completed", "playbook_executed",
+  "offense_resolved", "case_resolved", "offense_created_from_hunt", "threat_hunt_completed", "playbook_executed",
 ]);
 // Awarded by derivation only (see the handler), never by claim.
 const DERIVED_ACTIONS: ReadonlySet<string> = new Set<AnalystAction>(["mttr_under_30min", "mttr_under_5min", "streak_day"]);
@@ -708,6 +730,37 @@ export async function verifyClaim(action: ClaimableAction, entityId: string, use
       return { ok: false, reason: "no record of this user resolving this offense" };
     }
 
+    case "case_resolved": {
+      const [kase] = rowsOf(await db.execute(sql`
+        SELECT id, status, assigned_to, closed_by, closed_at, created_at
+        FROM cases WHERE id = ${entityId} AND tenant_id = ${tenantId} LIMIT 1
+      `));
+      if (!kase) return { ok: false, notFound: true, reason: "case not found in this workspace" };
+      if (kase.status !== "resolved" && kase.status !== "closed") return { ok: false, reason: `case is ${kase.status}, not resolved/closed` };
+      if (!recent(kase.closed_at)) return { ok: false, reason: "case was not resolved within the window" };
+      // MTTR from the case's own clock — never from the body.
+      const mttrMinutes = (new Date(kase.closed_at).getTime() - new Date(kase.created_at).getTime()) / 60_000;
+      // closed_by is stamped by statusTransitionUpdates() from the AUTHENTICATED
+      // user on every terminal transition, so it is the strongest evidence.
+      if (kase.closed_by === userId) {
+        return { ok: true, evidence: "case resolved; cases.closed_by = caller", actedAt: new Date(kase.closed_at), mttrMinutes };
+      }
+      // The chain-of-custody timeline is the fallback: the PATCH and the shared
+      // applyCaseStatusChange both write a status_change row naming the actor.
+      const [act] = rowsOf(await db.execute(sql`
+        SELECT created_at FROM case_activities
+        WHERE case_id = ${entityId} AND tenant_id = ${tenantId} AND performed_by = ${userId}
+          AND activity_type = 'status_change' AND new_value IN ('resolved', 'closed')
+          AND created_at >= ${since}
+        ORDER BY created_at DESC LIMIT 1
+      `));
+      if (act) return { ok: true, evidence: "case resolved; case_activities status_change to terminal by caller", actedAt: new Date(act.created_at), mttrMinutes };
+      // Assignment alone is NOT enough here: an automated close (ticket sync,
+      // the SLA sweeper) leaves the case assigned to whoever owned it without
+      // that person having done the closing.
+      return { ok: false, reason: "no record of this user resolving this case" };
+    }
+
     case "offense_created_from_hunt": {
       const [off] = rowsOf(await db.execute(sql`
         SELECT o.id, o.created_by, o.created_at,
@@ -760,6 +813,316 @@ export async function verifyClaim(action: ClaimableAction, entityId: string, use
 }
 
 const dayKey = (d: Date) => new Date(d).toISOString().slice(0, 10);
+
+// ─── Awarding, as a function the PRODUCT can call ─────────────────────────────
+//
+// WHY THIS IS NOT JUST A ROUTE. POST /api/soc-metrics/record was the only way
+// points could ever be awarded, and nothing in the product called it — no
+// server path, no page. So an analyst could work a full shift, resolve cases,
+// close offenses, conclude hunts, and their score stayed at zero: the
+// leaderboard, the ranks, the badges and the streak were all real code
+// measuring nothing. A scoreboard that never moves does not make anyone faster;
+// it teaches them the scoreboard is decoration.
+//
+// The award is therefore a function. The route calls it; so does every real
+// work path (see AUTO_CREDITED). The verification is unchanged and not
+// bypassed — creditAnalystAction still goes through verifyClaim, so a wired
+// call site that fires for the wrong user, on the wrong entity, or outside the
+// window awards nothing.
+
+export interface AwardOutcome {
+  duplicate: boolean;
+  pointsEarned: number;
+  newScore: number;
+  newRank?: string;
+  newAchievements?: string[];
+  rankInfo?: ReturnType<typeof getRankForScore>;
+  streakExtended?: boolean;
+}
+
+/**
+ * Apply a VERIFIED action to an analyst's record. `verdict` must be an `ok`
+ * verdict from verifyClaim() — this function does not re-verify, it applies.
+ *
+ * Idempotent per (tenant, user, action, entity) through soc_scored_actions:
+ * a second call for the same work returns `duplicate: true` and changes
+ * nothing. That is what makes it safe to call from a route the user can retry
+ * AND from a write path that may run twice.
+ */
+export async function awardVerifiedAction(
+  tenantId: string,
+  userId: string,
+  action: ClaimableAction,
+  entityId: string,
+  verdict: Extract<ClaimVerdict, { ok: true }>,
+): Promise<AwardOutcome> {
+  const points = ACTION_POINTS[action as AnalystAction] ?? 0;
+
+  // Ensure the all-time record exists (its own, pre-existing create path), then
+  // do the whole read-modify-write UNDER A ROW LOCK inside a transaction. This
+  // endpoint recomputes every counter as an ABSOLUTE value from the row it read
+  // (score = read + points, streakDays = read + 1, the MTTR running average, the
+  // badges JSONB merge) — so two concurrent record calls for the same analyst
+  // (bulk-triage UI firing in parallel, or two cluster workers) both read the
+  // same starting value and the second write silently clobbers the first (lost
+  // update). Re-selecting the row `.for("update")` serializes them: the second
+  // txn blocks until the first commits, then reads the already-incremented value.
+  const base = await getOrCreateAllTimeRecord(userId, tenantId);
+
+  const outcome = await db.transaction(async (tx: any) => {
+    const [record] = await tx
+      .select()
+      .from(socAnalystMetrics)
+      .where(and(eq(socAnalystMetrics.id, base.id), eq(socAnalystMetrics.tenantId, tenantId)))
+      .for("update");
+    if (!record) throw new Error("all-time metrics row not found under lock");
+    const metrics = rowToMetrics(record);
+
+    // Dedup FIRST, under the same row lock: the ledger insert either lands
+    // (this is the first time this verified action is scored) or conflicts
+    // (it was scored before), and only the first case continues.
+    const inserted = await tx.insert(socScoredActions).values({
+      id: randomUUID(), tenantId, userId, action, entityId, points, evidence: verdict.evidence,
+    }).onConflictDoNothing({
+      target: [socScoredActions.tenantId, socScoredActions.userId, socScoredActions.action, socScoredActions.entityId],
+    }).returning({ id: socScoredActions.id });
+    if (inserted.length === 0) return { duplicate: true as const, score: metrics.score || 0 };
+
+    // Apply increments
+    const updates: any = {
+      score: (metrics.score || 0) + points,
+      updatedAt: new Date(),
+    };
+    let bonus = 0;
+
+    switch (action) {
+      case "alert_triaged":
+        updates.alertsTriaged = (metrics.alertsTriaged || 0) + 1;
+        break;
+      case "alert_correctly_closed":
+        updates.alertsCorrectlyClosed = (metrics.alertsCorrectlyClosed || 0) + 1;
+        break;
+      case "false_positive_identified":
+        // A correctly-identified FP is GOOD work — count it in its own column,
+        // not `falsePositives` (which the team-summary treats as analyst-produced
+        // noise and flags "review detection rules" on). Conflating them made good
+        // work inflate the FP-rate weakness.
+        updates.falsePositivesIdentified = (metrics.falsePositivesIdentified || 0) + 1;
+        break;
+      case "offense_resolved":
+      case "case_resolved":
+        if (action === "case_resolved") updates.casesResolved = (metrics.casesResolved || 0) + 1;
+        else updates.offensesResolved = (metrics.offensesResolved || 0) + 1;
+        {
+          // MTTR is DERIVED by verifyClaim from the offense's own resolved_at −
+          // created_at; the body cannot supply it. Still clamp to a finite,
+          // non-negative value: a skewed clock could make the difference
+          // negative, which would both earn the fast-MTTR bonus and drag the
+          // running average below zero.
+          const rawMttr = Number(verdict.mttrMinutes);
+          const mttrMinutes = Number.isFinite(rawMttr) && rawMttr >= 0 ? rawMttr : undefined;
+          if (mttrMinutes !== undefined) {
+            // Weight by the count of resolutions that actually carried an MTTR,
+            // NOT offensesResolved — the latter includes resolutions recorded
+            // without an mttrMinutes, which were folding in as 0-minute samples
+            // and dragging the running average toward zero.
+            const measured = metrics.mttrSampleCount || 0;
+            const newMttr = measured === 0
+              ? mttrMinutes
+              : (metrics.meanTimeToResolve * measured + mttrMinutes) / (measured + 1);
+            updates.meanTimeToResolve = newMttr;
+            updates.mttrSampleCount = measured + 1;
+
+            // Bonus for fast MTTR
+            if (mttrMinutes < 5) {
+              bonus += ACTION_POINTS["mttr_under_5min"];
+            } else if (mttrMinutes < 30) {
+              bonus += ACTION_POINTS["mttr_under_30min"];
+            }
+          }
+        }
+        break;
+      case "offense_created_from_hunt":
+        updates.offensesCreated = (metrics.offensesCreated || 0) + 1;
+        break;
+      case "playbook_executed":
+        updates.playbooksExecuted = (metrics.playbooksExecuted || 0) + 1;
+        break;
+      case "threat_hunt_completed":
+        updates.threatHuntsCompleted = (metrics.threatHuntsCompleted || 0) + 1;
+        break;
+      case "true_positive_found":
+        updates.truePositivesFound = (metrics.truePositivesFound || 0) + 1;
+        break;
+    }
+
+    // Streak: derived from the row's last VERIFIED activity (updatedAt only
+    // moves here). A verified action on the day after the last one extends
+    // the streak and earns the streak points; the same day changes nothing;
+    // a gap starts over at one.
+    const prevStreak = metrics.streakDays || 0;
+    const today = dayKey(new Date());
+    const last = dayKey(metrics.updatedAt);
+    const yesterday = dayKey(new Date(Date.now() - 86_400_000));
+    let streakExtended = false;
+    if (prevStreak > 0 && last === yesterday) {
+      updates.streakDays = prevStreak + 1;
+      bonus += ACTION_POINTS["streak_day"];
+      streakExtended = true;
+    } else if (prevStreak > 0 && last === today) {
+      // same day: unchanged
+    } else {
+      updates.streakDays = 1;
+    }
+    updates.score += bonus;
+
+    // Update rank
+    const rank = getRankForScore(updates.score);
+    updates.rank = rank.name;
+
+    // Update record
+    const updatedMetrics = { ...metrics, ...updates };
+    const achievements = checkAchievements(updatedMetrics as AnalystMetrics);
+
+    if (achievements.length > 0) {
+      const badgesToAdd = achievements.map(id => ({
+        badge: id,
+        earnedAt: new Date().toISOString(),
+      }));
+      updates.badges = [...(metrics.badges || []), ...badgesToAdd];
+
+      // Batch insert all new achievement records (N inserts → 1)
+      const achievementRows = achievements
+        .map(achievementId => ALL_ACHIEVEMENTS.find(a => a.achievementId === achievementId))
+        .filter(Boolean)
+        .map(achievementDef => ({
+          id: randomUUID(),
+          tenantId,
+          userId,
+          achievementId: achievementDef!.achievementId,
+          achievementName: achievementDef!.achievementName,
+          description: achievementDef!.description,
+          iconEmoji: achievementDef!.iconEmoji,
+          earnedAt: new Date(),
+        }));
+      if (achievementRows.length > 0) {
+        await tx.insert(socAchievements).values(achievementRows).onConflictDoNothing({
+          target: [socAchievements.tenantId, socAchievements.userId, socAchievements.achievementId],
+        });
+      }
+    }
+
+    await tx
+      .update(socAnalystMetrics)
+      .set(updates)
+      .where(and(eq(socAnalystMetrics.id, record.id), eq(socAnalystMetrics.tenantId, tenantId)));
+
+    return { duplicate: false as const, newScore: updates.score, newRank: updates.rank, newAchievements: achievements, rankInfo: rank, bonus, streakExtended };
+  });
+
+  if (outcome.duplicate) return { duplicate: true, pointsEarned: 0, newScore: outcome.score };
+  return {
+  duplicate: false,
+  pointsEarned: points + outcome.bonus,
+  newScore: outcome.newScore,
+  newRank: outcome.newRank,
+  newAchievements: outcome.newAchievements,
+  rankInfo: outcome.rankInfo,
+  streakExtended: outcome.streakExtended,
+  };
+}
+
+/**
+ * Verify, then award. The single entry point for both the HTTP claim and the
+ * product's own write paths, so there is exactly one implementation of "did
+ * this person really do this, and what is it worth".
+ */
+export async function recordVerifiedAction(
+  tenantId: string,
+  userId: string,
+  action: ClaimableAction,
+  entityId: string,
+): Promise<{ awarded: false; reason: string; notFound?: boolean } | ({ awarded: true } & AwardOutcome & { verdict: Extract<ClaimVerdict, { ok: true }> })> {
+  const verdict = await verifyClaim(action, entityId, userId, tenantId);
+  if (!verdict.ok) return { awarded: false, reason: verdict.reason, notFound: verdict.notFound };
+  const outcome = await awardVerifiedAction(tenantId, userId, action, entityId, verdict);
+  return { awarded: true, ...outcome, verdict };
+}
+
+/**
+ * The actions the product credits BY ITSELF, from the code path that performed
+ * the work — no button, no claim, no analyst remembering to ask for points.
+ *
+ * tests/gamification-credits-real-work.test.ts requires every entry here to
+ * have a creditAnalystAction() call site outside this module, which is the
+ * check that would have caught the endpoint nothing called.
+ */
+export const AUTO_CREDITED: ReadonlySet<ClaimableAction> = new Set<ClaimableAction>([
+  "case_resolved",
+  "offense_resolved",
+  "threat_hunt_completed",
+  "playbook_executed",
+  "false_positive_identified",
+  "true_positive_found",
+]);
+
+/**
+ * How long a work path will wait for its own evidence to become visible, and
+ * how often it looks.
+ *
+ * WHY A RETRY AT ALL. The evidence verifyClaim reads is not always written by
+ * the time the work path calls this. PATCH /api/offenses/:id is the case that
+ * proved it: for an offense with no assignee the only actor evidence is the
+ * durable `offense_updated` row, and auditLog dual-writes that with
+ * `void (async () => …)` — deliberately, so a database blip cannot fail the
+ * request. The credit fired first about half the time and the analyst simply
+ * did not get paid for work they had just done, silently and unreproducibly.
+ *
+ * So the credit looks again, briefly. The window is short, bounded, and only
+ * entered when the entity EXISTS but its actor evidence has not appeared: a
+ * genuinely unverifiable claim is refused on the first pass and never retried.
+ */
+const CREDIT_EVIDENCE_TRIES = 6;
+const CREDIT_EVIDENCE_DELAY_MS = 250;
+
+/**
+ * Fire-and-forget credit from a work path.
+ *
+ * NEVER throws and never blocks the caller's own write: scoring is a side
+ * effect of finishing an investigation, and an investigation must not fail
+ * because a leaderboard did. A refusal (unverifiable, already scored, no user)
+ * is normal and silent; only an unexpected error is logged.
+ */
+export function creditAnalystAction(
+  tenantId: string | null | undefined,
+  userId: string | null | undefined,
+  action: ClaimableAction,
+  entityId: string | null | undefined,
+): void {
+  if (!tenantId || !userId || !entityId) return;
+  void (async () => {
+    for (let attempt = 0; attempt < CREDIT_EVIDENCE_TRIES; attempt++) {
+      const r = await recordVerifiedAction(tenantId, userId, action, entityId);
+      if (r.awarded) {
+        if (!r.duplicate) {
+          gamLog.info(`[soc-metrics] credited ${action} to ${userId}`, { points: r.pointsEarned, entityId, evidence: r.verdict.evidence });
+        }
+        return;
+      }
+      // The entity is not in this workspace, or is not in a state this action
+      // could ever apply to. Waiting cannot change either — stop.
+      if (r.notFound) return;
+      if (attempt + 1 < CREDIT_EVIDENCE_TRIES) {
+        await new Promise((res) => setTimeout(res, CREDIT_EVIDENCE_DELAY_MS));
+      }
+    }
+    // Nothing verifiable after the window. Normal for an automated action with
+    // no human actor; noteworthy enough to record at debug for a real one.
+    gamLog.debug(`[soc-metrics] ${action} on ${entityId} stayed unverifiable for ${userId} — no credit`);
+  })().catch((err: any) => {
+    gamLog.error(`[soc-metrics] credit for ${action} failed: ${err?.message ?? String(err)}`);
+  });
+}
 
 // ─── Route Registration ───────────────────────────────────────────────────────
 
@@ -983,179 +1346,18 @@ export function registerSOCGamificationRoutes(app: Express): void {
         if (verdict.notFound) return res.status(404).json({ error: "Entity not found", reason: verdict.reason });
         return res.status(403).json({ error: "Action not verifiable for this user", reason: verdict.reason, pointsEarned: 0 });
       }
-      const points = ACTION_POINTS[action as AnalystAction] ?? 0;
-
-      // Ensure the all-time record exists (its own, pre-existing create path), then
-      // do the whole read-modify-write UNDER A ROW LOCK inside a transaction. This
-      // endpoint recomputes every counter as an ABSOLUTE value from the row it read
-      // (score = read + points, streakDays = read + 1, the MTTR running average, the
-      // badges JSONB merge) — so two concurrent record calls for the same analyst
-      // (bulk-triage UI firing in parallel, or two cluster workers) both read the
-      // same starting value and the second write silently clobbers the first (lost
-      // update). Re-selecting the row `.for("update")` serializes them: the second
-      // txn blocks until the first commits, then reads the already-incremented value.
-      const base = await getOrCreateAllTimeRecord(userId, tenantId);
-
-      const outcome = await db.transaction(async (tx: any) => {
-        const [record] = await tx
-          .select()
-          .from(socAnalystMetrics)
-          .where(and(eq(socAnalystMetrics.id, base.id), eq(socAnalystMetrics.tenantId, tenantId)))
-          .for("update");
-        if (!record) throw new Error("all-time metrics row not found under lock");
-        const metrics = rowToMetrics(record);
-
-        // Dedup FIRST, under the same row lock: the ledger insert either lands
-        // (this is the first time this verified action is scored) or conflicts
-        // (it was scored before), and only the first case continues.
-        const inserted = await tx.insert(socScoredActions).values({
-          id: randomUUID(), tenantId, userId, action, entityId, points, evidence: verdict.evidence,
-        }).onConflictDoNothing({
-          target: [socScoredActions.tenantId, socScoredActions.userId, socScoredActions.action, socScoredActions.entityId],
-        }).returning({ id: socScoredActions.id });
-        if (inserted.length === 0) return { duplicate: true as const, score: metrics.score || 0 };
-
-        // Apply increments
-        const updates: any = {
-          score: (metrics.score || 0) + points,
-          updatedAt: new Date(),
-        };
-        let bonus = 0;
-
-        switch (action as ClaimableAction) {
-          case "alert_triaged":
-            updates.alertsTriaged = (metrics.alertsTriaged || 0) + 1;
-            break;
-          case "alert_correctly_closed":
-            updates.alertsCorrectlyClosed = (metrics.alertsCorrectlyClosed || 0) + 1;
-            break;
-          case "false_positive_identified":
-            // A correctly-identified FP is GOOD work — count it in its own column,
-            // not `falsePositives` (which the team-summary treats as analyst-produced
-            // noise and flags "review detection rules" on). Conflating them made good
-            // work inflate the FP-rate weakness.
-            updates.falsePositivesIdentified = (metrics.falsePositivesIdentified || 0) + 1;
-            break;
-          case "offense_resolved":
-            updates.offensesResolved = (metrics.offensesResolved || 0) + 1;
-            {
-              // MTTR is DERIVED by verifyClaim from the offense's own resolved_at −
-              // created_at; the body cannot supply it. Still clamp to a finite,
-              // non-negative value: a skewed clock could make the difference
-              // negative, which would both earn the fast-MTTR bonus and drag the
-              // running average below zero.
-              const rawMttr = Number(verdict.mttrMinutes);
-              const mttrMinutes = Number.isFinite(rawMttr) && rawMttr >= 0 ? rawMttr : undefined;
-              if (mttrMinutes !== undefined) {
-                // Weight by the count of resolutions that actually carried an MTTR,
-                // NOT offensesResolved — the latter includes resolutions recorded
-                // without an mttrMinutes, which were folding in as 0-minute samples
-                // and dragging the running average toward zero.
-                const measured = metrics.mttrSampleCount || 0;
-                const newMttr = measured === 0
-                  ? mttrMinutes
-                  : (metrics.meanTimeToResolve * measured + mttrMinutes) / (measured + 1);
-                updates.meanTimeToResolve = newMttr;
-                updates.mttrSampleCount = measured + 1;
-
-                // Bonus for fast MTTR
-                if (mttrMinutes < 5) {
-                  bonus += ACTION_POINTS["mttr_under_5min"];
-                } else if (mttrMinutes < 30) {
-                  bonus += ACTION_POINTS["mttr_under_30min"];
-                }
-              }
-            }
-            break;
-          case "offense_created_from_hunt":
-            updates.offensesCreated = (metrics.offensesCreated || 0) + 1;
-            break;
-          case "playbook_executed":
-            updates.playbooksExecuted = (metrics.playbooksExecuted || 0) + 1;
-            break;
-          case "threat_hunt_completed":
-            updates.threatHuntsCompleted = (metrics.threatHuntsCompleted || 0) + 1;
-            break;
-          case "true_positive_found":
-            updates.truePositivesFound = (metrics.truePositivesFound || 0) + 1;
-            break;
-        }
-
-        // Streak: derived from the row's last VERIFIED activity (updatedAt only
-        // moves here). A verified action on the day after the last one extends
-        // the streak and earns the streak points; the same day changes nothing;
-        // a gap starts over at one.
-        const prevStreak = metrics.streakDays || 0;
-        const today = dayKey(new Date());
-        const last = dayKey(metrics.updatedAt);
-        const yesterday = dayKey(new Date(Date.now() - 86_400_000));
-        let streakExtended = false;
-        if (prevStreak > 0 && last === yesterday) {
-          updates.streakDays = prevStreak + 1;
-          bonus += ACTION_POINTS["streak_day"];
-          streakExtended = true;
-        } else if (prevStreak > 0 && last === today) {
-          // same day: unchanged
-        } else {
-          updates.streakDays = 1;
-        }
-        updates.score += bonus;
-
-        // Update rank
-        const rank = getRankForScore(updates.score);
-        updates.rank = rank.name;
-
-        // Update record
-        const updatedMetrics = { ...metrics, ...updates };
-        const achievements = checkAchievements(updatedMetrics as AnalystMetrics);
-
-        if (achievements.length > 0) {
-          const badgesToAdd = achievements.map(id => ({
-            badge: id,
-            earnedAt: new Date().toISOString(),
-          }));
-          updates.badges = [...(metrics.badges || []), ...badgesToAdd];
-
-          // Batch insert all new achievement records (N inserts → 1)
-          const achievementRows = achievements
-            .map(achievementId => ALL_ACHIEVEMENTS.find(a => a.achievementId === achievementId))
-            .filter(Boolean)
-            .map(achievementDef => ({
-              id: randomUUID(),
-              tenantId,
-              userId,
-              achievementId: achievementDef!.achievementId,
-              achievementName: achievementDef!.achievementName,
-              description: achievementDef!.description,
-              iconEmoji: achievementDef!.iconEmoji,
-              earnedAt: new Date(),
-            }));
-          if (achievementRows.length > 0) {
-            await tx.insert(socAchievements).values(achievementRows).onConflictDoNothing({
-              target: [socAchievements.tenantId, socAchievements.userId, socAchievements.achievementId],
-            });
-          }
-        }
-
-        await tx
-          .update(socAnalystMetrics)
-          .set(updates)
-          .where(and(eq(socAnalystMetrics.id, record.id), eq(socAnalystMetrics.tenantId, tenantId)));
-
-        return { duplicate: false as const, newScore: updates.score, newRank: updates.rank, newAchievements: achievements, rankInfo: rank, bonus, streakExtended };
-      });
-
-      if (outcome.duplicate) {
-        return res.status(409).json({ error: "Already scored: this action on this entity has been credited to you before", pointsEarned: 0, newScore: outcome.score });
+      const out = await awardVerifiedAction(tenantId, userId, action as ClaimableAction, entityId, verdict);
+      if (out.duplicate) {
+        return res.status(409).json({ error: "Already scored: this action on this entity has been credited to you before", pointsEarned: 0, newScore: out.newScore });
       }
       res.json({
-        pointsEarned: points + outcome.bonus,
-        newScore: outcome.newScore,
-        newRank: outcome.newRank,
-        newAchievements: outcome.newAchievements,
-        rankInfo: outcome.rankInfo,
+        pointsEarned: out.pointsEarned,
+        newScore: out.newScore,
+        newRank: out.newRank,
+        newAchievements: out.newAchievements,
+        rankInfo: out.rankInfo,
         verified: { action, entityId, evidence: verdict.evidence, actedAt: verdict.actedAt.toISOString() },
-        streakExtended: outcome.streakExtended,
+        streakExtended: out.streakExtended,
       });
     } catch (err: any) {
       gamLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });

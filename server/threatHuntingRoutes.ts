@@ -16,6 +16,7 @@ import { tenants, users, offenses, securityLogs } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
 import { requireAnalyst } from "./rbac";
+import { creditAnalystAction } from "./socGamificationRoutes";
 import { aiModelProvider } from "./aiModelProvider";
 
 const log = createChildLogger("threat-hunting");
@@ -732,6 +733,12 @@ export function registerThreatHuntingRoutes(app: any) {
         .limit(1);
 
       if (!updated[0]) return res.status(404).json({ error: "Threat hunt not found" });
+      // Credit the hunter. verifyClaim re-checks the hunt's own row (status
+      // concluded, assigned_to = caller) before awarding, so a conclude by
+      // someone the hunt is not assigned to earns nothing.
+      if (newStatus === "concluded") {
+        creditAnalystAction(tenantId, req.user?.id ?? req.user?.claims?.sub, "threat_hunt_completed", id);
+      }
       return res.json(updated[0]);
     } catch (err) {
       log.error(`POST /api/threat-hunts/:id/conclude failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });

@@ -21,6 +21,7 @@
  */
 import { readFileSync } from "fs";
 import { join } from "path";
+import { stripComments } from "./_strip-comments";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -30,14 +31,31 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ─── Part 1: source invariant ────────────────────────────────────────────────
 function sourceInvariants() {
-  const src = readFileSync(join(process.cwd(), "server/socGamificationRoutes.ts"), "utf8");
-  const start = src.indexOf('app.post("/api/soc-metrics/record"');
-  ok(start > 0, "found the POST /api/soc-metrics/record handler");
-  const end = src.indexOf("app.", start + 10);
-  const handler = src.slice(start, end > 0 ? end : start + 6000);
+  // Comments stripped FIRST. This gate used to read the raw file, and the
+  // explanatory comment above the lock says `.for("update")` in prose — so
+  // deleting the real call left every assertion below green. A gate that pins
+  // its own documentation is not a gate.
+  const src = stripComments(readFileSync(join(process.cwd(), "server/socGamificationRoutes.ts"), "utf8"));
+  // The read-modify-write moved OUT of the route handler and into
+  // awardVerifiedAction() when the product's own work paths started crediting
+  // actions directly (a route was no longer the only caller). Slice the function
+  // that actually does the work, not the route that used to contain it — a
+  // file-wide search would keep passing if the lock were deleted from the only
+  // place it matters, which is the failure mode this repo has already shipped.
+  const start = src.indexOf("export async function awardVerifiedAction(");
+  ok(start > 0, "found awardVerifiedAction — the read-modify-write both the route and the work paths go through");
+  const end = src.indexOf("\nexport ", start + 10);
+  const handler = src.slice(start, end > 0 ? end : start + 8000);
+
+  // The route must not have grown a second, unlocked copy of the award.
+  const routeStart = src.indexOf('app.post("/api/soc-metrics/record"');
+  const routeEnd = src.indexOf("  app.", routeStart + 10);
+  const route = src.slice(routeStart, routeEnd > 0 ? routeEnd : routeStart + 6000);
+  ok(routeStart > 0 && /awardVerifiedAction\(/.test(route) && !/db\.transaction\(/.test(route),
+    "POST /api/soc-metrics/record delegates to it rather than keeping its own copy");
 
   ok(/db\.transaction\(/.test(handler),
-    "the record handler wraps its read-modify-write in db.transaction");
+    "the award wraps its read-modify-write in db.transaction");
   ok(/\.for\(["']update["']\)/.test(handler),
     "it re-reads the metrics row .for('update') (row lock serializes concurrent updates)");
   // The write must go through the transaction handle, not the global db (which would
@@ -45,7 +63,7 @@ function sourceInvariants() {
   ok(/tx\s*\n?\s*\.update\(socAnalystMetrics\)/.test(handler) || /tx\.update\(socAnalystMetrics\)/.test(handler),
     "the metrics UPDATE runs on the transaction handle (tx.update), inside the lock");
   ok(!/\bawait\s+db\s*\n?\s*\.update\(socAnalystMetrics\)/.test(handler) && !/\bawait\s+db\.update\(socAnalystMetrics\)/.test(handler),
-    "there is no un-locked `db.update(socAnalystMetrics)` in the handler (the lost-update path)");
+    "there is no un-locked `db.update(socAnalystMetrics)` in the award (the lost-update path)");
   ok(/tx\.insert\(socAchievements\)/.test(handler),
     "achievement inserts also run inside the transaction");
 }
