@@ -7,12 +7,14 @@
  * `hidden` — they stay reachable through search, which is the whole point of
  * having one catalog instead of two lists that drift apart.
  *
- * Sections are organised by PERSONA, in priority order: the Dashboard Hub
- * first, then the analyst's day job (triage → hunt & search → intel &
- * exposure), then content development (detection authoring), then engineering
- * (data & fleet, then platform administration), then general utility pages.
- * A first-time user reads the sidebar top-to-bottom and meets their own work
- * first; the collapsible section headers let them fold away everyone else's.
+ * Sections are organised by PERSONA, in priority order: the analyst's day job
+ * first (triage → hunt & search → intel & exposure), then the Dashboard Hub,
+ * then the estate sections (vulnerabilities, agent hub), then content
+ * development (detection authoring), then engineering (data, then platform
+ * administration), then general utility pages. A first-time user reads the
+ * sidebar top-to-bottom and meets their own work first — the queue, not seven
+ * dashboards — and defaultCollapsedSections() folds everyone else's sections
+ * until they ask for them; the headers stay, so nothing is hidden, only quiet.
  *
  * Role fields, and why there are two of them:
  *   minRole  — minimum role needed for the item to appear in the SIDEBAR.
@@ -81,86 +83,6 @@ export interface NavSection {
 }
 
 export const NAV_SECTIONS: NavSection[] = [
-  {
-    // ONE dashboard section: the hub (the landing zone — built-in gallery +
-    // custom builder) leads, and EVERY `dashboard: true` page lives directly
-    // beneath it and nowhere else — one section to scan instead of dashboards
-    // scattered through four topic sections (which is how nobody could find
-    // anything). The same entries render as the tab strip across the top of
-    // each dashboard page (DashboardTabs) and as the hub's built-in gallery.
-    label: "DASHBOARD HUB",
-    items: [
-      {
-        icon: PanelTop, label: "Dashboard Hub", href: "/custom-dashboards", requires: "analyst",
-        description: "Every dashboard in one place — open a built-in view or build your own, by hand or with AI",
-        keywords: ["custom dashboards", "hub", "landing", "gallery", "all dashboards", "widget", "builder", "panel", "visualisation", "visualization", "chart", "layout", "board", "ai dashboard", "generate"],
-      },
-      {
-        icon: PanelTop, label: "Dashboards", href: "/dashboards", hidden: true,
-        description: "Alias of the Dashboard Hub — every dashboard in one place",
-        keywords: ["hub", "landing", "gallery", "all dashboards"],
-      },
-      {
-        icon: LayoutDashboard, label: "Dashboard", href: "/dashboard", requires: "analyst", dashboard: true,
-        description: "Live security posture, alert volume and top offenses",
-        keywords: ["overview", "home", "summary", "kpi", "widgets", "charts", "status"],
-      },
-      {
-        icon: Radio, label: "SOC Command Center", href: "/soc-command-center", requires: "analyst", dashboard: true,
-        description: "Single-pane operational view for the SOC floor",
-        keywords: ["noc", "wall", "war room", "command", "operations center", "live"],
-      },
-      {
-        // admin: the page's only data source, /api/security/dashboard-summary,
-        // is requireAdmin (it aggregates the tenant's audit + session data the
-        // sibling endpoints already 403 a viewer on). Listed as analyst, it was
-        // a sidebar entry that opened to a full-page "Failed to load".
-        icon: ShieldHalf, label: "Security Dashboard", href: "/security-dashboard", requires: "admin", dashboard: true,
-        description: "Security telemetry, detections and coverage at a glance",
-        keywords: ["security", "posture", "monitoring", "overview", "threat level"],
-      },
-      {
-        icon: TrendingUp, label: "Executive Dashboard", href: "/executive-dashboard", requires: "analyst", dashboard: true,
-        description: "Board-level risk, trend and coverage reporting",
-        keywords: ["executive", "board", "ciso", "management", "kpi", "risk score", "trend", "briefing"],
-      },
-      {
-        icon: DollarSign, label: "ROI Dashboard", href: "/roi-dashboard", requires: "analyst", dashboard: true,
-        description: "Cost savings and analyst hours recovered",
-        keywords: ["roi", "cost", "savings", "value", "budget", "hours saved", "efficiency"],
-      },
-      {
-        icon: SlidersHorizontal, label: "Operations", href: "/operations", requires: "analyst", dashboard: true,
-        description: "Day-to-day operational health and workload",
-        keywords: ["ops", "workload", "shift", "queue", "throughput"],
-      },
-      {
-        icon: BarChart3, label: "SOC Metrics", href: "/soc-metrics", requires: "analyst", dashboard: true,
-        description: "MTTD, MTTR, analyst performance and SLA attainment",
-        keywords: ["mttd", "mttr", "kpi", "sla", "performance", "statistics", "metrics", "measure"],
-      },
-      {
-        icon: Telescope, label: "Observability", href: "/observability", requires: "admin", dashboard: true,
-        description: "Pipeline metrics, traces and platform internals",
-        keywords: ["metrics", "traces", "prometheus", "grafana", "latency", "throughput", "telemetry", "opentelemetry", "otel"],
-      },
-      // superadmin, not admin: every /api/fleet/* endpoint is behind
-      // requireRole("superadmin") (server/fleetRoutes.ts). Ungated, this item
-      // showed to every role down to viewer, and the page then fired four
-      // requests that all 403'd — overview, alerts, eps-trend, storage — and
-      // rendered an empty dashboard with no error and no explanation.
-      {
-        icon: Radar, label: "Fleet", href: "/fleet-dashboard", minRole: "superadmin", requires: "superadmin", dashboard: true,
-        description: "Fleet-wide agent overview, EPS and storage",
-        keywords: ["fleet", "overview", "eps", "estate", "all agents"],
-      },
-      {
-        icon: DatabaseBackup, label: "Backup", href: "/backup-dashboard", minRole: "admin", requires: "admin", dashboard: true,
-        description: "Backups, restores and their schedule",
-        keywords: ["backup", "restore", "snapshot", "recovery", "dump", "disaster recovery"],
-      },
-    ],
-  },
   {
     // The analyst's queue: what lands on their desk and where they work it.
     label: "ANALYST · TRIAGE",
@@ -231,8 +153,12 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["search", "logs", "events", "find", "grep", "query", "raw", "keyword", "lookup", "filter", "ai search", "natural language"],
       },
       {
-        icon: Terminal, label: "ExQL Explorer", href: "/exql", requires: "analyst",
-        description: "Advanced ExQL console — syntax help, templates, full query power",
+        // Catalogue-only: Log Search's ExQL mode links here in context ("Open
+        // the full ExQL Explorer"), and ⌘K "exql" still lands here. As a fourth
+        // search entry in the sidebar it made an analyst choose between four
+        // ways to search before they had typed anything.
+        icon: Terminal, label: "ExQL Explorer", href: "/exql", requires: "analyst", hidden: true,
+        description: "Advanced ExQL console — syntax help, templates, full query power (reached from Log Search or ⌘K)",
         keywords: ["exql", "query", "sql", "search language", "console", "run query", "explorer", "terminal", "advanced"],
       },
       {
@@ -335,6 +261,86 @@ export const NAV_SECTIONS: NavSection[] = [
         icon: ClipboardCheck, label: "Compliance", href: "/compliance", minRole: "analyst", requires: "analyst",
         description: "Framework coverage and audit evidence",
         keywords: ["compliance", "pci", "hipaa", "soc2", "iso 27001", "nist", "gdpr", "audit", "control", "framework", "evidence"],
+      },
+    ],
+  },
+  {
+    // ONE dashboard section: the hub (the landing zone — built-in gallery +
+    // custom builder) leads, and EVERY `dashboard: true` page lives directly
+    // beneath it and nowhere else — one section to scan instead of dashboards
+    // scattered through four topic sections (which is how nobody could find
+    // anything). The same entries render as the tab strip across the top of
+    // each dashboard page (DashboardTabs) and as the hub's built-in gallery.
+    label: "DASHBOARD HUB",
+    items: [
+      {
+        icon: PanelTop, label: "Dashboard Hub", href: "/custom-dashboards", requires: "analyst",
+        description: "Every dashboard in one place — open a built-in view or build your own, by hand or with AI",
+        keywords: ["custom dashboards", "hub", "landing", "gallery", "all dashboards", "widget", "builder", "panel", "visualisation", "visualization", "chart", "layout", "board", "ai dashboard", "generate"],
+      },
+      {
+        icon: PanelTop, label: "Dashboards", href: "/dashboards", hidden: true,
+        description: "Alias of the Dashboard Hub — every dashboard in one place",
+        keywords: ["hub", "landing", "gallery", "all dashboards"],
+      },
+      {
+        icon: LayoutDashboard, label: "Dashboard", href: "/dashboard", requires: "analyst", dashboard: true,
+        description: "Live security posture, alert volume and top offenses",
+        keywords: ["overview", "home", "summary", "kpi", "widgets", "charts", "status"],
+      },
+      {
+        icon: Radio, label: "SOC Command Center", href: "/soc-command-center", requires: "analyst", dashboard: true,
+        description: "Single-pane operational view for the SOC floor",
+        keywords: ["noc", "wall", "war room", "command", "operations center", "live"],
+      },
+      {
+        // admin: the page's only data source, /api/security/dashboard-summary,
+        // is requireAdmin (it aggregates the tenant's audit + session data the
+        // sibling endpoints already 403 a viewer on). Listed as analyst, it was
+        // a sidebar entry that opened to a full-page "Failed to load".
+        icon: ShieldHalf, label: "Security Dashboard", href: "/security-dashboard", requires: "admin", dashboard: true,
+        description: "Security telemetry, detections and coverage at a glance",
+        keywords: ["security", "posture", "monitoring", "overview", "threat level"],
+      },
+      {
+        icon: TrendingUp, label: "Executive Dashboard", href: "/executive-dashboard", requires: "analyst", dashboard: true,
+        description: "Board-level risk, trend and coverage reporting",
+        keywords: ["executive", "board", "ciso", "management", "kpi", "risk score", "trend", "briefing"],
+      },
+      {
+        icon: DollarSign, label: "ROI Dashboard", href: "/roi-dashboard", requires: "analyst", dashboard: true,
+        description: "Cost savings and analyst hours recovered",
+        keywords: ["roi", "cost", "savings", "value", "budget", "hours saved", "efficiency"],
+      },
+      {
+        icon: SlidersHorizontal, label: "Operations", href: "/operations", requires: "analyst", dashboard: true,
+        description: "Day-to-day operational health and workload",
+        keywords: ["ops", "workload", "shift", "queue", "throughput"],
+      },
+      {
+        icon: BarChart3, label: "SOC Metrics", href: "/soc-metrics", requires: "analyst", dashboard: true,
+        description: "MTTD, MTTR, analyst performance and SLA attainment",
+        keywords: ["mttd", "mttr", "kpi", "sla", "performance", "statistics", "metrics", "measure"],
+      },
+      {
+        icon: Telescope, label: "Observability", href: "/observability", requires: "admin", dashboard: true,
+        description: "Pipeline metrics, traces and platform internals",
+        keywords: ["metrics", "traces", "prometheus", "grafana", "latency", "throughput", "telemetry", "opentelemetry", "otel"],
+      },
+      // superadmin, not admin: every /api/fleet/* endpoint is behind
+      // requireRole("superadmin") (server/fleetRoutes.ts). Ungated, this item
+      // showed to every role down to viewer, and the page then fired four
+      // requests that all 403'd — overview, alerts, eps-trend, storage — and
+      // rendered an empty dashboard with no error and no explanation.
+      {
+        icon: Radar, label: "Fleet", href: "/fleet-dashboard", minRole: "superadmin", requires: "superadmin", dashboard: true,
+        description: "Fleet-wide agent overview, EPS and storage",
+        keywords: ["fleet", "overview", "eps", "estate", "all agents"],
+      },
+      {
+        icon: DatabaseBackup, label: "Backup", href: "/backup-dashboard", minRole: "admin", requires: "admin", dashboard: true,
+        description: "Backups, restores and their schedule",
+        keywords: ["backup", "restore", "snapshot", "recovery", "dump", "disaster recovery"],
       },
     ],
   },
@@ -726,6 +732,40 @@ function stricter(a?: Role, b?: Role): Role | undefined {
  */
 export function effectiveMinRole(item: NavItem, section?: NavSection): Role | undefined {
   return stricter(stricter(item.minRole, item.requires), section?.minRole);
+}
+
+/**
+ * Which sections open FOLDED for a user who has never touched the sidebar.
+ *
+ * Measured before this existed: an analyst's sidebar listed 48 destinations in
+ * ten sections, seven of them dashboards stacked above the offense queue. The
+ * headers already collapse and remember themselves per browser — but the
+ * default was "everything open", so the first shift started with a taxonomy.
+ *
+ * The rule is by role, and it folds — never hides. Every section header stays
+ * on screen, one click from open, and a folded section that holds the current
+ * page still highlights (AppShell). A stored preference always wins over this.
+ *
+ *   viewer / analyst     → only ANALYST · TRIAGE and ANALYST · HUNT & SEARCH open
+ *   content_developer    → those, plus CONTENT DEVELOPMENT
+ *   admin / superadmin   → nothing folded; their work spans the whole menu
+ */
+export const CORE_SECTIONS_BY_ROLE: Record<Role, readonly string[]> = {
+  viewer: ["ANALYST · TRIAGE", "ANALYST · HUNT & SEARCH"],
+  analyst: ["ANALYST · TRIAGE", "ANALYST · HUNT & SEARCH"],
+  content_developer: ["ANALYST · TRIAGE", "ANALYST · HUNT & SEARCH", "CONTENT DEVELOPMENT"],
+  admin: [],
+  superadmin: [],
+};
+
+export function defaultCollapsedSections(role: Role | undefined): Record<string, boolean> {
+  const core = CORE_SECTIONS_BY_ROLE[role ?? "viewer"] ?? CORE_SECTIONS_BY_ROLE.viewer;
+  // Admins get an open menu: an empty core list means "fold nothing", not
+  // "fold everything".
+  if (core.length === 0) return {};
+  const folded: Record<string, boolean> = {};
+  for (const s of NAV_SECTIONS) if (!core.includes(s.label)) folded[s.label] = true;
+  return folded;
 }
 
 /**

@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
-import { NAV_SECTIONS, effectiveMinRole, titleCaseRoute } from "@/lib/navigation";
+import { NAV_SECTIONS, effectiveMinRole, titleCaseRoute, defaultCollapsedSections } from "@/lib/navigation";
 import { ReadinessStrip } from "@/components/ReadinessCard";
 import { GlobalSearch } from "@/components/GlobalSearch";
 import { DashboardTabs } from "@/components/DashboardTabs";
@@ -70,9 +70,18 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
   // Each section header is a collapse/expand toggle, persisted per browser so
   // the menu stays the shape its owner folded it into. Only meaningful while
   // the sidebar is expanded — the icon rail has no headers to fold.
+  //
+  // With NOTHING stored — a first visit, a fresh browser — the shape comes
+  // from defaultCollapsedSections(role): an analyst opens on their queue and
+  // their search tools with everyone else's sections folded, not on a 48-item
+  // taxonomy. The moment they toggle anything the stored shape takes over for
+  // good; the default is never re-applied on top of a preference.
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => {
-    try { return JSON.parse(localStorage.getItem("sidebar-collapsed-sections") ?? "{}") ?? {}; }
-    catch { return {}; }
+    try {
+      const stored = localStorage.getItem("sidebar-collapsed-sections");
+      if (stored === null) return defaultCollapsedSections(role);
+      return JSON.parse(stored) ?? {};
+    } catch { return defaultCollapsedSections(role); }
   });
   const toggleSection = (label: string) => {
     setCollapsedSections((prev) => {

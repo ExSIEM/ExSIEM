@@ -12,18 +12,21 @@
  * Four contracts pinned here, read from the live catalog (navigation.ts
  * exports) and the shell's source, not from a copy:
  *
- * 1. ONE SECTION, HUB FIRST. "DASHBOARD HUB" leads with the landing zone
- *    (/custom-dashboards) and holds EVERY catalog entry flagged
+ * 1. ONE SECTION, HUB FIRST IN IT. "DASHBOARD HUB" opens with the landing
+ *    zone (/custom-dashboards) and holds EVERY catalog entry flagged
  *    `dashboard: true` directly beneath it — nothing else, and no dashboard
  *    anywhere else. A new dashboard page added to any other section fails
  *    here — the scatter cannot quietly return.
  *
- * 2. PERSONA ORDER. After the hub, the sidebar reads in persona priority:
- *    the ANALYST sections first (their day job), then CONTENT DEVELOPMENT
- *    (detection authoring), then the ENGINEERING sections (data & fleet,
- *    platform), with GENERAL utilities last. The old topic labels
- *    (OPERATIONS, DETECTION, INFRASTRUCTURE, …) are gone — a first-time
- *    user meets their own work at the top, not a taxonomy.
+ * 2. PERSONA ORDER. The sidebar reads in persona priority: the ANALYST
+ *    sections first (their day job — the queue, not seven dashboards), then
+ *    DASHBOARD HUB immediately after them, then CONTENT DEVELOPMENT
+ *    (detection authoring), then the ENGINEERING sections (data, platform),
+ *    with GENERAL utilities last. The old topic labels (OPERATIONS, DETECTION,
+ *    INFRASTRUCTURE, …) are gone — a first-time user meets their own work at
+ *    the top, not a taxonomy. (The hub used to lead the whole sidebar; that
+ *    put a dashboard gallery above the offense queue for every analyst, which
+ *    is the opposite of "their own work first". Moved 2026-09.)
  *
  * 3. TABS ON EVERY DASHBOARD. DASHBOARD_TABS is the hub plus DASHBOARD_CATALOG
  *    in catalog order, AppShell renders the strip shell-wide, and the strip
@@ -53,11 +56,14 @@ function ok(cond: boolean, msg: string) {
   else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-console.log("\n1. Every dashboard lives under the single DASHBOARD HUB section, hub first");
+console.log("\n1. Every dashboard lives under the single DASHBOARD HUB section, hub first in it");
 {
   const hubSection = NAV_SECTIONS.find((s) => s.label === "DASHBOARD HUB");
   ok(!!hubSection, 'a sidebar section labelled "DASHBOARD HUB" exists');
-  ok(NAV_SECTIONS[0]?.label === "DASHBOARD HUB", "…and it leads the sidebar");
+  const labels = NAV_SECTIONS.map((s) => s.label);
+  const lastAnalyst = labels.reduce((acc, l, i) => (l.startsWith("ANALYST") ? i : acc), -1);
+  ok(labels.indexOf("DASHBOARD HUB") === lastAnalyst + 1,
+    "…and it sits immediately after the analyst's sections — below the queue, above everything else");
 
   const visible = (hubSection?.items ?? []).filter((i) => !i.hidden);
   ok(visible[0]?.href === "/custom-dashboards",
@@ -88,7 +94,7 @@ console.log("\n2. Sections read in persona priority: analyst, then content, then
   const first = (p: string) => labels.findIndex((l) => l.startsWith(p));
   const last = (p: string) => labels.reduce((acc, l, i) => (l.startsWith(p) ? i : acc), -1);
 
-  ok(first("ANALYST") === 1, "the analyst's sections come straight after the hub");
+  ok(first("ANALYST") === 0, "the analyst's sections lead the sidebar — the queue is the first thing on screen");
   ok(last("ANALYST") < first("CONTENT DEVELOPMENT"),
     "every ANALYST section precedes CONTENT DEVELOPMENT");
   ok(first("CONTENT DEVELOPMENT") < first("ENGINEERING"),

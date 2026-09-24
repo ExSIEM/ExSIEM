@@ -1500,6 +1500,12 @@ jobs:
       # by matching its source.
       - name: A bulk action reports how much of the selection actually applied
         run: npx tsx tests/bulk-apply-reports-the-truth.test.ts
+      # Derives the sidebar the way AppShell does and drives
+      # defaultCollapsedSections(): the queue leads, a first visit opens folded
+      # to the role's own work (17 of 47 for an analyst, nothing hidden), /exql
+      # is catalogue-only, and a stored fold always beats the default.
+      - name: The sidebar opens on the analyst's work, not on a taxonomy
+        run: npx tsx tests/analyst-sidebar-focus.test.ts
       - name: Icon-only action buttons have an accessible name (aria-label) — 2.550 audit A11Y-001..035
         run: npx tsx tests/a11y-icon-button-labels.test.ts
       - name: No license wall on authenticated root route
