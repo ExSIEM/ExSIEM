@@ -1511,6 +1511,14 @@ jobs:
       # controls survived the move, and every context card is still below it.
       - name: On a case, the controls come before the context
         run: npx tsx tests/case-quick-actions-first.test.ts
+      # The security-regression gate's own comment stripper used to be two
+      # regexes; a `/*` inside a string literal in the parser catalogue paired
+      # with a distant closer and erased code from the gate's view (150,008
+      # chars beyond comments at HEAD). It now delegates to
+      # tools/strip-comments.mjs; this pins the delegation and shows the old
+      # form erasing the code.
+      - name: The security-regression gate's comment stripper keeps code
+        run: npx tsx tests/gate-stripper-keeps-code.test.ts
       - name: Icon-only action buttons have an accessible name (aria-label) — 2.550 audit A11Y-001..035
         run: npx tsx tests/a11y-icon-button-labels.test.ts
       - name: No license wall on authenticated root route

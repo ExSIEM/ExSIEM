@@ -50,20 +50,33 @@ let _routeSrcCache: string | null = null;
 const readRouteSource = () => (_routeSrcCache ??= ["server/routes.ts",
   ...readdirSync(join(ROOT, "server", "routes")).filter(f => f.endsWith(".ts")).sort()
     .map(f => "server/routes/" + f)].map(read).join("\n"));
-// LINE comments first, then block comments — the order is load-bearing, not
-// cosmetic. With block-first, a `/*` written inside a line comment (a glob in
-// prose: `server/rules/*.ts`, `gpt-5*/o-series`, `/api/*`) is a real opening
-// delimiter to the naive block regex, which then pairs it with the NEXT `*/`
-// anywhere below and deletes everything between. 38 such globs already sit in
-// server/, and one added during Build 43 silently removed ~5 KB of
-// realtimePipeline.ts from this gate's view: the symptom was an unrelated
-// ReDoS invariant "failing" with no hint that the code it looks for had been
-// erased rather than changed. Stripping line comments first makes the whole
-// class inert, because the stray delimiter is gone before the block regex
-// runs. (A `/*` inside a STRING literal is still a hazard — that is what
-// stripLineComments below exists for.)
-const stripComments = (s: string) =>
-  s.replace(/(^|[^:])\/\/[^\n]*/g, "$1").replace(/\/\*[\s\S]*?\*\//g, ""); // line + block comments (keep http://)
+// stripComments DELEGATES to tools/strip-comments.mjs — the lexing stripper
+// whose correctness tools/comment-only-assertions.mjs proves file by file by
+// transpiling before and after and requiring byte-identical output. It knows
+// what a string literal, a template string and a regex literal are.
+//
+// This gate used to carry its own two-regex stripper (line comments first,
+// then `/\*[\s\S]*?\*/`). Line-first made a `/*` inside a LINE comment inert,
+// but a `/*` inside a STRING literal was still an opening delimiter to the
+// block regex, which paired it with the next `*/` anywhere below. Two such
+// strings sit in server/logParsers.ts's parser catalogue ("…channel SIP/* +
+// asterisk_version…", "…(spiffe://*)…"). At HEAD each paired with a nearby
+// real block comment's closer and cut a small hole; under the comment-only
+// measurement, with every real block comment already gone, the spans were
+// 46 KB and 167 KB and erased the head of server/parsers/common.ts —
+// normalizeLevel, normalizeAction, _yearlessUtcMs, safeProto, _MONTH_ABBR —
+// from this gate's view. Six independent conversions of comment-verified
+// assertions each hit it: pins on that code were being reported as pins on
+// prose, and at HEAD some assertions were reading a corpus with holes.
+// tests/gate-stripper-keeps-code.test.ts keeps the delegation and shows the
+// two-regex form erasing exactly that code.
+//
+// stripLineComments below is kept on purpose: for literal-heavy files where a
+// check looks for a concrete code string, a per-line strip is sufficient and
+// cannot span anything.
+// @ts-expect-error — plain .mjs with no type declarations; `strip` takes and returns a string.
+import { strip as _stripProven } from "../tools/strip-comments.mjs";
+const stripComments = (s: string): string => _stripProven(s) as string;
 
 // Line-comment-only strip. Unlike stripComments' block-comment regex, this can never
 // over-strip: a naive `/* … */` regex mis-pairs when a stray `/*` sits inside a
@@ -3487,7 +3500,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const dead = /operator: "contains", value: "(CloudTrail|AzureAD|GCP|Kubernetes)"/.test(ob);
   ok(!dead &&
      /operator: "contains", value: "amazonaws\.com"/.test(ob) &&
-     /googleapis\\?\.com/.test(ob) &&
+     /field: "source", operator: "(?:contains|regex)", value: "[^"]*googleapis(?:\\\\)?\.com/.test(ob) &&
      // No AAD-audit rule may resurrect the inert `source contains "azure-ad"` guard.
      !/operator: "contains", value: "azure-ad"/.test(ob),
     "outOfBoxRules.ts: cloud rule source guards must use parser-emitted tokens (amazonaws.com/googleapis.com; k8s guard dropped), not the dead CloudTrail/AzureAD/GCP/Kubernetes values or the inert AAD-audit `azure-ad` guard that make the rules never fire");
@@ -5114,7 +5127,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // Recording usage before the `!result.success || result.isRuleBased` branch
   // charged the tenant's budget for a rule-based/SSRF-blocked fallback that never
   // reached a model. The aiRecordUsage call must sit inside the else (real-AI) path.
-  ok(/Only a real model call spends tokens — record usage on this path only\.\s*\n\s*aiRecordUsage\(tenantId, aiEstimateTokens\(aiPrompt\) \+ 256\)/.test(rt),
+  ok(/if \(!result\.success \|\| result\.isRuleBased\) \{(?:\s*\/\/[^\n]*)*\s*aiResponse = generateOffenseTemplate\(offense, summaryType\);\s*\} else \{(?:\s*\/\/[^\n]*)*\s*aiRecordUsage\(tenantId, aiEstimateTokens\(aiPrompt\) \+ 256\)/.test(rt),
     "routes.ts offense ai-summary: aiRecordUsage must be inside the real-model success branch, not before the rule-based fallback check");
 }
 
@@ -7532,13 +7545,13 @@ function goCaseWords(src: string, probe: string): string[] {
   // Per-source sticky parser cache: remembers which parser claims each source's
   // lines and tries it first. The contract that keeps it a pure optimization —
   // results NEVER differ from cold dispatch — is enforced structurally here.
-  const lp = readParserSource(); // raw read: some anchors live in comments
+  const lp = readParserSource(); // raw read; every anchor below is code, not prose
   // (a) The memo consult sits AFTER the custom hook + structural gates
   // (JSON/CEF/LEEF/syslog) and BEFORE the vendor chain (Sysmon is vendor gate #6a).
   const iHook = lp.indexOf("_customParserHook(trimmed, tenantId)");
   const iSyslog3164 = lp.indexOf("parseSyslog3164(trimmed)");
-  const iConsult = lp.indexOf("Parser-affinity consult");
-  const iSysmon = lp.indexOf("6a. Windows Sysmon");
+  const iConsult = lp.indexOf("const _affEntry = _affinityMemo.get(_currentSourceKey);");
+  const iSysmon = lp.indexOf("const sysmonParsed = parseSysmon(trimmed);");
   ok(iHook > 0 && iSyslog3164 > 0 && iConsult > 0 && iSysmon > 0 &&
      iHook < iConsult && iSyslog3164 < iConsult && iConsult < iSysmon,
     "logParsers: affinity consult must sit after custom hook + structural syslog gates and before the vendor chain");
@@ -7561,8 +7574,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // (f) The raw fallback (#31) is never memoized — it can't return null, so a
   // raw memo could permanently claim a source. kv-generic IS memoized (its
   // greedy-shadow risk is covered by the sampled verifier).
-  const rawBlock = lp.slice(lp.indexOf("// 31. Fallback — raw line"), lp.indexOf('parserUsed: "raw",', lp.indexOf("// 31. Fallback — raw line")));
-  ok(rawBlock.length > 0 && !rawBlock.includes("_memoHit"),
+  const iRawStart = lp.indexOf("const _leadingTsMatch = trimmed.match(");
+  const rawBlock = iRawStart > 0 ? lp.slice(iRawStart, lp.indexOf('parserUsed: "raw",', iRawStart)) : "";
+  ok(rawBlock.length > 0 && !rawBlock.includes("_memoHit")
+     && /const _leadingTs = _leadingTsMatch \? new Date\(_leadingTsMatch\[1\]\) : null;\s*return \{/.test(rawBlock),
     "logParsers: the raw fallback must NOT be memoized (never returns null → would stick forever)");
   ok(/return _memoHit\(_parseKvGenericFallback, kvParsed\);/.test(lp),
     "logParsers: kv-generic fallback must be memoized via _memoHit (biggest steady-format win)");
@@ -7856,7 +7871,12 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(deadNow.length === 0,
     `logParsers: every parse* function has a call site (dead: ${deadNow.length}${deadNow.length ? " — " + deadNow.slice(0, 5).join(", ") : ""})`);
   ok(!/Dup\d+\(/.test(lp), "logParsers: no Dup-suffixed duplicate parsers remain");
-  ok(/Late-chain batch dispatch \(Round 281/.test(lp),
+  // The codemod emits one-line dispatch sites of a fixed shape; the block is
+  // real when there are many of them and they sit before the kv-generic fallback.
+  const lateSites = (lp.match(/^\s*(?:if \(\(NG\.has\(\d+\)(?:\|\|NG\.has\(\d+\))*\)\) )?\{\s*(?:\/\*lit:[^*]*\*\/)?\s*const parsed = (parse\w+)\(trimmed\); if \(parsed\) return _memoHit\(\1, parsed\); \}$/gm) || []).length;
+  const iLateFirst = lp.indexOf("{ const parsed = parseHAProxyLog(trimmed); if (parsed) return _memoHit(parseHAProxyLog, parsed); }");
+  const iKvFallback = lp.indexOf("_parseKvGenericFallback(trimmed, line)");
+  ok(lateSites >= 1500 && iLateFirst > 0 && iKvFallback > iLateFirst,
     "logParsers: the late-chain batch dispatch block exists (wired parsers stay wired)");
 }
 
@@ -7873,7 +7893,16 @@ function goCaseWords(src: string, probe: string): string[] {
     "lacework/opsgenie: generic {alertId,severity,status} shapes no longer claim");
   ok(/!obj\?\.user\?\.userName && !obj\?\.resolveTime && !obj\?\.IP\?\.address/.test(lp),
     "mcas: gate requires MCAS-distinctive object shapes, not bare policyId");
-  ok(/Batch 29 moved ABOVE the Batch 70-72/.test(lp),
+  // Batch 29's JSON dispatch sites (MCAS, M365 Defender) must precede every
+  // Batch 70-72 generic SIEM/ITSM alert site (Splunk ES, Elastic, ServiceNow).
+  const iMcasJ = lp.indexOf("? parseMCASAlert(obj) : null;");
+  const iM365J = lp.indexOf("? parseM365DefenderIncident(obj) : null;");
+  const iSplunkESJ = lp.indexOf("const splunkESJ = parseSplunkESJson(obj);");
+  const iElasticSecJ = lp.indexOf("const elasticSecJ = parseElasticSecurityJson(obj);");
+  const iSnowJ = lp.indexOf("const snowJ = parseServiceNowJson(obj);");
+  ok(iMcasJ > 0 && iM365J > 0 && iSplunkESJ > 0 && iElasticSecJ > 0 && iSnowJ > 0
+     && iMcasJ < iSplunkESJ && iMcasJ < iElasticSecJ && iMcasJ < iSnowJ
+     && iM365J < iSplunkESJ && iM365J < iElasticSecJ && iM365J < iSnowJ,
     "dispatch order: specific-vendor Microsoft batch runs before generic alert batches");
   ok(/%ASA-\S+\.test\(line\) && \/\\bfor\\s\+/.test(lp.replace(/\n/g, " ")) || /Decline just that\s*\n\s*\/\/ shape/.test(lp),
     "cisco: generic parser declines ASA connection lines for the dedicated parser");
@@ -8013,7 +8042,8 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/NOW\(\) - interval '6 hours'/.test(dv) && /if \(existing\.length > 0\) return;/.test(dv),
     "detectionValidation: regression alerts are cross-node deduped (6h window)");
   ok(/const VALIDATION_ON = \/\^\(1\|on\|true\)\$\/i\.test\(process\.env\.DETECTION_VALIDATION/.test(dv)
-     && /never faster than hourly/.test(dv),
+     && /const INTERVAL_MS = Math\.max\(\s*60 \* 60 \* 1000,(?:\s*\/\/[^\n]*)?\s*parseInt\(process\.env\.DETECTION_VALIDATION_INTERVAL_MS/.test(dv)
+     && /timer = setInterval\([\s\S]{0,160}?, INTERVAL_MS\);/.test(dv),
     "detectionValidation: scheduler is opt-in and rate-limited (real logs injected each cycle)");
   // Wired into the leader-only singleton lifecycle (start + both stop paths).
   const idx = read("server/index.ts");
@@ -10950,7 +10980,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // peers must be MEASURED. Counting workers that exist rather than workers
   // using the key degenerates into blind division, which throttles a client
   // pinned to one worker (a keep-alive connection) to limit/N.
-  ok(/if \(n <= 0\) continue;/.test(crl) && /zero usage is not a peer/.test(crl),
+  ok(/if \(n <= 0\) continue;(?:\s*\/\/[^\n]*)?\s*const cur = out\.get\(key\);\s*if \(cur\) \{ cur\.total \+= n; cur\.peers \+= 1; \}/.test(crl),
     "clusterRateLimiter: an idle worker is not counted as a peer");
 
   // Windows must align across workers or the counts are not comparable.
@@ -11304,7 +11334,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // that caused it. The clamp in parseLogLine now coerces every in-range
   // timestamp to the Date it already computed, fixing all ~3,838 parsers
   // (tested and untested alike) at the one place they all pass through.
-  ok(/Coerce the TYPE, not just the range/.test(lp) && /result\.timestamp = ts;/.test(lp),
+  ok(/\? salvaged : new Date\(\);\s*\} else \{(?:\s*\/\/[^\n]*)*\s*result\.timestamp = ts;\s*\}/.test(lp),
     "logParsers: the dispatch clamp coerces string/number timestamps to a real Date");
 
   // The universe harness is the only thing executing all ~3,838 gates under
@@ -11357,7 +11387,14 @@ function goCaseWords(src: string, probe: string): string[] {
     "…documented as necessary-only, so nobody 'optimises' it into a replacement gate");
   // The index is built at first use, not at entry: JSON/CEF/LEEF/syslog lines
   // return from the generic parsers above and must not pay for it.
-  ok(/Built HERE, not at the top/.test(lp),
+  // Pinned by position: the index is constructed after the syslog-3164 gate and
+  // the affinity consult (the last pre-vendor steps) and before its first NG.has().
+  const iNgBuild = lp.indexOf("const NG = trimmed.charCodeAt(0) === 123");
+  const iNgSyslog = lp.indexOf("parseSyslog3164(trimmed)");
+  const iNgAffinity = lp.indexOf("const _affEntry = _affinityMemo.get(_currentSourceKey);");
+  const iNgFirstUse = lp.indexOf("NG.has(");
+  ok(iNgBuild > 0 && iNgSyslog > 0 && iNgAffinity > 0 && iNgFirstUse > 0
+     && iNgSyslog < iNgBuild && iNgAffinity < iNgBuild && iNgBuild < iNgFirstUse,
     "…and is built lazily at first use, so generically-claimed lines don't pay for it");
 
   ok(existsSync(join(ROOT, "tests/parser-throughput.bench.mjs")),
@@ -11379,7 +11416,9 @@ function goCaseWords(src: string, probe: string): string[] {
   const userSites = (lp.match(/user: safeUser\(/g) || []).length;
   ok(ipSites >= 4000 && userSites >= 1500,
     `…and every identity field flows through them (${ipSites} IP sites, ${userSites} user sites)`);
-  ok(/A 6-group MAC has neither/.test(lp),
+  // A colon-bearing value is returned only as 8 full groups or a `::`-compressed
+  // form; a 6-group MAC is neither and falls through to `return undefined`.
+  ok(/if \(bare\.includes\(":"\)\) \{\s*if \(\/\^\(\[0-9a-fA-F\]\{1,4\}:\)\{7\}\[0-9a-fA-F\]\{1,4\}\$\/\.test\(bare\)\) return s;\s*if \(bare\.includes\("::"\) && \/\^\[0-9a-fA-F:\]\+\$\/\.test\(bare\)[\s\S]{0,400}?\}\s*return undefined;\s*\}/.test(lp),
     "…with MACs explicitly rejected (Zeek dhcp.log put one in destinationIp)");
 
   // Zeek TSV logs do not share one column layout; a positional read of dhcp /
@@ -11401,9 +11440,15 @@ function goCaseWords(src: string, probe: string): string[] {
   // FUTURE: sorted to the top of every time-ordered view, outside every retention
   // window, unjoinable by any time-windowed correlation rule. One shared helper
   // now decides the year for every year-less format in the file.
-  ok(/export function _yearlessUtcMs\(/.test(lp),
+  // Line-only strip for the two positive pins: the block-comment regex in
+  // stripComments mis-pairs a `/*` inside a parser-inventory STRING in
+  // logParsers.ts with a distant `*/` and can erase the head of common.ts —
+  // which is where this helper lives.
+  const lpLine = stripLineComments(readParserSource());
+  ok(/export function _yearlessUtcMs\(/.test(lpLine)
+     && (lpLine.match(/_yearlessUtcMs\(/g) || []).length >= 4,
     "logParsers: one shared helper infers the year for every year-less timestamp format");
-  ok(/_YEARLESS_FUTURE_TOLERANCE_MS/.test(lp) && /_YEARLESS_STALE_MS/.test(lp),
+  ok(/if \(t - nowMs > _YEARLESS_FUTURE_TOLERANCE_MS\) \{\s*t = stamp\(year - 1\);\s*\} else if \(nowMs - t > _YEARLESS_STALE_MS\) \{\s*const forward = stamp\(year \+ 1\);\s*if \(forward - nowMs <= _YEARLESS_FUTURE_TOLERANCE_MS\) t = forward;/.test(lpLine),
     "…with an explicit device-clock-skew tolerance and a stale-archive guard, not a bare month comparison");
   // The three ad-hoc year-inference sites must be gone: two of them also built the
   // date from a STRING ("Oct 15 14:22:31 2026"), which V8 reads in the SERVER's
@@ -11505,7 +11550,13 @@ function goCaseWords(src: string, probe: string): string[] {
   // protocol was stored as "tcp", "TCP" and "Tcp", and FortiGate/CEF/LEEF/OPNsense
   // stored the raw IANA number ("6"). A rule written `protocol=tcp` matched only
   // the sources that happened to use that exact spelling.
-  ok(/export function safeProto\(/.test(lp) && /_IANA_PROTO/.test(lp),
+  // Line-only strip for this positive pin: stripComments' block regex can erase
+  // the head of common.ts (a `/*` inside a logParsers.ts string literal), which
+  // is where safeProto and _IANA_PROTO live.
+  const lpLine = stripLineComments(readParserSource());
+  ok(/export function safeProto\(val: unknown\)/.test(lpLine)
+     && /if \(\/\^\\d\+\$\/\.test\(s\)\) return _IANA_PROTO\[s\] \?\? undefined;/.test(lpLine)
+     && /const lower = s\.toLowerCase\(\);[\s\S]{0,200}?return lower\.length > 24 \? undefined : lower;/.test(lpLine),
     "logParsers: protocol values go through a normalising funnel with an IANA number map");
   const wrapped = (lp.match(/protocol: safeProto\(/g) || []).length;
   ok(wrapped >= 90, `…applied across the parser universe (${wrapped} sites)`);
@@ -11646,7 +11697,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "logParsers jamf: requires an Apple device id or Jamf marker, not a bare policyName");
   ok(/if \(!jamfMarker && !\/jamf\/i\.test/.test(lp),
     "logParsers jamf: a bare serialNumber no longer satisfies the gate on its own");
-  ok(/A Prisma Cloud alert ALWAYS names a cloud resource/.test(readParserSource()),
+  ok(/if \(!resourceId && !obj\.resource && !obj\.cloudType && !obj\.accountId\s*&& !obj\.resource_id && !obj\.rrn\) return null;/.test(lp),
     "logParsers prismaCloud: requires a cloud resource, not policyName+status");
   ok(/const jcUser = obj\?\.username \|\| obj\?\.initiated_by\?\.username \|\| obj\?\.initiated_by\?\.email/.test(lp),
     "logParsers jumpcloud: Directory Insights names the principal initiated_by.email");
@@ -12006,10 +12057,12 @@ function goCaseWords(src: string, probe: string): string[] {
   // same untouched-since-creation guard the retirement map uses.
   ok(/orphaned[- ]variant/i.test(oob),
     "outOfBoxRules: the seeder must sweep variant rows the library no longer generates");
-  const sweep = oob.slice(oob.search(/── Orphaned generated-variant rows/));
-  ok(/builtinNames\.has\(row\.name\)/.test(sweep) && /builtinNames\.has\(m\[1\]\)/.test(sweep),
+  const iSweep = oob.indexOf("const builtinNames = new Set(RESOLVED_RULES.map(r => r.name));");
+  const sweep = iSweep > 0 ? oob.slice(iSweep) : "";
+  ok(/if \(builtinNames\.has\(row\.name\)\) continue;/.test(sweep)
+     && /const m = generated\.exec\(row\.name\);\s*if \(!m \|\| !builtinNames\.has\(m\[1\]\)\) continue;/.test(sweep),
     "orphan sweep: must require the base name to still be a built-in, so customer-named variants are never deleted");
-  ok(/updated - created > 2000/.test(sweep),
+  ok(/if \(updated - created > 2000\) \{ orphanKeptTuned\+\+; continue; \}[\s\S]{0,200}?await db\.delete\(correlationRules\)\.where\(eq\(correlationRules\.id, row\.id\)\);/.test(sweep),
     "orphan sweep: must leave customer-modified rows alone, like the retirement map does");
 
   // ── Sequences written as single-event ANDs ────────────────────────────────
@@ -12051,7 +12104,8 @@ function goCaseWords(src: string, probe: string): string[] {
     "rogue DHCP reads the switch's own snooping message, not the word \"rogue\"");
   ok(oob.includes("cloudflare-dns") && oob.includes("dns-query"),
     "DoH tunnelling reads the resolver hostnames and the /dns-query endpoint, not \"DoH.*C2.*tunnel\"");
-  ok(/gPCFileSysPath/.test(oob) && /msDS-KeyCredentialLink/.test(oob) && /\bsan:/.test(oob),
+  ok(/value: "[^"]*gPCFileSysPath/.test(oob) && /value: "[^"]*msDS-KeyCredentialLink/.test(oob)
+     && /value: "[^"]*\\\\bsan:\(upn\|dns\)=/.test(oob),
     "AD and ADCS rules read the attributes those systems actually write");
   // A CONNECT is not an event. `TCP_TUNNEL.*CONNECT` matched every HTTPS request
   // through the proxy and raised a medium on each; one benign template exposed it
@@ -12140,12 +12194,12 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 677. A rejected VPN credential must be attributable ─────────────────────
 {
   const lp = stripComments(readParserSource());
-  const raw = readParserSource();
   // openvpn-server's real credential-failure lines carry none of the tokens the
   // dispatch gate looked for, so every failed VPN login reached the raw parser.
   ok(/AUTH-PAM\\b/.test(lp) && /Auth Username\\\/Password verification failed/.test(lp),
     "logParsers openvpn: the AUTH-PAM / TLS-Auth-Error credential-failure shapes reach the VPN parser");
-  ok(/AUTH-PAM is the shape that carries the REJECTED username/.test(raw),
+  // The quoted `user 'jdoe'` form is read into the openvpn user chain.
+  ok(/\?\? line\.match\(\/\\buser\\s\+'\(\[\^'\]\+\)'\/i\)\?\.\[1\][\s\S]{0,700}?parserUsed: "openvpn",/.test(lp),
     "…and the quoted rejected account is extracted, so the attempt can be attributed");
   // "Login failed" is Pulse/Ivanti wording too; MSSQL's own phrasing names the
   // user AND QUOTES it. This was pinned by matching the gate's regex TEXT,
@@ -12171,7 +12225,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/\\bUname:\\s\*\(\[\\w\.@\\\\-\]\+\)/.test(lp) && /\\bUsername\\s\*=\\s\*\(\[\\w\.@\\\\-\]\+\)/.test(lp)
      && /\\bfor\\s\+user\\s\+\(\[\\w\.@\\\\-\]\+\)/.test(lp),
     "logParsers cisco: ASA 611102 Uname, ASA 113019 Username and IOS AAA 'for user' each yield the actor");
-  ok(/a REJECTED CREDENTIAL at level "info"/.test(raw),
+  ok(/level: severityNum <= 3 \? "error"\s*: severityNum <= 5 \? "warn"\s*: \(category === "authentication" && \(action === "failed" \|\| action === "blocked"\)\) \? "warn"\s*: "info",/.test(lp),
     "…and a failed authentication is never levelled info just because the device stamped severity 6");
   // subtype=vpn was absent, so SSL-VPN events fell back to the TYPE ("system").
   ok(/"vpn": "vpn", "user": "authentication"/.test(lp),
@@ -12190,7 +12244,9 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/const inner = parsed\.parserUsed === "syslog5424" \? \(parsed as any\)\.message\?\.trim\(\) : null;/.test(lp),
     "…and the same holds for the 5424 branch, whose auth hand-off is equally specialised");
   // RFC5424 is what rsyslog/syslog-ng emit for TLS relay forwarding.
-  ok(/parserUsed: "syslog5424_auth"/.test(lp) && /const _MONTH_ABBR = \[/.test(lp),
+  ok(/parserUsed: "syslog5424_auth"/.test(lp)
+     && /if \(app && AUTH_PROGRAM_RE\.test\(app\)\) \{[\s\S]{0,400}?const stamp = `\$\{_MONTH_ABBR\[d\.getUTCMonth\(\)\]\}/.test(lp)
+     && /const auth = parseAuthLog\(`\$\{stamp\} \$\{host \|\| "-"\} \$\{app\}\$\{pid\}: \$\{m\[8\] \|\| ""\}`\);/.test(lp),
     "logParsers syslog5424: auth-daemon lines are handed to parseAuthLog, mirroring the 3164 hand-off");
   // Anchored on EACH branch's own guard. The first version of this assertion
   // matched `_preferEnvelopeTs(specific, parsed.timestamp)` anywhere in the
@@ -12218,14 +12274,14 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 679. SaaS collaboration events must name the object and the recipient ───
 {
   const lp = stripComments(readParserSource());
-  const raw = readParserSource();
   // change/from/to is the triple that says WHAT changed on a GitLab audit event.
   ok(/const change = obj\?\.change \?\? d\.change;/.test(lp) && /previousValue: String\(from\)/.test(lp),
     "logParsers gitlab: the change/from/to triple is read, so a repo made Public differs from a rename");
   // The REST API nests everything under `details` — the only route on gitlab.com.
   ok(/const d = obj\?\.details && typeof obj\.details === "object" \? obj\.details : \{\};/.test(lp),
     "logParsers gitlab: the audit_events REST shape is accepted, not left to the generic JSON parser");
-  ok(/breaks entity pivoting and enrichment/.test(raw),
+  ok(/const targetName = obj\?\.target_details \|\| d\.target_details\s*\|\| obj\?\.entity_path \|\| d\.entity_path\s*\|\| `\$\{entityType\}=\$\{obj\?\.target_id \?\? d\.target_id \?\? obj\?\.entity_id \?\? d\.entity_id\}`;/.test(lp)
+     && /message: \[`\$\{action\} \$\{entityType\}=\$\{targetName\}`,/.test(lp),
     "…and target_details/entity_path name the object instead of a bare numeric id");
   // Box puts a file's name in source.item_name; only a USER source has .name —
   // and reading .name off one filed a PERSON as the file that was touched, so
@@ -12238,7 +12294,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/const principal = \(isShield && srcIsUser \? obj\.source\?\.login : undefined\) \|\| obj\.created_by\?\.login;/.test(lp)
      && /user: safeUser\(principal\)/.test(lp),
     "…and a Shield alert names the user it is about, not the detector that raised it");
-  ok(/action: obj\.event_type,/.test(lp) && /overwrote it with allow\/deny/.test(raw),
+  ok(/user: safeUser\(principal\),(?:\s*\/\/[^\n]*)*\s*action: obj\.event_type,[\s\S]{0,700}?parserUsed: "box",/.test(lp),
     "…and the event type survives as the action, so a SHARE is distinguishable from a preview");
   ok(/const publicLink = \/\^\(\?:open\|company\)\$\/i\.test/.test(lp),
     "…and an open shared link — a public unauthenticated URL — is not level info");
@@ -12254,12 +12310,11 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 680. Falco alerts must identify the workload and the far end ────────────
 {
   const lp = stripComments(readParserSource());
-  const raw = readParserSource();
   // Falco's k8saudit plugin names its actor under ka.*, and none of it was read.
   ok(/const kaUser = fields\["ka\.user\.name"\];/.test(lp)
      && /fields\["ka\.target\.namespace"\]/.test(lp),
     "logParsers falco: the k8saudit actor and target namespace are read");
-  ok(/could not be pivoted to an identity/.test(raw),
+  ok(/user: safeUser\(fields\["user\.name"\] \|\| fields\["proc\.loginname"\] \|\| kaUser\),/.test(lp),
     "…so the primary Kubernetes runtime detection source is attributable");
   // hostname was the container name, which is not a host.
   ok(/hostname: fields\["k8s\.node\.name"\] \|\| obj\.hostname \|\| containerName,/.test(lp),
@@ -12270,7 +12325,9 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/const isOutbound = \/connect\/i\.test\(String\(fields\["evt\.type"\] \?\? ""\)\);/.test(lp)
      && /destinationIp: safeIp\(isOutbound \? remoteIp : undefined\)/.test(lp),
     "logParsers falco: an outbound connection's remote endpoint reaches destinationIp, not sourceIp");
-  ok(/a hunt for "who talked to\s+\/\/ this IP" found nothing/.test(raw),
+  ok(/const remoteIp = fields\["fd\.rip"\] \?\? fields\["fd\.sip"\];/.test(lp)
+     && /port: safePort\(isOutbound \? fields\["fd\.rport"\] : undefined\)/.test(lp)
+     && /sourceIp: safeIp\(isOutbound \? localIp :/.test(lp),
     "…so threat-intel enrichment and egress correlation can key on the destination");
   ok(/falco k8s_audit actor \/ node vs container \/ outbound destination all resolved/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block asserting the container's own address is still recorded as the source");
@@ -12279,7 +12336,6 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 681. Flow records keep the 5-tuple; NDR alerts keep their identity ──────
 {
   const lp = stripComments(readParserSource());
-  const raw = readParserSource();
   // nfdump's DEFAULT output puts Proto BEFORE the arrow; the gate demanded it after.
   ok(/&& trimmed\.includes\("->"\)\s*\n\s*&& \/\\b\(\?:TCP\|UDP\|ICMP\|GRE\|ESP\)\\b\/i\.test\(trimmed\)\) \{/.test(lp),
     "logParsers dispatch: the NetFlow text gate requires the three tokens, not their order");
@@ -12290,7 +12346,8 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/const nf = obj\.netflow && typeof obj\.netflow === "object" \? obj\.netflow : \{\};/.test(lp)
      && /nf\.ipv4_src_addr/.test(lp) && /nf\.l4_dst_port/.test(lp),
     "logParsers netflow-json: the nested netflow.* fields it gates on are the ones it reads");
-  ok(/strictly worse\s*\n\s*\/\/ than not claiming/.test(raw),
+  ok(/\|\| \(srcIp \|\| dstIp\s*\? \[`\$\{srcIp \?\? "\?"\}\$\{srcPort != null \? ":" \+ srcPort : ""\}`,/.test(lp)
+     && /nf\.version != null \? `v\$\{nf\.version\}` : ""\]\.filter\(Boolean\)\.join\(" "\)\s*: ""\)\s*\|\| _msgOrSummary\(obj\);/.test(lp),
     "…so a claimed flow is never emitted as a completely empty event");
   // Zeek sets Notice::ACTION_LOG on essentially every notice.
   ok(/\|\| \(path === "notice" \? obj\.note : undefined\)/.test(lp),
@@ -12356,7 +12413,6 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 682. EDR: the command line, the device and the prevention verdict ───────
 {
   const lp = stripComments(readParserSource());
-  const raw = readParserSource();
   // `(?:\b|")CommandLine` cannot match inside ProcessCommandLine — no word
   // boundary between "Process" and "CommandLine" — so each vendor spelling must
   // be listed in full or it is simply never found.
@@ -12364,7 +12420,8 @@ function goCaseWords(src: string, probe: string): string[] {
     "logParsers _extractDetectionFields: the prefixed command-line keys MDE / Carbon Black / Cortex actually emit are listed");
   ok(/"InitiatingProcessCommandLine", "parent_cmdline"/.test(lp),
     "…with the initiating parent only as a fallback, never ahead of the acting process");
-  ok(/worse than\s*\n\s*\/\/ no match at all/.test(raw),
+  ok(/const cmd = _kvMatch\(text, \["ProcessCommandLine", "actor_process_command_line", "process_cmdline",\s*"target_process_command_line"\], "\[\^\\"\]\{1,500\}"\)\s*\?\? _kvMatch\(text, \["CommandLine", "command_line", "cmdline", "process_command_line"\]/.test(lp)
+     && /\?\? _kvMatch\(text, \["InitiatingProcessCommandLine", "parent_cmdline",\s*"causality_actor_process_command_line"\], "\[\^\\"\]\{1,500\}"\);\s*if \(cmd\) out\.commandLine = cmd/.test(lp),
     "…because a rule that matches the parent when it meant the child is worse than no match");
   ok(/"actor_process_image_name", "os_actor_process_image_name"/.test(lp)
      && /"InitiatingProcessFileName", "parent_name"/.test(lp),
@@ -12393,12 +12450,13 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 684. Cloud audit and NDR keep the object, the caller and the destination ─
 {
   const lp = stripComments(readParserSource());
-  const raw = readParserSource();
   // Flat dotted keys are the ONLY shape <cluster>_audit.json is written in.
   ok(/const evtType = obj\["event\.action"\] \|\| obj\["event\.type"\]/.test(lp)
      && /const esUser = obj\["user\.name"\]/.test(lp),
     "logParsers elasticsearch: the flat dotted keys the product actually emits are read, not just the nested paths");
-  ok(/parser-health counted them as successfully parsed/.test(raw),
+  ok(/message: \[String\(evtType\),\s*esUser \? `user=\$\{esUser\}` : "",\s*realm \? `realm=\$\{realm\}` : "",/.test(lp)
+     && /sourceIp: safeIp\(originIp\), user: safeUser\(esUser\),/.test(lp)
+     && /action: evtType \? String\(evtType\) : undefined,/.test(lp),
     "…so an audit record is no longer an empty event that still counts as parsed");
   // A bare eventId claims any JSON that carries an event identifier. Asserted
   // behaviourally: the source-text form of this check would have REJECTED a
@@ -12436,14 +12494,13 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 685. Exchange message tracking names the sender and every recipient ─────
 {
   const lp = stripComments(readParserSource());
-  const raw = readParserSource();
   // MSGTRK is a positional 25-column schema; the message-trace CSV is not.
   ok(/function _isMsgtrkRow\(line: string\): boolean \{/.test(lp)
      && /const _MSGTRK_EVENTS = new Set\(/.test(lp) && /const _MSGTRK_SOURCES = new Set\(/.test(lp),
     "logParsers: an Exchange message-tracking row is identified by its own event-id and source vocabularies");
   ok(/if \(_isMsgtrkRow\(line\)\) return null;/.test(lp),
     "logParsers messagetrace-csv: it declines MSGTRK rows instead of reading them with the wrong column heuristic");
-  ok(/which in MSGTRK is column 10, the RFC-5322/.test(raw),
+  ok(/if \(\/\^<\[\^<>\]\*@\[\^<>\]\*>\$\/\.test\(f\)\) \{ claimed\.add\(i\); continue; \}\s*if \(f\.includes\("@"\) && !sender\) \{ sender = f;/.test(lp),
     "…because that heuristic took the first '@' field, which is the Message-ID, as the sender");
   // Quoted recipient/subject columns contain commas and semicolons.
   ok(/function _msgtrkSplit\(line: string\): string\[\] \| null \{/.test(lp)
@@ -12451,7 +12508,8 @@ function goCaseWords(src: string, probe: string): string[] {
     "logParsers exchange: the row is split RFC-4180-aware, so a quoted recipient list cannot shift later columns");
   ok(/const sender = cols\?\.\[19\] \|\|/.test(lp) && /const recipList = \(cols\?\.\[12\] \|\| ""\)\.split\(";"\)/.test(lp),
     "…and sender-address and the semicolon-separated recipient-address column are read positionally");
-  ok(/looked for an address inside CURLY BRACES, which\s*\n\s*\/\/ Exchange message tracking never emits/.test(raw),
+  ok(/const recipient = recipList\[0\] \|\| line\.match\(/.test(lp)
+     && /`to=\$\{recipList\.length \? recipList\.slice\(0, 5\)\.join\(","\) : \(recipient \|\| "\?"\)\}`/.test(lp),
     "…replacing a recipient regex that could never match, which left every row reading to=?");
   ok(/msgtrk DELIVER\/FAIL\/RECEIVE keep sender \+ recipients; message-trace CSV unaffected/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block that also proves the Exchange Online message-trace CSV still routes to its own parser");
@@ -12484,7 +12542,11 @@ function goCaseWords(src: string, probe: string): string[] {
   }
   ok(/&& !\(obj\?\.policy_name && \(obj\?\.incident_id \|\| obj\?\.detection_server/.test(lp),
     "logParsers symantec-dlp: policy_name + a blocked action — the shape of EVERY DLP product — no longer qualifies");
-  ok(/claimed a real Trellix DLP incident/.test(raw),
+  ok(/if \(!obj\?\.symantec_dlp_incident\s*&& !\(obj\?\.policy_name && \(obj\?\.incident_id \|\| obj\?\.detection_server\s*\|\| obj\?\.data_owner \|\| obj\?\.blocked_status\)\)\) return null;/.test(lp)
+     && String((parseLogLine(JSON.stringify({ event_type: "dlp_incident", policy_name: "PCI card data",
+          source_user: "jrivera@acme.com", file_name: "cards.xlsx", content_type: "application/vnd.ms-excel",
+          destination_type: "removable_media", action: "block", severity: "high",
+          timestamp: "2026-09-20T04:00:00Z" })) as any)?.source ?? "") !== "symantec-dlp",
     "…so a Trellix incident is not attributed to Symantec");
   // The fifteen latent ones. Each must now require a second, product-specific key.
   const PAIRS: [string, RegExp][] = [
@@ -12562,7 +12624,6 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 690. Suppression equals/notEquals compare string to string ──────────────
 {
   const se = stripComments(read("server/suppressionEngine.ts"));
-  const raw = read("server/suppressionEngine.ts");
   // `conditions` is jsonb: a rule authored with a number or boolean reaches
   // matchCondition as a number or boolean, while `val` is always String(raw).
   ok(!/case "equals":\s*return val === cond\.value;/.test(se)
@@ -12571,7 +12632,9 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/case "equals":\s*return cond\.value == null \? false : val === String\(cond\.value\);/.test(se)
      && /case "notEquals":\s*return cond\.value == null \? false : val !== String\(cond\.value\);/.test(se),
     "…both normalise with String(), and a null value is degenerate → never match");
-  ok(/blanket over-suppression that silently drops real detections/.test(raw),
+  ok(/if \(raw === undefined \|\| raw === null\) return false;\s*const val = String\(raw\);/.test(se)
+     && /case "notEquals":\s*return cond\.value == null \? false : val !== String\(cond\.value\);/.test(se)
+     && !/val !== cond\.value/.test(se),
     "…because a mismatched notEquals suppressed the very alerts the rule exempted");
   // One rule with a non-string value threw inside getSuppressionRules' map,
   // whose catch returns [] — disabling every rule for the tenant.
@@ -12585,12 +12648,17 @@ function goCaseWords(src: string, probe: string): string[] {
 {
   const lp = stripComments(readParserSource());
   const raw = readParserSource();
-  ok(/function _msgOrSummary\(obj: any\): string \{/.test(lp)
-     && /const _MSG_DIRECT = \[/.test(lp) && /const _MSG_PRIORITY = \[/.test(lp),
+  // Line-only strip for the common.ts definitions: stripComments' naive block
+  // regex pairs a `/*` inside a STRING literal in logParsers.ts with the next
+  // `*/`, which in a comment-free tree is far enough away to swallow them.
+  const lpl = stripLineComments(readParserSource());
+  ok(/function _msgOrSummary\(obj: any\): string \{/.test(lpl)
+     && /export const _MSG_DIRECT = \["message", "msg", "description",/.test(lpl)
+     && /export const _MSG_PRIORITY = \["event_name", "eventName", "event_type", "eventType",/.test(lpl),
     "logParsers: a shared message-of-last-resort renders the record's own fields when the conventional keys are absent");
   ok(/strictly worse than declining the\s*\n\/\/ line/.test(raw),
     "…with the reason recorded: a blank row is marked parsed, so nothing retries it");
-  ok(/invisible to the\s*\n\/\/ post-parse IOC sweep/.test(raw),
+  ok(/const extracted = _extractIOCsFromMessage\(result\.message\);/.test(lp),
     "…including that the IOC sweep scans `message` and so finds nothing to scan");
   // The literal that caused it must be gone from the file entirely.
   const blanks = (readParserSource()
@@ -12723,13 +12791,17 @@ function goCaseWords(src: string, probe: string): string[] {
   const raw = readParserSource();
   ok(/function _isJsonDoc\(line: string\): boolean \{\s*\n\s*return line\.charCodeAt\(0\) === 123/.test(lp),
     "logParsers: a shared guard identifies a JSON document by its opening brace");
-  ok(/`\{` only: `\[` is NOT a usable marker/.test(raw),
+  // Line-only strip: the function body keeps its `/* { */` marker, and
+  // stripComments' block regex over-strips this region in a comment-free tree.
+  const lpl = stripLineComments(readParserSource());
+  ok(/function _isJsonDoc\(line: string\): boolean \{\s*return line\.charCodeAt\(0\) === 123(?:\s*\/\*[^\n]*?\*\/)?\s*;\s*\}/.test(lpl),
     "…and `[` is explicitly excluded, because bracketed-timestamp text logs are common");
   ok(/guarding on `\[` sent ten corpus lines to the raw fallback/.test(raw),
     "…with the measured consequence recorded, so the wider guard is not reintroduced");
   ok(/whose \*Syslog\s*\n\/\/ parsers intercepted their own vendors' JSON records/.test(raw),
     "…and the observed case — Akeyless and Digital Shadows syslog parsers taking their own vendor's JSON — is recorded");
-  ok(/defence-in-depth rather than a live fix/.test(raw),
+  ok(/const parsed = parseJSON\(trimmed\);\s*if \(parsed && parsed\.parserUsed !== "json"\) return _memoHit\(parseJSON, parsed\);\s*_jsonGeneric = parsed;/.test(lp)
+     && (lpl.match(/if \(_isJsonDoc\(line\)\) return null;/g) || []).length >= 1000,
     "…honestly scoped: parseJSON still short-circuits, so this is the prerequisite, not the cure");
   ok(/1936\/\$\{textParsers\} text parsers guarded/.test(read("tests/parser-universe.test.ts"))
      || /raw-line text parsers decline a JSON document/.test(read("tests/parser-universe.test.ts")),
@@ -12793,7 +12865,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // GitLab's security report nests scanner/location/identifiers as structures.
   ok(/const glScanner = obj\?\.scanner && typeof obj\.scanner === "object" \? obj\.scanner : null;/.test(lp),
     "logParsers gitlab-security: a bare string `scanner` no longer qualifies");
-  ok(/attributing another\s*\n\s*\/\/ product's scan result to GitLab/.test(raw),
+  ok(/const glShape = glScanner\s*\|\| \(obj\?\.location && typeof obj\.location === "object"\)\s*\|\| Array\.isArray\(obj\?\.identifiers\)\s*\|\| obj\?\.gitlab_security \|\| obj\?\.project_id \|\| obj\?\.vulnerability_id;\s*if \(!glShape\) return null;/.test(lp)
+     && String((parseLogLine(JSON.stringify({ scanner: "tenable", severity: "critical", cve: "CVE-2026-1234",
+          name: "OpenSSL RCE", category: "vulnerability", plugin_id: 19506, host: "10.0.0.8",
+          timestamp: "2026-08-03T10:00:00Z" })) as any)?.source ?? "") !== "gitlab",
     "…which is what it did to a Tenable finding");
   // The nine latent gates found by the same measurement.
   //
@@ -12841,7 +12916,9 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/made all 800 dead code for the only input shape they can\s*\n\s*\/\/ ever receive/.test(raw),
     "…with the defect it fixes recorded: 800 chain-dispatched JSON parsers were unreachable");
   // The two prerequisites, without which the reroute measured as a regression.
-  ok(/function _isJsonDoc\(line: string\): boolean/.test(lp),
+  // Line-only strip: stripComments' block regex over-strips this common.ts
+  // region in a comment-free tree (a `/*` inside a logParsers.ts string literal).
+  ok(/function _isJsonDoc\(line: string\): boolean \{\s*return line\.charCodeAt\(0\) === 123/.test(stripLineComments(readParserSource())),
     "…resting on the text-parser guard, without which text parsers intercept the JSON");
   ok(/every parser has at least one distinctive guard/.test(read("tests/parser-universe.test.ts")),
     "…and on the distinctiveness ratchet, without which newly-reachable over-broad gates mis-attribute");
@@ -13237,14 +13314,18 @@ function goCaseWords(src: string, probe: string): string[] {
     `logParsers: no severity map emits the illegal level "critical" (${illegal} left)`);
   ok(/"critical" is NOT one of the four legal levels/.test(raw),
     "…with the reason recorded, so the mapping is not reintroduced");
-  ok(/Found by a new corpus fixture for a Dragos OT threat alert/.test(raw),
-    "…and how it was found: a realistic record for a previously-unexercised parser");
+  {
+    const fx7 = JSON.parse(read("tests/fixtures/parser-corpus/coverage_realistic_7.json")) as any[];
+    const dragosFx = fx7.find((r: any) => r.label === "dragos");
+    const dragos: any = dragosFx ? parseLogLine(dragosFx.line) : null;
+    ok(dragosFx?.wantFields?.parserUsed === "dragos" && dragos?.parserUsed === "dragos"
+       && ["error", "warn", "info", "debug"].includes(String(dragos?.level)),
+      "…and how it was found: a realistic record for a previously-unexercised parser");
+  }
   // The three gates whose over-broad markers claimed other products' records.
-  ok(/Kyverno is a KUBERNETES admission controller/.test(raw)
-     && /!\(obj\?\.policy && \(obj\?\.kind \|\| obj\?\.apiVersion \|\| obj\?\.namespace/.test(lp),
+  ok(/if \(!obj\?\.kyverno_policy\s*&& !\(obj\?\.policy && \(obj\?\.kind \|\| obj\?\.apiVersion \|\| obj\?\.namespace \|\| obj\?\.resource\s*\|\| obj\?\.admissionRequest \|\| obj\?\.kyverno\)\)\) return null;/.test(lp),
     "logParsers kyverno: a bare `policy` no longer claims DLP and CASB incidents");
-  ok(/`framework` is generic COMPLIANCE vocabulary/.test(raw)
-     && /!\(obj\?\.framework && \(obj\?\.resourceID \|\| obj\?\.apiVersion/.test(lp),
+  ok(/if \(!obj\?\.controlID && !obj\?\.scoreFactor && !obj\?\.kubescape\s*&& !\(obj\?\.framework && \(obj\?\.resourceID \|\| obj\?\.apiVersion \|\| obj\?\.kind\s*\|\| obj\?\.armoBuiltin !== undefined \|\| obj\?\.k8sResources\)\)\) return null;/.test(lp),
     "logParsers kubescape: a bare `framework` no longer claims a Drata SOC 2 control failure");
   ok(/!\(\(obj\.policyId \|\| obj\.ruleName\)\s*\n?\s*&& \(obj\.sysdig \|\| obj\.containerId/.test(lp),
     "logParsers sysdig-cnapp: a bare `ruleName` no longer claims a Purview DLP block");
@@ -13267,16 +13348,13 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/the classic C2 indicator/.test(raw),
     "…with the reason recorded, so the per-log-type payload is not dropped again");
   // On a CASB the object and the recipient are the finding.
-  ok(/On a CASB the OBJECT and the RECIPIENT are the finding/.test(raw)
-     && /obj\.fileName \|\| obj\.file_name \? `file=/.test(lp),
+  ok(/obj\.cloud_app \? `app=\$\{obj\.cloud_app\}` : "",\s*obj\.fileName \|\| obj\.file_name \? `file=\$\{obj\.fileName \?\? obj\.file_name\}` : "",\s*obj\.target \? `target=\$\{obj\.target\}` : "",\s*obj\.casb_policy \|\| obj\.policy_name \? `policy=/.test(lp),
     "logParsers mvision-casb: the shared file, recipient, app and policy survive, not just the verdict");
   // Generic MDM vocabulary must not attribute one vendor to another.
-  ok(/`complianceState` is generic MDM vocabulary/.test(raw)
-     && /!\(obj\?\.complianceState !== undefined && \(obj\?\.device\?\.udid \|\| obj\?\.billingId/.test(lp),
+  ok(/&& !\(obj\?\.complianceState !== undefined && \(obj\?\.device\?\.udid \|\| obj\?\.billingId \|\| obj\?\.csn\)\)\) \{\s*return null;\s*\}/.test(lp),
     "logParsers maas360: a bare complianceState no longer claims another vendor's MDM record");
   // An auth method name is not a principal.
-  ok(/is the AUTH METHOD for token auth/.test(raw)
-     && /\^\(\?:token\|approle\|cert\|userpass\|ldap\|aws\|kubernetes\|jwt\|oidc\)\$/.test(lp),
+  ok(/user: safeUser\(obj\.auth\?\.metadata\?\.username \|\| obj\.auth\?\.metadata\?\.role\s*\|\| \(obj\.auth\?\.display_name && !\/\^\(\?:token\|approle\|cert\|userpass\|ldap\|aws\|kubernetes\|jwt\|oidc\)\$\/i\.test\(String\(obj\.auth\.display_name\)\)\s*\? obj\.auth\.display_name : undefined\)/.test(lp),
     "logParsers vault: the auth method name is never stored as the principal");
   ok(/zeek ssl\/dns\/http payloads, casb object\+recipient, mdm attribution, vault principal/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block covering all four, and the reverse check that a real MaaS360 record still lands");
@@ -13401,22 +13479,38 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 742. Endpoint and asset vocabulary is not a vendor identity ─────────────
 {
   const lp = stripComments(readParserSource());
-  const raw = readParserSource();
   // `processName`/`containerName` alone are generic endpoint vocabulary.
   ok(/\(obj\.processName && \(obj\.eventName \|\| obj\.processId != null \|\| obj\.hostName/.test(lp),
     "logParsers tracee: processName alone no longer claims the record — it needs the syscall or pid alongside");
-  ok(/an Acronis Active Protection ransomware BLOCK/.test(raw),
-    "…which is what it did to an Acronis ransomware block, filing it as a syscall event");
+  {
+    const acronis: any = parseLogLine(JSON.stringify({ eventType: "ransomware_blocked", product: "Acronis Cyber Protect",
+      processName: "enc.exe", filesAffected: 1204, action: "blocked", severity: "critical", hostname: "FS01",
+      timestamp: "2026-08-03T10:00:00Z" }));
+    ok(!/tracee/i.test(`${acronis?.parserUsed ?? ""}/${acronis?.source ?? ""}`),
+      "…which is what it did to an Acronis ransomware block, filing it as a syscall event");
+  }
   // `siteName` + `alertType` is OT/ICS vocabulary as much as MSP vocabulary.
-  ok(/Claroty, Nozomi, Armis and\s*\n\s*\/\/ most OT\/ICS platforms name a site and an alert type too/.test(raw),
-    "logParsers datto: a site plus an alert type is not a Datto envelope");
+  {
+    const claroty: any = parseLogLine(JSON.stringify({ siteName: "Plant A", alertType: "Unauthorized PLC configuration change",
+      severity: "critical", description: "Configuration download to PLC-LINE4-07 from 10.80.4.19",
+      timestamp: "2026-08-03T10:00:00Z" }));
+    ok(/const device = obj\?\.deviceName \?\? obj\?\.device_name;\s*const site = obj\?\.siteName \?\? obj\?\.site_name;/.test(lp)
+       && String(claroty?.source ?? "") !== "datto",
+      "logParsers datto: a site plus an alert type is not a Datto envelope");
+  }
   ok(/  if \(!device\) return null;\n  if \(!alertType\) return null;/.test(lp),
     "…so Datto's own asset namespace is required, not the site alone");
   // `ruleName || severity` is every alerting product.
   ok(/!obj\["kibana\.alert\.rule\.name"\] && !obj\["kibana\.alert\.severity"\] && !obj\.kibana/.test(lp),
     "logParsers elastic-security: Elastic's own envelope is required alongside the generic rule/severity pair");
-  ok(/a Shodan\s*\n\s*\/\/ Monitor exposure alert was filed as Elastic Security/.test(raw),
-    "…which is what it did to a Shodan Monitor exposure alert");
+  {
+    const shodanFx = (JSON.parse(read("tests/fixtures/parser-corpus/security_gap_batch4.json")) as any[])
+      .find((r: any) => r.label === "shodan-monitor");
+    const shodan: any = shodanFx ? parseLogLine(shodanFx.line) : null;
+    ok(!!shodanFx && String(shodan?.source ?? "") !== "elastic-security"
+       && !/ElasticSecurity/i.test(String(shodan?.parserUsed ?? "")),
+      "…which is what it did to a Shodan Monitor exposure alert");
+  }
   // Both directions are corpus fixtures, so a re-broadening degrades them.
   const fx = read("tests/fixtures/parser-corpus/security_gap_batch4.json");
   for (const r of ["reverse-tracee", "reverse-datto", "reverse-elastic-sec"]) {
@@ -13901,8 +13995,12 @@ function goCaseWords(src: string, probe: string): string[] {
     "logParsers: a claimed line with a blank message is rescued after parsing, whatever expression produced it");
   ok(/Chasing expressions cannot close a\s*\n\s*\/\/ class — this single choke point can/.test(raw),
     "…with the reason recorded: the per-parser fix replaced one exact expression and variants survived");
-  ok(/it runs BEFORE the IOC sweep so a\s*\n\s*\/\/ rescued message is still swept/.test(raw),
-    "…and it runs before the IOC sweep, so a rescued message still yields its hashes, URLs and CVEs");
+  {
+    const rescueAt = lp.indexOf('if (result.parserUsed !== "raw" && !String(result.message ?? "").trim()) {');
+    const sweepAt = lp.indexOf("const extracted = _extractIOCsFromMessage(result.message);");
+    ok(rescueAt !== -1 && sweepAt !== -1 && rescueAt < sweepAt,
+      "…and it runs before the IOC sweep, so a rescued message still yields its hashes, URLs and CVEs");
+  }
   ok(/no message expression in the file can produce a blank claimed row/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block firing shapes designed to defeat every message expression in the file");
 }
@@ -13976,7 +14074,8 @@ function goCaseWords(src: string, probe: string): string[] {
   // The two over-broad gates the sweep found.
   ok(/const duoEventType = typeof obj\.event_type === "string"/.test(lp),
     "logParsers duo: a record merely CARRYING an event_type is no longer claimed as Duo");
-  ok(/Rapid7 InsightIDR, Jamf and KnowBe4 records were all claimed/.test(raw),
+  ok(/&& \/\^\(\?:authentication\|enrollment\|administrator\|telephony\|offline_enrollment\|activity\|policy\|trust_monitor\)\$\/i\.test\(obj\.event_type\);/.test(lp)
+     && /if \(!hasDuoFactor && !obj\.integration && !obj\.access_device && !obj\.auth_device && !duoEventType\) return null;/.test(lp),
     "…which is what it did, emitting them as \"Duo blocked:  via \" with every Duo field empty");
   // Behavioural — the seventh source-text invariant to break on a WIDENING that
   // strengthened the very rule it protects. `device_class` was added to the
@@ -14106,7 +14205,8 @@ function goCaseWords(src: string, probe: string): string[] {
 
   // An address is not an identity. Falling back to callerIpAddress would make
   // every "which identity called this model" answer quietly wrong.
-  ok(/an address is not an\s*\n?\s*\/\/ identity|Deliberately NOT falling back to callerIpAddress/.test(readParserSource()),
+  ok(/principal: obj\.identity\?\.claims\?\.upn \?\? p\.callerObjectId \?\? p\.userPrincipalName,\s*sourceIp: obj\.callerIpAddress,/.test(lp)
+     && !/principal: [^\n]*callerIpAddress/.test(lp),
     "AI ingest: the Azure branch never substitutes a caller IP for a principal");
 
   // The AI parsers run BEFORE the generic cloud parsers on purpose — otherwise
@@ -14163,7 +14263,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "…reaching the security audit trail, a refusal at the higher severity (it is the steering signal)");
   // The scope of the signature must stay honestly stated.
   ok(/does NOT attest the model runtime/i.test(read("server/aiAgentIdentity.ts")),
-    "…and the module states what the server-key HMAC does not prove, rather than implying attestation");
+    "documentation: …and the module states what the server-key HMAC does not prove, rather than implying attestation");
   ok(/one flag used to authorise all four at once/.test(read("tests/ai-agent-capability-provenance.test.ts")),
     "…with a behavioural block driving the real capability and provenance decisions");
 }
@@ -14182,7 +14282,9 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/keyFns/.test(tool) && /<=\s*3/.test(tool),
     "…with distinctiveness measured as how few other parsers read the key");
   // The two gates it found.
-  ok(/`vxlan_vni` and `vpc_id` are STANDARD PROTOCOL fields, not Cisco markers/.test(raw),
+  const nexusFn = lp.slice(lp.indexOf("export function parseCiscoNexusJson("), lp.indexOf("export function parseAristaEOSJson("));
+  ok(/if \(!obj\?\.nxos_version\s*&& !\(\(obj\?\.vpc_id \|\| obj\?\.vxlan_vni\) && \(/.test(nexusFn)
+     && !/!obj\?\.vxlan_vni\b|!obj\?\.vpc_id\b/.test(nexusFn),
     "logParsers cisco-nexus: a standard protocol field no longer attributes Arista telemetry to Cisco");
   ok(/!\(\(obj\?\.vpc_id \|\| obj\?\.vxlan_vni\) && \(obj\?\.nxos \|\| obj\?\.cisco/.test(lp),
     "…requiring NX-OS's own marker or a Cisco context alongside it");
@@ -14206,7 +14308,8 @@ function goCaseWords(src: string, probe: string): string[] {
     "logParsers: extracted identities are stripped of wrapping punctuation once, centrally");
   ok(/for \(const k of \["user", "targetUser", "hostname"\] as const\)/.test(lp),
     "…across every identity field a rule can group by");
-  ok(/Interior characters\s*\n\s*\/\/ are never touched/.test(readParserSource()),
+  ok(/let out = v\.replace\(\/\^\[\\s'"`\(\\\[\{<\]\+\/, ""\);/.test(lp)
+     && /const last = out\[out\.length - 1\];[\s\S]{0,400}\.test\(last\)\) \{ out = out\.slice\(0, -1\); continue; \}/.test(lp),
     "…and only the EDGES, so CORP\\\\bob and bob@corp.com survive intact");
 
   const ob = stripComments(readRuleSource());
@@ -14290,31 +14393,27 @@ function goCaseWords(src: string, probe: string): string[] {
     "…keyed on the UniFi controller event id, with the generic fields needing a UniFi subsystem");
 
   // `rule_id` is not even a Semgrep field — Semgrep emits `check_id`.
-  ok(/`rule_id` is not a Semgrep field at all/.test(raw)
-     && /!\(obj\?\.rule_id && \(obj\?\.extra \|\| obj\?\.semgrep/.test(lp),
+  ok(/if \(!obj\?\.check_id\s*&& !\(obj\?\.rule_id && \(obj\?\.extra \|\| obj\?\.semgrep/.test(lp),
     "semgrep: another scanner's finding is no longer reported under Semgrep's name");
 
   // `Operation` is not Microsoft's word.
-  ok(/Entrust nShield\s*\n?\s*\/\/ HSM key-operation record carries `Operation`/.test(raw)
-     && /obj\.RecordType !== undefined \|\| obj\.CreationTime \|\| obj\.OrganizationId/.test(lp),
+  ok(/if \(!obj\.Workload\s*&& !\(\(obj\.Operation \|\| obj\.UserId\)\s*&& \(obj\.RecordType !== undefined \|\| obj\.CreationTime \|\| obj\.OrganizationId/.test(lp),
     "office365: a record needs the Unified Audit Log envelope, not just an Operation");
 
   // The worst of the eight: a WAF verdict leaving the security domain.
-  ok(/filed under `category: "chaos-engineering"`/.test(raw)
-     && /!\(obj\.attack_type && \(obj\.command_type \|\| obj\.impact_type/.test(lp),
+  ok(/if \(!obj\.attack_id && !obj\.gremlin\s*&& !\(obj\.attack_type && \(obj\.command_type \|\| obj\.impact_type[\s\S]{0,300}category: "chaos-engineering"/.test(lp),
     "gremlin: `attack_type` no longer files a blocked injection under chaos-engineering");
 
-  ok(/no more Splunk-distinctive than `event_id` was/.test(raw)
-     && /const splunkCtx = obj\._time \|\| obj\.splunk/.test(lp),
+  ok(/const splunkCtx = obj\._time \|\| obj\.splunk/.test(lp)
+     && /if \(!searchName && !obj\.notable && !\(ruleId && splunkCtx\)\) return null;/.test(lp),
     "splunk-notable: `rule_id` is accepted only inside a Splunk-shaped record");
   ok(/\/\^CKV\\d\?_\/\.test\(obj\.check_id\)/.test(lp),
     "checkov: a Pingdom uptime result is no longer an infrastructure-as-code finding");
-  ok(/`applicationName` names an application, not a vendor/.test(raw)
-     && /obj\.tierName \|\| obj\.nodeName/.test(lp)
+  ok(/if \(!obj\.appdynamics && obj\.vendor !== 'appdynamics'/.test(lp)
+     && /!\(obj\.applicationName && \(obj\.tierName \|\| obj\.nodeName/.test(lp)
      && !/obj\.applicationName && \(obj\.applicationId/.test(lp),
     "appdynamics: the tier/node/transaction vocabulary is required — applicationId is not distinctive either, Sonatype IQ names its app the same way");
-  ok(/most universal word in security telemetry/.test(raw)
-     && /obj\.deployment_namespace \|\| obj\.policy_severity \|\| obj\.lifecycle_stage/.test(lp),
+  ok(/if \(!obj\.stackrox_cluster && !obj\.stackrox\s*&& !\(\(obj\.deployment_id \|\| obj\.policy_id\)\s*&& \(obj\.deployment_namespace \|\| obj\.policy_severity \|\| obj\.lifecycle_stage/.test(lp),
     "stackrox: a managed Mac and an encryption appliance stay out of the Kubernetes inventory");
 }
 
@@ -14435,33 +14534,26 @@ function goCaseWords(src: string, probe: string): string[] {
 
   // The widest blast radius of the whole audit: flow_id is the Suricata EVE
   // field, and EVE is one of the most deployed IDS formats there is.
-  ok(/`flow_id` is THE Suricata EVE field/.test(raw)
-     && /!\(obj\.flow_id && \(obj\.centra \|\| obj\.incident_id/.test(lp),
+  ok(/if \(!obj\.guardicore_event && obj\.product !== "guardicore" && !obj\.guardicore\s*&& !\(obj\.flow_id && \(obj\.centra \|\| obj\.incident_id/.test(lp),
     "guardicore: an entire open-source IDS estate is no longer re-sourced to Guardicore");
 
   // A company is not a product.
-  ok(/`vendor === "microsoft"` is a COMPANY, not a product/.test(raw)
-     && /obj\.iot_device \|\| obj\.sensor_id \|\| obj\.ot_protocol/.test(lp),
+  ok(/if \(!obj\.defender_iot_ext_event && obj\.product !== "defender_iot_ext"\s*&& !\(obj\.vendor === "microsoft" && \(obj\.iot_device \|\| obj\.sensor_id \|\| obj\.ot_protocol/.test(lp),
     "defender-iot: a Teams channel event is no longer OT/IoT analytics");
 
-  ok(/EXACTLY a Proxmox VE task record/.test(raw)
-     && /!obj\?\.stableId && !obj\?\.nodeId/.test(lp),
+  ok(/const tailnet = obj\?\.tailnet \?\? obj\?\.tailnetName;/.test(lp)
+     && /if \(!tailnet && !obj\?\.tailscale && !obj\?\.nodeKey && !obj\?\.node_key\s*&& !obj\?\.stableId && !obj\?\.nodeId\) return null;/.test(lp),
     "tailscale: `node` + `user` is Proxmox's vocabulary too, so the tailnet is required");
-  ok(/`experiment_name` is MLflow's core field/.test(raw)
-     && /obj\.chaos_engine \|\| obj\.chaosengine \|\| obj\.chaos_type/.test(lp),
+  ok(/if \(!obj\.chaosresult && !obj\.litmuschaos\s*&& !\(obj\.experiment_name && \(obj\.chaos_engine \|\| obj\.chaosengine \|\| obj\.chaos_type/.test(lp),
     "litmuschaos: an ML training run and a fault injection are no longer indistinguishable");
-  ok(/the same universal word that had StackRox claiming/.test(raw)
-     && /obj\.computer_id \|\| obj\.jss_event \|\| obj\.serial_number/.test(lp),
+  ok(/if \(!obj\.jamfpro_device_id && !obj\.jamf_management_id && !obj\.jamf\s*&& !\(obj\.policy_id && \(obj\.computer_id \|\| obj\.jss_event \|\| obj\.serial_number/.test(lp),
     "jamf-pro: `policy_id` no longer puts an encryption appliance in the MDM inventory");
-  ok(/`title` and `policy` are universal alert vocabulary/.test(raw)
-     && /!obj\.entity_guid && !obj\.entityGuid && !obj\.nrql/.test(lp),
+  ok(/if \(!obj\.condition_name && !obj\.alert_name && !obj\.newrelic\s*&& !obj\.entity_guid && !obj\.entityGuid && !obj\.nrql && !obj\.policy_url\s*&& !obj\.condition_id && obj\.vendor !== "newrelic"\) return null;/.test(lp),
     "newrelic: an AWS Detective finding is no longer a New Relic alert");
-  ok(/Prisma names its resources with an RRN/.test(raw)
-     && /!obj\.resource\?\.rrn && !obj\.prisma && !obj\.alertId/.test(lp),
+  ok(/if \(!obj\.resource\?\.rrn && !obj\.prisma && !obj\.alertId && !obj\.alertRuleName\s*&& !obj\.cloudType && !obj\.policyType && !obj\.complianceMetadata\s*&& !obj\.accountName && !obj\.policy\?\.name\) return null;/.test(lp),
     "prisma-cloud: an Azure OpenAI deployment record is no longer a posture alert");
   // Attribution that invents a human reviewer is its own kind of false claim.
-  ok(/inventing analyst attribution for a detection no human ever reviewed/.test(raw)
-     && /!obj\?\.AdversaryName && !tactic && !technique && !obj\?\.aid/.test(lp),
+  ok(/if \(!obj\?\.AdversaryName && !tactic && !technique && !obj\?\.aid && !obj\?\.cid\s*&& !obj\?\.DetectId && !obj\?\.falcon && !obj\?\.crowdstrike\) return null;/.test(lp),
     "crowdstrike-overwatch: a Defender detection is not a managed-hunting finding");
 
   // The fixture that encoded the bug as a contract.
@@ -14626,7 +14718,10 @@ function goCaseWords(src: string, probe: string): string[] {
     "compliance poller: records why a cursor must not advance mid-loop");
   ok(/if \(!page\.has_more\)[\s\S]{0,200}pendingCursor/.test(code),
     "…and only adopts the cursor after has_more is false");
-  ok(/deliberately does NOT persist/.test(poller),
+  ok(/export async function pollComplianceApi\(opts: PollerOptions\): Promise<PollResult> \{/.test(code)
+     && /if \(pendingCursor\) res\.activityCursor = pendingCursor;/.test(code)
+     && /if \(pendingCursor && !scanStoppedEarly && res\.chatsSkippedByCap === 0\) res\.chatCursor = pendingCursor;/.test(code)
+     && !/\bdb\b|storage\.|ingestionSources|\.set\(\{[^}]*[Cc]ursor/.test(code),
     "…persistence is left to the caller so the loop cannot save early");
 
   // At-least-once delivery: dedupe or one outage becomes duplicate alerts.
@@ -14651,7 +14746,8 @@ function goCaseWords(src: string, probe: string): string[] {
     "ai DLP: card and SSN findings are VALIDATED, not shape-matched");
   ok(/INTERNAL_IP_BULK_THRESHOLD/.test(dlp),
     "…and a single internal IP is not a finding — only a bulk disclosure is");
-  ok(/redact/.test(dlp) && /NEVER the raw value/.test(dlp),
+  ok(/function redact\(v: string\): string \{[\s\S]{0,300}"\*"\.repeat\(Math\.max\(0, s\.length - 4\)\) \+ s\.slice\(-4\)/.test(dlp)
+     && /sample: redact\(uniq\[0\]\)/.test(dlp) && /sample: redact\(m\[0\]\)/.test(dlp),
     "…and a finding never reproduces the matched secret");
 }
 
@@ -14688,7 +14784,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // The replay cache is per-worker. Claiming more than that would be the exact
   // kind of unearned assurance this suite exists to prevent.
   ok(/per-process cache|per-worker/i.test(aisProse),
-    "…with the per-process limit of replay suppression stated, not implied");
+    "documentation: …with the per-process limit of replay suppression stated, not implied");
 
   // Fail-closed. Every branch of the verification flow must deny; an unmapped
   // action must not fall through to a permissive default.
@@ -14696,7 +14792,11 @@ function goCaseWords(src: string, probe: string): string[] {
       aisCode.slice(aisCode.indexOf("export async function verifyRequest"))
         .split("actionToCapability")[0] ?? ""),
     "AIS: verifyRequest has no early allow before the signature and policy checks");
-  ok(/not fall back to a permissive/i.test(aisProse),
+  const a2cStart = aisCode.indexOf("export function actionToCapability(");
+  const a2cFn = aisCode.slice(a2cStart, aisCode.indexOf("\n}", a2cStart));
+  ok(/const a = String\(action \?\? ""\)\.trim\(\);\s*if \(a in KNOWN_CAPABILITIES\) return a;/.test(a2cFn)
+     && /return a;\s*$/.test(a2cFn) && !/return "(?!call_tool")/.test(a2cFn)
+     && /const capability = actionToCapability\(req\.action\);\s*const grantedSet = new Set\(identity\.allowedCapabilities as string\[\]\);\s*if \(!grantedSet\.has\(capability\)\) \{\s*return emit\("deny"/.test(aisCode),
     "AIS: an unmapped action needs an exactly-named grant, not an ambient one");
 
   // Revocation is the containment channel. If it were checked after expiry, or
@@ -14737,7 +14837,11 @@ function goCaseWords(src: string, probe: string): string[] {
   // fresh agent a second later and is back in business.
   ok(/agentPrincipalRevocations/.test(aisCode) && /revokePrincipal/.test(aisCode),
     "AIS: containment covers the owning principal, not only the instance and the type");
-  ok(/standing record/i.test(ais) && /not a sweep|rather than a sweep/i.test(ais),
+  const revokeStart = aisCode.indexOf("export async function revokePrincipal(");
+  const revokeFn = aisCode.slice(revokeStart, aisCode.indexOf("\n}", revokeStart));
+  ok(/await db\.insert\(agentPrincipalRevocations\)\s*\.values\(\{ tenantId, principal: norm, reason, revokedBy: by \?\? null \} as any\)\s*\.onConflictDoUpdate\(/.test(revokeFn)
+     && !/db\.update\(/.test(revokeFn)
+     && /const \[principalRevoked\] = await db\.select\(\)\.from\(agentPrincipalRevocations\)\s*\.where\(and\(eq\(agentPrincipalRevocations\.tenantId, identity\.tenantId\),\s*eq\(agentPrincipalRevocations\.principal, owner\)\)\)/.test(aisCode.slice(aisCode.indexOf("async function livenessDenial"))),
     "…and it is a standing record, so it also covers agents registered AFTER the revocation");
   // Checked before expiry for the same reason instance and type are: a responder
   // needs the reason they can act on, and "expired" would bury it.
@@ -14773,7 +14877,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "…and the answerable human rides in owner= and the user column, so attribution and groupBy still work");
   ok(/tool=\$\{e\.action\}/.test(aisCode),
     "…and a verified action is emitted as a tool observation the divergence detector can baseline");
-  ok(/never throws|must not turn/i.test(aisProse),
+  ok(/function emitDecision\(e: DecisionEvent\): void \{\s*try \{[\s\S]*?batchLogWriter\.enqueueMany\([\s\S]*?\} catch \(err: any\) \{\s*log\.warn\("AIS decision audit failed"[^\n]*\);\s*\}\s*\}/.test(aisCode),
     "…and an audit failure never converts a fail-closed deny into a crash");
 
   // The client SDK's canonical form IS the protocol. If it drifts from the
@@ -14841,7 +14945,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/queryPlan\.tiers = chError/.test(exqlCode),
     "…including on the cold gap-fill path, which re-sets the tier list");
   ok(/worst outcome a SIEM search can produce|presented as complete/i.test(exql),
-    "…with the reason it matters stated where the next reader will see it");
+    "documentation: …with the reason it matters stated where the next reader will see it");
 }
 
 // ── 728. A rule can only match what the PARSER kept ─────────────────────────
@@ -14864,7 +14968,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "web access parser: the combined format's referrer and user-agent are captured");
   ok(/ua="\$\{userAgent/.test(parsers),
     "…and the user-agent reaches the message, where rule conditions can actually read it");
-  ok(/highest-volume logs|Capped instead/i.test(parsers),
+  ok(/ua="\$\{userAgent\.slice\(0, \d+\)\}"/.test(parsers) && /ref="\$\{referrer\.slice\(0, \d+\)\}"/.test(parsers),
     "…capped, because these are the highest-volume logs in most estates");
 
   // Sysmon ProcessAccess/CreateRemoteThread carry SourceImage (the actor) and
@@ -14946,7 +15050,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // The budget check inherits isOverBudget's fail-open behaviour, so it cannot
   // be the guarantee. Saying so is the difference between a bound and a hope.
   ok(/swallows its own database errors|best-effort/i.test(trig),
-    "…and the budget check's fail-open limit is stated rather than assumed away");
+    "documentation: …and the budget check's fail-open limit is stated rather than assumed away");
 
   // Every refusal renders identically in the console — an offense with no report
   // — so they must be separately countable or a working cap is indistinguishable
@@ -14961,7 +15065,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
   // It runs inside createOffenseFromAlert. An exception there costs INGESTION,
   // not just an investigation.
-  ok(/never throws|NEVER throws/.test(trig),
+  ok(/export function enqueueAutoInvestigation\([^)]*\): void \{\s*try \{[\s\S]*?queue\.push\(\{[\s\S]*?\} catch \(err: any\) \{\s*(?:\/\/[^\n]*\s*)*log\.warn\(`enqueueAutoInvestigation failed[^\n]*\);\s*\}\s*\}/.test(trigCode),
     "auto-investigation promises not to throw on the ingest path");
   ok(/enqueueAutoInvestigation\(/.test(pipeline),
     "…and the pipeline calls it at offense creation");
@@ -15115,35 +15219,33 @@ function goCaseWords(src: string, probe: string): string[] {
   // Third batch of the same defect. `threatName` alone accounts for two of
   // these: it is what every anti-malware product calls its verdict, so it is
   // worthless as a vendor marker and priceless as a false one.
-  ok(/`threatName` is not a NETWORK signal/.test(raw)
-     && !/!finding\?\.threatName && finding\?\.threatId === undefined/.test(lp),
-    "google-cloud-ids: a Kaspersky endpoint detection is no longer a network intrusion");
-  ok(/Tanium identifies\s*\n?\s*\/\/ a detection by the INTEL DOCUMENT that matched/.test(raw)
+  {
+    // The Cloud IDS gate is pinned by what it REQUIRES (network 5-tuple, ip pair
+    // or Cloud IDS's own threat id) and by what it must never consult again.
+    const cloudIdsGuard = lp.match(/if \(!finding\?\.networkInfo\s*&&[^;]*?finding\?\.threatId === undefined\) return null;/)?.[0] ?? "";
+    ok(cloudIdsGuard !== "" && !/threatName/.test(cloudIdsGuard)
+       && !/!finding\?\.threatName && finding\?\.threatId === undefined/.test(lp),
+      "google-cloud-ids: a Kaspersky endpoint detection is no longer a network intrusion");
+  }
+  ok(/const threatObj\s*=\s*\(typeof obj\.threat === "object" && obj\.threat\) \|\| null;/.test(lp)
      && /if \(!intelId && !intelName && !threatObj\) return null;/.test(lp),
     "tanium-threat: Trellix and Avast detections are no longer Tanium intel matches");
 
-  ok(/a bare `DeviceId` is not a Defender marker either/.test(raw)
-     && /obj\.DeviceId && \(obj\.AzureTenantId \|\| obj\.ActionType/.test(lp),
+  ok(/\(obj\.DeviceId && \(obj\.AzureTenantId \|\| obj\.ActionType \|\| obj\.alertProductName/.test(lp),
     "defender: a CrowdStrike Device Control USB block is no longer a Defender alert");
-  ok(/generic field in the file/.test(raw)
-     && /!obj\.tenable && !obj\.tenable_ot && !obj\.plc && !obj\.scada/.test(lp),
+  ok(/if \(!obj\.tenable && !obj\.tenable_ot && !obj\.plc && !obj\.scada[^;]*\) return null;/.test(lp),
     "tenable-ot: a SentinelOne Ranger discovery is no longer an OT asset finding");
-  ok(/moving an industrial\s*\n?\s*\/\/ control finding into the SaaS governance view/.test(raw)
-     && /obj\?\.app_id && \(obj\?\.investigation_priority/.test(lp),
+  ok(/if \(!obj\?\.mcas_version && !obj\?\.mcas && !obj\?\.cloud_app_security\s*&& !\(obj\?\.app_id && \(obj\?\.investigation_priority[^;]*\) return null;/.test(lp),
     "defender-cloud-apps: a Claroty OT alert stays out of the SaaS governance view");
-  ok(/database-activity-monitoring vocabulary shared/.test(raw)
-     && /obj\.gdm_policy \|\| obj\.sqlstring/.test(lp),
+  ok(/if \(!obj\.guardium_datasource && !obj\.guardium\s*&& !\(\(obj\.db_user \|\| obj\.db_name\) && \(obj\.gdm_policy \|\| obj\.sqlstring[^;]*\) return null;/.test(lp),
     "ibm-guardium: a SolarWinds DAM record is no longer Guardium");
-  ok(/Coralogix's data model is application AND subsystem/.test(raw)
-     && /!subsystem && !obj\.coralogix && !obj\.text/.test(lp),
+  ok(/if \(!subsystem && !obj\.coralogix && !obj\.text[^;]*\) return null;/.test(lp),
     "coralogix: a Contrast IAST finding is no longer a log-platform record");
-  ok(/swapping an\s*\n?\s*\/\/ endpoint detection for a network one/.test(raw)
-     && /obj\.certainty_score \|\| obj\.host_id/.test(lp),
+  ok(/if \(!obj\.vectra_id && !obj\.vectra\s*&& !\(\(obj\.detection_id \|\| obj\.threat_score\) && \(obj\.certainty_score \|\| obj\.host_id[^;]*\) return null;/.test(lp),
     "vectra: a HarfangLab endpoint detection is not a network detection");
 
   // Same company, different product — and the OT context is the whole point.
-  ok(/Defer when the record announces itself as OT/.test(raw)
-     && /obj\?\.purdue_level !== undefined \|\| obj\?\.controller/.test(lp),
+  ok(/if \(!obj\?\.tsc_version && !obj\?\.repository_id\s*&& \(obj\?\.purdue_level !== undefined \|\| obj\?\.controller[^;]*\) return null;/.test(lp),
     "tenable-sc: an OT vulnerability keeps its asset, ICS protocol and Purdue level");
 
   // Two more guard-derived fixtures, replaced.
@@ -15166,17 +15268,13 @@ function goCaseWords(src: string, probe: string): string[] {
   // most security-critical sources there are were putting the OPERATION there,
   // so a denied call was byte-identical to a successful one on the only field
   // a rule can ask "was this allowed?".
-  ok(/action` is this schema's VERDICT field/.test(raw)
-     && /AccessDenied\|Unauthorized\|Forbidden\|NotAuthorized/.test(lp),
+  ok(/action: obj\.errorCode\s*\? \(\/AccessDenied\|Unauthorized\|Forbidden\|NotAuthorized\/i\.test\(String\(obj\.errorCode\)\) \? "block" : "fail"\)\s*: obj\.eventName,/.test(lp),
     "cloudtrail: an AccessDenied on sts:AssumeRole no longer reads like a successful role assumption");
-  ok(/refusal in `error`/.test(raw)
-     && /permission denied\|forbidden\|unauthorized/.test(lp),
+  ok(/action: obj\.error\s*\? \(\/permission denied\|forbidden\|unauthorized\/i\.test\(String\(obj\.error\)\) \? "block" : "fail"\)\s*: obj\.request\?\.operation,/.test(lp),
     "vault: a denied read of a prod secret path is distinguishable from one that succeeded");
-  ok(/A 403 Forbidden on `create pods`/.test(raw)
-     && /Number\(code\) === 401 \|\| Number\(code\) === 403 \? "block" : "fail"/.test(lp),
+  ok(/action: Number\(code\) >= 400\s*\? \(Number\(code\) === 401 \|\| Number\(code\) === 403 \? "block" : "fail"\)\s*: verb,/.test(lp),
     "kube-audit: a 403 on pod creation reports a verdict, not the verb");
-  ok(/Okta states the verdict in `outcome\.result`/.test(raw)
-     && /\^\(FAILURE\|DENY\|SKIPPED\)\$/.test(lp),
+  ok(/action: \/\^\(FAILURE\|DENY\|SKIPPED\)\$\/i\.test\(String\(obj\.outcome\?\.result \?\? ""\)\)\s*\? \(\/\^DENY\$\/i\.test\(String\(obj\.outcome\?\.result\)\) \? "block" : "fail"\)/.test(lp),
     "okta: a failed login no longer reports the same action string as a successful one");
   // The legitimate half of the old contract: the operation is not lost.
   ok((lp.match(/fields: \{ operation:/g) ?? []).length >= 3,
@@ -15185,8 +15283,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "…with fields.outcome recording the verdict independently of `action`");
 
   // Pre-populating `fields` was all-or-nothing.
-  ok(/may OVERRIDE the extractor, not that it opts/.test(raw)
-     && /result\.fields = result\.fields \? \{ \.\.\.extracted, \.\.\.result\.fields \} : extracted/.test(lp),
+  ok(/if \(extracted\) result\.fields = result\.fields \? \{ \.\.\.extracted, \.\.\.result\.fields \} : extracted;/.test(lp),
     "detection fields: a parser that sets two keys no longer forfeits the extractor's other ten");
   ok(!/if \(result\.fields == null\)/.test(lp),
     "…the opt-out guard is gone, not merely commented");
@@ -15216,16 +15313,16 @@ function goCaseWords(src: string, probe: string): string[] {
 
   // Delegating exposed that a twin can carry the SAME over-broad gate the stub
   // had already been fixed for — the fix only held while the stub was in front.
-  ok(/tightened the\s*\n?\s*\/\/ BATCH STUB for exactly this/.test(raw)
-     && /if \(!obj\.checkov && obj\.source !== "checkov" && !\/\^CKV/.test(lp),
+  // Both the stub's `looksCheckov` and the purpose-written parser's early return
+  // key on the same `/^CKV\d?_/` identifier test — pin the pair.
+  ok(/if \(!obj\.checkov && obj\.source !== "checkov" && !\/\^CKV\\d\?_\/\.test\(cid\)/.test(lp)
+     && /typeof obj\.check_id === "string" && \/\^CKV\\d\?_\/\.test\(obj\.check_id\)/.test(lp),
     "checkov: the purpose-written parser carries the same CKV gate as the stub, not a looser one");
 
   // The Squid defect in a service mesh, and the Microsoft 365 verdict field.
-  ok(/this is the Squid defect in a service\s*\n?\s*\/\/ mesh/.test(raw)
-     && /Number\(responseCode\) === 401 \|\| Number\(responseCode\) === 403/.test(lp),
+  ok(/action: Number\(responseCode\) >= 400\s*\? \(Number\(responseCode\) === 401 \|\| Number\(responseCode\) === 403 \? "block" : "fail"\)\s*: method,/.test(lp),
     "istio: an RBAC denial reports a verdict, not the HTTP method");
-  ok(/`ResultStatus` is the Unified Audit Log's verdict for EVERY/.test(raw)
-     && /\^\(Failed\|Failure\|PartiallySucceeded\)\$/.test(lp),
+  ok(/\|\| \(\/\^\(Failed\|Failure\|PartiallySucceeded\)\$\/i\.test\(String\(obj\.ResultStatus \?\? ""\)\) \? "fail" : undefined\)\s*\|\| obj\.Operation,/.test(lp),
     "office365: a FAILED operation in any workload differs from one that succeeded");
 }
 
@@ -15430,7 +15527,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // the retired rules and a deletion that erases the reasoning is how this gets
   // rediscovered a third time.
   ok(/A DISABLED RULE'S RECORDED REASON HAS TO BE THE WHOLE REASON/.test(cr),
-    "…and that lesson survives at the section header, not only in the rules that were deleted");
+    "documentation: …and that lesson survives at the section header, not only in the rules that were deleted");
 }
 
 
@@ -15441,19 +15538,20 @@ function goCaseWords(src: string, probe: string): string[] {
   // A wrong timestamp is not a cosmetic error: it moves the event into a
   // different correlation window, a different threshold bucket and a different
   // retention age, and nothing reports that it happened.
-  ok(/comes in TWO formats depending on how Logpush is/.test(raw)
-     && /typeof e === "string"/.test(lp) && /(?:new Date|vendorTime)\(Number\(e\) \/ 1000000\)/.test(lp),
+  ok(/const e = obj\.EdgeStartTimestamp;\s*if \(typeof e === "number"\) return (?:new Date|vendorTime)\(e \/ 1000000\);\s*if \(typeof e === "string"\) \{\s*const d = \/\^\\d\+\$\/\.test\(e\) \? (?:new Date|vendorTime)\(Number\(e\) \/ 1000000\) : (?:new Date|vendorTime)\(e\);/.test(lp),
     "cloudflare: an RFC3339 EdgeStartTimestamp is read, not divided into NaN");
-  ok(/throwing the date away/.test(raw)
-     && /const tsFull = line\.match/.test(lp),
+  // Pinned on the code: the leading match captures the DATE group and the
+  // timestamp is built from it (`${tsFull[1]}T${tsFull[2]}Z`), not from a
+  // 1970-01-01 prefix.
+  ok(/const tsFull = line\.match\(\/\^\(\\d\{4\}-\\d\{2\}-\\d\{2\}\)\[ T\]\(\\d\{2\}:\\d\{2\}:\\d\{2\}/.test(lp)
+     && /timestamp: tsFull \? vendorTime\(`\$\{tsFull\[1\]\}T\$\{tsFull\[2\]\}Z`\)/.test(lp),
     "forgerock: the DATE is kept, not replaced with 1970-01-01");
 
-  // The ordering defect between the two post-parse guards.
-  ok(/only runs when the parser's timestamp is ALREADY/.test(raw)
-     && /const salvaged = new Date\(extractTimestamp\(line\)\);/.test(lp),
+  // The ordering defect between the two post-parse guards: the out-of-range
+  // branch's FIRST statement re-reads the line, rather than stamping now.
+  ok(/if \(ts\.getTime\(\) > now \+ oneYear \|\| ts\.getTime\(\) < now - fiftyY\) \{\s*const salvaged = new Date\(extractTimestamp\(line\)\);/.test(lp),
     "post-parse: the clamp consults the line before stamping ingest time");
-  ok(/widens what is rescued, not\s*\n?\s*\/\/ what is accepted/.test(raw)
-     && /salvaged\.getTime\(\) <= now \+ oneYear && salvaged\.getTime\(\) >= now - fiftyY/.test(lp),
+  ok(/result\.timestamp = \(!isNaN\(salvaged\.getTime\(\)\)\s*&& salvaged\.getTime\(\) <= now \+ oneYear && salvaged\.getTime\(\) >= now - fiftyY\)\s*\? salvaged : new Date\(\);/.test(lp),
     "…and the salvaged value clears the same range check, so nothing new is accepted");
 
   // Fixtures that disagreed with themselves.
@@ -15479,10 +15577,13 @@ function goCaseWords(src: string, probe: string): string[] {
   const inproc = read("server/aiAgentRevocation.ts");
   const external = read("server/agentIdentityService.ts");
 
+  // Both are prose by design: the two files deliberately do not import each
+  // other (see above), so the only cross-reference that CAN exist is the one in
+  // their headers.
   ok(/agentIdentityService/.test(inproc),
-    "in-process containment names the external AIS, so a responder reading it learns there is a second lever");
+    "documentation: in-process containment names the external AIS, so a responder reading it learns there is a second lever");
   ok(/aiAgentRevocation/.test(external),
-    "…and the external AIS names the in-process channel, so the cross-reference holds from either direction");
+    "documentation: …and the external AIS names the in-process channel, so the cross-reference holds from either direction");
 
   for (const src of [inproc, external]) {
     ok(/DIFFERENT SWITCHES|SEPARATE SWITCHES/.test(src),
@@ -15507,8 +15608,9 @@ function goCaseWords(src: string, probe: string): string[] {
   // one export configuration and an ISO string in another, multiplied blindly.
   // `"2026-03-15T12:34:56Z" * 1000` is NaN, so the ISO-configured deployment
   // produced an Invalid Date and was stamped with INGEST time.
-  ok(/`time` arrives in more than one shape depending on the export/.test(raw)
-     && /(?:new Date|vendorTime)\(n > 1e11 \? n : n \* 1000\)/.test(lp),
+  // Pinned on the timestamp IIFE itself: a non-numeric string goes to
+  // vendorTime as-is, and a numeric value above 1e11 is taken as ms.
+  ok(/const t = obj\.time;\s*if \(t == null \|\| t === ""\) return new Date\(\);\s*if \(typeof t === "string" && !\/\^\\d\+[^\n]*?\/\.test\(t\)\) \{\s*const d = vendorTime\(t\);\s*if \(!isNaN\(d\.getTime\(\)\)\) return d;[\s\S]{0,200}?return vendorTime\(n > 1e11 \? n : n \* 1000\);\s*\}\)\(\),\s*source: "checkpoint-infinity"/.test(lp),
     "checkpoint-infinity: an ISO `time` is read, and a 13-digit value is milliseconds not seconds");
 
   // NOTE ON WHAT PROVES WHAT. The post-parse clamp now salvages a timestamp from
@@ -15613,21 +15715,23 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 762. A blocked WAF event was DISCARDED, not degraded ───────────────────
 {
   const raw = readParserSource();
-  const lp = stripComments(raw);
+  // Line-only strip: normalizeAction lives in parsers/common.ts, which sits
+  // inside a span that stripComments' naive block regex deletes whenever a
+  // `/*` in one of logParsers.ts's catalog STRINGS pairs with a far-away `*/`
+  // (see the note above stripLineComments). These are concrete code strings.
+  const lp = stripLineComments(raw);
   // `action` is typed string and nothing enforces it. Akamai's SIEM connectors
   // emit attackData.ruleActions as a parallel ARRAY; parseAkamai passed it
   // through; normalizeAction is called from parseLogLine OUTSIDE
   // parseLogLineInternal's try/catch, so `.toLowerCase()` threw and the whole
   // line was lost. Losing a `deny` is the worst direction for that failure.
-  ok(/a vendor is free to send an array/.test(raw)
-     && /function normalizeAction\(action: unknown\)/.test(lp),
+  ok(/function normalizeAction\(action: unknown\): string \| undefined \{[\s\S]{0,600}?if \(typeof first === "object"\) return undefined;\s*const raw = String\(first\);/.test(lp),
     "normalizeAction: coerces whatever a parser put in `action` instead of assuming a string");
-  ok(/const first = Array\.isArray\(action\)/.test(lp),
+  ok(/const first = Array\.isArray\(action\)\s*\? action\.find\(v => typeof v === "string" \|\| typeof v === "number"\)\s*: action;/.test(lp),
     "…taking the first usable element of an array rather than throwing on it");
-  ok(/return raw;/.test(lp) && !/^\s*return action;\s*$/m.test(lp),
+  ok(/return "challenge";\s*return raw;\s*\}/.test(lp) && !/^\s*return action;\s*$/m.test(lp),
     "…and returning the COERCED string, so an unrecognised value never leaks an object into a string field");
-  ok(/ruleActions is a PARALLEL ARRAY/.test(raw)
-     && /list\.some\(v => \/deny\|block\/i\.test\(v\)\)/.test(lp),
+  ok(/const ra = obj\.attackData\?\.ruleActions;\s*const list = Array\.isArray\(ra\) \? ra\.map\(\(x: any\) => String\(x\)\) : ra \? \[String\(ra\)\] : \[\];\s*if \(list\.some\(v => \/deny\|block\/i\.test\(v\)\)\) return "deny";/.test(lp),
     "akamai: the parallel array collapses to its most severe verdict, not a raw array");
 
   // Why the existing battery missed it — worth recording so the gap is not reopened.
@@ -15648,16 +15752,17 @@ function goCaseWords(src: string, probe: string): string[] {
   // could ever have reached them.
   ok(/THIS PARSER WAS DEAD FOR EVERY POSSIBLE INPUT/.test(raw),
     "jfrog-xray: the unconditional shadowing is recorded where it happened");
-  ok(/gosec reports on Go SOURCE; it has no concept of a registry artifact/.test(raw)
-     && /if \(obj\?\.artifacts && !stats && !issues\[0\]\?\.rule_id/.test(lp),
+  ok(/function parseGoSecJson\(obj: any\)[\s\S]{0,400}?if \(obj\?\.artifacts && !stats && !issues\[0\]\?\.rule_id && !issues\[0\]\?\.ruleId\) return null;/.test(lp),
     "gosec: declines a record carrying Xray's artifacts envelope, so Xray is reachable");
-  ok(/is a LITERAL SUPERSET of\s*\n?\s*\/\/ the Trellix DLP gate/.test(raw)
-     && /obj\.IncidentId && !obj\.DetectionDate/.test(lp),
+  // Defender's IncidentId arm excludes the key Trellix DLP's own record is
+  // stamped from (`DetectionDate`), so the Trellix branch can be reached.
+  ok(/\|\| \(obj\.IncidentId && !obj\.DetectionDate\s*&& \(obj\.ViolatedRuleName \|\| obj\.PolicyName \|\| obj\.MachineName \|\| obj\.DeviceName \|\| obj\.Severity\)\)/.test(lp)
+     && /if \(obj\.IncidentId && \(obj\.ViolatedRuleName \|\| obj\.PolicyName\)\) \{\s*return \{\s*timestamp: obj\.DetectionDate \? vendorTime\(obj\.DetectionDate\)/.test(lp),
     "defender: no longer claims every Trellix DLP incident, which had made that branch dead");
 
   // Same class as the array that threw: a non-string reaching a string field.
-  ok(/is an array of OBJECTS/.test(raw)
-     && /String\(a\.name \?\? a\.path \?\? a\.display_name/.test(lp),
+  ok(/const artifact = \(\(\) => \{\s*const a = Array\.isArray\(obj\.artifacts\) \? obj\.artifacts\[0\] : obj\.artifacts;\s*if \(a == null\) return "";\s*if \(typeof a === "string"\) return a;\s*return String\(a\.name \?\? a\.path \?\? a\.display_name \?\? a\.sha256 \?\? ""\);\s*\}\)\(\);/.test(lp)
+     && /source: "jfrog-xray",[\s\S]{0,400}?artifact=\$\{artifact\}/.test(lp),
     "jfrog-xray: the artifact is named rather than rendered as [object Object]");
 }
 
@@ -15788,13 +15893,18 @@ function goCaseWords(src: string, probe: string): string[] {
     "gelf: the two opposing numeric conventions are named at the parser");
   ok(/n <= 3 \? "error" : n === 4 \? "warn" : n <= 6 \? "info" : "debug"/.test(lp),
     "gelf: syslog severity is mapped explicitly rather than run through the CEF scale");
-  // normalizeLevel must NOT be changed to suit GELF — it is right for CEF.
-  ok(/normalizeLevel is right for CEF and must not change; map syslog here/.test(raw),
+  // normalizeLevel must NOT be changed to suit GELF — it is right for CEF. So:
+  // the syslog map sits INSIDE parseGELF (only a non-0..7 value reaches
+  // normalizeLevel), and normalizeLevel's numeric arm still reads 10|9|8 as
+  // the worst. normalizeLevel is in parsers/common.ts, which the naive
+  // block-comment strip can swallow (a `/*` in a logParsers.ts catalog string
+  // pairs with a far-away `*/`), so that half reads the line-stripped view.
+  ok(/function parseGELF\(obj: any\)[\s\S]{0,600}?const n = Number\(obj\.level\);\s*if \(Number\.isFinite\(n\) && n >= 0 && n <= 7\) \{\s*return n <= 3 \? "error" : n === 4 \? "warn" : n <= 6 \? "info" : "debug";\s*\}\s*return normalizeLevel\(String\(obj\.level \?\? 6\)\);/.test(lp)
+     && /function normalizeLevel\(level: unknown\)[\s\S]{0,2500}?\|blocker\|10\|9\|8\)\$\/\.test\(l\)\) return "error";/.test(stripLineComments(raw)),
     "…and the fix is at the parser, because normalizeLevel's convention is correct for CEF");
 
   // A parser that claims a record and then drops everything in it.
-  ok(/SentinelOne Deep Visibility emits camelCase/.test(raw)
-     && /obj\?\.src_ip \?\? obj\?\.srcIp/.test(lp),
+  ok(/function parseSentinelOneDeepVizJson\(obj: any\)[\s\S]{0,300}?const srcIp = obj\?\.src_ip \?\? obj\?\.srcIp \?\? obj\?\.sourceIp[\s\S]{0,200}?const dstIp = obj\?\.dst_ip \?\? obj\?\.dstIp/.test(lp),
     "sentinelone-deepviz: the vendor's own camelCase field names are read");
   ok(/obj\?\.trueUser \?\? obj\?\.true_user/.test(lp) && /obj\?\.endpointName \?\? obj\?\.endpoint_name/.test(lp),
     "…and the record names an actor and a machine, which it previously never did");
@@ -15810,27 +15920,26 @@ function goCaseWords(src: string, probe: string): string[] {
   // `network.name` and `type`. The parser demanded the nested form, so the
   // documented webhook could not reach it and parseLaceworkJson claimed it: a
   // network intrusion filed as a cloud posture finding with both IPs dropped.
-  ok(/the shape Meraki actually POSTs/.test(raw)
-     && /const merakiNet = obj\?\.network\?\.name \?\? obj\?\.networkName/.test(lp),
+  ok(/const merakiType = obj\?\.type \?\? obj\?\.alertType \?\? obj\?\.alertTypeId;\s*const merakiNet = obj\?\.network\?\.name \?\? obj\?\.networkName \?\? obj\?\.networkId;\s*if \(!\(obj\?\.occurredAt \|\| obj\?\.sentAt\) \|\| !merakiNet \|\| !merakiType\) return null;/.test(lp),
     "cisco-meraki: the flat webhook shape reaches its own parser");
   // Making it reachable exposed that the BODY still dereferenced obj.network.name.
-  ok(/it THREW and the line fell through to\s*\n?\s*\/\/ `raw` — worse than the mis-attribution it replaced/.test(raw)
+  ok(/message: `\[Meraki\] \$\{merakiType\} net=\$\{merakiNet\}`/.test(lp)
      && !/net=\$\{obj\.network\.name\}/.test(lp),
     "…and the body uses the resolved value, so widening the gate cannot throw");
   ok(/const bare = \(v: any\) => \(typeof v === "string" \? v\.split\(":"\)\[0\] : v\);/.test(lp),
     "…stripping the :port suffix the webhook puts on both addresses");
 
-  // Lacework's `alertType` alternative is what claimed it.
-  ok(/Cisco Meraki's webhook\s*\n?\s*\/\/ carries `alertType: "IDS alert"`/.test(raw)
-     && /obj\.alertType != null && \(obj\.lacework != null \|\| obj\.policyId != null/.test(lp),
+  // Lacework's `alertType` alternative is what claimed it: it now has to be
+  // paired with a Lacework-specific key, and no `|| obj.alertType != null ||`
+  // arm accepts it on its own anywhere in the corpus.
+  ok(/const laceworkish = obj\.entityMap != null \|\| obj\.alertProps != null\s*\|\| \(obj\.alertType != null && \(obj\.lacework != null \|\| obj\.policyId != null\s*\|\| obj\.alertName != null \|\| obj\.accountName != null\)\)/.test(lp)
+     && !/\|\|\s*obj\.alertType != null\s*\|\|/.test(lp),
     "lacework: `alertType` alone no longer qualifies a record");
 
   // Armis references its device rather than embedding it.
-  ok(/the device is a REFERENCE, resolved separately/.test(raw)
-     && /Array\.isArray\(obj\?\.deviceIds\) && obj\.deviceIds\.length/.test(lp),
+  ok(/function parseArmisJson\(obj: any\)[\s\S]{0,300}?if \(!obj\?\.device\?\.name && !obj\?\.device\?\.ipAddress\s*&& !\(Array\.isArray\(obj\?\.deviceIds\) && obj\.deviceIds\.length\)/.test(lp),
     "armis: the Alerts API deviceIds form reaches the parser");
-  ok(/universal alerting\s*\n?\s*\/\/ vocabulary, not Siemplify's/.test(raw)
-     && /obj\?\.alertId && \(obj\?\.environment \|\| obj\?\.siemplify/.test(lp),
+  ok(/function parseSiemplifyJson\(obj: any\)[\s\S]{0,200}?if \(!obj\?\.caseId && !obj\?\.case_id\s*&& !\(obj\?\.alertId && \(obj\?\.environment \|\| obj\?\.siemplify \|\| obj\?\.displayId/.test(lp),
     "siemplify: a bare alertId no longer makes a record a SOAR case");
 }
 
@@ -15898,17 +16007,14 @@ function goCaseWords(src: string, probe: string): string[] {
   // kube-audit, Azure Firewall and Storage/Blob records were all flattened to a
   // bare operation name, and the parsers written to read their contents were
   // unreachable. Each of those keys on `category`, which is narrow and correct.
-  ok(/EVERY Azure Monitor diagnostic record carries a `\/subscriptions\/\.\.\.`/.test(raw)
-     && /const specific = parseAzureAKSAuditJson\(obj\)/.test(lp),
+  ok(/function parseAzureLog\(obj: any\)[\s\S]{0,3000}?const specific = parseAzureAKSAuditJson\(obj\)\s*\?\? parseAzureFirewallJson\(obj\)\s*\?\? parseAzureBlobJson\(obj\);\s*if \(specific\) return specific;/.test(lp),
     "azure: the generic parser defers to the resource-specific ones");
 
   // Two defects the deferral exposed, both of which made the specific parsers
   // useless even once reachable.
-  ok(/`properties\.log` as a SERIALIZED JSON\s*\n?\s*\/\/ STRING/.test(raw)
-     && /try \{ return JSON\.parse\(rawLog\); \} catch \{ return obj; \}/.test(lp),
+  ok(/const rawLog = obj\?\.properties\?\.log \?\? obj\?\.log \?\? obj;\s*const log = \(\(\) => \{\s*if \(typeof rawLog !== "string"\) return rawLog;\s*try \{ return JSON\.parse\(rawLog\); \} catch \{ return obj; \}\s*\}\)\(\);\s*const verb = log\?\.verb;/.test(lp),
     "aks-audit: properties.log is parsed as the JSON STRING Azure actually ships");
-  ok(/the whole 5-tuple is inside the free-text `msg`/.test(raw)
-     && /from\\s\+\(\\d\{1,3\}/.test(lp),
+  ok(/const tuple = \/from\\s\+\(\\d\{1,3\}[^\n]*\.exec\(String\(msg\)\);\s*const srcIp = props\.sourceIp \?\? props\.srcIp \?\? tuple\?\.\[1\] \?\? "";\s*const dstIp = props\.destinationIp \?\? props\.dstIp \?\? tuple\?\.\[3\] \?\? "";\s*const port = props\.destinationPort \?\? props\.dstPort \?\? tuple\?\.\[4\] \?\? "";/.test(lp),
     "azure-firewall: the source, destination and port are read out of the msg text");
 
   // The instrument that flagged this change was itself wrong.
@@ -16103,17 +16209,17 @@ function goCaseWords(src: string, probe: string): string[] {
 {
   const raw = readParserSource();
   const lp = stripComments(raw);
-  ok(/`detection` is a\s*\n?\s*\/\/ REPEATED field — a JSON ARRAY/.test(raw)
-     && /const det = Array\.isArray\(obj\?\.detection\) \? obj\.detection\[0\]/.test(lp),
+  ok(/function parseChronicle\(obj: any\): NormalizedLog \| null \{\s*const det = Array\.isArray\(obj\?\.detection\) \? obj\.detection\[0\] : obj\?\.detection;\s*if \(!det\?\.ruleName \|\| !obj\?\.type\) return null;/.test(lp),
     "chronicle: `detection` is read as the repeated field Google actually returns");
-  ok(/nests the sections under `Controls\[\]`/.test(raw)
-     && /obj\.Controls\.flatMap/.test(lp),
+  // Pinned on the CODE (the Controls[] fallback and the guard that admits it),
+  // not on the comment beside it — a comment survives the deletion of the
+  // behaviour it describes.
+  ok(/const kbTests = Array\.isArray\(obj\?\.Tests\) \? obj\.Tests\s*\n?\s*: Array\.isArray\(obj\?\.Controls\) \? obj\.Controls\.flatMap\(\(c: any\) => c\?\.tests \?\? c\?\.Tests \?\? \[\]\)/.test(lp)
+     && /if \(!obj\?\.Totals && !obj\?\.totals && !Array\.isArray\(obj\?\.Controls\)\) return null;/.test(lp),
     "kube-bench: the tool's actual --json shape reaches the parser");
-  ok(/the junction\s*\n?\s*\/\/ destroyed the word boundaries/.test(raw)
-     && /\.join\(" "\)\)\) return null;/.test(lp),
+  ok(/\\b\(\?:IncidentCreated\|IncidentResolved\|ChangeRequest\|Problem\|ServiceNow\|SNOW\|INC\|CHG\)\\b\/i\s*\n?\s*\.test\(\[event, incidentId, obj\.source \?\? ""\]\.map\(String\)\.join\(" "\)\)\) return null;/.test(lp),
     "servicenow: the discriminator is joined on a delimiter, so \\b can still match");
-  ok(/sends `host` and `service` as PLAIN STRINGS/.test(raw)
-     && /typeof obj\?\.host === "string" \? obj\.host : obj\?\.host\?\.name/.test(lp),
+  ok(/const icHost = typeof obj\?\.host === "string" \? obj\.host : obj\?\.host\?\.name;\s*\n?\s*const icService = typeof obj\?\.service === "string" \? obj\.service : obj\?\.service\?\.name;\s*\n?\s*if \(!icHost \|\| obj\.check_result === undefined\) return null;/.test(lp),
     "icinga: the event-stream shape (plain strings) reaches the parser");
 
   // Illegal levels — found while fixing the above, then swept for.
@@ -16135,15 +16241,16 @@ function goCaseWords(src: string, probe: string): string[] {
   // LOG — GET /api/v1/audit_logs, the feed Panther, Google SecOps and Hunters
   // actually ingest — carries none of them. The parser was unreachable for the
   // only Tines feed a SIEM ever sees.
-  ok(/the feed Panther,\s*\n?\s*\/\/ Google SecOps and Hunters actually ingest/.test(raw)
-     && /const tinesAudit = obj\?\.operation_name != null/.test(lp),
+  // Pinned on the code: the audit-shape predicate AND the fact that the old
+  // type/status requirement is now confined to the non-audit branch.
+  ok(/const tinesAudit = obj\?\.operation_name != null\s*\n?\s*&& \(obj\?\.user_email != null \|\| obj\?\.user_id != null \|\| obj\?\.request_ip != null\);\s*\n?\s*if \(!tinesAudit\) \{\s*\n?\s*if \(!obj\?\.type \|\| !obj\?\.status\) return null;/.test(lp),
     "tines: the audit-log shape reaches the parser");
-  ok(/claimed, and then emptied/.test(raw) && /Tines audit: \$\{obj\.operation_name\}/.test(lp),
+  ok(/message: tinesAudit\s*\n?\s*\? `Tines audit: \$\{obj\.operation_name\}`[\s\S]{0,160}? user=\$\{obj\.user_email\}[\s\S]{0,160}? from=\$\{obj\.request_ip\}/.test(lp),
     "…and the body reports the operation, actor and source rather than empty story fields");
 
-  // device_id is not a removable-media marker.
-  ok(/Device Control is about REMOVABLE MEDIA/.test(raw)
-     && /!\(deviceId && \(obj\?\.USBProductId/.test(lp),
+  // device_id is not a removable-media marker: the whole guard, so that dropping
+  // any one of the USB/CrowdStrike companions from it goes red.
+  ok(/if \(!usbVendor\s*\n?\s*&& !\(deviceId && \(obj\?\.USBProductId \?\? obj\?\.usb_product_id \?\? obj\?\.USBSerial\s*\n?\s*\?\? obj\?\.DevicePolicy \?\? obj\?\.falcon \?\? obj\?\.crowdstrike\s*\n?\s*\?\? obj\?\.aid \?\? obj\?\.cid \?\? policy\)\)\) return null;/.test(lp),
     "crowdstrike-device-control: a zero-trust network event is no longer a USB insertion");
 }
 
@@ -16220,7 +16327,11 @@ function goCaseWords(src: string, probe: string): string[] {
   // the refresh-on-upgrade pass could never conclude "already current" and
   // re-UPDATEd all ~70,000 built-in rows on every startup, writing back the same
   // bytes. Canonicalise before comparing.
-  ok(/Key-order-INSENSITIVE/.test(oob) && /Object\.keys\(v\)\.sort\(\)/.test(oob),
+  // Pinned on the canonicaliser AND on sameConditions routing both operands
+  // through it — `Object.keys(v).sort()` alone would still match with the
+  // comparison bypassing canon.
+  ok(/const canon = \(v: any\): any =>\s*\n?\s*Array\.isArray\(v\) \? v\.map\(canon\)\s*\n?\s*: \(v && typeof v === "object"\)\s*\n?\s*\? Object\.fromEntries\(Object\.keys\(v\)\.sort\(\)\.map\(\(k\) => \[k, canon\(v\[k\]\)\]\)\)/.test(oob)
+     && /const sameConditions = \(a: any, b: any\) =>\s*\n?\s*JSON\.stringify\(canon\(a \?\? null\)\) === JSON\.stringify\(canon\(b \?\? null\)\);/.test(oob),
     "seedOutOfBoxRules compares rule conditions with canonical key order, or every built-in row is 'stale' forever");
   ok(!/const sameConditions = \(a: any, b: any\) => JSON\.stringify\(a \?\? null\) === JSON\.stringify\(b \?\? null\);/.test(oob),
     "…and no longer uses the raw key-order-sensitive comparison");
@@ -16253,13 +16364,13 @@ function goCaseWords(src: string, probe: string): string[] {
   // three (GitLab's `confidence` is "High"/"Medium"), so a static-analysis
   // finding was reported as an EDR threat detection — wrong product, wrong
   // category, and the file, line and CWE all dropped.
-  ok(/universal VULNERABILITY vocabulary, not\s*\n?\s*\/\/ SentinelOne's/.test(raw)
-     && /const s1Shape = obj\.threatInfo != null \|\| obj\.agentDetectionInfo != null/.test(lp),
+  // Pinned on the whole envelope predicate and the early return it gates.
+  ok(/const s1Shape = obj\.threatInfo != null \|\| obj\.agentDetectionInfo != null\s*\n?\s*\|\| obj\.sentinelone != null \|\| obj\.agentRealtimeInfo != null\s*\n?\s*\|\| \/\^S1-THREAT-\/i\.test\(String\(threatId\)\) \|\| !!mitigation;\s*\n?\s*if \(!s1Shape\) return null;/.test(lp),
     "sentinelone: SentinelOne's own envelope is required, not a bare id+name+confidence");
 
-  // A bare policyId is every policy engine's.
-  ok(/A bare `policyId` is not a StackRox marker/.test(raw)
-     && /obj\.policyId && \(obj\.deployment \|\| obj\.deployment_id/.test(lp),
+  // A bare policyId is every policy engine's: the guard must demand a
+  // StackRox marker or a policyId WITH a Kubernetes companion.
+  ok(/if \(!obj\.stackrox_event && obj\.product !== "stackrox" && obj\.product !== "rhacs"\s*\n?\s*&& !obj\.stackrox\s*\n?\s*&& !\(obj\.policyId && \(obj\.deployment \|\| obj\.deployment_id \|\| obj\.cluster\s*\n?\s*\|\| obj\.namespace \|\| obj\.lifecycleStage \|\| obj\.image\)\)\) return null;/.test(lp),
     "stackrox: a Sonatype Nexus IQ violation is no longer a Kubernetes policy event");
 
   // Fixing one claimant exposes the next. Recorded because it happened twice
@@ -16280,8 +16391,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // and parseTrendMicro is dispatched ~2,100 lines ahead of parseMSSentinelJson
   // — so every Sentinel alert was claimed as a Trend Micro event and the
   // Sentinel parser was unreachable.
-  ok(/a MANDATORY column\s*\n?\s*\/\/ of the Microsoft Sentinel SecurityAlert table/.test(raw)
-     && /trend\\s\*micro\|deep\\s\*security\|apex\\s\*one/.test(lp),
+  // Pinned on the code: ProductName is admitted only through the vendor-name
+  // test, and the guard consults tmProduct rather than the bare field.
+  ok(/const tmProduct = typeof obj\.ProductName === "string"\s*\n?\s*&& \/trend\\s\*micro\|deep\\s\*security\|apex\\s\*one\|vision\\s\*one\|tippingpoint\/i\.test\(obj\.ProductName\);/.test(lp)
+     && /&& !obj\.ScanType && !obj\.RiskLevel && !tmProduct && !obj\.AgentVersion/.test(lp),
     "trendmicro: `ProductName` counts only when it actually names Trend");
   // The corpus carries both directions: a Sentinel alert and a Deep Security
   // event, so a regression names the vendor rather than a count.
@@ -16498,7 +16611,8 @@ function goCaseWords(src: string, probe: string): string[] {
   }
   // Role, not pid: under CLUSTER_WORKERS the worker processes are interchangeable
   // and restart, while the role is what a diagnosis actually turns on.
-  ok(/worker processes are\n\/\/ interchangeable and restart, so the name carries the ROLE/.test(dbs),
+  ok(/const APP_NAME = \(role: string\) => `exsiem-\$\{role\}`;/.test(dbs)
+     && !/const APP_NAME = [^\n]*process\.pid/.test(dbs),
     "…keyed on the stable ROLE rather than a pid that changes on every worker restart");
 }
 
@@ -16938,7 +17052,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/Do not "fix" this by adding one/.test(la),
     "…and localAuth records WHY, so it is not 'corrected' by attributing another tenant's audit trail");
   ok(/Widening the tenant filter to include NULL is NOT/.test(la),
-    "…including why widening the reader's filter is the wrong remedy in a multi-tenant deployment");
+    "documentation: …including why widening the reader's filter is the wrong remedy in a multi-tenant deployment");
 }
 
 // ── 808. A resource name is not a severity, and an alert id is not a verdict ─
@@ -17268,8 +17382,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // discovered LOCAL model inherited the cloud exemption and was never
   // fit-checked. Verified live before the fix: a 70B row shaped exactly as
   // ollamaDiscovery builds it was offered to an 8 GB (`gpu_small`) host.
-  ok(/remote_managed/.test(provider) && /always reachable regardless of local hw tier/.test(provider),
-    "the remote_managed hardware-bound exemption still exists and still says it is for cloud APIs (the premise the checks below depend on)");
+  // Pinned on the exemption's code: the tier bound is applied only inside the
+  // `!== "remote_managed"` branch, and the schema default resolves to it.
+  ok(/const effectiveTier = m\.tier \?\? "remote_managed";\s*if \(effectiveTier !== "remote_managed"\) \{\s*const mIdx = tierIndex\(effectiveTier\);\s*if \(mIdx < minIdx \|\| mIdx > maxIdx\) return false;\s*\}/.test(stripLineComments(provider)),
+    "the remote_managed hardware-bound exemption still exists (cloud APIs are reachable whatever the local GPU is — the premise the checks below depend on)");
   for (const [label, src] of [["ollamaDiscovery", ollama], ["localAiDiscovery", localAi]] as const) {
     ok(/routingFieldsFor\(/.test(src),
       `${label} derives a model's routing fields from its size and the real hardware, instead of leaving tier/minVramGb at their schema defaults`);
@@ -17295,7 +17411,9 @@ function goCaseWords(src: string, probe: string): string[] {
     "the VRAM reserve is defined once in the shared tier module");
   ok(/VRAM_RESERVE_GB/.test(fit) && (fit.match(/VRAM_RESERVE_GB/g) ?? []).length >= 2,
     "…and aiModelFit applies that same reserve to BOTH the fit check and the tier placement");
-  ok(/classifyTier is the ORACLE/.test(fit) && /classifyTier\(true, vram, false\)/.test(fit),
+  // Pinned on the probe loop AND on _floors being built from what the probe
+  // saw — a hardcoded 6/13/25/55 table next to a vestigial loop must go red.
+  ok(/for \(let vram = 1; vram <= 512; vram\+\+\) \{\s*const t = classifyTier\(true, vram, false\);\s*if \(!seen\.has\(t\)\) seen\.set\(t, vram\);\s*\}\s*_floors = TIER_ORDER\s*\.filter\(\(t\) => t !== "cpu_small" && t !== "remote_managed" && seen\.has\(t\)\)\s*\.map\(\(t\) => \[t, seen\.get\(t\)!\]/.test(fit),
     "…with the model-side tier boundaries PROBED from classifyTier, so the two scales cannot drift apart silently");
   ok(!/import \{ db \}|from "\.\/db"/.test(tiers),
     "the tier scale imports no database, so the pure sizing side and its tests can check the agreement without provisioning one");
@@ -17578,13 +17696,16 @@ function goCaseWords(src: string, probe: string): string[] {
   // Within a tier the sort was a no-op: Array#sort is stable, so equal tiers kept
   // whatever order arrived. Two gpu_medium models at priority 11 and 99 came back
   // in heap order and the worse one was offered first.
-  const sortBlock = provider.slice(provider.indexOf("Smallest tier first is the routing policy") - 200,
-    provider.indexOf("Smallest tier first is the routing policy") + 900);
+  // The window is anchored on the comparator's own first line, not on the
+  // comment above it: anchored on prose, the slice collapsed to "" the moment
+  // the comment went and every check below failed for the wrong reason.
+  const sortAnchor = provider.indexOf("const t = tierIndex(a.tier");
+  const sortBlock = provider.slice(sortAnchor - 200, sortAnchor + 900);
   ok(/const p = \(a\.priority \?\? 999\) - \(b\.priority \?\? 999\);/.test(sortBlock),
     "getModelsForTask breaks a tier tie by priority, so the better same-tier model is offered first");
   ok(/return p !== 0 \? p : a\.name\.localeCompare\(b\.name\)/.test(sortBlock),
     "…and by name after that, so the order is reproducible between calls rather than heap-dependent");
-  ok(/const t = tierIndex\(a\.tier/.test(sortBlock),
+  ok(/const t = tierIndex\(a\.tier \?\? "remote_managed"\) - tierIndex\(b\.tier \?\? "remote_managed"\);\s*if \(t !== 0\) return t;\s*const p = /.test(sortBlock),
     "…while TIER still dominates, because small-first routing is the policy the tie-break refines rather than replaces");
 
   const ordTest = read("tests/ai-model-ordering.test.ts");
@@ -17603,11 +17724,18 @@ function goCaseWords(src: string, probe: string): string[] {
 // normalizeAction was hardened for exactly this earlier; this one was missed.
 {
   const lp = stripComments(readParserSource());
-  ok(/function normalizeLevel\(level: unknown\)/.test(lp),
+  // The two positive pins read a LINE-only strip. The full stripComments pairs
+  // a `/*` inside a string literal in logParsers.ts's manifest ("channel SIP/*")
+  // with the next `*/` it can find; at HEAD that is the closer of a nearby real
+  // block comment, but with comments removed it is a `*/` in another literal
+  // far below, and the span it deletes swallows common.ts — normalizeLevel
+  // included. The pins were surviving on a comment's closing delimiter.
+  const lpl = stripLineComments(readParserSource());
+  ok(/function normalizeLevel\(level: unknown\)/.test(lpl),
     "logParsers: normalizeLevel accepts unknown and coerces, rather than trusting a `string` annotation");
   ok(!/const l = \(level \|\| ""\)\.toLowerCase\(\);/.test(lp),
     "logParsers: the un-coerced .toLowerCase() on the raw parameter is gone");
-  ok(/typeof level === "number" \|\| typeof level === "boolean" \? String\(level\)/.test(lp),
+  ok(/typeof level === "number" \|\| typeof level === "boolean" \? String\(level\)/.test(lpl),
     "logParsers: a numeric severity is stringified rather than dropped — the numeric CEF scale is meaningful input");
   ok(/3ar: no type surprise in a single field discards the whole record/.test(read("tests/parser-universe.test.ts")),
     "…with a live type-fuzz over the JSON corpus proving no single-field type change discards a record");
@@ -22244,7 +22372,12 @@ function goCaseWords(src: string, probe: string): string[] {
     // And the owners must still be there, or the assertions above hand the
     // ground to nobody.
     const lib = readRuleSource();
-    ok(/\(php\|data\|expect\|zip\|phar\|glob\)/.test(lib),
+    // Looked up inside the LFI rule itself, spelled as its regex value spells
+    // it — `(?:php|…)://`. The bare `(php|…)` form only ever appeared in a
+    // comment of the web-RCE rule, so this passed on prose while the rule's
+    // own value was never read.
+    const lfiAt = lib.indexOf('name: "Local File Inclusion (LFI) Attempt"');
+    ok(lfiAt > 0 && /\(\?:php\|data\|expect\|zip\|phar\|glob\):\/\//.test(lib.slice(lfiAt, lib.indexOf("alertTitle", lfiAt))),
       "895: …and the LFI rule still reads the stream wrappers, which is why this rule need not");
     ok(/log4shell/i.test(lib) && /jndi\[/.test(lib) && lib.includes("jndi:"),
       "895: …and the Log4Shell rule still reads the JNDI family");
