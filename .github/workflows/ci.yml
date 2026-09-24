@@ -2346,6 +2346,12 @@ jobs:
       # recomputed; another tenant's case refused.
       - name: A Log Search row is attached to a case as evidence in one click
         run: npx tsx tests/log-row-to-case-evidence.test.ts
+      # Drives the two list routes with the exact URLs the ⌘K palette builds
+      # (client/src/lib/paletteRecords.ts): a word from a seeded case's title
+      # returns that case and not another tenant's; the same for an offense;
+      # each list is bounded. Then pins the palette to those URLs.
+      - name: The ⌘K palette finds cases and offenses by a word of their title
+        run: npx tsx tests/palette-finds-records.test.ts
       # Drives POST /api/siem/suppression-rules as a content developer and reads
       # the case timeline back: a rule tuned from a case leaves a
       # suppression_created row, the case is rescored (that row is a triage

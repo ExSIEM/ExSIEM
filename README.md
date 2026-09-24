@@ -7313,6 +7313,14 @@ does not, with the query that surfaced it recorded alongside — and rescores th
 case. A search that did not start from a case offers your open cases instead.
 That used to be copy, back, Add Evidence, Log Snippet, paste, title, save.
 
+**And the ⌘K palette knows your records.** It searched pages and offered to hand
+your text to Log Search or ExQL; it never looked at your own cases and
+offenses. Now a word from a case or offense title — "beaconing", the host, the
+detector — lists the matching records under **Cases** and **Offenses** as you
+type (after a short pause, at least two characters), and Enter opens the one you
+meant. The lists come from the same search the queue pages run, so a case is
+found by anything hanging off it: a comment, an evidence record, a Jira key.
+
 ### 13. The scoreboard keeps itself
 
 ExSIEM scores analysts — points, ranks, badges, streaks, a leaderboard and a

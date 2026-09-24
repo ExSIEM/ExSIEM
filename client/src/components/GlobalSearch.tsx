@@ -18,7 +18,13 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation } from "wouter";
-import { Search, CornerDownLeft, FileSearch, Terminal, Clock } from "lucide-react";
+import { Search, CornerDownLeft, FileSearch, Terminal, Clock, Briefcase, ShieldAlert } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { apiJson } from "@/lib/queryClient";
+import {
+  recordQueryable, caseHitsUrl, offenseHitsUrl, caseHref, offenseHref, RECORD_DEBOUNCE_MS,
+  type CaseHit, type OffenseHit,
+} from "@/lib/paletteRecords";
 import { cn } from "@/lib/utils";
 import { useRole } from "@/hooks/useRole";
 import {
@@ -147,6 +153,31 @@ export function GlobalSearch() {
     [query, canAccess],
   );
 
+  // LIVE RECORD HITS. The catalogue is pages; these are the analyst's own
+  // cases and offenses, asked of the two list routes once the typing pauses.
+  // A word from a title is enough to open the record — the queue page and its
+  // filter box used to be the only way there by name.
+  const [settled, setSettled] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(query), RECORD_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [query]);
+  const askRecords = open && canAccess("analyst") && recordQueryable(settled);
+  const caseHits = useQuery<CaseHit[]>({
+    queryKey: [caseHitsUrl(settled)],
+    queryFn: () => apiJson<CaseHit[]>(caseHitsUrl(settled)),
+    enabled: askRecords,
+    staleTime: 15_000,
+  });
+  const offenseHits = useQuery<OffenseHit[]>({
+    queryKey: [offenseHitsUrl(settled)],
+    queryFn: () => apiJson<OffenseHit[]>(offenseHitsUrl(settled)),
+    enabled: askRecords,
+    staleTime: 15_000,
+  });
+  const caseRows = askRecords && Array.isArray(caseHits.data) ? caseHits.data : [];
+  const offenseRows = askRecords && Array.isArray(offenseHits.data) ? offenseHits.data : [];
+
   const go = useCallback((href: string) => {
     setRecents(pushRecent(href.split("?")[0]));
     setOpen(false);
@@ -173,7 +204,7 @@ export function GlobalSearch() {
         )}
       >
         <Search className="h-3 w-3 shrink-0" />
-        <span className="hidden md:inline truncate">Search pages, rules, logs…</span>
+        <span className="hidden md:inline truncate">Search pages, cases, offenses, logs…</span>
         <kbd className="hidden md:inline ml-auto shrink-0 rounded border border-gray-300 dark:border-white/15 bg-white dark:bg-white/[0.06] px-1.5 py-px font-mono text-[10px] text-gray-500 dark:text-slate-400">
           {isMac ? "⌘K" : "Ctrl K"}
         </kbd>
@@ -190,11 +221,11 @@ export function GlobalSearch() {
             <CommandInput
               value={query}
               onValueChange={setQuery}
-              placeholder="Search pages, rules, logs, settings…"
+              placeholder="Search pages, cases, offenses, logs…"
               data-testid="global-search-input"
             />
             <CommandList className="max-h-[60vh]">
-              {hits.length === 0 && dataActions.length === 0 && (
+              {hits.length === 0 && dataActions.length === 0 && caseRows.length === 0 && offenseRows.length === 0 && (
                 <CommandEmpty>
                   <span className="text-gray-500 dark:text-slate-400">
                     Nothing matches “{query.trim()}”.
@@ -229,6 +260,50 @@ export function GlobalSearch() {
                   ))}
                 </CommandGroup>
               ))}
+
+              {caseRows.length > 0 && (
+                <CommandGroup heading="Cases">
+                  {caseRows.map((c) => (
+                    <CommandItem
+                      key={`case:${c.id}`}
+                      value={`case:${c.id}`}
+                      onSelect={() => go(caseHref(c.id))}
+                      className="cursor-pointer"
+                      data-testid={`global-search-case-${c.id}`}
+                    >
+                      <Briefcase className="h-4 w-4 shrink-0 text-emerald-500 dark:text-emerald-400" />
+                      <span className="truncate">{c.title}</span>
+                      <span className="ml-auto flex shrink-0 items-center gap-2 font-mono text-[10px] text-gray-400 dark:text-slate-500">
+                        {c.severity && <span className="uppercase">{c.severity}</span>}
+                        {c.status && <span>{String(c.status).replace("_", " ")}</span>}
+                        {typeof c.triageScore === "number" && <span title="Triage score">{c.triageScore}</span>}
+                      </span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
+
+              {offenseRows.length > 0 && (
+                <CommandGroup heading="Offenses">
+                  {offenseRows.map((o) => (
+                    <CommandItem
+                      key={`offense:${o.id}`}
+                      value={`offense:${o.id}`}
+                      onSelect={() => go(offenseHref(o.id))}
+                      className="cursor-pointer"
+                      data-testid={`global-search-offense-${o.id}`}
+                    >
+                      <ShieldAlert className="h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400" />
+                      <span className="truncate">{o.title}</span>
+                      <span className="ml-auto flex shrink-0 items-center gap-2 font-mono text-[10px] text-gray-400 dark:text-slate-500">
+                        {o.severity && <span className="uppercase">{o.severity}</span>}
+                        {o.status && <span>{String(o.status).replace("_", " ")}</span>}
+                        {typeof o.riskScore === "number" && <span title="Risk score">{o.riskScore}</span>}
+                      </span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
 
               {dataActions.length > 0 && (
                 <CommandGroup heading="Search your data">
