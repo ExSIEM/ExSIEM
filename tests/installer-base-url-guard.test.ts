@@ -564,6 +564,57 @@ console.log("\n=== the routing probe answers with an address this host actually 
   }
 }
 
+console.log("\n=== behind nginx, the port handed out is the PROXY's, never the app's ===");
+{
+  // The exact shape a standalone --tls-self-signed install produces, and the
+  // shape the installer recommends: nginx terminates TLS on 443, the app binds
+  // 127.0.0.1:5000, and PORT=5000 is in the environment because that is where
+  // the app listens. Reported from a live install's Reachability panel:
+  //
+  //   Endpoints are told to reach this instance at https://192.168.1.133:5000.
+  //   Nothing answered at https://192.168.1.133:5000/api/health → ECONNREFUSED.
+  const savedPort = process.env.PORT;
+  process.env.PORT = "5000";
+  delete process.env.PUBLIC_BASE_URL;
+  try {
+    // `discover` here REFLECTS its arguments instead of returning a canned
+    // string. The shared helper ignores proto/port, so it would have reported
+    // the same URL no matter what the resolver computed — it could not have
+    // seen this defect, which is why it did not.
+    const reflecting = async (proto: string, port: string) => [{
+      url: `${proto}://192.168.1.133${port ? `:${port}` : ""}`,
+      kind: "interface" as const,
+      detail: "LAN address on interface enp4s0",
+    }];
+
+    // Browsing on the box, through nginx: Host has no port, X-Forwarded-Proto says https.
+    const viaProxy = fakeReq("127.0.0.1", { "x-forwarded-proto": "https" });
+    const r = await resolveInstallerBaseUrl(viaProxy, { discover: reflecting });
+
+    // THE ASSERTION THAT MATTERS. :5000 is where the app listens; nothing on
+    // the network can reach it on a standalone install, by design.
+    ok(!/:5000/.test(r.url), `the advertised address carries no :5000 (got ${r.url})`);
+    ok(r.url.startsWith("https://"), "…and keeps the proxy's scheme");
+
+    // A Host WITH a port still means that port — the direct plain-HTTP install.
+    const direct = fakeReq("192.168.1.10:5000");
+    const d = await resolveInstallerBaseUrl(direct, { discover: discover(LAN) });
+    ok(/:5000$/.test(d.url), `a Host that names a port keeps it (got ${d.url})`);
+
+    // X-Forwarded-Port wins when the proxy sets it, which is the explicit signal.
+    const fwd = fakeReq("127.0.0.1", { "x-forwarded-proto": "https", "x-forwarded-port": "8443" });
+    const f = await resolveInstallerBaseUrl(fwd, { discover: reflecting });
+    ok(/:8443/.test(f.url), `X-Forwarded-Port is honoured (got ${f.url})`);
+
+    // And a non-loopback Host without a port is taken as-is, default port implied.
+    const named = fakeReq("siem.example.com", { "x-forwarded-proto": "https" });
+    const n = await resolveInstallerBaseUrl(named, { discover: discover(LAN) });
+    ok(n.url === "https://siem.example.com", `a named host keeps its default port (got ${n.url})`);
+  } finally {
+    if (savedPort === undefined) delete process.env.PORT; else process.env.PORT = savedPort;
+  }
+}
+
 if (savedPublicBaseUrl === undefined) delete process.env.PUBLIC_BASE_URL;
 else process.env.PUBLIC_BASE_URL = savedPublicBaseUrl;
 

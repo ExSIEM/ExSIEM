@@ -451,9 +451,38 @@ export function _resetInstallerAddressCache(): void {
 function requestPort(req: Pick<Request, "get" | "protocol" | "headers">): string {
   const fwdPort = String((req.headers?.["x-forwarded-port"] as string) || "").split(",")[0].trim();
   if (/^\d{1,5}$/.test(fwdPort)) return fwdPort;
+
+  // The Host header is AUTHORITATIVE for the public authority, including the
+  // absence of a port.
+  //
+  // WHAT WENT WRONG. When the host carried no port this fell through to
+  // `process.env.PORT` — which is where the APP LISTENS, not where the world
+  // reaches it. Those are the same number only on a direct plain-HTTP install.
+  // On every reverse-proxy deployment, which is every TLS install this
+  // project ships, they differ, and the difference is the whole address.
+  //
+  // Observed on a fresh standalone install, in the Reachability panel:
+  //
+  //   Endpoints are told to reach this instance at https://192.168.1.133:5000.
+  //   Nothing answered at https://192.168.1.133:5000/api/health → ECONNREFUSED.
+  //
+  // nginx was serving 443 and the app was bound to 127.0.0.1:5000 — which is
+  // what a standalone install is SUPPOSED to do. So the port the fleet was
+  // being handed was one nothing listens on, on the one deployment shape the
+  // installer recommends. Every agent would have been refused, and the
+  // installer's own summary printed the right address (no port) one screen
+  // earlier, so the two disagreed with nobody to notice.
+  //
+  // A Host of "siem.example.com" means port 443 under https and 80 under http.
+  // That is how URLs work, and emitting nothing is how you say it. PORT is a
+  // fallback only when there is NO request to read — the scheduler path, which
+  // passes its port explicitly anyway.
   const host = String(req.get?.("host") || "");
-  const m = host.match(/:(\d{1,5})$/);
-  if (m) return m[1];
+  if (host) {
+    const m = host.match(/:(\d{1,5})$/);
+    return m ? m[1] : "";   // no port in the authority = the scheme's default
+  }
+
   const envPort = String(process.env.PORT || "").trim();
   if (/^\d{1,5}$/.test(envPort)) return envPort;
   return "5000";
