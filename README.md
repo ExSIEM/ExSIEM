@@ -7000,7 +7000,45 @@ Navigate to **AI Analyst** and type a natural language query:
 - *"Show me all critical alerts from the last 24 hours"*
 - *"What accounts were targeted in the ransomware scenario?"*
 
-### 6. Work the case queue from the top
+### 6. What a search hands back
+
+A search answer opens with **what matched**, not just how many rows did.
+
+The old answer was a count and a level tally — *"Found 12 log entries. 12
+error-level events detected. Sources: sshd."* Twelve failed logins, one service
+account, one source address, inside eleven minutes: all of that was in the rows
+and none of it in the sentence, so an analyst got it by scrolling two hundred
+cards and tallying by hand.
+
+Now every search carries **facets** computed from its own results — top users,
+source and destination IPs, hosts, actions, categories, sources and levels, each
+with a count — plus the real time span of the events (first → last, not the
+window you asked for). The summary sentence names the account, the address and
+the span. **Clicking any facet value narrows the search** to it rather than
+making you retype it.
+
+Two things it will not do:
+
+- **It never presents a sample as the whole result.** Facets are counted from the
+  returned page, so when the result set is larger the panel says
+  *"counted from the 200 rows returned of 40,000 — a sample, not the whole
+  result"*, and the summary repeats the caveat. A top talker drawn from the first
+  page of a large result is a sample, and calling it anything else is how a panel
+  lies quietly.
+- **An absent field is never a value.** A `table`/`fields` projection legitimately
+  strips columns; those rows are skipped for that facet and a facet with nothing
+  behind it is not rendered at all — the same rule the row badges already follow
+  for a missing level.
+
+**Every row shows the evidence.** The parsed summary is the headline and the
+**verbatim device line** sits underneath it. That raw line used to be hidden
+behind the Parsed/Raw toggle, which defaults to Parsed — so the default view of
+every search showed the parser's *derivation* and the actual event cost a click,
+on every row. Both are present now; the toggle only decides whether the raw line
+starts expanded. A row whose payload was not retained says so plainly rather than
+letting a summary read as evidence.
+
+### 7. Work the case queue from the top
 
 **Cases** is ordered by a **triage score**, 0-100, highest first — not by when the
 case arrived. Start at the top and work down; that is the whole design.
@@ -7057,7 +7095,7 @@ Escalation only ever comes from the background sweep, never from your own edits
 — raising a case's severity and then being told the platform escalated it is
 how a notification channel gets muted.
 
-### 7. Work it without the mouse
+### 8. Work it without the mouse
 
 Ordering the queue correctly only helps if getting into the work is cheap. The
 old loop was six interactions per case — read the queue, pick a row, open it,
@@ -7103,7 +7141,7 @@ So a shift is `t` → work → `r` → `t`, without the pointer and without the 
 Every key also has a button, because a shortcut nobody is told about is a
 shortcut nobody uses.
 
-### 8. Pivot from a case straight into the logs
+### 9. Pivot from a case straight into the logs
 
 The first question anyone asks about a case is *what else did this touch?* — and
 answering it used to cost five interactions: select the address, copy it, open
@@ -7129,7 +7167,7 @@ addresses), and a "domain" whose last label is a file extension is a filename �
 `evil.exe`, `invoice.pdf` and `dump.zip` never become chips. A 64-character hash
 is offered once, not also as the shorter runs inside it.
 
-### 9. The scoreboard keeps itself
+### 10. The scoreboard keeps itself
 
 ExSIEM scores analysts — points, ranks, badges, streaks, a leaderboard and a
 team summary — and the point of that is to make people faster, not to decorate a

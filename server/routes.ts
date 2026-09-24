@@ -13,6 +13,7 @@ const reportPdfCache = new Map<string, { buf: Buffer; at: number }>();
 const REPORT_PDF_TTL_MS = 60 * 60 * 1000;
 const REPORT_PDF_CACHE_MAX = 50;
 import { recordAlertFeedback, correlationRuleStats } from "./alertFeedback";
+import { computeSearchFacets, buildSearchSummary } from "./searchFacets";
 import { creditAnalystAction } from "./socGamificationRoutes";
 import { validatePasswordStrength } from "./passwordPolicy";
 import { probeObjectStore } from "./objectStoreProbe";
@@ -595,6 +596,9 @@ async function performAiLogSearch(query: string, filters: {
   // "No results found" / low-risk narrative is a false negative — replace it
   // with a qualified statement and do NOT synthesize a risk conclusion the
   // executed query cannot support.
+  // Computed ONCE and shared, so the sentence and the facet strip below it can
+  // never disagree about who was in the results (server/searchFacets.ts).
+  const facets = computeSearchFacets(result.rows.slice(0, 200), result.totalCount);
   let aiSummary: string;
   let threatAnalysis: { riskLevel: string; suspiciousActivities: string[]; recommendations: string[] };
   if (aggregateFallbackEvidence) {
@@ -605,7 +609,7 @@ async function performAiLogSearch(query: string, filters: {
       recommendations: ["Re-run with a direct filter (e.g. sourceIp:<ip>) or the attached suggested query before drawing any risk conclusion."],
     };
   } else {
-    aiSummary = buildSearchSummary(query, result);
+    aiSummary = buildSearchSummary(query, result, facets);
     threatAnalysis = buildThreatAnalysis(result);
   }
 
@@ -650,6 +654,7 @@ async function performAiLogSearch(query: string, filters: {
     // and searchable, the executed ExQL missed them — the query has to change).
     // null when no fallback was served. The UI must not render one as the other.
     fallbackReason,
+    facets,
   };
 }
 
@@ -919,53 +924,6 @@ function validateExplicitSearchBounds(
     return { ok: false, message: "endDate must be after startDate" };
   }
   return { ok: true, startDate: s.value, endDate: e.value, start: s.date, end: e.date };
-}
-
-function buildSearchSummary(query: string, result: any): string {
-  if (!result.success) return `Search failed: ${result.error}`;
-  if (result.totalCount === 0) return `No results found for "${query}". Try broadening your search or adjusting the time range.`;
-
-  const count = result.totalCount;
-  if (result.aggregation) {
-    const topEntries = Object.entries(result.aggregation.values).slice(0, 5);
-    const topStr = topEntries.map(([k, v]) => `${k} (${v})`).join(", ");
-    return `Found ${count} results grouped by ${result.aggregation.groupBy}. Top: ${topStr}.`;
-  }
-
-  // Analyze severity distribution — single pass over rows for both
-  // counters instead of two filter().length calls.
-  //
-  // V75-EXQL-003: when a `table`/`fields` projection hid level/source, the rows
-  // no longer carry the evidence — the engine's pre-projection `analysis`
-  // aggregate does, and it is what the counts must come from. Reading the
-  // stripped rows instead is what let twelve error-level SSH failures be
-  // summarized as a bare "Found 12 log entries."
-  const basis = result.projectionApplied ? result.analysis : null;
-  const rows = result.rows || [];
-  let errors = 0;
-  let warnings = 0;
-  let sources: string[];
-  if (basis) {
-    // Pre-bucketed with this function's own precedence, so a row that is both
-    // level:error and severity:high counts once — not once in each column.
-    errors = basis.summaryErrors ?? 0;
-    warnings = basis.summaryWarnings ?? 0;
-    sources = Object.keys(basis.sourceCounts ?? {});
-  } else {
-    for (const r of rows as any[]) {
-      if (r.level === "error" || r.severity === "critical") errors++;
-      else if (r.level === "warn" || r.severity === "high") warnings++;
-    }
-    sources = [...new Set(rows.slice(0, 50).map((r: any) => r.source).filter(Boolean))] as string[];
-  }
-
-  let summary = `Found ${count} log entries.`;
-  if (errors > 0) summary += ` ${errors} error-level events detected.`;
-  if (warnings > 0) summary += ` ${warnings} warning-level events.`;
-  if (sources.length > 0 && sources.length <= 5) summary += ` Sources: ${sources.join(", ")}.`;
-  if (basis) summary += ` (Severity and source were read from the pre-projection evidence; your \`table\`/\`fields\` projection hid those columns from the rows below.)`;
-
-  return summary;
 }
 
 function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivities: string[]; recommendations: string[] } {

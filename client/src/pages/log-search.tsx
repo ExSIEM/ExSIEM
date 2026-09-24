@@ -18,6 +18,7 @@ import { localInputToIso } from "@/lib/dates";
 import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles, Building2, Globe } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { SearchFacetsPanel, type SearchFacetsData } from "@/components/SearchFacets";
 import { PageContainer } from "@/components/layout/PageContainer";
 
 interface LogEntry {
@@ -78,6 +79,8 @@ interface SearchResult {
   sweep?: boolean;
   tenantCounts?: TenantHitCount[];
   aiSummary: string;
+  /** Who / where / when / what, counted from the returned rows (server/searchFacets.ts). */
+  facets?: SearchFacetsData | null;
   threatAnalysis: {
     riskLevel: string;
     suspiciousActivities: string[];
@@ -266,22 +269,29 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
                 EXSIEM_WARM_KEEP_RAW=false) have no original to show, so say so
                 rather than silently falling back to the summary and letting an
                 analyst read a parser derivation as if it were evidence. */}
-            {showRaw ? (
-              log.rawPayload?.raw ? (
+            {/* The parsed summary is the headline; the VERBATIM DEVICE LINE sits
+                under it. It used to be hidden behind the Parsed/Raw toggle, so
+                the default view showed a parser DERIVATION and the evidence
+                itself took a click to reach — on every row, for every search.
+                Both are present now; the toggle only decides which one leads. */}
+            <p className="text-sm font-mono bg-muted p-2 rounded" data-testid={`text-message-${log.id}`}>
+              {log.message}
+            </p>
+            {log.rawPayload?.raw ? (
+              <details open={showRaw} className="group/raw">
+                <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground select-none">
+                  Raw log line ({String(log.rawPayload.raw).length} chars) — the verbatim event, not the parser's reading of it
+                </summary>
                 <pre
-                  className="text-xs font-mono bg-sidebar text-sidebar-foreground p-2 rounded whitespace-pre-wrap break-all max-h-40 overflow-auto"
+                  className="mt-1 text-xs font-mono bg-sidebar text-sidebar-foreground p-2 rounded whitespace-pre-wrap break-all max-h-72 overflow-auto"
                   data-testid={`text-raw-${log.id}`}
                 >
                   {log.rawPayload.raw}
                 </pre>
-              ) : (
-                <p className="text-xs font-mono italic text-muted-foreground bg-muted p-2 rounded">
-                  no raw payload retained for this event — showing parsed message: {log.message}
-                </p>
-              )
+              </details>
             ) : (
-              <p className="text-sm font-mono bg-muted p-2 rounded">
-                {log.message}
+              <p className="text-xs italic text-muted-foreground" data-testid={`text-no-raw-${log.id}`}>
+                No raw payload retained for this event — the line above is the parser's summary, not evidence.
               </p>
             )}
 
@@ -1436,10 +1446,23 @@ export default function LogSearchPage() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="prose max-w-none">
-                    <p className="text-foreground/80">
+                    <p className="text-foreground/80" data-testid="text-ai-summary">
                       {searchResults.aiSummary}
                     </p>
                   </div>
+
+                  {/* Who / where / when, before the two hundred rows. Clicking a
+                      value narrows the search instead of making the analyst
+                      retype it. */}
+                  <SearchFacetsPanel
+                    data={searchResults.facets}
+                    onRefine={(fragment, label) => {
+                      const next = `${searchQuery.trim()} | where ${fragment}`.trim();
+                      setSearchQuery(next);
+                      searchMutation.mutate({ query: next, timeRange, logLevel });
+                      toast({ title: "Narrowed", description: label });
+                    }}
+                  />
                 
                   {/* Threat Analysis */}
                   <div className="border-t pt-4">
