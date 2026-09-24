@@ -7086,6 +7086,23 @@ Everything else on the queue is a key, so eyes stay on the screen:
 
 Keys are ignored while you are typing in a field or a dialog is open.
 
+**The case page speaks the same alphabet**, so the loop never passes back
+through the queue:
+
+| Key | Inside a case |
+|---|---|
+| `t` | Take the next case — claims it and *replaces this page with it* |
+| `r` | Resolve (opens the disposition dialog — a resolution keeps its conclusion) |
+| `i` | Mark in progress |
+| `a` | Assign to me |
+| `s` | Search the logs for this case's first observable |
+| `u` | Back up to the queue |
+| `?` | Show this list |
+
+So a shift is `t` → work → `r` → `t`, without the pointer and without the list.
+Every key also has a button, because a shortcut nobody is told about is a
+shortcut nobody uses.
+
 ### 8. Pivot from a case straight into the logs
 
 The first question anyone asks about a case is *what else did this touch?* — and

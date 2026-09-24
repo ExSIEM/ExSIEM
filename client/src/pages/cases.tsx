@@ -34,6 +34,7 @@ import {
   ExternalLink as ExternalLinkIcon,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
 import { useWebSocket } from "@/hooks/use-websocket";
@@ -696,11 +697,10 @@ function BulkActionsDialog({
 // ─── Keyboard shortcuts ───────────────────────────────────────────────────────
 
 /**
- * The keys, written down where an analyst can find them. A shortcut nobody is
- * told about is a shortcut nobody uses, and the whole point of these is that the
- * triage loop stops costing mouse trips.
+ * The queue's keys. The dialog that renders them is shared with case detail
+ * (components/ShortcutsDialog.tsx) so `?` means the same thing on both screens.
  */
-const SHORTCUTS: ReadonlyArray<readonly [string, string]> = [
+const SHORTCUTS: ReadonlyArray<Shortcut> = [
   ["t", "Take the next case — claims the highest-scoring unassigned case and opens it"],
   ["j / ↓", "Move down the queue"],
   ["k / ↑", "Move up the queue"],
@@ -711,30 +711,6 @@ const SHORTCUTS: ReadonlyArray<readonly [string, string]> = [
   ["Esc", "Clear the cursor and the selection"],
   ["?", "This list"],
 ];
-
-function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Keyboard className="h-4 w-4" /> Keyboard shortcuts
-          </DialogTitle>
-        </DialogHeader>
-        <div className="space-y-1.5">
-          {SHORTCUTS.map(([key, what]) => (
-            <div key={key} className="flex items-start gap-3 text-sm">
-              <kbd className="min-w-[3.5rem] shrink-0 rounded border bg-muted px-1.5 py-0.5 text-center font-mono text-xs">
-                {key}
-              </kbd>
-              <span className="text-muted-foreground">{what}</span>
-            </div>
-          ))}
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
 
 // ─── Main Cases Page ──────────────────────────────────────────────────────────
 
@@ -1399,7 +1375,7 @@ export default function Cases() {
           onClose={() => setSlaSettingsOpen(false)}
         />
 
-        <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+        <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} shortcuts={SHORTCUTS} />
       </div>
     </RoleGuard>
   );

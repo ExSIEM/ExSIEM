@@ -14,6 +14,9 @@ import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiUpload } from "@/lib/queryClient";
 import { ObservablePivots } from "@/components/ObservablePivots";
+import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
+import { extractObservablesFrom, logSearchHref } from "@/lib/observables";
+import { useAuth } from "@/hooks/useAuth";
 import {
   MessageSquare,
   RefreshCw,
@@ -25,6 +28,7 @@ import {
   Link2,
   Plus,
   Loader2,
+  Inbox,
   FolderOpen,
   FileText,
   Globe,
@@ -1117,12 +1121,30 @@ function AiBriefingCard({ caseId, activities }: { caseId: string; activities: Ca
 
 // ─── Case Detail Page ─────────────────────────────────────────────────────────
 
+/**
+ * The case page's keys. Deliberately the SAME letters as the queue where they
+ * mean the same thing (`t` take next, `a` assign to me, `?` this list), so an
+ * analyst learns one alphabet and not two.
+ */
+const CASE_SHORTCUTS: ReadonlyArray<Shortcut> = [
+  ["t", "Take the next case — claims it and replaces this page with it"],
+  ["r", "Resolve this case (opens the disposition dialog)"],
+  ["i", "Mark in progress"],
+  ["a", "Assign to me"],
+  ["s", "Search the logs for this case's first observable"],
+  ["u", "Back up to the case queue"],
+  ["?", "This list"],
+];
+
 export default function CaseDetailPage() {
   const params = useParams<{ id: string }>();
   const caseId = params.id;
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const myUserId: string | undefined =
+    (user as any)?.id ?? (user as any)?.claims?.sub ?? undefined;
 
   const [comment, setComment] = useState("");
   const [addEvidenceOpen, setAddEvidenceOpen] = useState(false);
@@ -1131,6 +1153,7 @@ export default function CaseDetailPage() {
   // The timeline arrives with up to 500 activities; rendering them all at once
   // makes a long-lived case's page jank. Newest-first, expand on demand.
   const [activitiesShown, setActivitiesShown] = useState(50);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const { data: caseData, isLoading, isError } = useQuery<CaseDetail>({
     queryKey: [`/api/cases/${caseId}`],
@@ -1200,6 +1223,30 @@ export default function CaseDetailPage() {
     },
   });
 
+  // ── Closing the loop, inside the case ────────────────────────────────────
+  // The queue understands t/j/k/a; the case did not, so working one ended with
+  // a mouse trip back to Cases and another click to pick the next. `t` here
+  // takes the next case and REPLACES this page with it, so an analyst can run
+  // take → work → resolve → take without the pointer or the queue.
+  const takeNext = useMutation({
+    mutationFn: async () => apiJson("/api/cases/take-next", "POST"),
+    onSuccess: (data: any) => {
+      if (!data?.taken) {
+        toast({ title: "Queue is clear", description: "Nothing unassigned is waiting." });
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: ["/api/cases"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/cases/stats/summary"] });
+      toast({
+        title: `Took “${data.taken.title}”`,
+        description: `Triage score ${data.taken.triageScore ?? 0} — it is yours and open.`,
+      });
+      setLocation(`/cases/${data.taken.id}`);
+    },
+    onError: (err: any) =>
+      toast({ title: "Could not take the next case", description: String(err?.message ?? err), variant: "destructive" }),
+  });
+
   const addCommentMutation = useMutation({
     mutationFn: (content: string) =>
       apiJson(`/api/cases/${caseId}/activities`, "POST", { content, activityType: "comment" }),
@@ -1224,6 +1271,68 @@ export default function CaseDetailPage() {
       toast({ title: "Failed to remove evidence", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
+
+  // The first thing `s` will search for — the same extraction the Observables
+  // panel renders, so the key and the panel can never disagree about what the
+  // case is "about".
+  const firstObservable = extractObservablesFrom(
+    caseData?.title,
+    caseData?.description,
+    ...(caseData?.evidence ?? []).flatMap((e) => [e.title, e.description, e.content]),
+  )[0];
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const tag = t?.tagName?.toLowerCase();
+      // Never steal a keystroke from something being typed into — this page has
+      // a comment box, a resolution note and several dialogs.
+      if (tag === "input" || tag === "textarea" || tag === "select" || t?.isContentEditable) return;
+      if (addEvidenceOpen || runPlaybookOpen || resolveOpen || shortcutsOpen) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!caseData) return;
+
+      switch (e.key) {
+        case "t":
+          e.preventDefault();
+          if (!takeNext.isPending) takeNext.mutate();
+          return;
+        case "r":
+          // The RESOLVE DIALOG, not a blind status write: a resolution carries a
+          // disposition, and skipping it is how a case ends up settled with no
+          // recorded conclusion.
+          e.preventDefault();
+          setResolveOpen(true);
+          return;
+        case "i":
+          e.preventDefault();
+          if (caseData.status !== "in_progress") updateMutation.mutate({ status: "in_progress" });
+          return;
+        case "a":
+          e.preventDefault();
+          if (myUserId && caseData.assignedTo !== myUserId) updateMutation.mutate({ assignedTo: myUserId });
+          else toast({ title: "Already yours", description: caseData.title });
+          return;
+        case "s":
+          e.preventDefault();
+          if (firstObservable) setLocation(logSearchHref(firstObservable.value));
+          else toast({ title: "Nothing to search", description: "This case names no address, hash, domain or CVE." });
+          return;
+        case "u":
+          e.preventDefault();
+          setLocation("/cases");
+          return;
+        case "?":
+          e.preventDefault();
+          setShortcutsOpen(true);
+          return;
+        default:
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [caseData, myUserId, firstObservable, addEvidenceOpen, runPlaybookOpen, resolveOpen,
+      shortcutsOpen, takeNext, updateMutation, setLocation, toast]);
 
   const userLabel = (id?: string) => {
     if (!id) return "Unassigned";
@@ -1511,6 +1620,23 @@ export default function CaseDetailPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
+                  {/* The other half of `t`. Without it the fastest way to the
+                      next case is still a trip back to the queue, and the key
+                      is invisible to anyone who has not pressed `?`. */}
+                  <Button
+                    size="sm"
+                    className="w-full"
+                    onClick={() => takeNext.mutate()}
+                    disabled={takeNext.isPending}
+                    data-testid="button-take-next"
+                    title="Claim the highest-scoring unassigned case and open it — shortcut: t"
+                  >
+                    {takeNext.isPending
+                      ? <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      : <Inbox className="mr-2 h-4 w-4" />}
+                    Take next case
+                  </Button>
+
                   <div className="space-y-1">
                     <Label className="text-xs">Change Status</Label>
                     <Select
@@ -1722,6 +1848,12 @@ export default function CaseDetailPage() {
               { onSuccess: () => setResolveOpen(false) },
             );
           }}
+        />
+
+        <ShortcutsDialog
+          open={shortcutsOpen}
+          onClose={() => setShortcutsOpen(false)}
+          shortcuts={CASE_SHORTCUTS}
         />
       </div>
     </RoleGuard>

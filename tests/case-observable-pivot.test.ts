@@ -158,6 +158,63 @@ console.log("\n=== 5. the pages actually carry it ===");
     "each chip says what it will do, for a screen reader as well as a tooltip");
 }
 
+console.log("\n=== 6. the triage loop closes without leaving the case ===");
+{
+  // Before this, working a case ENDED at the case: no way to reach the next one
+  // except a trip back to /cases and another click. The queue understood
+  // t/j/k/a; the case understood nothing, so the loop was
+  // take → work → resolve → navigate → click → take.
+  const caseCode = stripComments(read("client/src/pages/case-detail.tsx"));
+  ok(/apiJson\("\/api\/cases\/take-next", "POST"\)/.test(caseCode),
+    "the case page can take the next case itself");
+  ok(/setLocation\(`\/cases\/\$\{data\.taken\.id\}`\)/.test(caseCode),
+    "…and REPLACES itself with it, so the loop never passes through the queue");
+  ok(/window\.addEventListener\("keydown"/.test(caseCode),
+    "the case binds keys at all");
+
+  // The letters that mean the same thing on both screens. An analyst learning
+  // two alphabets for one workflow is the thing this avoids.
+  const queueCode = stripComments(read("client/src/pages/cases.tsx"));
+  for (const [key, why] of [["t", "take next"], ["a", "assign to me"], ["?", "the shortcut list"]] as const) {
+    const inCase = new RegExp(`case "\\${key}"`).test(caseCode) || new RegExp(`case "${key}"`).test(caseCode);
+    const inQueue = new RegExp(`case "\\${key}"`).test(queueCode) || new RegExp(`case "${key}"`).test(queueCode);
+    ok(inCase && inQueue, `\`${key}\` means ${why} on BOTH the queue and the case`);
+  }
+
+  // `r` opens the disposition dialog rather than writing the status blind: a
+  // resolution with no recorded conclusion is how a case ends up settled and
+  // unexplainable.
+  ok(/case "r":[\s\S]{0,400}?setResolveOpen\(true\)/.test(caseCode),
+    "`r` opens the resolve dialog, so a resolution still carries its disposition");
+  ok(!/case "r":[\s\S]{0,200}?status: "resolved"/.test(caseCode),
+    "…and never writes `resolved` straight past it");
+
+  // Typing must not trigger any of this — the page has a comment box and a
+  // resolution note.
+  ok(/tag === "input" \|\| tag === "textarea"/.test(caseCode),
+    "keys are ignored while a field has focus");
+  ok(/if \(addEvidenceOpen \|\| runPlaybookOpen \|\| resolveOpen \|\| shortcutsOpen\) return;/.test(caseCode),
+    "…and while any of this page's dialogs is open");
+
+  // Mouse parity: a key nobody can see is a key nobody presses.
+  ok(/data-testid="button-take-next"/.test(caseCode),
+    "take-next is a button too, not only a keystroke");
+  ok(/shortcut: t/.test(caseCode), "…and that button names the key");
+
+  // `s` reuses the SAME extraction the panel renders, so the key and the panel
+  // cannot disagree about what the case is about.
+  ok(/extractObservablesFrom\(/.test(caseCode) && /logSearchHref\(firstObservable\.value\)/.test(caseCode),
+    "`s` searches the same first observable the panel shows");
+
+  // One dialog, two key maps — the queue's copy was deleted, not duplicated.
+  const dlg = stripComments(read("client/src/components/ShortcutsDialog.tsx"));
+  ok(/shortcuts\.map/.test(dlg), "the shortcuts dialog renders whatever map it is given");
+  ok(!/function ShortcutsDialog/.test(queueCode),
+    "…and the queue no longer carries its own copy of it");
+  ok(/shortcuts=\{SHORTCUTS\}/.test(queueCode) && /shortcuts=\{CASE_SHORTCUTS\}/.test(caseCode),
+    "…both screens pass their own map into the shared one");
+}
+
 console.log(`\n${failed === 0 ? "✅" : "❌"} case-observable-pivot: ${passed} passed, ${failed} failed`);
 if (failures.length) for (const f of failures) console.log(`   - ${f}`);
 process.exit(failed > 0 ? 1 : 0);
