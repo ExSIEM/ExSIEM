@@ -51,6 +51,9 @@ const MOUNTS: Record<string, string> = {
   "server/federatedSearch.ts": "/api/federated",
   "server/ingestAdminRoutes.ts": "/api",
   "server/detectionCoverage.ts": "/api",
+  // registerTuningRoutes(router) is called from server/routes/productionSiem.ts,
+  // so its routes land under that router's own mount.
+  "server/tuningRoutes.ts": "/api/siem",
 };
 /** Mounts whose `app.use(prefix, …)` line itself carries auth + isolation
  *  (integrationRoutes: routes.ts; netflowRoutes: its own registerNetflowRoutes). */
