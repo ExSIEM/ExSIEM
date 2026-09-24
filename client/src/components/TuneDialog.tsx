@@ -27,7 +27,7 @@
  *
  * #StumpIndustriesLLC;)
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { VolumeX, ShieldCheck, AlertTriangle, Copy, Check, Loader2 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -90,15 +90,47 @@ export function TuneDialog({
   const [handover, setHandover] = useState<string | null>(null);
 
   // Proposals are computed on demand — they read history, so they are not
-  // something to fetch on every case render.
-  const load = () => {
+  // something to fetch on every case render — and EVERY open computes them
+  // again.
+  //
+  // This used to be a fetch in the render body guarded by
+  // `if (open && !data && !loading)`, with the reset hanging off Radix's
+  // onOpenChange. onOpenChange fires for Escape, the overlay and a DialogClose;
+  // it does NOT fire when the PARENT sets open={false}, which is exactly what
+  // the Cancel button and the success handler both do. So the state outlived
+  // the close, and the guard then refused to reload because `data` was still
+  // set: reopening showed the previous proposal set — counts measured minutes
+  // ago, against rows that have since moved — with the previously chosen
+  // candidate still selected, the previous justification still in the box and
+  // the Create button live. One more click wrote a second rule carrying those
+  // stale numbers in its description, which is the one field anyone reads
+  // months later to decide whether the rule still earns its place.
+  useEffect(() => {
+    if (!open) {
+      setData(null);
+      setChosen(null);
+      setHandover(null);
+      setReason("");
+      setCopied(false);
+      return;
+    }
+    // A close (or a switch to another object) while the request is in flight
+    // must not land its answer on the next open's blank slate.
+    let cancelled = false;
     setLoading(true);
     apiJson<TuningProposalSet>(proposalsUrl, "POST", {})
-      .then((d) => setData(d))
-      .catch((e: any) => toast({ title: "Could not build proposals", description: e?.message ?? String(e), variant: "destructive" }))
-      .finally(() => setLoading(false));
-  };
-  if (open && !data && !loading) load();
+      .then((d) => { if (!cancelled) setData(d); })
+      .catch((e: any) => {
+        if (!cancelled) toast({ title: "Could not build proposals", description: e?.message ?? String(e), variant: "destructive" });
+      })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+    // Deliberately keyed on those two alone: `toast` is a stable dispatcher
+    // from the toast store, and the request depends on which object is being
+    // tuned and on nothing else. (This repo does not enable
+    // react-hooks/exhaustive-deps — a disable directive for a rule the config
+    // never loads is itself a lint error.)
+  }, [open, proposalsUrl]);
 
   const create = useMutation({
     mutationFn: async (p: TuningProposal) =>
@@ -129,7 +161,7 @@ export function TuneDialog({
   const selected = data?.proposals.find((p) => p.key === chosen) ?? null;
 
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!o) { onClose(); setData(null); setChosen(null); setHandover(null); } }}>
+    <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">

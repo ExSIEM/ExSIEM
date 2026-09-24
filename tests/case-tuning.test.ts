@@ -243,7 +243,73 @@ async function main() {
       "the case page offers it from Quick Actions, where the decision is made");
   }
 
-  console.log("\n=== 7. nothing leaked ===");
+  console.log("\n=== 7. both entry points reach a real route, and every open is measured fresh ===");
+  {
+    // GROUND TRUTH, NOT A SPELLING. tests/fixtures/route-inventory.json is
+    // regenerated from the live Express stack, so the URL the client builds is
+    // checked against the route table rather than against another copy of
+    // itself. This is the check the issue-level button needed: its route is
+    // mounted at /api/siem because the router holding it is, and a client that
+    // reached for the obvious /api/offenses/:id/tuning-proposals would compile,
+    // typecheck, render, and 404 on every click.
+    const inventory: string[] = JSON.parse(read("tests/fixtures/route-inventory.json")).lines;
+    const posts = new Set(inventory.filter((l) => / POST /.test(l)).map((l) => l.split(" ")[2]));
+
+    const pages: Array<[string, string]> = [
+      ["client/src/pages/case-detail.tsx", "button-tune-case"],
+      ["client/src/pages/offense-detail.tsx", "button-tune-offense"],
+    ];
+    const labels: string[] = [];
+    for (const [file, testid] of pages) {
+      const src = stripComments(read(file));
+      ok(new RegExp(`data-testid="${testid}"`).test(src) && /<TuneDialog[\s/>]/.test(src),
+        `${file.split("/").pop()} opens the tuning dialog from its own action row  [${testid}]`);
+      const url = /proposalsUrl=\{`([^`]+)`\}/.exec(src)?.[1] ?? "";
+      const normalised = url.replace(/\$\{[^}]*\}/g, ":id");
+      ok(posts.has(normalised),
+        `…at a POST route the server actually serves  [${normalised || "no proposalsUrl found"}]`);
+      labels.push(/originLabel=\{`([^`$]*)/.exec(src)?.[1] ?? "");
+    }
+    ok(labels.every(Boolean) && new Set(labels).size === labels.length,
+      `each entry point names its own object in the rule it creates  [${labels.join(" | ")}]`);
+
+    // THE DIALOG IS REBUILT ON EVERY OPEN. It used to fetch in the render body
+    // behind `if (open && !data && !loading)` and reset in Radix's
+    // onOpenChange — which fires for Escape, the overlay and a DialogClose, and
+    // NOT when the parent sets open={false}. Cancel does exactly that, and so
+    // does the success handler. So the state outlived the close and the guard
+    // then refused to reload: the next open showed counts measured against rows
+    // that had since moved, with the previous choice still selected and the
+    // Create button live.
+    const dialog = stripComments(read("client/src/components/TuneDialog.tsx"));
+    const effect = /useEffect\(\(\) => \{([\s\S]*?)\n  \}, \[([^\]]*)\]\);/.exec(dialog);
+    const deps = effect?.[2] ?? "";
+    const body = effect?.[1] ?? "";
+    ok(effect !== null && /\bopen\b/.test(deps) && /\bproposalsUrl\b/.test(deps),
+      `the proposals are fetched from an effect keyed on the open and on the object  [${deps.trim() || "no effect"}]`);
+    ok(/if \(!open\)/.test(body) && /setData\(null\)/.test(body),
+      "…which drops the previous proposal set on close, since the parent closing it fires no onOpenChange");
+    ok(/setChosen\(null\)/.test(body) && /setReason\(""\)/.test(body),
+      "…along with the selection and the justification, which belonged to the last object");
+    // Not `!/!data/` — that pinned ONE spelling, and `if (data) return;`
+    // reintroduced the whole defect while the gate stayed green. What must hold
+    // is that nothing short-circuits between the close branch and the request.
+    const fetchAt = body.indexOf("apiJson");
+    const closeReturn = body.indexOf("return;");
+    const between = fetchAt > 0 && closeReturn >= 0 && closeReturn < fetchAt
+      ? body.slice(closeReturn + "return;".length, fetchAt) : "return";
+    ok(!/\breturn\b/.test(between),
+      "…and once it is open nothing short-circuits before the request, so every open is measured again");
+    // Every continuation, not "the word appears somewhere": deleting the guard
+    // on .then() alone is the whole bug, and left the first version of this
+    // assertion green because .catch() and .finally() still carried theirs.
+    const continuations = body.split(/\.(?=then\(|catch\(|finally\()/).slice(1);
+    const guarded = continuations.filter((c) => /!cancelled/.test(c)).length;
+    ok(/let cancelled = false/.test(body) && continuations.length === 3 && guarded === 3,
+      `…and an answer arriving after the close lands nowhere — every continuation checks  [${guarded} of ${continuations.length} guarded]`);
+  }
+
+  console.log("\n=== 8. nothing leaked ===");
   await db.execute(sql`DELETE FROM cases WHERE tenant_id IN (${T}, ${OTHER})`);
   await db.execute(sql`DELETE FROM log_offense_mapping WHERE offense_id IN (${off}, ${otherOff})`);
   await db.execute(sql`DELETE FROM offenses WHERE tenant_id IN (${T}, ${OTHER})`);

@@ -4,6 +4,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { AiPlaybookGenerateDialog } from "@/components/AiPlaybookGenerateDialog";
 import { AiInvestigationPanel } from "@/components/AiInvestigationPanel";
 import { SoarActionsPanel } from "@/components/SoarActionsPanel";
+import { TuneDialog } from "@/components/TuneDialog";
 import { useParams, useLocation, Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -80,6 +81,7 @@ import {
   Target,
   Zap,
   FolderOpen,
+  VolumeX,
 } from "lucide-react";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -1853,6 +1855,7 @@ export default function OffenseDetail() {
   const { id } = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
   const { toast } = useToast();
+  const [tuneOpen, setTuneOpen] = useState(false);
 
   const {
     data: offense,
@@ -1971,6 +1974,23 @@ export default function OffenseDetail() {
                 <div className="flex gap-2">
                   {/* The investigation case for this offense — open it, or open one */}
                   <LinkedCaseButton offense={offense} />
+                  {/* Tune from the ISSUE, which is where most noise is recognised:
+                      an offense that fires nightly is obvious here long before
+                      anyone opens a case for it — and if it is tuned here, the
+                      case never gets created at all. The server route measured
+                      every candidate against real history; the case-level twin
+                      on the case page is the same dialog. */}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="border-border text-foreground/80 hover:text-foreground hover:border-primary/50 text-xs"
+                    onClick={() => setTuneOpen(true)}
+                    data-testid="button-tune-offense"
+                    title="Propose a suppression rule built from this offense's own event, with its blast radius measured first"
+                  >
+                    <VolumeX className="h-3 w-3 mr-1" />
+                    Tune
+                  </Button>
                   {/* AI response playbook, seeded from this offense — content-dev+
                       (the generate route requires playbooks:create; the server
                       403s below that, so hide it from plain analysts/viewers). */}
@@ -2242,6 +2262,13 @@ export default function OffenseDetail() {
           {/* ── Threat Actor Attribution ────────────────────────────────────── */}
           <ThreatAttributionCard offenseId={id!} />
         </PageContainer>
+
+        <TuneDialog
+          open={tuneOpen}
+          onClose={() => setTuneOpen(false)}
+          proposalsUrl={`/api/siem/offenses/${offense.id}/tuning-proposals`}
+          originLabel={`offense ${String(offense.id).slice(0, 8)}`}
+        />
       </div>
     </RoleGuard>
   );

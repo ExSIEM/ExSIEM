@@ -41,6 +41,14 @@ export const ROUTER_PREFIX: Record<string, string | string[]> = {
   "federatedSearch.ts": "/api/federated",
   "netflowRoutes.ts": "/api/netflow",
   "agentIdentity.ts": "/api/ais",
+  // registerTuningRoutes(router) is called from productionSiem.ts, so its
+  // routes land under that router's own mount. It was added without this entry
+  // and the scan silently dropped its route: the docs generator, the read-scope
+  // gate and tests/client-routes-resolve.test.ts all stopped seeing it at once,
+  // which is precisely the drift the header of this file describes. What now
+  // catches the next one is tests/static-route-scan-covers-live.test.ts —
+  // an unmapped router file makes the static scan fall short of the live stack.
+  "tuningRoutes.ts": "/api/siem",
 };
 
 function walkTs(dir: string, out: string[] = []): string[] {
