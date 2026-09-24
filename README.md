@@ -7121,6 +7121,12 @@ Escalation only ever comes from the background sweep, never from your own edits
 — raising a case's severity and then being told the platform escalated it is
 how a notification channel gets muted.
 
+**And the queue remembers itself.** The tab, the filters, the search and the
+page live in the URL — `/cases?tab=mine&priority=critical&page=2` — so Back
+from a case returns to exactly the view you left, a refresh keeps it, and a
+filtered queue is a link you can send a colleague. The offense queue does the
+same. The default view is the bare path; a URL only carries what you changed.
+
 ### 8. Find any case, by anything that is in it
 
 The queue's search used to match three columns: the title, the description and

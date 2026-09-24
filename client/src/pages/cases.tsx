@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useCallback, useMemo} from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
+import { decodeQueueState, encodeQueueState, syncQueueUrl, CASE_QUEUE_SPEC } from "@/lib/queueUrlState";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -745,10 +746,15 @@ export default function Cases() {
   const myUserId: string | undefined =
     (user as any)?.id ?? (user as any)?.claims?.sub ?? undefined;
 
-  const [queueTab, setQueueTab] = useState<QueueTab>("active");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [priorityFilter, setPriorityFilter] = useState("all");
-  const [search, setSearch] = useState("");
+  // The view lives in the URL: Back from a case returns to the same tab,
+  // filters, search and page; a refresh keeps them; a filtered queue is a
+  // link. Read once on mount, written on every change (replace, not push).
+  const searchString = useSearch();
+  const [initialView] = useState(() => decodeQueueState(searchString, CASE_QUEUE_SPEC));
+  const [queueTab, setQueueTab] = useState<QueueTab>(initialView.tab as QueueTab);
+  const [statusFilter, setStatusFilter] = useState(initialView.status);
+  const [priorityFilter, setPriorityFilter] = useState(initialView.priority);
+  const [search, setSearch] = useState(initialView.q);
   const [createOpen, setCreateOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [slaSettingsOpen, setSlaSettingsOpen] = useState(false);
@@ -821,7 +827,7 @@ export default function Cases() {
   }, [ws, queryClient]);
 
   // Debounce the search box so typing doesn't fire a request per keystroke.
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState(initialView.q);
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search.trim()), 350);
     return () => clearTimeout(t);
@@ -830,8 +836,20 @@ export default function Cases() {
   // Server-side pagination: a tenant with thousands of cases pages through them
   // instead of receiving one capped slice with no way to reach the rest.
   const CASES_PAGE_SIZE = 25;
-  const [casePage, setCasePage] = useState(0);
-  useEffect(() => { setCasePage(0); }, [debouncedSearch, statusFilter, priorityFilter, queueTab]);
+  const [casePage, setCasePage] = useState(initialView.page);
+  // A filter change starts at page one — but not the mount run, whose values
+  // ARE the URL's, including the page Back just restored.
+  const viewSeen = useRef(false);
+  useEffect(() => {
+    if (!viewSeen.current) { viewSeen.current = true; return; }
+    setCasePage(0);
+  }, [debouncedSearch, statusFilter, priorityFilter, queueTab]);
+  useEffect(() => {
+    syncQueueUrl(encodeQueueState(
+      { tab: queueTab, status: statusFilter, priority: priorityFilter, q: search, page: casePage },
+      CASE_QUEUE_SPEC,
+    ));
+  }, [queueTab, statusFilter, priorityFilter, search, casePage]);
   // The selection refers to visible rows; changing page or filter would leave it
   // pointing at off-screen cases a bulk action then silently hits.
   useEffect(() => { setSelected(new Set()); }, [casePage, debouncedSearch, statusFilter, priorityFilter, queueTab]);

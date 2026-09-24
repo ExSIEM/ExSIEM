@@ -1519,6 +1519,12 @@ jobs:
       # form erasing the code.
       - name: The security-regression gate's comment stripper keeps code
         run: npx tsx tests/gate-stripper-keeps-code.test.ts
+      # The case and offense queues keep tab, filters, search and page in the
+      # URL (client/src/lib/queueUrlState.ts): Back from a case returns to the
+      # same view, refresh keeps it, a filtered queue is a link. Drives the
+      # encode/decode round trip, then pins both pages to it.
+      - name: The queues remember their view across Back
+        run: npx tsx tests/queue-state-survives-back.test.ts
       - name: Icon-only action buttons have an accessible name (aria-label) — 2.550 audit A11Y-001..035
         run: npx tsx tests/a11y-icon-button-labels.test.ts
       - name: No license wall on authenticated root route

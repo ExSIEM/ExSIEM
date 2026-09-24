@@ -1,0 +1,99 @@
+/**
+ * The queues remember their view: tab, filters, search and page live in the
+ * URL query string.
+ *
+ * WHY. The case and offense queues held their filters in React state only.
+ * Open a case from a filtered page three, press Back, and the queue was at
+ * its defaults, page one — the analyst re-applied the filters after every
+ * case, all shift. With the view in the URL, Back returns to the exact view,
+ * a refresh keeps it, and a filtered queue is a link you can send.
+ *
+ * Plain functions with a spec per queue, so the gate can drive the round
+ * trip (encode → decode → the same state; defaults omitted; junk ignored)
+ * rather than pin the pages' spelling.
+ */
+
+export type QueueFieldSpec =
+  | { default: string; allowed?: readonly string[] }
+  | { default: number };
+export type QueueSpec = Record<string, QueueFieldSpec>;
+export type QueueState<S extends QueueSpec> = {
+  [K in keyof S]: S[K]["default"] extends number ? number : string;
+};
+
+/**
+ * Read a query string into a state. A missing or empty key is the default;
+ * a value outside a field's allowed list is the default; a page that is not
+ * a non-negative integer is the default. Never throws on a malformed string.
+ */
+export function decodeQueueState<S extends QueueSpec>(search: string, spec: S): QueueState<S> {
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  } catch {
+    params = new URLSearchParams();
+  }
+  const out: Record<string, string | number> = {};
+  for (const [key, field] of Object.entries(spec)) {
+    const raw = params.get(key);
+    if (typeof field.default === "number") {
+      const n = raw === null || raw.trim() === "" ? NaN : Number(raw);
+      out[key] = Number.isInteger(n) && n >= 0 ? n : field.default;
+    } else {
+      const v = (raw ?? "").trim();
+      if (!v) out[key] = field.default;
+      else if ("allowed" in field && field.allowed && !field.allowed.includes(v)) out[key] = field.default;
+      else out[key] = v;
+    }
+  }
+  return out as QueueState<S>;
+}
+
+/**
+ * Write a state as a query string. Defaults are omitted, so the default view
+ * is the bare path and a URL only carries what the analyst changed; keys are
+ * sorted, so the same view is always the same string.
+ */
+export function encodeQueueState<S extends QueueSpec>(state: QueueState<S>, spec: S): string {
+  const params = new URLSearchParams();
+  for (const key of Object.keys(spec).sort()) {
+    const field = spec[key];
+    const v = (state as Record<string, unknown>)[key];
+    if (typeof field.default === "number") {
+      if (typeof v === "number" && Number.isInteger(v) && v >= 0 && v !== field.default) params.set(key, String(v));
+    } else {
+      const s = typeof v === "string" ? v.trim() : "";
+      if (s && s !== field.default) params.set(key, s);
+    }
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
+/**
+ * Put the query string on the current URL — REPLACING the history entry, so
+ * typing in the search box does not fill Back with one entry per keystroke.
+ * No-op when the URL already says so.
+ */
+export function syncQueueUrl(qs: string): void {
+  if (typeof window === "undefined") return;
+  if (window.location.search === qs) return;
+  window.history.replaceState(window.history.state, "", window.location.pathname + qs + window.location.hash);
+}
+
+/** The case queue's view. `tab` is the queue tab; `q` the query-language search. */
+export const CASE_QUEUE_SPEC = {
+  tab: { default: "active", allowed: ["active", "mine", "unassigned", "at_risk", "breached", "all"] as const },
+  status: { default: "all" },
+  priority: { default: "all" },
+  q: { default: "" },
+  page: { default: 0 },
+} as const satisfies QueueSpec;
+
+/** The offense queue's view. `status` "all" means every ACTIVE status there. */
+export const OFFENSE_QUEUE_SPEC = {
+  q: { default: "" },
+  status: { default: "all" },
+  severity: { default: "all" },
+  page: { default: 0 },
+} as const satisfies QueueSpec;

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -54,7 +54,8 @@ import {
   UserPlus,
   ListChecks
 } from "lucide-react";
-import { Link } from "wouter";
+import { Link, useSearch } from "wouter";
+import { decodeQueueState, encodeQueueState, syncQueueUrl, OFFENSE_QUEUE_SPEC } from "@/lib/queueUrlState";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { IpReputationBadge } from "@/components/IpReputationBadge";
@@ -436,9 +437,13 @@ export default function OffensesPage() {
   const [selectedOffense, setSelectedOffense] = useState<Offense | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [severityFilter, setSeverityFilter] = useState("all");
+  // The view lives in the URL (see cases.tsx): read once on mount, written
+  // on every change, replacing the history entry rather than pushing one.
+  const searchString = useSearch();
+  const [initialView] = useState(() => decodeQueueState(searchString, OFFENSE_QUEUE_SPEC));
+  const [searchQuery, setSearchQuery] = useState(initialView.q);
+  const [statusFilter, setStatusFilter] = useState(initialView.status);
+  const [severityFilter, setSeverityFilter] = useState(initialView.severity);
   const [activeTab, setActiveTab] = useState("timeline");
   const [noteForm, setNoteForm] = useState<{
     title: string;
@@ -571,15 +576,27 @@ export default function OffensesPage() {
   // single 500-row slice. Search/status/severity are applied server-side, so the
   // page controls and totals stay correct across the whole filtered set.
   const OFFENSES_PAGE_SIZE = 25;
-  const [offensePage, setOffensePage] = useState(0);
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [offensePage, setOffensePage] = useState(initialView.page);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialView.q);
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(searchQuery), 350);
     return () => clearTimeout(t);
   }, [searchQuery]);
   // Any filter change returns to the first page (otherwise you can land on an
   // out-of-range page with no rows).
-  useEffect(() => { setOffensePage(0); }, [debouncedSearch, statusFilter, severityFilter]);
+  // A filter change starts at page one — but not the mount run, whose values
+  // ARE the URL's, including the page Back just restored.
+  const viewSeen = useRef(false);
+  useEffect(() => {
+    if (!viewSeen.current) { viewSeen.current = true; return; }
+    setOffensePage(0);
+  }, [debouncedSearch, statusFilter, severityFilter]);
+  useEffect(() => {
+    syncQueueUrl(encodeQueueState(
+      { q: searchQuery, status: statusFilter, severity: severityFilter, page: offensePage },
+      OFFENSE_QUEUE_SPEC,
+    ));
+  }, [searchQuery, statusFilter, severityFilter, offensePage]);
 
   const { data: offensesPage, isLoading, isError: offensesError } = useQuery<{ items: Offense[]; total: number }>({
     queryKey: ["/api/offenses", "page", statusFilter, severityFilter, debouncedSearch, offensePage],
