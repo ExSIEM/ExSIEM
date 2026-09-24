@@ -248,6 +248,30 @@ function collectFileToMount(): { fileToMounts: Map<string, string[]>; bareMounts
       }
     }
   }
+  // Registrar form: `registerTuningRoutes(router)` — the module neither
+  // declares a Router nor returns one; it RECEIVES the caller's router and
+  // hangs routes off it. So neither pass above ever sees its file, its routes
+  // carry no prefix, and every client URL that reaches them reads as a dead
+  // link while answering perfectly — the identical failure the factory form
+  // above was added for. It surfaced the same way too: the first client page
+  // to call one of those routes (the offense page's "Tune") reported
+  //     ✗ /api/siem/offenses/{…}
+  // for a route the server had been serving since the day it was written.
+  // Resolve the callee to the file that EXPORTS it and give that file the
+  // mounts the router it was handed already carries.
+  const registrarHits = scan("server", /\b(register[A-Za-z0-9_]*)\s*\(\s*(\w+)\s*\)/);
+  const exportedFnHits = scan("server", /export\s+(?:async\s+)?function\s+(\w+)\s*\(/);
+  for (const h of registrarHits) {
+    const fn = h.match[1];
+    const trimmed = h.text.trimStart();
+    if (trimmed.startsWith("*") || trimmed.startsWith("//")) continue;
+    // Only a router that is itself mounted somewhere can lend its prefix.
+    const inherited = fileToMounts.get(h.file) ?? [];
+    if (inherited.length === 0) continue;
+    const decl = exportedFnHits.find(d => d.match[1] === fn && d.file !== h.file);
+    if (!decl) continue;
+    for (const prefix of inherited) add(decl.file, prefix);
+  }
   return { fileToMounts, bareMounts };
 }
 
