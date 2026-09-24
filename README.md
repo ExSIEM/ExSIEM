@@ -7038,6 +7038,23 @@ on every row. Both are present now; the toggle only decides whether the raw line
 starts expanded. A row whose payload was not retained says so plainly rather than
 letting a summary read as evidence.
 
+**And every field the parser extracted is on the row with it.** ExSIEM normalises
+each event into a full ECS document — process name, pid, parent and command line;
+file and process hashes; the DNS question; HTTP method and status; the URL; the
+Windows event id and *named* logon type; cloud account; host OS; source geo; the
+MITRE tactic and technique. All of it was stored and sent to the browser, and the
+row rendered four fields of it. The rest now sits under the raw line, filterable,
+in reading order: who and where, then what happened, then whether it is
+known-bad, then the platform bookkeeping.
+
+**Clicking any value narrows the search to it** — `process.name = "powershell.exe"`
+— and so does clicking one in the detail dialog, which closes and re-runs.
+A field the query engine cannot filter on renders as text rather than as a button
+that would error, and a value long enough to be cut for display offers no filter
+at all, because half a command line silently matches nothing. Same two honesty
+rules as the facets: an absent field is never drawn as a blank, and when the list
+is capped it says how many it did not show.
+
 ### 7. Work the case queue from the top
 
 **Cases** is ordered by a **triage score**, 0-100, highest first — not by when the

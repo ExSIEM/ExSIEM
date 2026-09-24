@@ -1,4 +1,4 @@
-import { memo, useState, useEffect, useCallback, useMemo } from "react";
+import { memo, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,6 +19,7 @@ import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Lo
 import { Link, useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { SearchFacetsPanel, type SearchFacetsData } from "@/components/SearchFacets";
+import { LogFieldTable } from "@/components/LogFieldTable";
 import { PageContainer } from "@/components/layout/PageContainer";
 
 interface LogEntry {
@@ -190,6 +191,8 @@ interface LogResultsListProps {
   onCreateOffense: (log: LogEntry) => void;
   /** Render the verbatim device line instead of the parser's summary. */
   showRaw: boolean;
+  /** Narrow the current search to one field value, from the row's field table. */
+  onPivot?: (fragment: string, label: string) => void;
   /** Cross-tenant results (sweep / all-tenants view): label every row with its tenant. */
   showTenant?: boolean;
   tenantNames?: Map<string, string>;
@@ -197,7 +200,7 @@ interface LogResultsListProps {
 
 // The result cards (up to 200, each fairly heavy) are memoized as a block so
 // typing in the search box doesn't re-reconcile every card on each keystroke.
-const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewOffense, onCreateOffense, showRaw, showTenant, tenantNames }: LogResultsListProps) {
+const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewOffense, onCreateOffense, showRaw, onPivot, showTenant, tenantNames }: LogResultsListProps) {
   return (
     <div className="space-y-4">
       {logs.map((log) => (
@@ -295,7 +298,7 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
               </p>
             )}
 
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+            <div className="text-sm">
               {log.source ? (
                 <div>
                   <span className="font-medium">Source:</span> {log.source}
@@ -307,22 +310,15 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
                   <span className="font-medium">Source:</span> — not selected
                 </div>
               )}
-              {log.sourceIp && (
-                <div>
-                  <span className="font-medium">Source IP:</span> {log.sourceIp}
-                </div>
-              )}
-              {log.destinationIp && (
-                <div>
-                  <span className="font-medium">Dest IP:</span> {log.destinationIp}
-                </div>
-              )}
-              {log.user && (
-                <div>
-                  <span className="font-medium">User:</span> {log.user}
-                </div>
-              )}
             </div>
+
+            {/* EVERY field the parser extracted, not the four this grid used to
+                hard-code. The ECS tree the normalizer builds — process and its
+                parent, file hashes, the DNS question, HTTP status, winlog
+                event_id and logon_type, cloud account, host OS, source geo, the
+                MITRE technique — was fetched on every row and rendered nowhere.
+                Each value narrows the search on click. */}
+            <LogFieldTable log={log} onPivot={onPivot} />
 
             {log.iocs && log.iocs.length > 0 && (
               <div className="flex items-center gap-2">
@@ -758,6 +754,34 @@ export default function LogSearchPage() {
     setSelectedLog(log);
     setIsLogDetailOpen(true);
   }, []);
+
+  /**
+   * The live query text, read by refineSearch without being one of its deps.
+   *
+   * `searchQuery` in that dependency list would give every row a NEW onPivot on
+   * each keystroke, which is exactly what the memo around LogResultsList exists
+   * to prevent — 200 heavy cards re-reconciling per character typed. Reading it
+   * from a ref keeps the handler's identity stable for the whole result set.
+   */
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+
+  /**
+   * Narrow the current search to one value and re-run it.
+   *
+   * ONE path, shared by the facet panel, every row's field table and the detail
+   * dialog. They used to be three places that would each have had to remember
+   * to close the dialog, update the box AND re-run — the facet panel was the
+   * only one that existed, and duplicating it is how the others would have
+   * drifted into rewriting the query without running it.
+   */
+  const refineSearch = useCallback((fragment: string, label: string) => {
+    setIsLogDetailOpen(false);
+    const next = `${searchQueryRef.current.trim()} | where ${fragment}`.trim();
+    setSearchQuery(next);
+    searchMutation.mutate({ query: next, timeRange, logLevel });
+    toast({ title: "Narrowed", description: label });
+  }, [searchMutation.mutate, timeRange, logLevel, toast]);
 
   // Per-result stats, computed once per result set instead of on every
   // keystroke in the search box.
@@ -1454,15 +1478,7 @@ export default function LogSearchPage() {
                   {/* Who / where / when, before the two hundred rows. Clicking a
                       value narrows the search instead of making the analyst
                       retype it. */}
-                  <SearchFacetsPanel
-                    data={searchResults.facets}
-                    onRefine={(fragment, label) => {
-                      const next = `${searchQuery.trim()} | where ${fragment}`.trim();
-                      setSearchQuery(next);
-                      searchMutation.mutate({ query: next, timeRange, logLevel });
-                      toast({ title: "Narrowed", description: label });
-                    }}
-                  />
+                  <SearchFacetsPanel data={searchResults.facets} onRefine={refineSearch} />
                 
                   {/* Threat Analysis */}
                   <div className="border-t pt-4">
@@ -1676,6 +1692,7 @@ export default function LogSearchPage() {
                       onViewOffense={loadOffenseDetails}
                       onCreateOffense={createOffenseFromLog}
                       showRaw={showRaw}
+                      onPivot={refineSearch}
                       showTenant={!!searchResults.sweep || (isSuperAdmin && tenantScope === "all")}
                       tenantNames={tenantNameById}
                     />
@@ -1735,13 +1752,29 @@ export default function LogSearchPage() {
                     </div>
                     <div>
                       <label className="text-sm font-medium">Level</label>
-                      <Badge variant="outline" className={getLogLevelColor(selectedLog.level)}>
-                        {(selectedLog.level || 'info').toUpperCase()}
-                      </Badge>
+                      {/* V75-EXQL-003, one layer down: the row card stopped
+                          defaulting a projected-away level to INFO, and this
+                          dialog kept doing it — the gate pinned the `log.`
+                          spelling and never saw `selectedLog.`. An absent level
+                          is unknown, and saying INFO is a claim about evidence
+                          that was never selected. */}
+                      {selectedLog.level ? (
+                        <Badge variant="outline" className={getLogLevelColor(selectedLog.level)}>
+                          {String(selectedLog.level).toUpperCase()}
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-muted-foreground border-muted-foreground/40" title="Not selected by this query's projection">
+                          — not selected
+                        </Badge>
+                      )}
                     </div>
                     <div>
                       <label className="text-sm font-medium">Category</label>
-                      <Badge variant="secondary">{selectedLog.category}</Badge>
+                      {selectedLog.category ? (
+                        <Badge variant="secondary">{selectedLog.category}</Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-muted-foreground border-muted-foreground/40">— not selected</Badge>
+                      )}
                     </div>
                   </div>
 
@@ -1751,6 +1784,17 @@ export default function LogSearchPage() {
                     <div className="bg-muted p-3 rounded-lg mt-1">
                       <p className="text-sm font-mono">{selectedLog.message}</p>
                     </div>
+                  </div>
+
+                  {/* The parsed field bag. This dialog is where an analyst came
+                      looking for "everything about this event" and got six
+                      fields, while the ECS document behind the row carried the
+                      process, the file hash, the DNS question and the MITRE
+                      technique. Filterable, and every value re-runs the search
+                      narrowed to it. */}
+                  <div>
+                    <label className="text-sm font-medium mb-1 block">Parsed fields</label>
+                    <LogFieldTable log={selectedLog} onPivot={refineSearch} columns={2} />
                   </div>
 
                   {/* Raw log — the verbatim line the device sent. `message` above
