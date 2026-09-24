@@ -1,3 +1,4 @@
+import { shiftQueries, readTotal, SHIFT_LIST_LIMIT } from "@/lib/shiftQueue";
 import { useState, useMemo } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -7,13 +8,30 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { apiJson } from "@/lib/queryClient";
-import { Link } from "wouter";
+import { apiJson, apiRequest } from "@/lib/queryClient";
+import { Link, useLocation } from "wouter";
 import {
-  Shield, AlertTriangle, Activity, Clock, ChevronRight,
-  Eye, EyeOff, TrendingUp, Zap, GitBranch, Bell,
-  CheckCircle2, XCircle, AlertCircle, ArrowUpRight,
-  Users, Database,
+  Shield,
+  AlertTriangle,
+  Activity,
+  Clock,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  TrendingUp,
+  Zap,
+  GitBranch,
+  Bell,
+  CheckCircle2,
+  XCircle,
+  AlertCircle,
+  ArrowUpRight,
+  Users,
+  Database,
+  FolderOpen,
+  Inbox,
+  Timer,
+  Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LiveEpsWidget } from "@/components/LiveEpsWidget";
@@ -129,6 +147,141 @@ function OffenseRow({ offense }: { offense: Offense }) {
         <ChevronRight className="h-3.5 w-3.5 text-muted-foreground group-hover:text-sky-400 transition-colors shrink-0" />
       </a>
     </Link>
+  );
+}
+
+/* ─── Your shift ─────────────────────────────────────────────────────────
+   The three questions an analyst asks before anything else: what is mine,
+   what is waiting, what is about to breach. The landing page answered none
+   of them — it showed offenses, and the case queue that the rest of the
+   product ranks, assigns and times was a click away on /cases. Now the shift
+   starts here, and "Take next" claims the top of the queue and OPENS it, the
+   same server-side claim (FOR UPDATE SKIP LOCKED) the queue page uses. */
+interface ShiftCase {
+  id: string;
+  title: string;
+  priority: string;
+  status: string;
+  triageScore?: number;
+  slaDeadline?: string;
+}
+
+function ShiftCaseRow({ c }: { c: ShiftCase }) {
+  const runway = c.slaDeadline ? Math.max(0, new Date(c.slaDeadline).getTime() - Date.now()) : null;
+  const hours = runway === null ? null : runway / 3_600_000;
+  return (
+    <Link href={`/cases/${c.id}`}>
+      <a className="flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-muted/60 transition-colors" data-testid={`shift-case-${c.id}`}>
+        <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${c.priority === "critical" ? "bg-red-400" : c.priority === "high" ? "bg-orange-400" : c.priority === "medium" ? "bg-amber-400" : "bg-emerald-400"}`} />
+        <span className="flex-1 truncate text-foreground">{c.title}</span>
+        {typeof c.triageScore === "number" && (
+          <span className="font-mono text-[10px] text-muted-foreground" title="Triage score">{c.triageScore}</span>
+        )}
+        {hours !== null && (
+          <span className={`font-mono text-[10px] ${hours < 1 ? "text-red-400" : "text-amber-400"}`} title="SLA runway">
+            {hours < 1 ? `${Math.round(hours * 60)}m` : `${hours.toFixed(1)}h`}
+          </span>
+        )}
+      </a>
+    </Link>
+  );
+}
+
+function YourShift({ myUserId }: { myUserId?: string }) {
+  const [, setLocation] = useLocation();
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const q = myUserId ? shiftQueries(myUserId) : null;
+
+  const mine = useQuery<ShiftCase[]>({
+    queryKey: ["/api/cases", "shift", "mine", myUserId],
+    queryFn: () => apiJson<ShiftCase[]>(q!.mine),
+    enabled: !!q,
+    refetchInterval: 30_000,
+  });
+  // One row plus the header: the count is what this cell is for.
+  const waiting = useQuery<number>({
+    queryKey: ["/api/cases", "shift", "waiting"],
+    queryFn: async () => readTotal(await apiRequest(q!.waiting, "GET")),
+    enabled: !!q,
+    refetchInterval: 30_000,
+  });
+  const atRisk = useQuery<ShiftCase[]>({
+    queryKey: ["/api/cases", "shift", "at-risk"],
+    queryFn: () => apiJson<ShiftCase[]>(q!.atRisk),
+    enabled: !!q,
+    refetchInterval: 30_000,
+  });
+
+  const takeNext = useMutation({
+    mutationFn: async () => apiJson<{ taken: ShiftCase | null; reason?: string }>("/api/cases/take-next", "POST"),
+    onSuccess: (data) => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/cases"] });
+      if (!data?.taken) {
+        toast({ title: "Queue is clear", description: data?.reason ?? "Nothing unassigned is waiting." });
+        return;
+      }
+      toast({ title: `Took “${data.taken.title}”`, description: "It is yours and open." });
+      setLocation(`/cases/${data.taken.id}`);
+    },
+    onError: (e: any) => toast({ title: "Could not take the next case", description: e?.message ?? String(e), variant: "destructive" }),
+  });
+
+  if (!q) return null;
+  const cell = "flex flex-col rounded-md border border-border bg-card overflow-hidden min-h-0";
+  const head = "flex items-center justify-between px-3 py-2 border-b border-border";
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 px-6 pt-6" data-testid="panel-your-shift">
+      <div className={cell} data-testid="shift-mine">
+        <div className={head}>
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+            <FolderOpen className="h-3.5 w-3.5 text-sky-400" /> Mine
+            <span className="font-mono text-[10px] text-muted-foreground">{mine.data?.length ?? 0}{(mine.data?.length ?? 0) >= SHIFT_LIST_LIMIT ? "+" : ""}</span>
+          </span>
+          <Link href="/cases?tab=mine"><a className="text-[11px] text-sky-400 hover:text-sky-300">All mine</a></Link>
+        </div>
+        {mine.data && mine.data.length > 0
+          ? mine.data.map((c) => <ShiftCaseRow key={c.id} c={c} />)
+          : <p className="px-3 py-2 text-xs text-muted-foreground">Nothing assigned to you is open.</p>}
+      </div>
+
+      <div className={cell} data-testid="shift-waiting">
+        <div className={head}>
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+            <Inbox className="h-3.5 w-3.5 text-amber-400" /> Waiting
+            <span className="font-mono text-[10px] text-muted-foreground" data-testid="shift-waiting-count">{waiting.data ?? 0}</span>
+          </span>
+          <Link href="/cases?tab=unassigned"><a className="text-[11px] text-sky-400 hover:text-sky-300">Queue</a></Link>
+        </div>
+        <div className="flex-1 flex items-center gap-2 px-3 py-2">
+          <p className="flex-1 text-xs text-muted-foreground">
+            {(waiting.data ?? 0) === 0 ? "Nobody is waiting on an owner." : `${waiting.data} open case${waiting.data === 1 ? "" : "s"} nobody owns.`}
+          </p>
+          <Button
+            size="sm" data-testid="button-shift-take-next"
+            disabled={takeNext.isPending || (waiting.data ?? 0) === 0}
+            onClick={() => takeNext.mutate()}
+            title="Claim the highest-scoring unassigned case and open it"
+          >
+            {takeNext.isPending ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Inbox className="h-3 w-3 mr-1" />}
+            Take next
+          </Button>
+        </div>
+      </div>
+
+      <div className={cell} data-testid="shift-at-risk">
+        <div className={head}>
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+            <Timer className="h-3.5 w-3.5 text-red-400" /> SLA at risk
+            <span className="font-mono text-[10px] text-muted-foreground">{atRisk.data?.length ?? 0}{(atRisk.data?.length ?? 0) >= SHIFT_LIST_LIMIT ? "+" : ""}</span>
+          </span>
+          <Link href="/cases?sla=at_risk"><a className="text-[11px] text-sky-400 hover:text-sky-300">All at risk</a></Link>
+        </div>
+        {atRisk.data && atRisk.data.length > 0
+          ? atRisk.data.map((c) => <ShiftCaseRow key={c.id} c={c} />)
+          : <p className="px-3 py-2 text-xs text-muted-foreground">Nothing breaches in the next four hours.</p>}
+      </div>
+    </div>
   );
 }
 
@@ -318,6 +471,9 @@ export default function Home() {
           href="/ai-harness"
         />
       </div>
+
+      {/* ── Your shift: mine / waiting / at risk — before the raw offenses ── */}
+      <YourShift myUserId={(user as any)?.id ?? (user as any)?.claims?.sub ?? undefined} />
 
       {/* ── Main content ── */}
       {/* (The page used to mount a SECOND full LiveEpsWidget banner here — the

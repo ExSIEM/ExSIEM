@@ -2331,6 +2331,12 @@ jobs:
       # MTTR), tenant scoping of both the ids and the assignee.
       - name: The offense queue can be worked in bulk, without reopening what is closed or inflating MTTR
         run: npx tsx tests/offense-bulk-actions.test.ts
+      # Drives the EXACT requests the landing page issues (client/src/lib/
+      # shiftQueue.ts) against the real case routes: mine is mine and ranked,
+      # waiting is counted in SQL not by page length, at-risk is the four-hour
+      # runway, Take next claims the top of the pool and the counts move.
+      - name: The landing page starts the shift — mine, waiting, at risk — from the real queue
+        run: npx tsx tests/home-starts-the-shift.test.ts
       # Every integration masks its secret on read. Eight modules handled the
       # UPDATE round-trip ("*** means unchanged"); none handled CREATE, where
       # there is no stored value to keep — so the placeholder was encrypted and

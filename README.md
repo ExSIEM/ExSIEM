@@ -7058,6 +7058,14 @@ is capped it says how many it did not show.
 
 ### 7. Work the case queue from the top
 
+**The shift starts on the landing page.** The Operations Center opens with three
+questions answered from the live queue — **Mine** (your open cases, highest
+triage score first), **Waiting** (how many open cases nobody owns, counted in
+SQL rather than by the rows on screen) and **SLA at risk** (what breaches in
+the next four hours) — with a **Take next** button that claims the top of the
+pool with the same locking statement the queue uses and opens it. The raw
+offense list is still there, below; it is no longer the first thing you see.
+
 **Cases** is ordered by a **triage score**, 0-100, highest first — not by when the
 case arrived. Start at the top and work down; that is the whole design.
 
