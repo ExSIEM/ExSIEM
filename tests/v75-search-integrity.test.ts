@@ -37,6 +37,28 @@ import { readRouteSource } from "./_route-source";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel: string) => readFileSync(join(ROOT, rel), "utf8");
 
+/**
+ * One top-level function's body, so a pin cannot be satisfied by a match
+ * somewhere else in the file.
+ *
+ * WHY THIS EXISTS. The V75-EXQL-003 pins below were file-wide: they asserted
+ * that two lines appeared *somewhere* in the route corpus. That is weaker than
+ * it reads — either line could migrate into the other builder, or into any
+ * handler in any route module, and the gate would stay green. It also breaks
+ * for the wrong reason: when buildSearchSummary moved to server/searchFacets.ts
+ * the pin went red because the FILE changed, not because the behaviour did.
+ *
+ * Top-level functions here close on a `}` in column 0, which is what bounds the
+ * slice. Returns "" when the function is not there, and every caller asserts on
+ * the length first — a pin against an empty string is a pin that cannot fail.
+ */
+function topLevelFunction(src: string, name: string): string {
+  const start = src.search(new RegExp(`^(?:export )?(?:async )?function ${name}\\b`, "m"));
+  if (start < 0) return "";
+  const end = src.indexOf("\n}", start);
+  return end < 0 ? "" : src.slice(start, end + 2);
+}
+
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {
   if (cond) { passed++; console.log(`  ✓ ${msg}`); }
@@ -185,11 +207,22 @@ async function main() {
 
   console.log("\n=== V75-EXQL-003: the risk builders and the renderer read the basis ===");
   {
-    const routes = readRouteSource();
-    ok(/const basis = result\.projectionApplied \? result\.analysis : null;/.test(routes),
-      "buildSearchSummary / buildThreatAnalysis prefer the pre-projection basis");
-    ok(/errorCount = basis\.riskErrors \?\? 0;/.test(routes) && /errors = basis\.summaryErrors \?\? 0;/.test(routes),
-      "…and read the exact pre-bucketed counts rather than re-deriving from stripped rows");
+    // Each builder is read where it lives — buildThreatAnalysis in the route
+    // corpus, buildSearchSummary in server/searchFacets.ts next to the facets it
+    // now reports — and each pin is scoped to that builder's own body.
+    const summaryFn = topLevelFunction(read("server/searchFacets.ts"), "buildSearchSummary");
+    const threatFn = topLevelFunction(readRouteSource(), "buildThreatAnalysis");
+    ok(summaryFn.length > 400 && threatFn.length > 400,
+      `both builders were located before anything is asserted about them  [${summaryFn.length}/${threatFn.length} chars]`);
+
+    for (const [name, body] of [["buildSearchSummary", summaryFn], ["buildThreatAnalysis", threatFn]] as const) {
+      ok(/const basis = result\.projectionApplied \? result\.analysis : null;/.test(body),
+        `${name} prefers the pre-projection basis over the rows a projection stripped`);
+    }
+    ok(/errorCount = basis\.riskErrors \?\? 0;/.test(threatFn),
+      "buildThreatAnalysis reads the exact pre-bucketed risk count rather than re-deriving it");
+    ok(/errors = basis\.summaryErrors \?\? 0;/.test(summaryFn),
+      "…and buildSearchSummary reads its own, bucketed with the same precedence");
 
     const ui = read("client/src/pages/log-search.tsx");
     ok(!/\{\(log\.level \|\| 'info'\)\.toUpperCase\(\)\}/.test(ui),

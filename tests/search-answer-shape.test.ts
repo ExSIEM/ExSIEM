@@ -32,6 +32,7 @@ import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripComments } from "./_strip-comments";
+import { readRouteSource } from "./_route-source";
 import { computeSearchFacets, buildSearchSummary, FACET_VALUE_LIMIT } from "../server/searchFacets";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -144,7 +145,11 @@ console.log("\n=== 4. counting is bounded, ordered and reproducible ===");
 
 console.log("\n=== 5. the route hands the facets back, once ===");
 {
-  const routes = stripComments(read("server/routes.ts"));
+  // The corpus, not routes.ts alone: the ai-search handler is being moved into
+  // server/routes/*.ts a domain at a time, and a pin that names one file goes
+  // red on the move rather than on the behaviour. That is the same defect this
+  // very commit is repairing in v75-search-integrity.
+  const routes = stripComments(readRouteSource());
   ok(/facets,/.test(routes), "the AI search answer carries `facets`");
   ok((routes.match(/computeSearchFacets\(/g) ?? []).length === 1,
     "…computed ONCE, so the sentence and the panel cannot disagree about who was in the results");
