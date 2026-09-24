@@ -1,7 +1,7 @@
 {
-  "total": 3429,
+  "total": 3427,
   "byRule": {
-    "@typescript-eslint/no-floating-promises": 419,
+    "@typescript-eslint/no-floating-promises": 417,
     "@typescript-eslint/no-misused-promises": 1952,
     "@typescript-eslint/no-unused-vars": 875,
     "eqeqeq": 3,
@@ -65,7 +65,7 @@
     "client/src/pages/branding.tsx": 1,
     "client/src/pages/breach-calculator.tsx": 10,
     "client/src/pages/case-detail.tsx": 13,
-    "client/src/pages/cases.tsx": 10,
+    "client/src/pages/cases.tsx": 8,
     "client/src/pages/cluster-management.tsx": 4,
     "client/src/pages/community-intel.tsx": 13,
     "client/src/pages/compliance.tsx": 2,
