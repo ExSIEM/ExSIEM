@@ -15,6 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
+import { bulkApply } from "@/lib/bulkApply";
 import { localInputToIso } from "@/lib/dates";
 import {
   Plus,
@@ -600,12 +601,15 @@ function BulkActionsDialog({
   selectedIds,
   users,
   onDone,
+  onPartial,
 }: {
   open: boolean;
   onClose: () => void;
   selectedIds: string[];
   users: User[];
   onDone: () => void;
+  /** Narrow the selection to the cases that did NOT apply, so a retry hits only those. */
+  onPartial: (remaining: string[]) => void;
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -613,28 +617,46 @@ function BulkActionsDialog({
   const [assignTo, setAssignTo] = useState("unassigned");
   const [loading, setLoading] = useState(false);
 
+  // One request per case, because PATCH /api/cases/:id is where the side
+  // effects live — the activity row, the rescore, the SLA recompute. That part
+  // was right. How the requests were ISSUED was not: `Promise.all` rejected on
+  // the first failure with the rest still in flight, the catch invalidated
+  // nothing so the queue kept showing the pre-change state for rows that HAD
+  // changed, nothing bounded the fan-out into the shared per-tenant rate
+  // limiter, and the happy path claimed the whole selection without ever asking
+  // how much of it applied. client/src/lib/bulkApply.ts answers that question.
   const handleApply = async () => {
     setLoading(true);
+    const updates =
+      action === "close"
+        ? { status: "closed" }
+        : { assignedTo: (assignTo === "unassigned" || assignTo === "") ? null : assignTo };
+
+    let outcome;
     try {
-      const updates =
-        action === "close"
-          ? { status: "closed" }
-          : { assignedTo: (assignTo === "unassigned" || assignTo === "") ? null : assignTo };
-
-      await Promise.all(
-        selectedIds.map((id) => apiJson(`/api/cases/${id}`, "PATCH", updates)),
-      );
-
-      queryClient.invalidateQueries({ queryKey: ["/api/cases"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/cases/stats/summary"] });
-      toast({ title: `Bulk ${action} applied to ${selectedIds.length} case(s)` });
-      onDone();
-      onClose();
-    } catch (err: any) {
-      toast({ title: "Bulk action failed", description: err?.message || 'Operation failed', variant: "destructive" });
+      outcome = await bulkApply(selectedIds, (id) => apiJson(`/api/cases/${id}`, "PATCH", updates));
     } finally {
+      // Whatever happened, rows may have moved. Refetching is how the queue
+      // stops lying about them.
+      void queryClient.invalidateQueries({ queryKey: ["/api/cases"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/cases/stats/summary"] });
       setLoading(false);
     }
+
+    if (outcome.failed.length === 0) {
+      toast({ title: `Bulk ${action} applied to ${outcome.applied.length} case${outcome.applied.length === 1 ? "" : "s"}` });
+      onDone();
+      onClose();
+      return;
+    }
+    toast({
+      title: `${outcome.applied.length} of ${selectedIds.length} case${selectedIds.length === 1 ? "" : "s"} updated`,
+      description: `${outcome.failed.length} failed${outcome.firstError ? `: ${outcome.firstError}` : ""}. They are still selected — Apply again to retry just those.`,
+      variant: "destructive",
+    });
+    // Narrow the selection to what did NOT apply, so a retry is one click on
+    // exactly the remainder rather than a re-run over everything.
+    onPartial(outcome.failed);
   };
 
   return (
@@ -1381,6 +1403,7 @@ export default function Cases() {
           selectedIds={Array.from(selected)}
           users={usersData}
           onDone={() => setSelected(new Set())}
+          onPartial={(remaining) => setSelected(new Set(remaining))}
         />
 
         <CaseSlaSettingsDialog

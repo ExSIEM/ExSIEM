@@ -1494,6 +1494,12 @@ jobs:
         run: npx tsx tests/harness-hardware.test.ts
       - name: UI ↔ API integration audit
         run: npx tsx tests/ui-integration.test.ts
+      # No database: it DRIVES client/src/lib/bulkApply.ts with stubs that fail
+      # on purpose, so "one failure abandoned the rest of the selection" and
+      # "the fan-out was unbounded" are proved by running the code rather than
+      # by matching its source.
+      - name: A bulk action reports how much of the selection actually applied
+        run: npx tsx tests/bulk-apply-reports-the-truth.test.ts
       - name: Icon-only action buttons have an accessible name (aria-label) — 2.550 audit A11Y-001..035
         run: npx tsx tests/a11y-icon-button-labels.test.ts
       - name: No license wall on authenticated root route
