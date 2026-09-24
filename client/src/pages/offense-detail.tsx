@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect } from "react";
+import { useState, useCallback, useMemo, useEffect, useRef, type MutableRefObject } from "react";
 import { EnrichmentBadge } from "@/components/EnrichmentBadge";
 import { RoleGuard } from "@/components/RoleGuard";
 import { AiPlaybookGenerateDialog } from "@/components/AiPlaybookGenerateDialog";
@@ -25,6 +25,9 @@ import { apiJson, apiRequest } from "@/lib/queryClient";
 import { ObservablePivots } from "@/components/ObservablePivots";
 import { copyText } from "@/lib/copyText";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/hooks/useAuth";
+import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
+import { extractObservablesFrom, logSearchHref } from "@/lib/observables";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import {
@@ -1384,7 +1387,11 @@ function ContributingAlerts({ logs }: { logs: LogEntry[] }) {
 // when one exists (auto-created for high/critical, or by SOAR/hand) and
 // "Create Case" otherwise — either way, one click lands on the case command
 // center with the full timeline and everything automation did.
-export function LinkedCaseButton({ offense }: { offense: Offense }) {
+export function LinkedCaseButton({ offense, actionRef }: {
+  offense: Offense;
+  /** Filled with the button's own action (open the case, or create one) so a key can press it. */
+  actionRef?: MutableRefObject<(() => void) | null>;
+}) {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -1423,6 +1430,18 @@ export function LinkedCaseButton({ offense }: { offense: Offense }) {
       toast({ title: "Failed to create case", description: err?.message || "Operation failed", variant: "destructive" });
     },
   });
+
+  // The page's `c` key presses THIS button's action, through the ref, so there
+  // is one copy of open-or-create. Declared here, above the early return,
+  // for the same hook-order reason as the mutation.
+  useEffect(() => {
+    if (!actionRef) return;
+    actionRef.current = () => {
+      if (existing) setLocation(`/cases/${existing.id}`);
+      else if (!linkedLoading && !createCase.isPending) createCase.mutate();
+    };
+    return () => { actionRef.current = null; };
+  }, [actionRef, existing, linkedLoading, createCase, setLocation]);
 
   // Until the lookup answers, don't offer "Create Case" — a click during the
   // load window would fork a duplicate case for an offense that has one.
@@ -1885,12 +1904,30 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
+// The case page taught these; the offense page answers the same ones. The
+// help sheet is rendered from this list, and tests/offense-page-keys.test.ts
+// derives the keys the handler handles from its switch and demands they match.
+const OFFENSE_SHORTCUTS: ReadonlyArray<Shortcut> = [
+  ["a", "Assign to me"],
+  ["i", "Mark investigating (acknowledge)"],
+  ["r", "Mark resolved"],
+  ["s", "Search the logs for this offense's first observable"],
+  ["t", "Tune — propose a suppression rule from this offense"],
+  ["c", "Open the investigation case, or open one"],
+  ["u", "Back up to the offense queue"],
+  ["?", "This list"],
+];
+
 export default function OffenseDetail() {
   const { id } = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [tuneOpen, setTuneOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const linkedCaseAction = useRef<(() => void) | null>(null);
+  const { user } = useAuth();
+  const myUserId: string | undefined = (user as any)?.id ?? (user as any)?.claims?.sub ?? undefined;
 
   const {
     data: offense,
@@ -1983,6 +2020,68 @@ export default function OffenseDetail() {
       toast({ title: "Could not change status", description: err?.message || "Operation failed", variant: "destructive" }),
   });
 
+  // The first thing `s` will search for — the same extraction the Observables
+  // panel below renders, so the key and the panel cannot disagree.
+  const firstObservable = extractObservablesFrom(offense?.title, offense?.description, offense?.impactAssessment)[0];
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const tag = t?.tagName?.toLowerCase();
+      // Never steal a keystroke from something being typed into — the note box,
+      // the assignee picker, a dialog.
+      if (tag === "input" || tag === "textarea" || tag === "select" || t?.isContentEditable) return;
+      if (tuneOpen || shortcutsOpen) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!offense) return;
+      const frozen = isFrozenStatus(offense.status);
+      const refuse = () => toast({ title: "Frozen", description: `This offense is ${offense.status?.replace("_", " ")} — a terminal state the server will not change.` });
+
+      switch (e.key) {
+        case "a":
+          e.preventDefault();
+          if (frozen) { refuse(); return; }
+          if (myUserId && offense.assignedTo !== myUserId) assign.mutate(myUserId);
+          else toast({ title: "Already yours", description: offense.title });
+          return;
+        case "i":
+          e.preventDefault();
+          if (frozen) { refuse(); return; }
+          if (offense.status !== "investigating") setStatus.mutate("investigating");
+          return;
+        case "r":
+          e.preventDefault();
+          if (frozen) { refuse(); return; }
+          if (offense.status !== "resolved") setStatus.mutate("resolved");
+          return;
+        case "s":
+          e.preventDefault();
+          if (firstObservable) setLocation(logSearchHref(firstObservable.value));
+          else toast({ title: "Nothing to search", description: "This offense names no address, hash, domain or CVE." });
+          return;
+        case "t":
+          e.preventDefault();
+          setTuneOpen(true);
+          return;
+        case "c":
+          e.preventDefault();
+          linkedCaseAction.current?.();
+          return;
+        case "u":
+          e.preventDefault();
+          setLocation("/offenses");
+          return;
+        case "?":
+          e.preventDefault();
+          setShortcutsOpen(true);
+          return;
+        default:
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [offense, myUserId, firstObservable, tuneOpen, shortcutsOpen, assign, setStatus, setLocation, toast]);
+
   const exportForensic = useMutation({
     // The server streams the report as raw text/html (not JSON), so apiJson would
     // short-circuit any non-JSON response to null and discard the whole report.
@@ -2069,7 +2168,7 @@ export default function OffenseDetail() {
 
                 <div className="flex gap-2">
                   {/* The investigation case for this offense — open it, or open one */}
-                  <LinkedCaseButton offense={offense} />
+                  <LinkedCaseButton offense={offense} actionRef={linkedCaseAction} />
                   {/* Tune from the ISSUE, which is where most noise is recognised:
                       an offense that fires nightly is obvious here long before
                       anyone opens a case for it — and if it is tuned here, the
@@ -2410,6 +2509,11 @@ export default function OffenseDetail() {
           proposalsUrl={`/api/siem/offenses/${offense.id}/tuning-proposals`}
           originLabel={`offense ${String(offense.id).slice(0, 8)}`}
           originOffenseId={offense.id}
+        />
+        <ShortcutsDialog
+          open={shortcutsOpen}
+          onClose={() => setShortcutsOpen(false)}
+          shortcuts={OFFENSE_SHORTCUTS}
         />
       </div>
     </RoleGuard>

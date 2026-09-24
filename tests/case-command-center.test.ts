@@ -146,7 +146,7 @@ ok(/setLocation\(`\/offenses\/\$\{c\.offenseId\}`\)/.test(casesPage),
   "…with working offense deep links");
 ok(/useEffect\(\(\) => \{ setSelected\(new Set\(\)\); \}, \[casePage/.test(casesPage),
   "…and the bulk-action selection clears on page/filter change (no off-screen victims)");
-ok(/<LinkedCaseButton offense=\{offense\} \/>/.test(offenseDetail) && /button-create-case-from-offense/.test(offenseDetail),
+ok(/<LinkedCaseButton offense=\{offense\}(?: actionRef=\{linkedCaseAction\})? \/>/.test(offenseDetail) && /button-create-case-from-offense/.test(offenseDetail),
   "the offense page has the Case / Create Case control — the one-click path from a fired offense to its case");
 
 console.log("\n=== hardening from the adversarial review of this feature ===");

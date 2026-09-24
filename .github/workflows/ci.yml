@@ -1531,6 +1531,11 @@ jobs:
       # deep link and forget everything else.
       - name: Log Search remembers its last run across Back
         run: npx tsx tests/log-search-remembers-its-run.test.ts
+      # The offense page binds the case page's key vocabulary (a i r s t c u ?)
+      # with the same typing/dialog guards; the help sheet must list exactly
+      # the keys the handler handles, derived from its switch.
+      - name: The offense page answers the same keys as the case page
+        run: npx tsx tests/offense-page-keys.test.ts
       - name: Icon-only action buttons have an accessible name (aria-label) — 2.550 audit A11Y-001..035
         run: npx tsx tests/a11y-icon-button-labels.test.ts
       - name: No license wall on authenticated root route

@@ -7285,6 +7285,14 @@ state; the server stamps the time-to-resolve on the first resolution, keeps it
 if you close later, clears it if you reopen, and refuses any change at all to a
 closed or false-positive offense. Both controls disable there rather than fail.
 
+**And the offense page answers the keys the case page taught you.** `a`
+assigns it to you, `i` marks it investigating, `r` resolves it, `s` searches
+the logs for its first observable, `t` opens Tune, `c` opens its case or
+creates one, `u` goes back to the queue, `?` lists them. Nothing is stolen
+from a field you are typing into, and a closed or false-positive offense
+answers `i` and `r` with why it will not change rather than with a request
+the server refuses.
+
 ### 12. Pivot from a case straight into the logs
 
 The first question anyone asks about a case is *what else did this touch?* — and
