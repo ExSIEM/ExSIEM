@@ -21,6 +21,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiJson, apiRequest } from "@/lib/queryClient";
+import { ObservablePivots } from "@/components/ObservablePivots";
 import { copyText } from "@/lib/copyText";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -2115,6 +2116,14 @@ export default function OffenseDetail() {
                   <ThreatBreakdownPie artifacts={artifacts} />
                 </CardContent>
               </Card>
+
+              {/* Same one-click pivot the case page carries: an offense names
+                  the same addresses, hashes and domains, and until this existed
+                  the palette was the only way to get any of them into a search. */}
+              <ObservablePivots
+                sources={[offense.title, offense.description, offense.impactAssessment]}
+                className="bg-card border-border"
+              />
 
               {/* Offense Overview / description */}
               {offense.description && (

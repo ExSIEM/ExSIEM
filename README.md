@@ -7086,7 +7086,33 @@ Everything else on the queue is a key, so eyes stay on the screen:
 
 Keys are ignored while you are typing in a field or a dialog is open.
 
-### 8. The scoreboard keeps itself
+### 8. Pivot from a case straight into the logs
+
+The first question anyone asks about a case is *what else did this touch?* — and
+answering it used to cost five interactions: select the address, copy it, open
+the palette, paste, enter. ExSIEM ships Log Search, ExQL, saved searches, a hunt
+workbench and federated search, and the ⌘K palette was the only thing in the
+product that could put a value into any of them.
+
+**A case now reads its own words and offers them.** Open a case and the
+**Observables** panel lists every IP address, file hash, domain, mailbox and CVE
+named in its title, description and evidence:
+
+- **Click a chip** → Log Search runs for that value.
+- **Click the terminal button beside it** → ExQL opens pre-filled, for when the
+  answer needs a query rather than a lookup. Refine, don't retype.
+
+Offense pages carry the same panel. A record with nothing to pivot on shows no
+panel at all rather than an empty one.
+
+The extraction is deliberately conservative, because a chip that leads nowhere
+teaches people the whole row is noise: IPv4 octets are range-checked (so
+`999.1.1.1`, and this product's own `2.1341.0` version string, are not
+addresses), and a "domain" whose last label is a file extension is a filename —
+`evil.exe`, `invoice.pdf` and `dump.zip` never become chips. A 64-character hash
+is offered once, not also as the shorter runs inside it.
+
+### 9. The scoreboard keeps itself
 
 ExSIEM scores analysts — points, ranks, badges, streaks, a leaderboard and a
 team summary — and the point of that is to make people faster, not to decorate a

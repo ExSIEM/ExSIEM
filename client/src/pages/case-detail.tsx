@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiUpload } from "@/lib/queryClient";
+import { ObservablePivots } from "@/components/ObservablePivots";
 import {
   MessageSquare,
   RefreshCw,
@@ -1417,6 +1418,21 @@ export default function CaseDetailPage() {
             <div className="space-y-4">
               {/* AI hand-off briefing, persisted to the timeline */}
               <AiBriefingCard caseId={caseData.id} activities={activities} />
+
+              {/* Every address, hash, domain, mailbox and CVE this case names —
+                  one click to the logs for it. Placed ABOVE the offense and the
+                  info card because "what else did this touch?" is the first
+                  question asked about a case, and it used to cost five
+                  interactions (select, copy, open the palette, paste, enter).
+                  Reads the case's own words plus its evidence; renders nothing
+                  when there is nothing to pivot on. */}
+              <ObservablePivots
+                sources={[
+                  caseData.title,
+                  caseData.description,
+                  ...(caseData.evidence ?? []).flatMap((e) => [e.title, e.description, e.content]),
+                ]}
+              />
 
               {/* Linked offense — severity, live status, AI narrative, deep link */}
               {caseData.offenseId && <LinkedOffenseCard offenseId={caseData.offenseId} />}
