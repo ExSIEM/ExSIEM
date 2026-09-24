@@ -1536,6 +1536,11 @@ jobs:
       # the keys the handler handles, derived from its switch.
       - name: The offense page answers the same keys as the case page
         run: npx tsx tests/offense-page-keys.test.ts
+      # The offense queue binds the case queue's keys (j k Enter a i x / Esc ?)
+      # over a cursor that resets when the rows under it change; the sheet must
+      # list exactly what the handler handles, derived from its switch.
+      - name: The offense queue answers the same keys as the case queue
+        run: npx tsx tests/offense-queue-keys.test.ts
       - name: Icon-only action buttons have an accessible name (aria-label) — 2.550 audit A11Y-001..035
         run: npx tsx tests/a11y-icon-button-labels.test.ts
       - name: No license wall on authenticated root route

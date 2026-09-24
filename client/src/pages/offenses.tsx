@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -54,7 +54,9 @@ import {
   UserPlus,
   ListChecks
 } from "lucide-react";
-import { Link, useSearch } from "wouter";
+import { Link, useSearch, useLocation } from "wouter";
+import { useAuth } from "@/hooks/useAuth";
+import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { decodeQueueState, encodeQueueState, syncQueueUrl, OFFENSE_QUEUE_SPEC } from "@/lib/queueUrlState";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -433,6 +435,21 @@ function EntityDossierDialog({ entity, onClose }: { entity: { type: string; valu
   );
 }
 
+// The case queue taught these; the offense queue answers the same ones. The
+// help sheet is rendered from this list, and tests/offense-queue-keys.test.ts
+// derives the keys the handler handles from its switch and demands they match.
+const OFFENSE_QUEUE_SHORTCUTS: ReadonlyArray<Shortcut> = [
+  ["j / ↓", "Move down the queue"],
+  ["k / ↑", "Move up the queue"],
+  ["Enter", "Open the offense under the cursor — its page, where a i r s t c u work"],
+  ["a", "Assign the offense under the cursor to me"],
+  ["i", "Acknowledge the offense under the cursor (mark investigating)"],
+  ["x", "Select the offense under the cursor (for bulk actions)"],
+  ["/", "Jump to search"],
+  ["Esc", "Clear the cursor and the selection"],
+  ["?", "This list"],
+];
+
 export default function OffensesPage() {
   const [selectedOffense, setSelectedOffense] = useState<Offense | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
@@ -486,6 +503,15 @@ export default function OffensesPage() {
   // detector had to be worked one row at a time, or not at all, which is how a
   // queue stops being a queue.
   const [selectedOffenseIds, setSelectedOffenseIds] = useState<Set<string>>(new Set());
+  // Which row the keyboard is on. -1 = nothing focused yet, so the first `j`
+  // lands on the top of the queue.
+  const [cursor, setCursor] = useState(-1);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const [, setLocation] = useLocation();
+  const { user } = useAuth();
+  const myUserId: string | undefined = (user as any)?.id ?? (user as any)?.claims?.sub ?? undefined;
   const clearSelection = () => setSelectedOffenseIds(new Set());
   const toggleOffense = (id: string) => {
     setSelectedOffenseIds((prev) => {
@@ -1168,6 +1194,99 @@ export default function OffensesPage() {
     });
   };
 
+  // The cursor means nothing once the rows under it change: a new page, a new
+  // filter, a new search. -1 again, so the next `j` starts from the top.
+  useEffect(() => { setCursor(-1); }, [offensePage, debouncedSearch, statusFilter, severityFilter]);
+  useEffect(() => {
+    if (cursor < 0) return;
+    rowRefs.current[cursor]?.scrollIntoView({ block: "nearest" });
+  }, [cursor]);
+
+  const openCursor = useCallback((idx: number) => {
+    const o = offenses[idx];
+    if (o) setLocation(`/offenses/${o.id}`);
+  }, [offenses, setLocation]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // Never steal a keystroke from something being typed into, and never from
+      // a modal — a dialog owns the keyboard while it is open.
+      const t = e.target as HTMLElement | null;
+      const tag = t?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || t?.isContentEditable) {
+        if (e.key === "Escape") (t as HTMLElement).blur();
+        return;
+      }
+      if (isDetailModalOpen || isCreateModalOpen || isNoteDialogOpen || isArtifactDialogOpen || isLinkLogsDialogOpen || shortcutsOpen) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const last = offenses.length - 1;
+      switch (e.key) {
+        case "j":
+        case "ArrowDown":
+          e.preventDefault();
+          setCursor((i) => Math.min(last, i + 1));
+          return;
+        case "k":
+        case "ArrowUp":
+          e.preventDefault();
+          setCursor((i) => Math.max(0, i - 1));
+          return;
+        case "Enter":
+          if (cursor >= 0) { e.preventDefault(); openCursor(cursor); }
+          return;
+        case "a": {
+          if (cursor < 0) return;
+          e.preventDefault();
+          const o = offenses[cursor];
+          if (!o || !myUserId) return;
+          if (o.status === "closed" || o.status === "false_positive") {
+            toast({ title: "Frozen", description: `${o.title} is ${o.status.replace("_", " ")} — the server will not change it.` });
+            return;
+          }
+          if (o.assignedTo === myUserId) { toast({ title: "Already yours", description: o.title }); return; }
+          updateOffenseMutation.mutate({ id: o.id, data: { assignedTo: myUserId } });
+          return;
+        }
+        case "i": {
+          if (cursor < 0) return;
+          e.preventDefault();
+          const o = offenses[cursor];
+          if (!o) return;
+          if (o.status === "closed" || o.status === "false_positive") {
+            toast({ title: "Frozen", description: `${o.title} is ${o.status.replace("_", " ")} — the server will not change it.` });
+            return;
+          }
+          if (o.status !== "investigating") handleStatusChange(o.id, "investigating");
+          return;
+        }
+        case "x": {
+          if (cursor < 0) return;
+          e.preventDefault();
+          const o = offenses[cursor];
+          if (o) toggleOffense(o.id);
+          return;
+        }
+        case "/":
+          e.preventDefault();
+          searchRef.current?.focus();
+          return;
+        case "?":
+          e.preventDefault();
+          setShortcutsOpen(true);
+          return;
+        case "Escape":
+          setCursor(-1);
+          setSelectedOffenseIds(new Set());
+          return;
+        default:
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [offenses, cursor, myUserId, isDetailModalOpen, isCreateModalOpen, isNoteDialogOpen, isArtifactDialogOpen,
+      isLinkLogsDialogOpen, shortcutsOpen, openCursor, updateOffenseMutation, toast]);
+
   const handleSeverityChange = (offenseId: string, newSeverity: string) => {
     // Optimistic update for immediate UI feedback
     if (selectedOffense && selectedOffense.id === offenseId) {
@@ -1231,6 +1350,7 @@ export default function OffensesPage() {
                   <div className="relative">
                     <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                     <Input
+                      ref={searchRef}
                       placeholder="Search by ID, title, description, or category…"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
@@ -1403,11 +1523,13 @@ export default function OffensesPage() {
               )}
 
               <div className="space-y-4">
-                {filteredOffenses.map((offense: Offense) => (
-                  <div 
+                {filteredOffenses.map((offense: Offense, idx: number) => (
+                  <div
                     key={offense.id}
-                    className="border rounded-lg p-4 hover:bg-muted cursor-pointer transition-colors"
-                    onClick={() => openOffenseDetail(offense)}
+                    ref={(el) => { rowRefs.current[idx] = el; }}
+                    data-cursor={idx === cursor ? "true" : undefined}
+                    className={`border rounded-lg p-4 hover:bg-muted cursor-pointer transition-colors${idx === cursor ? " ring-2 ring-primary bg-muted/60" : ""}`}
+                    onClick={() => { setCursor(idx); openOffenseDetail(offense); }}
                   >
                     <div className="flex items-start justify-between">
                       {/* The checkbox must not open the row it is sitting on. */}
@@ -2577,6 +2699,11 @@ export default function OffensesPage() {
             </DialogContent>
           </Dialog>
         </PageContainer>
+        <ShortcutsDialog
+          open={shortcutsOpen}
+          onClose={() => setShortcutsOpen(false)}
+          shortcuts={OFFENSE_QUEUE_SHORTCUTS}
+        />
       </div>
     </RoleGuard>
   );

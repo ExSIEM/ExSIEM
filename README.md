@@ -7291,7 +7291,10 @@ the logs for its first observable, `t` opens Tune, `c` opens its case or
 creates one, `u` goes back to the queue, `?` lists them. Nothing is stolen
 from a field you are typing into, and a closed or false-positive offense
 answers `i` and `r` with why it will not change rather than with a request
-the server refuses.
+the server refuses. The offense **queue** answers the case queue's keys too:
+`j`/`k` move a cursor, `Enter` opens the offense, `a` assigns it to you, `i`
+acknowledges it, `x` selects it for a bulk action, `/` jumps to search, `?`
+lists them.
 
 ### 12. Pivot from a case straight into the logs
 
