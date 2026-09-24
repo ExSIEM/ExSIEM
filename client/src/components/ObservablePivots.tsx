@@ -19,6 +19,9 @@
  * #StumpIndustriesLLC;)
  */
 import { useLocation } from "wouter";
+import { useQuery } from "@tanstack/react-query";
+import { apiJson } from "@/lib/queryClient";
+import { intelBatchBody, verdictBadge, hasPending, INTEL_BATCH_URL, type IntelVerdictMap } from "@/lib/observableIntel";
 import { Search, Terminal, Fingerprint } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -49,6 +52,17 @@ export function ObservablePivots({
 }) {
   const [, setLocation] = useLocation();
   const observables = extractObservablesFrom(...sources);
+  // Judged once per record through the route the threat-intel feeds answer;
+  // asked again while any verdict is still pending. Declared before the
+  // early return below — hooks are counted per render.
+  const intelBody = intelBatchBody(observables);
+  const { data: verdicts } = useQuery<IntelVerdictMap>({
+    queryKey: [INTEL_BATCH_URL, intelBody.indicators.join(",")],
+    queryFn: () => apiJson<IntelVerdictMap>(INTEL_BATCH_URL, "POST", intelBatchBody(observables)),
+    enabled: intelBody.indicators.length > 0,
+    staleTime: 60_000,
+    refetchInterval: (q) => (hasPending(q.state.data) ? 4000 : false),
+  });
   if (observables.length === 0) return null;
 
   return (
@@ -63,7 +77,10 @@ export function ObservablePivots({
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-wrap gap-1.5">
-        {observables.map((o) => (
+        {observables.map((o) => {
+          const verdict = verdicts?.[o.value] ?? null;
+          const badge = verdictBadge(verdict);
+          return (
           <span key={`${o.kind}:${o.value}`} className="inline-flex items-stretch">
             <Tooltip>
               <TooltipTrigger asChild>
@@ -80,9 +97,27 @@ export function ObservablePivots({
                 >
                   <Search className="h-3 w-3 opacity-60" />
                   {o.value}
+                  {badge && (
+                    <span
+                      data-testid={`observable-verdict-${o.kind}`}
+                      className={cn(
+                        "ml-1 rounded px-1 text-[10px] font-sans leading-4",
+                        badge.tone === "bad" ? "bg-red-600 text-white" : "bg-muted text-muted-foreground",
+                      )}
+                    >
+                      {badge.text}
+                    </span>
+                  )}
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Search the logs for this {o.label}</TooltipContent>
+              <TooltipContent>
+                Search the logs for this {o.label}
+                {verdict?.malicious && (
+                  <span className="block text-red-300">
+                    Known bad — {verdict.sources.join(", ")}{verdict.tags?.length ? ` (${verdict.tags.join(", ")})` : ""}
+                  </span>
+                )}
+              </TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -103,7 +138,8 @@ export function ObservablePivots({
               <TooltipContent>Open ExQL with this {o.label} — refine rather than retype</TooltipContent>
             </Tooltip>
           </span>
-        ))}
+          );
+        })}
       </CardContent>
     </Card>
   );

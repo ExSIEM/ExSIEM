@@ -341,6 +341,45 @@ async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' 
   };
 }
 
+/**
+ * The tenant's OWN threat-intel feeds. ioc_entries holds what the subscribed
+ * feeds ingested (and what analysts added by hand); until now enrichment never
+ * looked at it, so an address on a subscribed feed was reported clean on any
+ * install without external keys, and merely "as the feed says" on the rest.
+ * STRICTLY tenant-scoped, active rows only, case-insensitive on the value.
+ */
+async function localFeedMatch(indicator: string, tenantId: string): Promise<Partial<EnrichmentResult> | null> {
+  try {
+    const res = await db.execute(sql`
+      SELECT threat_level, source, tags, confidence
+      FROM ioc_entries
+      WHERE tenant_id = ${tenantId}
+        AND is_active = true
+        AND lower(value) = lower(${indicator})
+      LIMIT 5
+    `).then((r: any) => (r.rows ?? r) as Array<{ threat_level: string | null; source: string; tags: string[] | null; confidence: number | null }>)
+      .catch(() => null);
+    if (!res || res.length === 0) return null;
+    const levelConfidence: Record<string, number> = { critical: 95, high: 85, medium: 65, low: 30 };
+    let confidence = 0;
+    let malicious = false;
+    const sources = new Set<string>();
+    const tags = new Set<string>();
+    for (const row of res) {
+      const level = (row.threat_level ?? "medium").toLowerCase();
+      confidence = Math.max(confidence, levelConfidence[level] ?? 50);
+      if (level === "medium" || level === "high" || level === "critical") malicious = true;
+      sources.add(`Threat intel: ${row.source}`);
+      for (const t of row.tags ?? []) tags.add(t);
+      tags.add(level);
+    }
+    return { malicious, confidence, sources: [...sources], tags: [...tags] };
+  } catch (err: any) {
+    log.debug(`IOC feed match failed (non-fatal): ${err?.message ?? String(err)}`);
+    return null;
+  }
+}
+
 // ── Core enrichment function ──────────────────────────────────────────────────
 
 export async function enrichIndicator(indicator: string, tenantId?: string): Promise<EnrichmentResult | null> {
@@ -364,8 +403,14 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
   const type = detectType(indicator);
   if (!type) return null;
 
-  // Skip enrichment for private IPs (no external calls needed)
-  if (type === 'ip' && isPrivateIp(indicator)) {
+  // The tenant's own feeds first, and BEFORE the private/reserved shortcut: a
+  // feed that lists an internal host, or a documentation-range address, is a
+  // verdict about this estate, not an address to file under "private".
+  const feed = tenantId ? await localFeedMatch(indicator, tenantId) : null;
+
+  // Skip enrichment for private IPs (no external calls needed) — unless a feed
+  // has something to say about it.
+  if (type === 'ip' && isPrivateIp(indicator) && !feed) {
     const result: EnrichmentResult = {
       indicator,
       type,
@@ -442,6 +487,15 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
         if (r.asn && !merged.asn) merged.asn = r.asn;
       }
     }
+  }
+
+  // The feed hit, under EITHER branch: OR-ed into the verdict the way a
+  // VirusTotal detection is, never overridden by a clean score elsewhere.
+  if (feed) {
+    merged.malicious = merged.malicious || feed.malicious;
+    merged.confidence = Math.max(merged.confidence ?? 0, feed.confidence ?? 0);
+    merged.sources = [...new Set([...(merged.sources ?? []), ...(feed.sources ?? [])])];
+    merged.tags = [...new Set([...(merged.tags ?? []), ...(feed.tags ?? [])])];
   }
 
   const result: EnrichmentResult = {

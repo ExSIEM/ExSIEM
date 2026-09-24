@@ -7315,6 +7315,15 @@ named in its title, description and evidence:
 Offense pages carry the same panel. A record with nothing to pivot on shows no
 panel at all rather than an empty one.
 
+**And every chip carries a verdict.** The Observables panel asks the threat-intel
+enrichment for its addresses, hashes and domains, and a chip that is
+**known bad** says so in red with the number of sources; hover it for which feeds and
+which tags. That enrichment now consults your *own* threat-intel feeds — the
+indicators the platform ingested for exactly this question — so a match on a
+subscribed feed is a verdict on the case page, not a lookup one page away. It
+used to answer only from VirusTotal and AbuseIPDB when keys were configured, and
+from a local heuristic when they were not, and never from the feeds.
+
 The extraction is deliberately conservative, because a chip that leads nowhere
 teaches people the whole row is noise: IPv4 octets are range-checked (so
 `999.1.1.1`, and this product's own `2.1341.0` version string, are not

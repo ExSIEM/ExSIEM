@@ -2374,6 +2374,13 @@ jobs:
       # each list is bounded. Then pins the palette to those URLs.
       - name: The ⌘K palette finds cases and offenses by a word of their title
         run: npx tsx tests/palette-finds-records.test.ts
+      # Drives POST /api/ioc/enrich/batch with the body the Observables panel
+      # builds, against seeded ioc_entries rows: this tenant's feed hit is
+      # malicious and names the feed, another tenant's identical indicator does
+      # not leak, an inactive row is not a hit. Enrichment never consulted the
+      # tenant's own feeds before this.
+      - name: Case observables carry a threat-intel verdict that knows the tenant's own feeds
+        run: npx tsx tests/observable-intel-verdicts.test.ts
       # Drives POST /api/siem/suppression-rules as a content developer and reads
       # the case timeline back: a rule tuned from a case leaves a
       # suppression_created row, the case is rescored (that row is a triage
