@@ -48,15 +48,28 @@ async function main() {
   const matchedIoc = { value: IP, severity: "high", description: "Tor exit node", tenantId: T };
 
   // fireIocAlert is fire-and-forget (void) — it kicks off the alert insert + the
-  // detection_count UPDATE. Poll briefly for the async UPDATE to land.
+  // detection_count UPDATE. Poll for the async UPDATE to land.
+  //
+  // THE BUDGET USED TO BE 2 SECONDS (40 × 50ms) AND THAT WAS NOT ENOUGH ON A
+  // LOADED RUNNER. CI run 3059's unwired lane reported 218 passed, 1 failed,
+  // and this was the one: `detection_count to 1 (got 0)` plus `last_seen
+  // advances`. What proves it was the WAIT and not the mechanism is the
+  // assertion that did NOT fail — the second match reached 2, which is only
+  // reachable if the first increment landed. It landed after the window closed.
+  //
+  // The lane runs 218 files serially against one Postgres whose usable
+  // max_connections is 97 against an assumed 100, so a fire-and-forget write
+  // can sit behind a busy pool for longer than two seconds. The budget is now
+  // fifteen seconds at the same cadence: still bounded, no longer a race the
+  // machine's load decides.
   fireIocAlert(log, T, IP, "IP", matchedIoc as any);
-  let c = 0; for (let i = 0; i < 40 && c < 1; i++) { await sleep(50); c = await detCount(); }
+  let c = 0; for (let i = 0; i < 300 && c < 1; i++) { await sleep(50); c = await detCount(); }
   ok(c === 1, `first match increments detection_count to 1 (got ${c})`);
   ok(await lastSeen() > before, "last_seen advances on a match");
 
   // A second match increments again (per-hit counter).
   fireIocAlert(log, T, IP, "IP", matchedIoc as any);
-  let c2 = 1; for (let i = 0; i < 40 && c2 < 2; i++) { await sleep(50); c2 = await detCount(); }
+  let c2 = 1; for (let i = 0; i < 300 && c2 < 2; i++) { await sleep(50); c2 = await detCount(); }
   ok(c2 === 2, `second match increments detection_count to 2 (got ${c2})`);
 
   // An inactive IOC is not counted (matcher already scopes to is_active, and the
