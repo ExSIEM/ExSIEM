@@ -2313,6 +2313,12 @@ jobs:
       # activities route still refuses the type by hand.
       - name: Silencing a pattern from a case or an offense is recorded on it
         run: npx tsx tests/suppression-origin.test.ts
+      # The three bulk offense routes had no client caller at all. This drives
+      # them for real: the terminal-state guard, the per-row COALESCE that keeps
+      # each offense's FIRST resolution time (so a bulk close cannot inflate
+      # MTTR), tenant scoping of both the ids and the assignee.
+      - name: The offense queue can be worked in bulk, without reopening what is closed or inflating MTTR
+        run: npx tsx tests/offense-bulk-actions.test.ts
       # Every integration masks its secret on read. Eight modules handled the
       # UPDATE round-trip ("*** means unchanged"); none handled CREATE, where
       # there is no stored value to keep — so the placeholder was encrypted and

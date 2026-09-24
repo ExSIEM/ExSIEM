@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Slider } from "@/components/ui/slider";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { copyText } from "@/lib/copyText";
@@ -49,7 +50,9 @@ import {
   Image,
   File,
   Upload,
-  X
+  X,
+  UserPlus,
+  ListChecks
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -470,6 +473,59 @@ export default function OffensesPage() {
   });
   const { toast } = useToast();
   const queryClient = useQueryClient();
+
+  // ── Working more than one offense at a time ─────────────────────────────
+  // /api/offenses/bulk/acknowledge, /bulk/close and /bulk/update have existed,
+  // tenant-scoped and MTTR-correct, with NO client caller at all — the alerts
+  // page got its bulk bar and this one never did. So a night of the same noisy
+  // detector had to be worked one row at a time, or not at all, which is how a
+  // queue stops being a queue.
+  const [selectedOffenseIds, setSelectedOffenseIds] = useState<Set<string>>(new Set());
+  const clearSelection = () => setSelectedOffenseIds(new Set());
+  const toggleOffense = (id: string) => {
+    setSelectedOffenseIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const { data: assignableUsers = [] as Array<{ id: string; firstName?: string | null; lastName?: string | null; email?: string | null }> } =
+    useQuery<Array<{ id: string; firstName?: string | null; lastName?: string | null; email?: string | null }>>({
+      queryKey: ["/api/users/assignable"],
+      staleTime: 300_000,
+    });
+
+  const afterBulk = (verb: string) => (data: any) => {
+    toast({
+      title: `${verb} ${data?.updated ?? selectedOffenseIds.size} offense${(data?.updated ?? selectedOffenseIds.size) === 1 ? "" : "s"}`,
+      // The server refuses to reopen what is already closed or a false
+      // positive, so "selected" and "changed" can legitimately differ. Say the
+      // number it actually changed rather than the number you clicked.
+      description: (data?.updated ?? 0) < selectedOffenseIds.size
+        ? `${selectedOffenseIds.size - (data?.updated ?? 0)} were already in a state this does not reopen.`
+        : undefined,
+    });
+    clearSelection();
+    void queryClient.invalidateQueries({ queryKey: ["/api/offenses"], exact: false });
+    void queryClient.invalidateQueries({ queryKey: ["/api/offenses/counts"], exact: false });
+  };
+  const bulkFailed = (what: string) => (e: any) =>
+    toast({ title: `Bulk ${what} failed`, description: e?.message || "Operation failed", variant: "destructive" });
+
+  const bulkAcknowledge = useMutation({
+    mutationFn: () => apiJson<any>("/api/offenses/bulk/acknowledge", "POST", { offenseIds: [...selectedOffenseIds] }),
+    onSuccess: afterBulk("Acknowledged"), onError: bulkFailed("acknowledge"),
+  });
+  const bulkClose = useMutation({
+    mutationFn: () => apiJson<any>("/api/offenses/bulk/close", "POST", { offenseIds: [...selectedOffenseIds] }),
+    onSuccess: afterBulk("Closed"), onError: bulkFailed("close"),
+  });
+  const bulkAssign = useMutation({
+    mutationFn: (assignedTo: string) =>
+      apiJson<any>("/api/offenses/bulk/update", "POST", { offenseIds: [...selectedOffenseIds], assignedTo }),
+    onSuccess: afterBulk("Assigned"), onError: bulkFailed("assign"),
+  });
   const { subscribe } = useWebSocket();
 
   // Subscribe to real-time offense + attack chain events. Coalesced so an
@@ -1271,6 +1327,64 @@ export default function OffensesPage() {
               </CardDescription>
             </CardHeader>
             <CardContent>
+              {/* Select-all covers THIS PAGE, and says so: the list is paged
+                  server-side, so "all" cannot honestly mean the whole estate. */}
+              {filteredOffenses.length > 0 && (
+                <div className="flex items-center gap-2 pb-3 text-sm">
+                  <Checkbox
+                    checked={selectedOffenseIds.size > 0 && filteredOffenses.every((o: Offense) => selectedOffenseIds.has(o.id))}
+                    onCheckedChange={(v) =>
+                      setSelectedOffenseIds(v ? new Set(filteredOffenses.map((o: Offense) => o.id)) : new Set())}
+                    aria-label="Select every offense on this page"
+                    data-testid="checkbox-select-all-offenses"
+                  />
+                  <span className="text-muted-foreground">
+                    {selectedOffenseIds.size > 0
+                      ? `${selectedOffenseIds.size} selected on this page`
+                      : `Select all ${filteredOffenses.length} on this page`}
+                  </span>
+                </div>
+              )}
+
+              {selectedOffenseIds.size > 0 && (
+                <div className="flex flex-wrap items-center gap-2 mb-4 p-3 rounded-lg border bg-muted/50" data-testid="bar-offense-bulk-actions">
+                  <ListChecks className="h-4 w-4 text-muted-foreground" />
+                  <span className="text-sm font-medium">{selectedOffenseIds.size} offense{selectedOffenseIds.size === 1 ? "" : "s"}</span>
+                  <Button
+                    size="sm" variant="outline" data-testid="button-bulk-acknowledge"
+                    disabled={bulkAcknowledge.isPending}
+                    onClick={() => bulkAcknowledge.mutate()}
+                    title="Move these to investigating — the state that says somebody has them"
+                  >
+                    {bulkAcknowledge.isPending ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Eye className="h-3 w-3 mr-1" />}
+                    Acknowledge
+                  </Button>
+                  <Button
+                    size="sm" variant="outline" data-testid="button-bulk-close"
+                    disabled={bulkClose.isPending}
+                    onClick={() => bulkClose.mutate()}
+                    title="Close them. Each keeps its FIRST resolution time, so MTTR is not inflated by the close"
+                  >
+                    {bulkClose.isPending ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <CheckCircle className="h-3 w-3 mr-1" />}
+                    Close
+                  </Button>
+                  <Select onValueChange={(v) => bulkAssign.mutate(v)} disabled={bulkAssign.isPending}>
+                    <SelectTrigger className="h-8 w-[170px] text-xs" data-testid="select-bulk-assign" aria-label="Assign the selected offenses to an analyst">
+                      {bulkAssign.isPending ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <UserPlus className="h-3 w-3 mr-1 shrink-0" />}
+                      <SelectValue placeholder="Assign to…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {assignableUsers.map((u) => (
+                        <SelectItem key={u.id} value={u.id}>
+                          {u.firstName && u.lastName ? `${u.firstName} ${u.lastName}` : u.email ?? u.id}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button size="sm" variant="ghost" onClick={clearSelection} data-testid="button-bulk-clear">Clear</Button>
+                </div>
+              )}
+
               <div className="space-y-4">
                 {filteredOffenses.map((offense: Offense) => (
                   <div 
@@ -1279,6 +1393,15 @@ export default function OffensesPage() {
                     onClick={() => openOffenseDetail(offense)}
                   >
                     <div className="flex items-start justify-between">
+                      {/* The checkbox must not open the row it is sitting on. */}
+                      <div className="pr-3 pt-1" onClick={(e) => e.stopPropagation()}>
+                        <Checkbox
+                          checked={selectedOffenseIds.has(offense.id)}
+                          onCheckedChange={() => toggleOffense(offense.id)}
+                          aria-label={`Select offense ${offense.title}`}
+                          data-testid={`checkbox-offense-${offense.id}`}
+                        />
+                      </div>
                       <div className="flex-1">
                         <div className="flex items-center gap-3 mb-2">
                           <h3 className="font-semibold text-lg">{offense.title}</h3>

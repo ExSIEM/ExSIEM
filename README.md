@@ -7253,6 +7253,13 @@ column is a bare user reference with no tenant of its own, so without it an
 offense could be handed to somebody who cannot even open it. Both places that
 show an owner now print the analyst's name; they used to print the raw user id.
 
+**And the list works in bulk.** Select a page of offenses — one noisy detector's
+whole night — and acknowledge, close, or assign them in one action. Closing in
+bulk keeps each offense's *first* resolution time, so it cannot inflate
+mean-time-to-resolve; anything already closed is not reopened, and the
+confirmation tells you when fewer rows changed than you selected rather than
+claiming them all.
+
 ### 12. Pivot from a case straight into the logs
 
 The first question anyone asks about a case is *what else did this touch?* — and
