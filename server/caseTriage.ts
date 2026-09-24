@@ -142,8 +142,20 @@ async function persist(scored: Array<{ id: string } & CaseTriageResult>, now: Da
 }
 
 /**
- * Rescore specific cases now. Used by the write paths — create, edit, assign,
- * status change — so the score an analyst sees after an action reflects it.
+ * Rescore specific cases now, so the score an analyst sees after an action
+ * reflects it.
+ *
+ * EVERY route that writes something SCORE_SOURCE_SQL reads calls this, not
+ * just the obvious ones. This list said "create, edit, assign, status change"
+ * and stopped, and four routes had grown up outside it: attaching or removing
+ * evidence (evidence_count, ≤9 pts), adding any timeline row
+ * (last_activity_at, ≤6), and linking an offense (risk score + IOC count,
+ * ≤21 — measured live at +20 on one case, most of a priority band). The queue
+ * orders by the stored column, so each of those left it sorting on a number
+ * that was no longer true until the sweeper came round.
+ *
+ * tests/case-triage-freshness.test.ts derives that rule from SCORE_SOURCE_SQL
+ * rather than listing routes, because a list is what went stale here.
  *
  * Deliberately best-effort: a scoring failure must never fail the write that
  * triggered it. A case whose score is briefly stale is a case in the wrong

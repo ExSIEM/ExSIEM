@@ -1009,9 +1009,10 @@ export function registerCaseRoutes(app: any) {
       res.setHeader("X-Total-Count", String(Number((totalRows as any)[0]?.n ?? rows.length)));
 
       // Report the LIVE breach state, computed by the one shared predicate. The
-      // stored flag is a cache with no background sweeper, so OR-ing it in meant a
-      // stale `true` (from a deadline that was later extended, or from a case since
-      // resolved) could never be cleared by anything the operator did.
+      // stored flag is a cache — the sweeper latches it once per breach but
+      // cannot clear it — so OR-ing it in meant a stale `true` (from a deadline
+      // that was later extended, or from a case since resolved) could never be
+      // cleared by anything the operator did.
       const now = Date.now();
       const withLiveSla = rows.map((r: any) => ({
         ...r,
@@ -1519,8 +1520,9 @@ export function registerCaseRoutes(app: any) {
       // wrong) left the case permanently red despite a deadline days in the future,
       // and resolving a breached case left it counted as a live breach forever.
       updates.slaBreached = isSlaBreached(deadlineToCheck, statusToCheck);
-      // The breach may have happened UNOBSERVED since the last write — there is no
-      // background sweeper — including in the very request that resolves the case.
+      // The breach may have happened UNOBSERVED since the last write — the
+      // sweeper runs once a minute and the flag it latches is only a cache —
+      // including in the very request that resolves the case.
       // Evaluate the previous state too, so resolving a silently-breached case
       // still leaves the durable record instead of erasing the breach on the way out.
       const wasBreached = isSlaBreached(prev.slaDeadline, prev.status);
@@ -1715,6 +1717,11 @@ export function registerCaseRoutes(app: any) {
         restored: true,
         description: `Case ${id} restored from the deletion archive`,
       }, req);
+      // A restored case re-enters the queue, and may never have been scored at
+      // all — an unscored row sorts at the bottom of a DESC ordering, which is
+      // the worst possible place for a case somebody deliberately brought back.
+      await rescoreCases([id]);
+
       emitCaseEvent("created", tenantId, { id, restored: true });
       res.json({ message: "Case restored", caseId: id });
     } catch (error: any) {
@@ -1796,6 +1803,11 @@ export function registerCaseRoutes(app: any) {
       await logActivity(id, tenantId, "info_request",
         `Asked ${recipient}${recipientRole ? ` (${recipientRole})` : ""}: ${question.slice(0, 200)}${question.length > 200 ? "…" : ""}`,
         userId, undefined, deliveredVia ?? "not delivered");
+
+      // Asking someone a question is activity on the case: it moves
+      // last_activity_at and so the staleness factor.
+      await rescoreCases([id]);
+
       res.json(row);
     } catch (error: any) {
       caseLog.error(`POST /api/cases/:id/info-requests failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -1834,6 +1846,10 @@ export function registerCaseRoutes(app: any) {
           ? `${row.recipient} answered: ${answer.slice(0, 200)}${answer.length > 200 ? "…" : ""}`
           : `Information request to ${row.recipient} marked ${status}`,
         userId, "pending", status);
+
+      // An answer arriving is the case moving, whoever typed it.
+      await rescoreCases([id]);
+
       res.json(row);
     } catch (error: any) {
       caseLog.error(`POST /api/cases/:id/info-requests/:requestId/answer failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -1862,6 +1878,14 @@ export function registerCaseRoutes(app: any) {
       const tenantId = c.tenantId;
 
       await logActivity(id, tenantId, resolvedType, cappedContent, userId);
+
+      // A timeline entry IS a scoring input: `last_activity_at` drives the
+      // staleness factor, worth up to 6 points. Without this, a case somebody
+      // just worked keeps its "nobody has touched this in days" bonus until
+      // the sweeper reaches it, and stays above cases that really are idle —
+      // the queue pointing the next analyst at the one case that needs them
+      // least.
+      await rescoreCases([id]);
 
       const activities = await db
         .select()
@@ -1954,6 +1978,12 @@ export function registerCaseRoutes(app: any) {
 
       await logActivity(id, tenantId, "evidence_added", `Evidence added: ${title}`, userId);
 
+      // evidence_count is a scoring input (the `evidence_volume` factor, up to
+      // 9 points — measured: a case at 0 evidence scores 20, the same case at
+      // 25 scores 29). Attaching evidence is the analyst saying this one is
+      // real; the queue should agree before the next sweep.
+      await rescoreCases([id]);
+
       const ev = await db.select().from(caseEvidence).where(eq(caseEvidence.id, evidenceId)).limit(1);
       emitCaseEvent("updated", tenantId, { id, evidence: true });
       res.status(201).json(ev[0]);
@@ -2027,6 +2057,10 @@ export function registerCaseRoutes(app: any) {
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
       await logActivity(id, tenantId, "note", `Evidence removed: ${ev[0].title}`, userId);
+
+      // Same factor, the other direction: removing evidence must be able to
+      // lower the score, or a case only ever climbs.
+      await rescoreCases([id]);
 
       emitCaseEvent("updated", tenantId, { id, evidence: true });
       res.json({ message: "Evidence removed" });
@@ -2144,6 +2178,12 @@ export function registerCaseRoutes(app: any) {
         .set({ evidenceCount: sql`${cases.evidenceCount} + 1`, updatedAt: new Date() })
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
       await logActivity(id, tenantId, "evidence_added", `File attached: ${safeOriginalName} (${(file.size / 1024).toFixed(1)} KB)`, userId);
+
+      // This route bumps evidence_count exactly like POST /:id/evidence, so it
+      // owes the score the same refresh. Found by the derived rule in
+      // tests/case-triage-freshness.test.ts rather than by reading — which is
+      // the argument for deriving it.
+      await rescoreCases([id]);
       auditLog(SecurityEvents.CASE_UPDATED, {
         caseId: id, action: "attachment_added", attachmentId, filename: safeOriginalName, fileSize: file.size,
         description: `File "${safeOriginalName}" attached to case ${id}`,
@@ -2282,6 +2322,12 @@ export function registerCaseRoutes(app: any) {
       await db.update(cases)
         .set({ activityCount: sql`${cases.activityCount} + 1`, updatedAt: new Date() })
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
+      // The brief is written into case_activities, so it moves
+      // last_activity_at the same as any other timeline row. Scoring reads
+      // MAX(created_at) over that table without caring who wrote it, so the
+      // score has to be refreshed here too or the two disagree.
+      await rescoreCases([id]);
+
       emitCaseEvent("updated", tenantId, { id, aiSummary: true });
 
       res.json({ summary: text, modelUsed: (response as any)?.modelUsed ?? null, generatedAt: new Date().toISOString() });
@@ -2357,6 +2403,14 @@ export function registerCaseRoutes(app: any) {
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
       await logActivity(id, tenantId, "linked_offense", `Linked to offense ${offenseId}`, userId, "", offenseId);
+
+      // The biggest single jump the score can take: the linked offense's risk
+      // score and IOC count are worth up to 15 + 6 points, and the scorer reads
+      // them through `LEFT JOIN offenses o ON o.id = c.offense_id`. Measured on
+      // a live database — linking a risk-95, 12-IOC offense moved a case from
+      // 20 to 49, most of a priority band — and until this call the queue kept
+      // sorting it as the unlinked stub it no longer was.
+      await rescoreCases([id]);
 
       const updated = await db.select().from(cases)
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
