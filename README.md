@@ -7183,6 +7183,13 @@ Three things it will not do:
   proposal to hand over instead of a bare error. One write path, one audit
   trail.
 
+And the object you tuned from **says so afterwards**: the case gets a timeline
+entry naming the rule and the exact conditions it silenced, the offense gets a
+note, and both are written by the request that creates the rule rather than by
+the browser — so an entry of that kind always corresponds to a rule that really
+exists. Without it, an alert that stops arriving six weeks later reads as an
+environment that went quiet.
+
 ### 10. Work it without the mouse
 
 Ordering the queue correctly only helps if getting into the work is cheap. The

@@ -2339,6 +2339,7 @@ export default function OffenseDetail() {
           onClose={() => setTuneOpen(false)}
           proposalsUrl={`/api/siem/offenses/${offense.id}/tuning-proposals`}
           originLabel={`offense ${String(offense.id).slice(0, 8)}`}
+          originOffenseId={offense.id}
         />
       </div>
     </RoleGuard>

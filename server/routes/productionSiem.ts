@@ -6802,9 +6802,9 @@ router.get("/compliance/coverage-matrix", isAuthenticated, requireAnalyst, enfor
 
 import {
   getSuppressionRules, createSuppressionRule, deleteSuppressionRule, suggestSuppressionRule,
-  suggestSuppressionRulesFromHistory, isSuppressionField, SUPPRESSION_ALERT_FIELDS,
-} from "../suppressionEngine";
+  suggestSuppressionRulesFromHistory, isSuppressionField, SUPPRESSION_ALERT_FIELDS } from "../suppressionEngine";
 import { registerTuningRoutes } from "../tuningRoutes";
+import { recordSuppressionOrigin } from "../suppressionOrigin";
 registerTuningRoutes(router);   // POST /offenses/:id/tuning-proposals — server/tuningRoutes.ts
 
 // GET /api/siem/suppression-rules — list rules
@@ -6889,6 +6889,9 @@ router.post("/suppression-rules", isAuthenticated, requireContentDev, enforceTen
       expiresAt: expiresAt ? new Date(expiresAt) : undefined,
     });
 
+    // Tuned from a case or an offense? Say so on the object itself — the rule's
+    // description is prose, a timeline row is a record. Best-effort by design.
+    await recordSuppressionOrigin({ tenantId, userId, rule, caseId: req.body.originCaseId, offenseId: req.body.originOffenseId });
     res.status(201).json(rule);
   } catch (err: any) {
     siemLog.error(`Create suppression rule error: ${err?.message ?? String(err)}`, { stack: err?.stack });

@@ -104,7 +104,12 @@ export const caseActivities = pgTable("case_activities", {
     // "asked the manager" entry on the timeline always corresponds to a real row
     // in case_info_requests (the analyst-facing POST /:id/activities rejects it,
     // same as "playbook_run" and "ai_summary").
-    enum: ["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note", "playbook_run", "ai_summary", "info_request"],
+    // "suppression_created" rows are written ONLY by the suppression-rule create
+    // route (server/suppressionOrigin.ts), so "we silenced this pattern" on a
+    // timeline always corresponds to a rule that really exists — the
+    // analyst-facing POST /:id/activities rejects it for the same reason as the
+    // three above.
+    enum: ["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note", "playbook_run", "ai_summary", "info_request", "suppression_created"],
   }).notNull(),
   content: text("content"),
   oldValue: text("old_value"),

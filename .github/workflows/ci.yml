@@ -2306,6 +2306,13 @@ jobs:
       # its own.
       - name: An offense can be assigned from the page it is read on, and never to another tenant's user
         run: npx tsx tests/offense-assignment.test.ts
+      # Drives POST /api/siem/suppression-rules as a content developer and reads
+      # the case timeline back: a rule tuned from a case leaves a
+      # suppression_created row, the case is rescored (that row is a triage
+      # input), another tenant's case is not annotated, and the analyst-facing
+      # activities route still refuses the type by hand.
+      - name: Silencing a pattern from a case or an offense is recorded on it
+        run: npx tsx tests/suppression-origin.test.ts
       # Every integration masks its secret on read. Eight modules handled the
       # UPDATE round-trip ("*** means unchanged"); none handled CREATE, where
       # there is no stored value to keep — so the placeholder was encrypted and

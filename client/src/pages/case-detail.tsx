@@ -1885,6 +1885,7 @@ export default function CaseDetailPage() {
         onClose={() => setTuneOpen(false)}
         proposalsUrl={`/api/cases/${caseData?.id ?? ""}/tuning-proposals`}
         originLabel={`case ${String(caseData?.id ?? "").slice(0, 8)}`}
+        originCaseId={caseData?.id}
       />
       </div>
     </RoleGuard>

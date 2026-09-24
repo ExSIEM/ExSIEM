@@ -74,11 +74,21 @@ export function TuneDialog({
   proposalsUrl,
   /** Named in the created rule so the audit trail says where the decision was made. */
   originLabel,
+  /**
+   * The object being tuned from. Sent with the rule so the SERVER writes the
+   * decision onto that object's timeline — a case activity or an offense note.
+   * The label above is prose inside the rule; this is the record you can ask a
+   * case for while you are working it.
+   */
+  originCaseId,
+  originOffenseId,
 }: {
   open: boolean;
   onClose: () => void;
   proposalsUrl: string;
   originLabel: string;
+  originCaseId?: string;
+  originOffenseId?: string;
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -140,6 +150,8 @@ export function TuneDialog({
         conditions: p.conditions,
         suppressDurationMinutes: 0,
         reason: reason.trim() || `Tuned from ${originLabel}`,
+        originCaseId,
+        originOffenseId,
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["/api/siem/suppression-rules"] });
