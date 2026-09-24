@@ -10978,8 +10978,28 @@ function goCaseWords(src: string, probe: string): string[] {
   const caseRoutes = stripComments(read("server/caseRoutes.ts"));
   ok(/X-Total-Count/.test(caseRoutes) && /count\(\*\)::int/.test(caseRoutes),
     "caseRoutes.ts: GET /api/cases returns a filtered X-Total-Count for pagination");
-  ok(/\$\{cases\.id\}::text ILIKE/.test(caseRoutes),
-    "caseRoutes.ts: case search also matches the case ID (full UUID or short prefix)");
+  // Case search moved out of this route and into server/caseQuery.ts, which is
+  // where the id match lives now — the route builds no text predicate of its
+  // own at all. Pinned where the behaviour IS; what it actually DOES is proved
+  // behaviourally against a live database in tests/case-search.test.ts
+  // ("an id prefix still works", "with or without the leading #").
+  const caseQuery = stripComments(read("server/caseQuery.ts"));
+  // Scoped to the FREE-TEXT builder. A file-wide match passed with the bare-word
+  // id match deleted, because the explicit `id:` field spells the same thing —
+  // so the check was weaker than its message, which is about typing an id into
+  // the box. Both paths are asserted, each where it lives.
+  const freeTextFn = (() => {
+    const i = caseQuery.search(/^function freeText\b/m);
+    if (i < 0) return "";
+    const j = caseQuery.indexOf("\n}", i);
+    return j < 0 ? "" : caseQuery.slice(i, j + 2);
+  })();
+  ok(freeTextFn.length > 200 && /cases\.id::text ILIKE/.test(freeTextFn),
+    "caseQuery.ts: a BARE word searched in the box also matches the case ID (full UUID or short prefix)");
+  ok(/case "id": return \{ sql: sql`\(cases\.id::text ILIKE/.test(caseQuery),
+    "caseQuery.ts: …and `id:` names it explicitly");
+  ok(/buildCaseQuery\(rawQuery/.test(caseRoutes),
+    "caseRoutes.ts: …and the list route runs every search through that one compiler");
   const cases = stripComments(read("client/src/pages/cases.tsx"));
   ok(/CASES_PAGE_SIZE/.test(cases) && /setCasePage/.test(cases) && /debouncedSearch/.test(cases),
     "cases.tsx: server-side paging with Prev/Next and a debounced search (no query per keystroke)");
