@@ -7242,7 +7242,10 @@ through the queue:
 
 So a shift is `t` → work → `r` → `t`, without the pointer and without the list.
 Every key also has a button, because a shortcut nobody is told about is a
-shortcut nobody uses.
+shortcut nobody uses — and those buttons are the **first card** on the case,
+not the sixth: status, assignee, Take next and Tune sit at the top of the right
+column, above the briefing, the observables and the linked offense, so a state
+change never starts with a scroll.
 
 ### 11. Give the issue an owner, from the issue
 

@@ -1506,6 +1506,11 @@ jobs:
       # is catalogue-only, and a stored fold always beats the default.
       - name: The sidebar opens on the analyst's work, not on a taxonomy
         run: npx tsx tests/analyst-sidebar-focus.test.ts
+      # Scoped to the case page's right column: the card holding status,
+      # assignment, Take next and Tune is the FIRST card there, all four
+      # controls survived the move, and every context card is still below it.
+      - name: On a case, the controls come before the context
+        run: npx tsx tests/case-quick-actions-first.test.ts
       - name: Icon-only action buttons have an accessible name (aria-label) — 2.550 audit A11Y-001..035
         run: npx tsx tests/a11y-icon-button-labels.test.ts
       - name: No license wall on authenticated root route

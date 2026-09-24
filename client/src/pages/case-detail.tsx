@@ -1527,94 +1527,13 @@ export default function CaseDetailPage() {
               </Card>
             </div>
 
-            {/* Right column: Briefing, Offense, Info, Evidence, Quick Actions (1/3) */}
+            {/* Right column: Quick Actions FIRST, then briefing, observables, offense,
+                ticket, info, SOAR, evidence (1/3). Status, assignment, Take next and
+                Tune are the controls a case is worked with; they sat sixth in this
+                column, under five cards of context, so on a laptop every state change
+                started with a scroll. Context reads well below the controls; the
+                controls do not read well below the context. */}
             <div className="space-y-4">
-              {/* AI hand-off briefing, persisted to the timeline */}
-              <AiBriefingCard caseId={caseData.id} activities={activities} />
-
-              {/* Every address, hash, domain, mailbox and CVE this case names —
-                  one click to the logs for it. Placed ABOVE the offense and the
-                  info card because "what else did this touch?" is the first
-                  question asked about a case, and it used to cost five
-                  interactions (select, copy, open the palette, paste, enter).
-                  Reads the case's own words plus its evidence; renders nothing
-                  when there is nothing to pivot on. */}
-              <ObservablePivots
-                sources={[
-                  caseData.title,
-                  caseData.description,
-                  ...(caseData.evidence ?? []).flatMap((e) => [e.title, e.description, e.content]),
-                ]}
-              />
-
-              {/* Linked offense — severity, live status, AI narrative, deep link */}
-              {caseData.offenseId && <LinkedOffenseCard offenseId={caseData.offenseId} />}
-
-              {/* Linked Jira / ServiceNow ticket — key, last status, last sync */}
-              <TicketCard caseId={caseData.id} links={caseData.ticketLinks ?? []} />
-
-              {/* Case Info */}
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-base flex items-center gap-2">
-                    <FileText className="h-4 w-4" />
-                    Case Info
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-3 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Assignee</span>
-                    <span className="font-medium">{userLabel(caseData.assignedTo)}</span>
-                  </div>
-                  <Separator />
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Severity</span>
-                    <PriorityBadge priority={caseData.severity} />
-                  </div>
-                  <Separator />
-                  {caseData.category && (
-                    <>
-                      <div className="flex justify-between">
-                        <span className="text-muted-foreground">Category</span>
-                        <span className="capitalize">{caseData.category.replace(/_/g, " ")}</span>
-                      </div>
-                      <Separator />
-                    </>
-                  )}
-                  {caseData.disposition && (
-                    <>
-                      <div className="flex justify-between">
-                        <span className="text-muted-foreground">Disposition</span>
-                        <DispositionBadge disposition={caseData.disposition} />
-                      </div>
-                      <Separator />
-                    </>
-                  )}
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Created</span>
-                    <span>{caseData.createdAt && !isNaN(new Date(caseData.createdAt).getTime()) ? new Date(caseData.createdAt).toLocaleDateString() : "—"}</span>
-                  </div>
-                  {caseData.closedAt && (
-                    <>
-                      <Separator />
-                      <div className="flex justify-between">
-                        <span className="text-muted-foreground">Closed</span>
-                        <span>{!isNaN(new Date(caseData.closedAt).getTime()) ? new Date(caseData.closedAt).toLocaleDateString() : "—"}</span>
-                      </div>
-                    </>
-                  )}
-                  {caseData.resolutionNotes && (
-                    <>
-                      <Separator />
-                      <div>
-                        <span className="text-muted-foreground block mb-1">Resolution Notes</span>
-                        <p className="text-xs whitespace-pre-wrap">{caseData.resolutionNotes}</p>
-                      </div>
-                    </>
-                  )}
-                </CardContent>
-              </Card>
-
               {/* Quick Actions */}
               <Card>
                 <CardHeader className="pb-2">
@@ -1732,6 +1651,93 @@ export default function CaseDetailPage() {
                       <CheckCircle className="mr-2 h-4 w-4" />
                       Mark Resolved
                     </Button>
+                  )}
+                </CardContent>
+              </Card>
+
+
+              {/* AI hand-off briefing, persisted to the timeline */}
+              <AiBriefingCard caseId={caseData.id} activities={activities} />
+
+              {/* Every address, hash, domain, mailbox and CVE this case names —
+                  one click to the logs for it. Placed ABOVE the offense and the
+                  info card because "what else did this touch?" is the first
+                  question asked about a case, and it used to cost five
+                  interactions (select, copy, open the palette, paste, enter).
+                  Reads the case's own words plus its evidence; renders nothing
+                  when there is nothing to pivot on. */}
+              <ObservablePivots
+                sources={[
+                  caseData.title,
+                  caseData.description,
+                  ...(caseData.evidence ?? []).flatMap((e) => [e.title, e.description, e.content]),
+                ]}
+              />
+
+              {/* Linked offense — severity, live status, AI narrative, deep link */}
+              {caseData.offenseId && <LinkedOffenseCard offenseId={caseData.offenseId} />}
+
+              {/* Linked Jira / ServiceNow ticket — key, last status, last sync */}
+              <TicketCard caseId={caseData.id} links={caseData.ticketLinks ?? []} />
+
+              {/* Case Info */}
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <FileText className="h-4 w-4" />
+                    Case Info
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3 text-sm">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Assignee</span>
+                    <span className="font-medium">{userLabel(caseData.assignedTo)}</span>
+                  </div>
+                  <Separator />
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Severity</span>
+                    <PriorityBadge priority={caseData.severity} />
+                  </div>
+                  <Separator />
+                  {caseData.category && (
+                    <>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Category</span>
+                        <span className="capitalize">{caseData.category.replace(/_/g, " ")}</span>
+                      </div>
+                      <Separator />
+                    </>
+                  )}
+                  {caseData.disposition && (
+                    <>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Disposition</span>
+                        <DispositionBadge disposition={caseData.disposition} />
+                      </div>
+                      <Separator />
+                    </>
+                  )}
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Created</span>
+                    <span>{caseData.createdAt && !isNaN(new Date(caseData.createdAt).getTime()) ? new Date(caseData.createdAt).toLocaleDateString() : "—"}</span>
+                  </div>
+                  {caseData.closedAt && (
+                    <>
+                      <Separator />
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Closed</span>
+                        <span>{!isNaN(new Date(caseData.closedAt).getTime()) ? new Date(caseData.closedAt).toLocaleDateString() : "—"}</span>
+                      </div>
+                    </>
+                  )}
+                  {caseData.resolutionNotes && (
+                    <>
+                      <Separator />
+                      <div>
+                        <span className="text-muted-foreground block mb-1">Resolution Notes</span>
+                        <p className="text-xs whitespace-pre-wrap">{caseData.resolutionNotes}</p>
+                      </div>
+                    </>
                   )}
                 </CardContent>
               </Card>
