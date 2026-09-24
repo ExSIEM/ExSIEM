@@ -2339,6 +2339,13 @@ jobs:
       # the page offers are read from the route's own list.
       - name: An offense's state can be changed from the page it is read on
         run: npx tsx tests/offense-status-on-the-page.test.ts
+      # Same harness: drives POST /api/cases/:id/evidence with the exact body
+      # client/src/lib/caseEvidenceFromLog.ts builds for a search row and reads
+      # the row back — evidence_type log_snippet, the RAW line as content, the
+      # case's evidence_count bumped, its timeline written and its triage score
+      # recomputed; another tenant's case refused.
+      - name: A Log Search row is attached to a case as evidence in one click
+        run: npx tsx tests/log-row-to-case-evidence.test.ts
       # Drives POST /api/siem/suppression-rules as a content developer and reads
       # the case timeline back: a rule tuned from a case leaves a
       # suppression_created row, the case is rescored (that row is a triage

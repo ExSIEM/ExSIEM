@@ -9,13 +9,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/hooks/useAuth";
+import { evidenceFromLog, caseEvidenceUrl, myOpenCasesUrl } from "@/lib/caseEvidenceFromLog";
 import { copyText } from "@/lib/copyText";
 import { useRole } from "@/hooks/useRole";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import { localInputToIso } from "@/lib/dates";
-import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles, Building2, Globe } from "lucide-react";
+import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles, Building2, Globe, Paperclip } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { SearchFacetsPanel, type SearchFacetsData } from "@/components/SearchFacets";
@@ -373,6 +375,118 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
   );
 });
 
+/**
+ * A search row, attached to a case as evidence — in one click.
+ *
+ * When the search came from a case (`?case=` on the deep link, set by the
+ * case's Observables panel), the button attaches to THAT case with no further
+ * choice. Otherwise it offers my open cases, highest triage score first. The
+ * body is built by evidenceFromLog(): the RAW line as content when the row
+ * still carries one, the parsed message only when it does not, and the query
+ * that surfaced the row recorded in the description.
+ */
+function AttachToCase({ log, query, fromCaseId, fromCaseTitle }: {
+  log: LogEntry;
+  query: string;
+  fromCaseId: string | null;
+  fromCaseTitle?: string;
+}) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [attachedTo, setAttachedTo] = useState<{ id: string; title: string } | null>(null);
+  const userId = (user as any)?.id as string | undefined;
+
+  const myCases = useQuery<Array<{ id: string; title: string; triageScore?: number; status?: string }>>({
+    queryKey: [userId ? myOpenCasesUrl(userId) : "/api/cases?mine=unknown"],
+    queryFn: () => apiJson(myOpenCasesUrl(userId!)),
+    enabled: !fromCaseId && pickerOpen && !!userId,
+  });
+
+  const attach = useMutation({
+    mutationFn: (target: { id: string; title: string }) =>
+      apiJson(caseEvidenceUrl(target.id), "POST", evidenceFromLog({
+        id: log.id, timestamp: log.timestamp, source: log.source, message: log.message,
+        raw: log.rawPayload?.raw == null ? null : String(log.rawPayload.raw),
+      }, query)).then(() => target),
+    onSuccess: (target) => {
+      setAttachedTo(target);
+      setPickerOpen(false);
+      void queryClient.invalidateQueries({ queryKey: [`/api/cases/${target.id}/evidence`] });
+      void queryClient.invalidateQueries({ queryKey: [`/api/cases/${target.id}`] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/cases"] });
+      toast({ title: `Attached to ${target.title}`, description: "Saved as a log snippet; the case was rescored." });
+    },
+    onError: (err: any) =>
+      toast({ title: "Could not attach", description: err?.message || "Operation failed", variant: "destructive" }),
+  });
+
+  if (attachedTo) {
+    return (
+      <Link href={`/cases/${attachedTo.id}`}>
+        <Button size="sm" variant="outline" className="h-7 text-xs" data-testid="link-attached-case">
+          <Paperclip className="h-3 w-3 mr-1" />
+          Attached — open {attachedTo.title}
+        </Button>
+      </Link>
+    );
+  }
+
+  if (fromCaseId) {
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        className="h-7 text-xs"
+        disabled={attach.isPending}
+        onClick={() => attach.mutate({ id: fromCaseId, title: fromCaseTitle ?? "the case" })}
+        data-testid="button-attach-to-case"
+        title="Attach this line to the case this search came from, as log-snippet evidence"
+      >
+        {attach.isPending ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Paperclip className="h-3 w-3 mr-1" />}
+        Attach to case{fromCaseTitle ? `: ${fromCaseTitle}` : ""}
+      </Button>
+    );
+  }
+
+  return (
+    <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+      <PopoverTrigger asChild>
+        <Button size="sm" variant="outline" className="h-7 text-xs" data-testid="button-attach-to-case" title="Attach this line to one of your open cases as log-snippet evidence">
+          <Paperclip className="h-3 w-3 mr-1" />
+          Add to case…
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 p-2">
+        <div className="text-xs font-medium text-muted-foreground px-1 pb-1">My open cases, highest triage score first</div>
+        {myCases.isLoading && <div className="text-xs text-muted-foreground px-1 py-2">Loading…</div>}
+        {myCases.isError && <div className="text-xs text-red-400 px-1 py-2">Could not load your cases.</div>}
+        {myCases.data && myCases.data.length === 0 && (
+          <div className="text-xs text-muted-foreground px-1 py-2">
+            No open cases are assigned to you. Take one from the queue, or open the case and search from its Observables panel.
+          </div>
+        )}
+        <div className="max-h-64 overflow-y-auto">
+          {(myCases.data ?? []).map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className="w-full text-left rounded px-2 py-1.5 text-xs hover:bg-accent/60 flex items-center gap-2"
+              disabled={attach.isPending}
+              onClick={() => attach.mutate({ id: c.id, title: c.title })}
+              data-testid={`pick-case-${c.id}`}
+            >
+              <span className="font-mono text-[10px] text-muted-foreground w-6 shrink-0">{c.triageScore ?? "–"}</span>
+              <span className="truncate">{c.title}</span>
+            </button>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 export default function LogSearchPage() {
   const [searchQuery, setSearchQuery] = useState("");
   // ── Search modes (V72 UX revamp) ─────────────────────────────────────────
@@ -405,6 +519,9 @@ export default function LogSearchPage() {
   const [sourceFilter, setSourceFilter] = useState("all");
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null);
   const [selectedLog, setSelectedLog] = useState<LogEntry | null>(null);
+  // The case a deep link came from (`?case=`), kept after the URL is cleaned:
+  // Log Search names it and attaches results to it.
+  const [fromCaseId, setFromCaseId] = useState<string | null>(null);
   // Raw vs parsed rendering of the result list. Off by default so the familiar
   // parsed view is unchanged; on, every card shows the verbatim device line.
   const [showRaw, setShowRaw] = useState(false);
@@ -530,6 +647,12 @@ export default function LogSearchPage() {
     : tenantScope === "custom" && selectedTenants.size > 0 ? { tenantIds: Array.from(selectedTenants) }
     : {};
 
+  const fromCase = useQuery<{ id: string; title: string }>({
+    queryKey: [`/api/cases/${fromCaseId}`],
+    queryFn: () => apiJson(`/api/cases/${fromCaseId}`),
+    enabled: !!fromCaseId,
+  });
+
   const searchMutation = useMutation({
     mutationFn: async (searchData: {
       query: string;
@@ -583,8 +706,14 @@ export default function LogSearchPage() {
 
   useEffect(() => {
     let q = "";
-    try { q = new URLSearchParams(searchString).get("q") ?? ""; } catch { q = ""; }
+    let fromCase = "";
+    try {
+      const params = new URLSearchParams(searchString);
+      q = params.get("q") ?? "";
+      fromCase = params.get("case") ?? "";
+    } catch { q = ""; }
     q = q.trim();
+    if (fromCase.trim()) setFromCaseId(fromCase.trim());
     if (!q) return;
     setSearchQuery(q);
     saveQueryToHistory(q);
@@ -821,6 +950,18 @@ export default function LogSearchPage() {
           {isSuperAdmin && tenantsError && (
             <div className="mb-4 bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
               Failed to load tenant list. Please refresh the page.
+            </div>
+          )}
+          {fromCaseId && (
+            <div className="mb-4 rounded-lg border border-blue-500/30 bg-blue-500/5 px-4 py-2 text-sm flex items-center gap-2 flex-wrap" data-testid="banner-from-case">
+              <Paperclip className="h-4 w-4 text-blue-400 shrink-0" />
+              <span>
+                Searching from case <span className="font-medium">{fromCase.data?.title ?? fromCaseId}</span> — open any result and
+                <span className="font-medium"> Attach to case</span> saves it as evidence.
+              </span>
+              <Link href={`/cases/${fromCaseId}`} className="ml-auto text-xs underline text-blue-400 hover:text-blue-300" data-testid="link-back-to-case">
+                Back to the case
+              </Link>
             </div>
           )}
           {/* Search Interface */}
@@ -1737,6 +1878,19 @@ export default function LogSearchPage() {
                   <FileText className="h-5 w-5" />
                   Log Entry Details
                 </DialogTitle>
+                {/* The way BACK to the case. A search opened from a case's
+                    Observables panel attaches here in one click; any other
+                    search offers my open cases. Evidence, not a clipboard. */}
+                {selectedLog && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <AttachToCase
+                      log={selectedLog}
+                      query={searchQuery}
+                      fromCaseId={fromCaseId}
+                      fromCaseTitle={fromCase.data?.title}
+                    />
+                  </div>
+                )}
               </DialogHeader>
               {selectedLog && (
                 <div className="space-y-6">

@@ -7305,6 +7305,14 @@ addresses), and a "domain" whose last label is a file extension is a filename �
 `evil.exe`, `invoice.pdf` and `dump.zip` never become chips. A 64-character hash
 is offered once, not also as the shorter runs inside it.
 
+**And the way back is one click.** A search opened from a case carries the
+case with it: Log Search names it at the top, and any result's detail view has
+**Attach to case**, which saves the line as log-snippet evidence — the raw line
+the device sent when the row still has one, the parsed message only when it
+does not, with the query that surfaced it recorded alongside — and rescores the
+case. A search that did not start from a case offers your open cases instead.
+That used to be copy, back, Add Evidence, Log Snippet, paste, title, save.
+
 ### 13. The scoreboard keeps itself
 
 ExSIEM scores analysts — points, ranks, badges, streaks, a leaderboard and a

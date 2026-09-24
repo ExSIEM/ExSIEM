@@ -1319,7 +1319,7 @@ export default function CaseDetailPage() {
           return;
         case "s":
           e.preventDefault();
-          if (firstObservable) setLocation(logSearchHref(firstObservable.value));
+          if (firstObservable) setLocation(logSearchHref(firstObservable.value, caseData.id));
           else toast({ title: "Nothing to search", description: "This case names no address, hash, domain or CVE." });
           return;
         case "u":
@@ -1667,6 +1667,7 @@ export default function CaseDetailPage() {
                   Reads the case's own words plus its evidence; renders nothing
                   when there is nothing to pivot on. */}
               <ObservablePivots
+                caseId={caseData.id}
                 sources={[
                   caseData.title,
                   caseData.description,

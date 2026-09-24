@@ -1,9 +1,9 @@
 {
-  "total": 3423,
+  "total": 3422,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 417,
     "@typescript-eslint/no-misused-promises": 1952,
-    "@typescript-eslint/no-unused-vars": 871,
+    "@typescript-eslint/no-unused-vars": 870,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
     "no-case-declarations": 2,
@@ -96,7 +96,7 @@
     "client/src/pages/live-logs.tsx": 4,
     "client/src/pages/log-management.tsx": 15,
     "client/src/pages/log-pipeline-rules.tsx": 2,
-    "client/src/pages/log-search.tsx": 12,
+    "client/src/pages/log-search.tsx": 11,
     "client/src/pages/log-sources.tsx": 26,
     "client/src/pages/login.tsx": 6,
     "client/src/pages/mfa-setup.tsx": 11,

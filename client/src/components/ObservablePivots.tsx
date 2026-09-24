@@ -38,11 +38,14 @@ export function ObservablePivots({
   sources,
   title = "Observables",
   className,
+  caseId,
 }: {
   /** Any text the record owns — title, description, evidence, linked offense. */
   sources: Array<string | null | undefined>;
   title?: string;
   className?: string;
+  /** When the record is a case, the search it opens can attach results back to it. */
+  caseId?: string | null;
 }) {
   const [, setLocation] = useLocation();
   const observables = extractObservablesFrom(...sources);
@@ -68,7 +71,7 @@ export function ObservablePivots({
                   type="button"
                   data-testid={`observable-${o.kind}`}
                   aria-label={`Search the logs for ${o.label} ${o.value}`}
-                  onClick={() => setLocation(logSearchHref(o.value))}
+                  onClick={() => setLocation(logSearchHref(o.value, caseId))}
                   className={cn(
                     "inline-flex items-center gap-1 rounded-l border bg-background px-2 py-0.5",
                     "font-mono text-xs hover:bg-muted transition-colors",

@@ -121,7 +121,7 @@ console.log("\n=== 4. a chip goes where the search page is actually listening ==
 {
   // The contract, read from log-search.tsx rather than assumed: it parses ?q=.
   const lsCode = stripComments(read("client/src/pages/log-search.tsx"));
-  ok(/new URLSearchParams\(searchString\)\.get\("q"\)/.test(lsCode),
+  ok(/new URLSearchParams\(searchString\)/.test(lsCode) && /q = params\.get\("q"\) \?\? ""/.test(lsCode),
     "log-search reads its query from the `q` parameter");
   ok(logSearchHref("192.0.2.45") === "/log-search?q=192.0.2.45",
     `…and that is the parameter a chip sets  [${logSearchHref("192.0.2.45")}]`);
@@ -150,7 +150,7 @@ console.log("\n=== 5. the pages actually carry it ===");
   ok(/<ObservablePivots\b/.test(offenseCode), "the offense page renders them too");
 
   const comp = stripComments(read("client/src/components/ObservablePivots.tsx"));
-  ok(/logSearchHref\(o\.value\)/.test(comp), "a chip click navigates to the log search");
+  ok(/logSearchHref\(o\.value, caseId\)/.test(comp), "a chip click navigates to the log search, carrying the case it came from");
   ok(/exqlHref\(o\.value\)/.test(comp), "…and the second button to ExQL");
   ok(/observables\.length === 0\) return null/.test(comp),
     "a record with nothing to pivot on renders NOTHING, not an empty card");
@@ -203,7 +203,7 @@ console.log("\n=== 6. the triage loop closes without leaving the case ===");
 
   // `s` reuses the SAME extraction the panel renders, so the key and the panel
   // cannot disagree about what the case is about.
-  ok(/extractObservablesFrom\(/.test(caseCode) && /logSearchHref\(firstObservable\.value\)/.test(caseCode),
+  ok(/extractObservablesFrom\(/.test(caseCode) && /logSearchHref\(firstObservable\.value, caseData\.id\)/.test(caseCode),
     "`s` searches the same first observable the panel shows");
 
   // One dialog, two key maps — the queue's copy was deleted, not duplicated.

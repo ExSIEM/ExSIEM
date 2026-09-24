@@ -116,9 +116,15 @@ export function extractObservablesFrom(...parts: Array<string | null | undefined
   return extractObservables(parts.filter(Boolean).join("\n"));
 }
 
-/** Where a chip goes. Matches the contract /log-search reads (`?q=`). */
-export function logSearchHref(value: string): string {
-  return `/log-search?q=${encodeURIComponent(value)}`;
+/**
+ * Where a chip goes. Matches the contract /log-search reads (`?q=`, and
+ * `?case=` when the search starts from a case — Log Search then names the
+ * case and can attach a result to it as evidence in one click, so the loop
+ * case → logs → evidence → case closes without a clipboard).
+ */
+export function logSearchHref(value: string, caseId?: string | null): string {
+  const q = `/log-search?q=${encodeURIComponent(value)}`;
+  return caseId ? `${q}&case=${encodeURIComponent(caseId)}` : q;
 }
 
 /** The same value, handed to ExQL to refine rather than run. */
