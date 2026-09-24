@@ -7229,7 +7229,24 @@ So a shift is `t` → work → `r` → `t`, without the pointer and without the 
 Every key also has a button, because a shortcut nobody is told about is a
 shortcut nobody uses.
 
-### 11. Pivot from a case straight into the logs
+### 11. Give the issue an owner, from the issue
+
+A case has had an owner since the beginning — the queue's `a` key, Take next,
+the assignee picker. The **offense underneath it did not**, and the button that
+looked like it did was worse than nothing: it opened a message reading *"Open
+the Offenses list to assign an analyst"*, and the Offenses list has no assign
+control either. So nothing in the product could set an offense's owner, and the
+SOC command centre's **Analyst Workload** strip — which buckets open offenses by
+exactly that field — read *Unassigned, 100%* on every install by construction.
+
+The assignee picker is on the offense now, next to its case. It writes through
+the same route an API client uses, which resolves a name or an email to a user
+and **refuses a user from another tenant** — that check matters because the
+column is a bare user reference with no tenant of its own, so without it an
+offense could be handed to somebody who cannot even open it. Both places that
+show an owner now print the analyst's name; they used to print the raw user id.
+
+### 12. Pivot from a case straight into the logs
 
 The first question anyone asks about a case is *what else did this touch?* — and
 answering it used to cost five interactions: select the address, copy it, open
@@ -7255,7 +7272,7 @@ addresses), and a "domain" whose last label is a file extension is a filename �
 `evil.exe`, `invoice.pdf` and `dump.zip` never become chips. A 64-character hash
 is offered once, not also as the shorter runs inside it.
 
-### 12. The scoreboard keeps itself
+### 13. The scoreboard keeps itself
 
 ExSIEM scores analysts — points, ranks, badges, streaks, a leaderboard and a
 team summary — and the point of that is to make people faster, not to decorate a

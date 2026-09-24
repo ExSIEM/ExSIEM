@@ -21,6 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import { ObservablePivots } from "@/components/ObservablePivots";
 import { copyText } from "@/lib/copyText";
@@ -106,6 +107,14 @@ interface Offense {
   createdAt: string;
   relatedOffenses?: string[];
   mispTags?: string[];
+}
+
+/** What GET /api/users/assignable returns: id + name + email, nothing else. */
+interface AssignableUser {
+  id: string;
+  firstName?: string | null;
+  lastName?: string | null;
+  email?: string | null;
 }
 
 interface OffenseArtifact {
@@ -1855,6 +1864,7 @@ export default function OffenseDetail() {
   const { id } = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
   const { toast } = useToast();
+  const queryClient = useQueryClient();
   const [tuneOpen, setTuneOpen] = useState(false);
 
   const {
@@ -1885,6 +1895,50 @@ export default function OffenseDetail() {
     queryKey: [`/api/offenses/${id}/notes`],
     queryFn: () => apiJson<NoteEntry[]>(`/api/offenses/${id}/notes`),
     enabled: !!id,
+  });
+
+  // ── Ownership ───────────────────────────────────────────────────────────
+  // Until now the "Assign" button opened a toast reading "Open the Offenses
+  // list to assign an analyst" — and the Offenses list has no assign control
+  // either, so NOTHING in this product could set offenses.assigned_to. The
+  // server half was complete the whole time: PATCH /api/offenses/:id takes a
+  // user id or an email, resolves the email, and refuses a user outside the
+  // tenant. Its own comment says "The UI sends email today"; no UI sent
+  // anything. The SOC command centre charts analyst workload off that column,
+  // so that strip read 100% Unassigned on every install by construction.
+  //
+  // /api/users/assignable (not /api/users, which is admin-only and 403s for an
+  // analyst) is the least-privilege directory built for exactly this: id, name,
+  // email, nothing else. Same source the case page's assignee picker uses.
+  const { data: assignableUsers = [] as AssignableUser[] } = useQuery<AssignableUser[]>({
+    queryKey: ["/api/users/assignable"],
+    queryFn: () => apiJson<AssignableUser[]>("/api/users/assignable"),
+  });
+  const userLabel = (uid?: string | null) => {
+    if (!uid) return "Unassigned";
+    const u = assignableUsers.find((x) => x.id === uid);
+    // A stale id (the user left) is shown as a fragment rather than a blank —
+    // "assigned to nobody" and "assigned to someone who is gone" are different
+    // facts and the second one is the one worth noticing.
+    if (!u) return uid.slice(0, 8) + "…";
+    if (u.firstName && u.lastName) return `${u.firstName} ${u.lastName}`;
+    return u.email ?? uid;
+  };
+
+  const assign = useMutation({
+    // "" is what the route reads as "unassign"; null works too, but the empty
+    // string is the spelling its own comment documents.
+    mutationFn: (assignedTo: string) => apiJson(`/api/offenses/${id}`, "PATCH", { assignedTo }),
+    onSuccess: (_d, assignedTo) => {
+      void queryClient.invalidateQueries({ queryKey: [`/api/offenses/${id}`] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
+      toast({
+        title: assignedTo ? `Assigned to ${userLabel(assignedTo)}` : "Unassigned",
+        description: assignedTo ? "It now counts against their workload." : "It is back in the unassigned pool.",
+      });
+    },
+    onError: (err: any) =>
+      toast({ title: "Could not assign", description: err?.message || "Operation failed", variant: "destructive" }),
   });
 
   const exportForensic = useMutation({
@@ -2016,22 +2070,35 @@ export default function OffenseDetail() {
                     )}
                     Export
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="border-border text-foreground/80 hover:text-foreground hover:border-primary/50 text-xs"
-                    onClick={() =>
-                      toast({
-                        title: "Assign Offense",
-                        description: offense.assignedTo
-                          ? `This offense is currently assigned to ${offense.assignedTo}. Reassign it from the Offenses list.`
-                          : "This offense is unassigned. Open the Offenses list to assign an analyst to take ownership.",
-                      })
-                    }
+                  {/* Ownership is decided here, where the offense is being
+                      read — not announced by a toast that sent the analyst to a
+                      page which cannot assign either. */}
+                  <Select
+                    value={offense.assignedTo ?? "unassigned"}
+                    onValueChange={(v) => assign.mutate(v === "unassigned" ? "" : v)}
+                    disabled={assign.isPending}
                   >
-                    <UserPlus className="h-3 w-3 mr-1" />
-                    Assign
-                  </Button>
+                    <SelectTrigger
+                      className="h-8 w-[150px] border-border text-foreground/80 text-xs"
+                      data-testid="select-assign-offense"
+                      aria-label="Assign this offense to an analyst"
+                    >
+                      {assign.isPending
+                        ? <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                        : <UserPlus className="h-3 w-3 mr-1 shrink-0" />}
+                      <SelectValue placeholder="Assign" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {/* Radix Select.Item throws on value="" — the sentinel is
+                          mapped back to the route's own "unassign" spelling above. */}
+                      <SelectItem value="unassigned">Unassigned</SelectItem>
+                      {assignableUsers.map((u) => (
+                        <SelectItem key={u.id} value={u.id}>
+                          {u.firstName && u.lastName ? `${u.firstName} ${u.lastName}` : u.email ?? u.id}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
             </div>
@@ -2040,7 +2107,11 @@ export default function OffenseDetail() {
             <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
               <span>ID: <span className="text-muted-foreground font-mono">{offense.id}</span></span>
               <span>Source: <span className="text-muted-foreground">{offense.source}</span></span>
-              {offense.assignedTo && <span>Assigned: <span className="text-muted-foreground">{offense.assignedTo}</span></span>}
+              {offense.assignedTo && (
+                <span data-testid="text-offense-assignee">
+                  Assigned: <span className="text-muted-foreground">{userLabel(offense.assignedTo)}</span>
+                </span>
+              )}
               <span>First Seen: <span className="text-muted-foreground">{offense.firstSeen && !isNaN(new Date(offense.firstSeen).getTime()) ? new Date(offense.firstSeen).toLocaleString() : "—"}</span></span>
               <span>Updated: <span className="text-muted-foreground">{offense.lastUpdated && !isNaN(new Date(offense.lastUpdated).getTime()) ? new Date(offense.lastUpdated).toLocaleString() : "—"}</span></span>
               <div className="ml-auto flex gap-3">

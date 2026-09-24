@@ -2299,6 +2299,13 @@ jobs:
       # route and checks the database afterwards, not the response alone.
       - name: PATCH /api/tenants never reports an edit it did not make
         run: npx tsx tests/tenant-patch-honest-result.test.ts
+      # Same harness (express + a stand-in session + registerRoutes): it drives
+      # the REAL PATCH /api/offenses/:id and reads the row back, so a 200 over an
+      # unchanged row cannot pass. The cross-tenant refusal is the assertion that
+      # matters — offenses.assigned_to is a bare users.id FK with no tenant of
+      # its own.
+      - name: An offense can be assigned from the page it is read on, and never to another tenant's user
+        run: npx tsx tests/offense-assignment.test.ts
       # Every integration masks its secret on read. Eight modules handled the
       # UPDATE round-trip ("*** means unchanged"); none handled CREATE, where
       # there is no stored value to keep — so the placeholder was encrypted and

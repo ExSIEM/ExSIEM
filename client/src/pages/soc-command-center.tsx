@@ -337,6 +337,17 @@ export default function SocCommandCenter() {
 
   // ── Data fetching ──────────────────────────────────────────────────────────
 
+  // The workload strip buckets offenses by assigned_to, which is a users.id.
+  // It printed that id, so an assigned offense read as "8f3a10c2…" where an
+  // analyst's name belongs — invisible until now only because nothing in the
+  // product could assign an offense at all, so every bucket was "Unassigned".
+  // Same directory the assignee pickers use: id, name, email, nothing else.
+  const { data: assignableUsers = [] as Array<{ id: string; firstName?: string | null; lastName?: string | null; email?: string | null }> } =
+    useQuery<Array<{ id: string; firstName?: string | null; lastName?: string | null; email?: string | null }>>({
+      queryKey: ["/api/users/assignable"],
+      staleTime: 300_000,
+    });
+
   const {
     data: offensesRaw,
     isLoading: offensesLoading,
@@ -414,6 +425,14 @@ export default function SocCommandCenter() {
   const timelineData    = useMemo(() => buildTimeline(offenses), [offenses]);
   const categoryData    = useMemo(() => buildCategoryData(offenses), [offenses]);
   const analystWorkload = useMemo(() => buildAnalystWorkload(offenses), [offenses]);
+  const analystName = useCallback((uid: string) => {
+    const u = assignableUsers.find((x) => x.id === uid);
+    // An id with no user behind it (they left) stays a fragment rather than
+    // becoming blank: "nobody owns this" and "the owner is gone" differ.
+    if (!u) return uid.slice(0, 8) + "…";
+    if (u.firstName && u.lastName) return `${u.firstName} ${u.lastName}`;
+    return u.email ?? uid;
+  }, [assignableUsers]);
   const mttd            = useMemo(() => computeMTTD(offenses), [offenses]);
 
   // probability1h/4h/24h are 0.0–1.0 fractions from the server; the display below
@@ -933,7 +952,7 @@ export default function SocCommandCenter() {
             {isInitialLoad ? (
               <Skeleton className="h-10 w-full rounded-lg" />
             ) : (
-              <AnalystWorkloadStrip workload={analystWorkload} />
+              <AnalystWorkloadStrip workload={analystWorkload} analystName={analystName} />
             )}
           </CardContent>
         </Card>
@@ -1101,8 +1120,11 @@ function AttackSourceTable({ offenses, loading }: { offenses: Offense[]; loading
 
 function AnalystWorkloadStrip({
   workload,
+  analystName,
 }: {
   workload: { entries: [string, number][]; total: number };
+  /** Resolves a users.id to a name — the bar used to be labelled with the id. */
+  analystName: (id: string) => string;
 }) {
   const { entries, total } = workload;
 
@@ -1121,7 +1143,7 @@ function AnalystWorkloadStrip({
     <RoleGuard minimum="analyst" fallback="page">
       <div className="flex flex-wrap gap-3 items-end">
         {entries.map(([analyst, count]) => {
-          const label = analyst === "__unassigned__" ? "Unassigned" : analyst;
+          const label = analyst === "__unassigned__" ? "Unassigned" : analystName(analyst);
           const pct   = Math.round((count / maxCount) * 100);
           const isUnassigned = analyst === "__unassigned__";
 
