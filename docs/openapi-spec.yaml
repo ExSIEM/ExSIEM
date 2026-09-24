@@ -7378,6 +7378,43 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/cases/{id}/tuning-proposals:
+    post:
+      tags:
+        - cases
+      summary: "Propose suppression rules built from this case's own event, each measured against real history first (read-only; creating stays on POST /api/siem/suppression-rules)"
+      operationId: post_api_cases_id_tuning_proposals
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/cases/deleted:
     get:
       tags:
@@ -26420,6 +26457,43 @@ paths:
           schema:
             type: string
           description: techniqueId identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/siem/offenses/{id}/tuning-proposals:
+    post:
+      tags:
+        - siem
+      summary: "Propose suppression rules built from this offense's primary event, each measured against real history first (read-only)"
+      operationId: post_api_siem_offenses_id_tuning_proposals
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
       security:
         -
           cookieAuth: []

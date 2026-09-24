@@ -7148,7 +7148,42 @@ you get *"Unknown field \"assigne\""* under the box; a bad value names the value
 that would work. Returning zero rows for a typo would say "you have no such
 cases", which is a lie about the estate rather than a message about the query.
 
-### 9. Work it without the mouse
+### 9. Tune it out, and see what that costs first
+
+Suppression already worked: a matching event never becomes an alert, so it never
+becomes an offense and never becomes a case. What did not exist was a way to
+reach it from an investigation — tuning meant leaving the case, opening a
+settings page, and retyping a field, an operator and a value from memory. The
+person who *knows* a pattern is noise is the person with no spare five minutes,
+so the noise stayed.
+
+**Tune this out** now sits in a case's Quick Actions, and on the offense
+underneath it. The options are built from that object's own event — not typed —
+and **each one is measured against real history before it exists**:
+
+| | |
+|---|---|
+| **Events it would have matched** | over a stated window, so the number is a decision rather than a statistic |
+| **Other open cases that would not exist** | the number that separates a tuning from an outage |
+
+The case you are tuning *from* is excluded from that second count — it is always
+hit, so counting it would make every option read "1 affected" and tell you
+nothing. A different live case resting on the same events is counted **and
+named**.
+
+Three things it will not do:
+
+- **It will not call an option safe.** `narrow` and `broad` are derived from
+  those counts; the counts are printed beside them.
+- **It will not hide an option that matched nothing.** Zero usually means a
+  field is empty on these events, so the rule would be *inert*, not safe — and
+  it says exactly that.
+- **It will not cross the role line quietly.** An analyst can propose; applying
+  needs a content developer, and when the server says so the dialog offers the
+  proposal to hand over instead of a bare error. One write path, one audit
+  trail.
+
+### 10. Work it without the mouse
 
 Ordering the queue correctly only helps if getting into the work is cheap. The
 old loop was six interactions per case — read the queue, pick a row, open it,
@@ -7194,7 +7229,7 @@ So a shift is `t` → work → `r` → `t`, without the pointer and without the 
 Every key also has a button, because a shortcut nobody is told about is a
 shortcut nobody uses.
 
-### 10. Pivot from a case straight into the logs
+### 11. Pivot from a case straight into the logs
 
 The first question anyone asks about a case is *what else did this touch?* — and
 answering it used to cost five interactions: select the address, copy it, open
@@ -7220,7 +7255,7 @@ addresses), and a "domain" whose last label is a file extension is a filename �
 `evil.exe`, `invoice.pdf` and `dump.zip` never become chips. A 64-character hash
 is offered once, not also as the shorter runs inside it.
 
-### 11. The scoreboard keeps itself
+### 12. The scoreboard keeps itself
 
 ExSIEM scores analysts — points, ranks, badges, streaks, a leaderboard and a
 team summary — and the point of that is to make people faster, not to decorate a

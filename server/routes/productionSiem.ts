@@ -6801,14 +6801,11 @@ router.get("/compliance/coverage-matrix", isAuthenticated, requireAnalyst, enfor
 // ===== TASK 3: ALERT SUPPRESSION RULE ENGINE =====
 
 import {
-  getSuppressionRules,
-  createSuppressionRule,
-  deleteSuppressionRule,
-  suggestSuppressionRule,
-  suggestSuppressionRulesFromHistory,
-  isSuppressionField,
-  SUPPRESSION_ALERT_FIELDS,
+  getSuppressionRules, createSuppressionRule, deleteSuppressionRule, suggestSuppressionRule,
+  suggestSuppressionRulesFromHistory, isSuppressionField, SUPPRESSION_ALERT_FIELDS,
 } from "../suppressionEngine";
+import { registerTuningRoutes } from "../tuningRoutes";
+registerTuningRoutes(router);   // POST /offenses/:id/tuning-proposals — server/tuningRoutes.ts
 
 // GET /api/siem/suppression-rules — list rules
 router.get("/suppression-rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {

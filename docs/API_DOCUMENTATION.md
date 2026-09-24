@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1341.0 · 1167 endpoints · generated from the live route table.
+> Version 2.1341.0 · 1169 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -40,7 +40,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [breach-assessments](#breach-assessments) (6)
 - [breach-likelihood](#breach-likelihood) (3)
 - [calculated-roi-metrics](#calculated-roi-metrics) (1)
-- [cases](#cases) (25)
+- [cases](#cases) (26)
 - [causality](#causality) (2)
 - [chart](#chart) (1)
 - [clickhouse](#clickhouse) (3)
@@ -147,7 +147,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [security-brief](#security-brief) (1)
 - [security-logs](#security-logs) (1)
 - [setup](#setup) (3)
-- [siem](#siem) (118)
+- [siem](#siem) (119)
 - [soar](#soar) (28)
 - [soc](#soc) (23)
 - [soc-metrics](#soc-metrics) (7)
@@ -590,6 +590,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/cases/:id/restore` | Restore restore |
 | `GET` | `/api/cases/:id/soar` | Get soar soar |
 | `POST` | `/api/cases/:id/ticket` | Ticket ticket |
+| `POST` | `/api/cases/:id/tuning-proposals` | Propose suppression rules built from this case's own event, each measured against real history first (read-only; creating stays on POST /api/siem/suppression-rules) |
 | `GET` | `/api/cases/deleted` | List deleteds |
 | `GET` | `/api/cases/stats/summary` | Get summary summary |
 | `POST` | `/api/cases/take-next` | Claim the highest-scoring unassigned open case (FOR UPDATE SKIP LOCKED) and return it already assigned |
@@ -1780,6 +1781,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/siem/mitre/techniques/:techniqueId` | Get technique by techniqueId |
 | `GET` | `/api/siem/mitre/techniques/:techniqueId/alerts` | Get alert alert |
 | `GET` | `/api/siem/mitre/techniques/:techniqueId/rules` | Get rule rule |
+| `POST` | `/api/siem/offenses/:id/tuning-proposals` | Propose suppression rules built from this offense's primary event, each measured against real history first (read-only) |
 | `POST` | `/api/siem/sigma/import` | Import import |
 | `POST` | `/api/siem/sigma/preview` | Preview preview |
 | `GET` | `/api/siem/sigma/rules` | Get rule rule |

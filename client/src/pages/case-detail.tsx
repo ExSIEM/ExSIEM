@@ -14,6 +14,7 @@ import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiUpload } from "@/lib/queryClient";
 import { ObservablePivots } from "@/components/ObservablePivots";
+import { TuneDialog } from "@/components/TuneDialog";
 import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { extractObservablesFrom, logSearchHref } from "@/lib/observables";
 import { useAuth } from "@/hooks/useAuth";
@@ -48,6 +49,7 @@ import {
   ChevronRight,
   Ban,
   XCircle,
+  VolumeX,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -1154,6 +1156,8 @@ export default function CaseDetailPage() {
   // makes a long-lived case's page jank. Newest-first, expand on demand.
   const [activitiesShown, setActivitiesShown] = useState(50);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  // Tuning proposals read history, so they are built on demand, not on render.
+  const [tuneOpen, setTuneOpen] = useState(false);
 
   const { data: caseData, isLoading, isError } = useQuery<CaseDetail>({
     queryKey: [`/api/cases/${caseId}`],
@@ -1637,6 +1641,26 @@ export default function CaseDetailPage() {
                     Take next case
                   </Button>
 
+                  {/* Tune from HERE. The analyst reading this case is the one
+                      who knows it is noise, and until now saying so meant
+                      leaving the investigation for a settings page and
+                      retyping a rule from memory — which is why tuning does
+                      not happen. Every option the dialog offers is measured
+                      against real history first, including how many OTHER open
+                      cases would not exist, because that is what separates a
+                      tuning from an outage. */}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => setTuneOpen(true)}
+                    data-testid="button-tune-case"
+                    title="Propose a suppression rule built from this case's own event, with its blast radius measured first"
+                  >
+                    <VolumeX className="mr-2 h-4 w-4" />
+                    Tune this out
+                  </Button>
+
                   <div className="space-y-1">
                     <Label className="text-xs">Change Status</Label>
                     <Select
@@ -1855,6 +1879,13 @@ export default function CaseDetailPage() {
           onClose={() => setShortcutsOpen(false)}
           shortcuts={CASE_SHORTCUTS}
         />
+
+      <TuneDialog
+        open={tuneOpen}
+        onClose={() => setTuneOpen(false)}
+        proposalsUrl={`/api/cases/${caseData?.id ?? ""}/tuning-proposals`}
+        originLabel={`case ${String(caseData?.id ?? "").slice(0, 8)}`}
+      />
       </div>
     </RoleGuard>
   );

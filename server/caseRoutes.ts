@@ -17,6 +17,7 @@ import { requireAnalyst, requireAdmin } from "./rbac";
 import { listTicketLinksForCase, publicTicketLink, isTicketProvider } from "./ticketLinks";
 import { rescoreCases } from "./caseTriage";
 import { buildCaseQuery } from "./caseQuery";
+import { proposeTuning } from "./tuning";
 import { creditAnalystAction } from "./socGamificationRoutes";
 
 const caseLog = createChildLogger("case-routes");
@@ -2259,6 +2260,37 @@ export function registerCaseRoutes(app: any) {
     } catch (error: any) {
       caseLog.error(`GET attachment download failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to download attachment" });
+    }
+  });
+
+  // ── POST /api/cases/:id/tuning-proposals ──────────────────────────────────
+  //
+  // Tune from the case, not from a settings page.
+  //
+  // A case is where the judgement "this is noise" actually gets made — it is
+  // the point at which somebody has read the evidence and decided. Until now
+  // that decision had nowhere to go but an analyst's memory and, maybe later,
+  // a hand-typed rule on another screen. Cases resolved `false_positive` are
+  // the clearest signal a platform gets about its own noise, and this product
+  // recorded them and did nothing with them.
+  //
+  // Candidates are built from the event under this case's linked offense and
+  // each is measured against real history before anything exists — including
+  // how many OPEN cases would never have been created, which is the number
+  // that decides whether a tuning is a tuning or an outage.
+  //
+  // Proposals only. Creating a rule stays on the content-developer-gated
+  // POST /api/siem/suppression-rules, so there is one write path and one audit
+  // trail. An analyst who can work a case cannot silence a tenant from here.
+  app.post("/api/cases/:id/tuning-proposals", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const { id } = req.params;
+      const c = await getCaseWithAccessCheck(req, res, id);
+      if (!c) return;
+      res.json(await proposeTuning(c.tenantId, { kind: "case", id }));
+    } catch (error: any) {
+      caseLog.error(`POST tuning-proposals failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to build tuning proposals" });
     }
   });
 
