@@ -97,3 +97,17 @@ export const OFFENSE_QUEUE_SPEC = {
   severity: { default: "all" },
   page: { default: 0 },
 } as const satisfies QueueSpec;
+
+/**
+ * Log Search's last RUN: the ExQL that ran, its time range (custom ranges
+ * carry their ISO bounds), and the case the search came from. Written when
+ * a search runs, not on a keystroke, so Back and refresh return to the
+ * results on screen, and the query in the URL is always one that ran.
+ */
+export const LOG_SEARCH_SPEC = {
+  q: { default: "" },
+  range: { default: "24h", allowed: ["1h", "24h", "7d", "30d", "custom"] as const },
+  from: { default: "" },
+  to: { default: "" },
+  case: { default: "" },
+} as const satisfies QueueSpec;

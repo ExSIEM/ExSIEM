@@ -121,7 +121,7 @@ console.log("\n=== 4. a chip goes where the search page is actually listening ==
 {
   // The contract, read from log-search.tsx rather than assumed: it parses ?q=.
   const lsCode = stripComments(read("client/src/pages/log-search.tsx"));
-  ok(/new URLSearchParams\(searchString\)/.test(lsCode) && /q = params\.get\("q"\) \?\? ""/.test(lsCode),
+  ok(/decodeQueueState\(searchString, LOG_SEARCH_SPEC\)/.test(lsCode) && /const q = view\.q\.trim\(\);/.test(lsCode),
     "log-search reads its query from the `q` parameter");
   ok(logSearchHref("192.0.2.45") === "/log-search?q=192.0.2.45",
     `…and that is the parameter a chip sets  [${logSearchHref("192.0.2.45")}]`);

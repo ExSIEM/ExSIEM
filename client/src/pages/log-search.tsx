@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
 import { evidenceFromLog, caseEvidenceUrl, myOpenCasesUrl } from "@/lib/caseEvidenceFromLog";
+import { decodeQueueState, encodeQueueState, syncQueueUrl, LOG_SEARCH_SPEC } from "@/lib/queueUrlState";
 import { copyText } from "@/lib/copyText";
 import { useRole } from "@/hooks/useRole";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -522,6 +523,14 @@ export default function LogSearchPage() {
   // The case a deep link came from (`?case=`), kept after the URL is cleaned:
   // Log Search names it and attaches results to it.
   const [fromCaseId, setFromCaseId] = useState<string | null>(null);
+  // The query that last RAN. The URL is written from it on every run, and the
+  // deep-link effect below re-runs the URL's query only when it is not this
+  // one — so writing the URL never re-runs the search that wrote it.
+  const lastRunRef = useRef("");
+  // Read through a ref by the pivot handler below, whose identity must not
+  // change when the case does (every row holds it; the row memo depends on it).
+  const fromCaseIdRef = useRef<string | null>(null);
+  useEffect(() => { fromCaseIdRef.current = fromCaseId; }, [fromCaseId]);
   // Raw vs parsed rendering of the result list. Off by default so the familiar
   // parsed view is unchanged; on, every card shows the verbatim device line.
   const [showRaw, setShowRaw] = useState(false);
@@ -705,25 +714,38 @@ export default function LogSearchPage() {
   const searchString = useSearch();
 
   useEffect(() => {
-    let q = "";
-    let fromCase = "";
-    try {
-      const params = new URLSearchParams(searchString);
-      q = params.get("q") ?? "";
-      fromCase = params.get("case") ?? "";
-    } catch { q = ""; }
-    q = q.trim();
-    if (fromCase.trim()) setFromCaseId(fromCase.trim());
-    if (!q) return;
+    // The URL is the last RUN — written by the palette, a case's Observables
+    // chip, or this page itself after any search. It stays: Back from a row,
+    // an offense or a case returns to the results that were on screen, a
+    // refresh keeps them. It used to be stripped after one run so a later
+    // refresh would not re-run an edited-away query; now the URL tracks what
+    // ran, so what it re-runs is what was on screen.
+    const view = decodeQueueState(searchString, LOG_SEARCH_SPEC);
+    if (view.case) setFromCaseId(view.case);
+    const q = view.q.trim();
+    if (!q || q === lastRunRef.current) return;
+    lastRunRef.current = q;
     setSearchQuery(q);
     saveQueryToHistory(q);
-    searchMutation.mutate({ query: q, timeRange: "24h", logLevel: "" });
-    // Drop the parameter so a later refresh doesn't re-run a search the user has
-    // since edited away. This re-runs the effect with an empty q, which returns
-    // above — no loop.
-    window.history.replaceState({}, "", window.location.pathname);
+    if (view.range !== timeRange) setTimeRange(view.range);
+    searchMutation.mutate({
+      query: q,
+      timeRange: view.range,
+      startDate: view.range === "custom" ? view.from || undefined : undefined,
+      endDate: view.range === "custom" ? view.to || undefined : undefined,
+      logLevel: "",
+    } as any);
     // The dependency list is intentionally narrower than what the effect reads.
   }, [searchString]);
+
+  /** Put a run in the URL: the query that ran, its range, the case it came from. */
+  const rememberRun = (q: string, from?: string, to?: string) => {
+    lastRunRef.current = q;
+    syncQueueUrl(encodeQueueState(
+      { q, range: timeRange, from: timeRange === "custom" ? (from ?? "") : "", to: timeRange === "custom" ? (to ?? "") : "", case: fromCaseId ?? "" },
+      LOG_SEARCH_SPEC,
+    ));
+  };
 
   // Learned NL→ExQL searches the AI generator has saved for this tenant —
   // shown so analysts can review and prune what the system has learned.
@@ -837,6 +859,7 @@ export default function LogSearchPage() {
       source: sourceFilter === "all" ? undefined : sourceFilter,
       ...tenantScopeFields(),
     } as any);
+    rememberRun(effectiveQuery, localInputToIso(customStartDate), localInputToIso(customEndDate));
   };
 
   const getThreatLevelColor = (level: string | null | undefined) => {
@@ -909,6 +932,8 @@ export default function LogSearchPage() {
     const next = `${searchQueryRef.current.trim()} | where ${fragment}`.trim();
     setSearchQuery(next);
     searchMutation.mutate({ query: next, timeRange, logLevel });
+    lastRunRef.current = next;
+    syncQueueUrl(encodeQueueState({ q: next, range: timeRange, from: "", to: "", case: fromCaseIdRef.current ?? "" }, LOG_SEARCH_SPEC));
     toast({ title: "Narrowed", description: label });
   }, [searchMutation.mutate, timeRange, logLevel, toast]);
 

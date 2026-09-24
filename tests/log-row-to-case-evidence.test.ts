@@ -198,7 +198,7 @@ async function main() {
       ok(/logSearchHref\(firstObservable\.value, caseData\.id\)/.test(cd), "…and the `s` key pivot carries it too");
 
       const ls = stripComments(read("client/src/pages/log-search.tsx"));
-      ok(/fromCase = params\.get\("case"\) \?\? ""/.test(ls), "Log Search reads the `case` parameter");
+      ok(/if \(view\.case\) setFromCaseId\(view\.case\);/.test(ls), "Log Search reads the `case` parameter");
       ok(/data-testid="banner-from-case"/.test(ls) && /data-testid="link-back-to-case"/.test(ls),
         "…names the case at the top, with the way back");
       ok(/data-testid="button-attach-to-case"/.test(ls), "the log-detail dialog carries Attach to case");

@@ -7327,6 +7327,12 @@ type (after a short pause, at least two characters), and Enter opens the one you
 meant. The lists come from the same search the queue pages run, so a case is
 found by anything hanging off it: a comment, an evidence record, a Jira key.
 
+**Log Search remembers its last run.** The query that ran and its time range
+go into the URL when you run a search — not as you type — so Back from a
+row, an offense or a case returns to the results you had, a refresh keeps
+them, and the URL is a search you can hand to someone. The search that came
+from a case keeps the case with it.
+
 ### 13. The scoreboard keeps itself
 
 ExSIEM scores analysts — points, ranks, badges, streaks, a leaderboard and a
