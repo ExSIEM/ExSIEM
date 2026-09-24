@@ -7113,7 +7113,42 @@ Escalation only ever comes from the background sweep, never from your own edits
 — raising a case's severity and then being told the platform escalated it is
 how a notification channel gets muted.
 
-### 8. Work it without the mouse
+### 8. Find any case, by anything that is in it
+
+The queue's search used to match three columns: the title, the description and
+the id. None of those is what an analyst remembers. What they remember is the
+comment where somebody wrote *"escalated to IR"*, the evidence record naming
+mimikatz, the filename of the `.eml` that started it, the answer that came back
+from the asset owner, the Jira key on the ticket.
+
+**A bare word now searches all of it** — the case row, its tags, every timeline
+entry, every piece of evidence, attachment names, information requests and their
+answers, and the linked external ticket. Type `mimikatz` and you get the case
+whose evidence mentions it, even though the word appears nowhere on the case
+itself.
+
+Add `field:value` to narrow:
+
+```
+status:open assignee:me severity>=high      what is mine and serious
+is:unassigned due:<4h                       nobody owns it and it breaches today
+tag:ransomware -tag:test created:<7d        this week, real, tagged ransomware
+comment:"escalated to IR" has:ticket        we escalated it and raised a ticket
+score>=75 OR is:breached                    everything that should already be open
+```
+
+`-` excludes, `OR` joins alternatives, quotes keep a phrase together, and
+`created:<7d` means the last week while `created:>30d` means older than a month.
+The **?** beside the box lists every field with an example you can click to
+insert — that list is generated from the parser's own vocabulary, so the console
+cannot suggest syntax the server rejects.
+
+**A query it cannot run is refused, not silently emptied.** Mistype a field and
+you get *"Unknown field \"assigne\""* under the box; a bad value names the values
+that would work. Returning zero rows for a typo would say "you have no such
+cases", which is a lie about the estate rather than a message about the query.
+
+### 9. Work it without the mouse
 
 Ordering the queue correctly only helps if getting into the work is cheap. The
 old loop was six interactions per case — read the queue, pick a row, open it,
@@ -7159,7 +7194,7 @@ So a shift is `t` → work → `r` → `t`, without the pointer and without the 
 Every key also has a button, because a shortcut nobody is told about is a
 shortcut nobody uses.
 
-### 9. Pivot from a case straight into the logs
+### 10. Pivot from a case straight into the logs
 
 The first question anyone asks about a case is *what else did this touch?* — and
 answering it used to cost five interactions: select the address, copy it, open
@@ -7185,7 +7220,7 @@ addresses), and a "domain" whose last label is a file extension is a filename �
 `evil.exe`, `invoice.pdf` and `dump.zip` never become chips. A 64-character hash
 is offered once, not also as the shorter runs inside it.
 
-### 10. The scoreboard keeps itself
+### 11. The scoreboard keeps itself
 
 ExSIEM scores analysts — points, ranks, badges, streaks, a leaderboard and a
 team summary — and the point of that is to make people faster, not to decorate a

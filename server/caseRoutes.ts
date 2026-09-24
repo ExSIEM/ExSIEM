@@ -1,4 +1,4 @@
-import { sql, and, eq, or, ilike, desc, count } from "drizzle-orm";
+import { sql, and, eq, or, desc, count } from "drizzle-orm";
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
 } from "drizzle-orm/pg-core";
@@ -14,9 +14,9 @@ import { wsManager } from "./websocket";
 import multer from "multer";
 import { ObjectStorageService, parseObjectPath, objectStorageClient, pipeObjectToResponse } from "./objectStorage";
 import { requireAnalyst, requireAdmin } from "./rbac";
-import { escapeLike } from "./storage";
 import { listTicketLinksForCase, publicTicketLink, isTicketProvider } from "./ticketLinks";
 import { rescoreCases } from "./caseTriage";
+import { buildCaseQuery } from "./caseQuery";
 import { creditAnalystAction } from "./socGamificationRoutes";
 
 const caseLog = createChildLogger("case-routes");
@@ -965,23 +965,28 @@ export function registerCaseRoutes(app: any) {
       if (sla === "at_risk") conditions.push(
         sql`(sla_deadline IS NOT NULL AND sla_deadline >= NOW() AND sla_deadline < NOW() + INTERVAL '4 hours' AND status NOT IN ('resolved', 'closed'))`,
       );
-      if (search) {
-        // Escape LIKE wildcards so a literal % / _ in the term doesn't broaden the
-        // match, and also match the case ID (the UI shows a short `#xxxxxxxx`
-        // prefix, so accept a full UUID, a bare prefix, or one with a leading #).
-        // Escape the backslash too — it is Postgres' default LIKE escape char, so
-        // escaping only [%_] leaves `a\%` as `a\\%`: a literal backslash followed
-        // by a still-active wildcard. Shared helper, already correct.
-        const esc = escapeLike;
-        const like = `%${esc(search)}%`;
-        const idLike = `%${esc(search.replace(/^#/, ""))}%`;
-        conditions.push(
-          or(
-            ilike(cases.title, like),
-            ilike(cases.description, like),
-            sql`${cases.id}::text ILIKE ${idLike}`,
-          )!,
-        );
+      // SEARCH. `?q=` is the query language (server/caseQuery.ts); `?search=`
+      // is the older parameter and runs through the SAME compiler, so there is
+      // one search implementation rather than two that drift.
+      //
+      // What it replaced matched the title, the description and the id — and
+      // none of those is what an analyst remembers. What they remember is the
+      // comment where somebody wrote "escalated to IR", the evidence record
+      // naming mimikatz, the filename of the .eml that started it, the answer
+      // that came back from the asset owner, the Jira key. A bare word now
+      // reaches all of them.
+      const rawQuery = qstr(req.query.q) || search;
+      let queryText: string[] = [];
+      if (rawQuery) {
+        const compiled = buildCaseQuery(rawQuery, { tenantId, userId: req.user?.claims?.sub ?? req.user?.id ?? null });
+        // A typo'd field is NOT silently demoted to a phrase. `assigne:me`
+        // would match nothing and read as "you have no cases", which is a lie
+        // about the estate rather than a message about the query.
+        if (compiled.errors.length > 0) {
+          return res.status(400).json({ error: "Could not run that search", details: compiled.errors.slice(0, 8) });
+        }
+        if (compiled.where) conditions.push(compiled.where);
+        queryText = compiled.text;
       }
 
       const whereExpr = and(...conditions);
@@ -1054,6 +1059,10 @@ export function registerCaseRoutes(app: any) {
           caseLog.warn(`SOAR digest aggregation failed: ${aggErr?.message ?? String(aggErr)}`);
         }
       }
+
+      // The bare words the query carried, so the queue can highlight what it
+      // matched on — a hit inside a comment is invisible in a list of titles.
+      if (queryText.length > 0) res.setHeader("X-Query-Text", encodeURIComponent(queryText.slice(0, 8).join("\u0001")));
 
       res.json(withLiveSla);
     } catch (error: any) {

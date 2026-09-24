@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo} from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
@@ -18,7 +18,6 @@ import { apiJson, apiRequest } from "@/lib/queryClient";
 import { localInputToIso } from "@/lib/dates";
 import {
   Plus,
-  Search,
   Clock,
   AlertTriangle,
   Loader2,
@@ -34,6 +33,7 @@ import {
   ExternalLink as ExternalLinkIcon,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { CaseSearchBar } from "@/components/CaseSearchBar";
 import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
@@ -819,7 +819,10 @@ export default function Cases() {
   const params = new URLSearchParams();
   if (statusFilter !== "all") params.set("status", statusFilter);
   if (priorityFilter !== "all") params.set("priority", priorityFilter);
-  if (debouncedSearch) params.set("search", debouncedSearch);
+  // `q` is the query language (server/caseQuery.ts). The old `search` param
+  // still works and runs through the same compiler; the queue uses `q` because
+  // that is the name the syntax is documented under.
+  if (debouncedSearch) params.set("q", debouncedSearch);
   if (queueTab === "active" || queueTab === "mine" || queueTab === "unassigned" || queueTab === "at_risk") {
     params.set("active", "true");
   }
@@ -831,7 +834,7 @@ export default function Cases() {
   params.set("offset", String(casePage * CASES_PAGE_SIZE));
   const queryStr = params.toString();
 
-  const { data: casesResult, isLoading, isError: casesError } = useQuery<{ items: Case[]; total: number }>({
+  const { data: casesResult, isLoading, isError: casesError, error: casesErrorObj } = useQuery<{ items: Case[]; total: number }>({
     queryKey: ["/api/cases", queryStr],
     queryFn: async () => {
       const res = await apiRequest(`/api/cases?${queryStr}`, "GET");
@@ -845,6 +848,21 @@ export default function Cases() {
     refetchInterval: 30000,
     placeholderData: (prev) => prev, // keep the current page visible while the next loads
   });
+  // A 400 from the list route is the search being refused, and the server sent
+  // the reason. Showing "Failed to load cases. Please refresh." for a typo'd
+  // field tells the analyst the product is broken when their query is.
+  const searchErrors = useMemo<string[] | null>(() => {
+    const msg = (casesErrorObj as Error | null)?.message ?? "";
+    if (!msg.startsWith("400")) return null;
+    try {
+      const body = JSON.parse(msg.slice(msg.indexOf("{")));
+      const details = Array.isArray(body?.details) ? body.details.filter((d: unknown) => typeof d === "string") : [];
+      return details.length ? details : [String(body?.error ?? "That search could not be run.")];
+    } catch {
+      return ["That search could not be run."];
+    }
+  }, [casesErrorObj]);
+
   const casesData = casesResult?.items ?? [];
   const totalCases = casesResult?.total ?? 0;
   const totalCasePages = Math.max(1, Math.ceil(totalCases / CASES_PAGE_SIZE));
@@ -1121,17 +1139,7 @@ export default function Cases() {
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2 mt-2">
-                <div className="relative flex-1">
-                  <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    ref={searchRef}
-                    placeholder="Search by ID, title, or description…   (press / )"
-                    className="pl-8"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    data-testid="input-case-search"
-                  />
-                </div>
+                <CaseSearchBar ref={searchRef} value={search} onChange={setSearch} errors={searchErrors} />
 
                 <Select
                   value={statusFilter}
@@ -1173,7 +1181,12 @@ export default function Cases() {
             </CardHeader>
 
             <CardContent className="p-0">
-              {casesError ? (
+              {casesError && searchErrors ? (
+                <div className="text-center py-8 text-muted-foreground space-y-1" data-testid="text-case-search-refused">
+                  <p className="text-red-600 dark:text-red-400">That search could not be run.</p>
+                  <p className="text-sm">The reason is under the search box. Nothing is wrong with the queue.</p>
+                </div>
+              ) : casesError ? (
                 <div className="text-center py-8 text-red-500">
                   <p>Failed to load cases. Please refresh the page.</p>
                 </div>
