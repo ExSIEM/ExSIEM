@@ -21,6 +21,7 @@ import {
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { AI_TASK_GUIDE, templatesFor } from "@/lib/aiTaskCatalog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -61,334 +62,6 @@ const categoryIcons: Record<string, any> = {
   'Compliance & Assessment': Target,
   'Incident Response': AlertTriangle,
   'Analysis': Activity,
-};
-
-// Plain-language explanation of what each AI task controls in the pipeline.
-// `controls` is the hover tooltip; the rest renders in the "Details" popup so
-// admins know exactly which behavior a model assignment drives.
-const TASK_DETAILS: Record<string, { phase?: string; controls: string; details: string; unassigned?: string }> = {
-  log_ingestion: {
-    phase: "Phase 1 — Identify logs",
-    controls: "AI parsing & identification of unknown logs during ingestion.",
-    details: "When the built-in parsers don't recognize an incoming log, the model assigned here parses it into structured fields and identifies its format/vendor. It powers the auto-normalizer, the ingestion AI gate (which can auto-promote a newly discovered format into a reusable parser), and the /api/logs/normalize-auto and /api/logs/identify endpoints.",
-    unassigned: "Ingestion still runs on the built-in rule-based parsers; truly unknown formats stay unparsed until a parser exists.",
-  },
-  dashboard_generation: {
-    phase: "Dashboards",
-    controls: "AI-designed custom dashboards from a plain-English brief.",
-    details: "Drives \"describe the dashboard you want\" on Custom Dashboards — the model proposes widgets and the server validates them down to renderable widget types with computed positions. Restricting a user from this task means their dashboard requests are answered by the deterministic rule-based designer instead, with no model call and no prompt sent to the provider.",
-    unassigned: "Dashboard requests fall back to the built-in rule-based designer.",
-  },
-  log_search: {
-    phase: "Search",
-    controls: "Natural-language log search and query assistance.",
-    details: "Drives plain-English log search — turning questions into search criteria, suggesting time ranges and filters, and summarizing results with key insights.",
-    unassigned: "Search falls back to manual ExQL / filter queries.",
-  },
-  threat_analysis_low: {
-    phase: "Phase 2 — Analyze (low)",
-    controls: "AI triage of low-severity events.",
-    details: "Quick first-pass triage on low-severity events — checks for known false-positive patterns and flags anything worth escalating. A small/fast model is ideal here.",
-    unassigned: "Low-severity events are handled by rules/heuristics without AI commentary.",
-  },
-  threat_analysis_medium: {
-    phase: "Phase 2 — Analyze (medium)",
-    controls: "Standard AI investigation of medium-severity events.",
-    details: "Analyzes medium-severity events with surrounding context, related events, likely MITRE ATT&CK techniques, and recommended actions.",
-    unassigned: "Medium events rely on correlation-rule severity without AI enrichment.",
-  },
-  threat_analysis_high: {
-    phase: "Phase 2/3 — Analyze (high)",
-    controls: "Deep AI investigation; also powers the AI Analyst & threat-hunt analysis.",
-    details: "The workhorse model for serious events. Drives deep event analysis (attack chain, affected assets, MITRE mapping) AND the on-the-fly hunting paths — the agentic AI Analyst (/api/ai-analyst/investigate) and threat-hunt evidence analysis. Assign your most capable model here.",
-    unassigned: "Hunting and high-severity analysis fall back to rule-based summaries.",
-  },
-  threat_analysis_critical: {
-    phase: "Phase 2 — Analyze (critical)",
-    controls: "Critical-incident AI assessment & briefing.",
-    details: "Highest-stakes analysis: immediate severity confirmation, compromised-asset identification, containment recommendations, and an executive-level briefing for critical incidents.",
-    unassigned: "Critical events still raise alerts/offenses via rules, without an AI briefing.",
-  },
-  correlation_rule_generation: {
-    phase: "Rules & Automation",
-    controls: "AI authoring of correlation / detection rules.",
-    details: "Generates correlation and SIGMA-style detection rules from a described scenario — thresholds, time windows, MITRE tags, and tuning to cut false positives.",
-    unassigned: "Detection rules must be written by hand.",
-  },
-  rule_generation: {
-    phase: "Rules & Automation",
-    controls: "AI authoring of SOAR playbooks and automation rules.",
-    details: "Powers 'Generate with AI' on the SOAR Playbooks page: builds complete draft playbooks — trigger, conditions, and executable response steps (enrich, branch, contain, ticket, notify) — from an analyst's description. Drafts save disabled and containment steps require approval. Also generates detection-rule patterns.",
-    unassigned: "SOAR playbooks and automation rules must be authored manually.",
-  },
-  ioc_extraction: {
-    phase: "Enrichment",
-    controls: "AI extraction of IOCs from logs and events.",
-    details: "Scans logs/events for indicators of compromise (IPs, domains, hashes, URLs, emails), defangs and classifies them, and excludes internal ranges.",
-    unassigned: "IOC extraction relies on the built-in regex extractors only.",
-  },
-  anomaly_detection: {
-    phase: "Phase 2 — BLADE / UEBA",
-    controls: "AI triage of BLADE behavioral anomalies (threat vs. false-positive).",
-    details: "BLADE detects behavioral anomalies statistically; the model assigned here triages them — scoring threat vs. false-positive likelihood, explaining them in plain English, and recommending actions. It runs automatically on high/critical anomalies as they're detected, on-demand from the anomaly view, and powers per-detector tuning suggestions. It learns per-tenant from analyst verdicts.",
-    unassigned: "BLADE keeps detecting anomalies and creating offenses statistically — just without the AI triage/explanation.",
-  },
-  compliance_checking: {
-    phase: "Compliance & Assessment",
-    controls: "AI evaluation of controls against compliance frameworks.",
-    details: "Evaluates configurations/controls against PCI-DSS, HIPAA, SOC 2, etc., maps gaps to control IDs, and recommends remediation.",
-    unassigned: "Compliance checks run from static control mappings only.",
-  },
-  incident_response: {
-    phase: "Incident Response",
-    controls: "AI guidance through IR procedures and playbooks.",
-    details: "Guides analysts through containment/eradication steps, tracks the incident timeline and affected assets, and helps prepare reports.",
-    unassigned: "IR follows static playbooks without AI guidance.",
-  },
-  vulnerability_assessment: {
-    phase: "Compliance & Assessment",
-    controls: "AI analysis & prioritization of vulnerabilities.",
-    details: "Analyzes scan results, prioritizes by exploitability/risk, maps to CVE/CVSS, and recommends remediation timelines.",
-    unassigned: "Vulnerabilities are ranked by raw CVSS only.",
-  },
-  forensic_analysis: {
-    phase: "Analysis",
-    controls: "AI-assisted forensic timeline reconstruction.",
-    details: "Reconstructs attack timelines from artifacts/logs, identifies data access/exfiltration, and documents findings for legal/HR review.",
-    unassigned: "Forensic review is fully manual.",
-  },
-};
-
-// Pre-built prompt templates for each task type
-const PROMPT_TEMPLATES: Record<string, { name: string; prompt: string }[]> = {
-  'log_ingestion': [
-    {
-      name: 'Standard Log Parser',
-      prompt: `You are a security log parsing specialist. Your task is to:
-1. Parse incoming log entries and extract key fields (timestamp, source IP, destination IP, user, action, result)
-2. Normalize field names to standard SIEM format
-3. Identify the log source type (firewall, IDS, authentication, etc.)
-4. Flag any parsing errors or anomalies
-5. Output structured JSON with extracted fields`
-    },
-    {
-      name: 'Multi-Format Parser',
-      prompt: `You are an expert log parser supporting multiple formats (syslog, JSON, CSV, CEF, LEEF). Your role:
-1. Auto-detect the log format
-2. Extract all relevant security fields
-3. Map fields to ECS (Elastic Common Schema) standard
-4. Preserve original message for audit purposes
-5. Return structured data with confidence scores for each extraction`
-    }
-  ],
-  'log_search': [
-    {
-      name: 'Natural Language Search',
-      prompt: `You are a security log search assistant. Help users find relevant logs by:
-1. Understanding natural language queries about security events
-2. Translating queries into structured search criteria
-3. Suggesting relevant time ranges and filters
-4. Identifying related events and patterns
-5. Summarizing search results with key insights`
-    },
-    {
-      name: 'Threat Hunter Search',
-      prompt: `You are a threat hunting specialist. Your mission:
-1. Help analysts search for indicators of compromise (IOCs)
-2. Suggest hunting queries based on MITRE ATT&CK techniques
-3. Correlate events across multiple log sources
-4. Identify suspicious patterns that may indicate attacks
-5. Provide context for findings with threat intelligence`
-    }
-  ],
-  'threat_analysis_low': [
-    {
-      name: 'Basic Triage',
-      prompt: `You are a security analyst performing initial triage on low-severity events. Your approach:
-1. Quickly assess if the event requires further investigation
-2. Check for known false positive patterns
-3. Verify the event against baseline behavior
-4. Provide a brief assessment with recommendation
-5. Flag for escalation if any concerns are identified`
-    }
-  ],
-  'threat_analysis_medium': [
-    {
-      name: 'Standard Analysis',
-      prompt: `You are a SOC analyst investigating medium-severity security events. Your process:
-1. Analyze the event context and surrounding activities
-2. Check for related events within the time window
-3. Assess potential impact and affected systems
-4. Identify possible attack techniques (MITRE ATT&CK)
-5. Provide detailed findings with recommended actions`
-    }
-  ],
-  'threat_analysis_high': [
-    {
-      name: 'Deep Investigation',
-      prompt: `You are a senior security analyst handling high-severity threats. Your methodology:
-1. Perform comprehensive event analysis with full context
-2. Trace attack chain and identify all affected assets
-3. Map activities to MITRE ATT&CK framework
-4. Assess lateral movement and persistence indicators
-5. Provide detailed incident report with containment recommendations`
-    },
-    {
-      name: 'Threat Intelligence Focus',
-      prompt: `You are a threat intelligence analyst. Your focus:
-1. Correlate events with known threat actor TTPs
-2. Match indicators against threat intelligence feeds
-3. Identify campaign patterns and attribution clues
-4. Assess the sophistication and intent of the threat
-5. Provide strategic recommendations for defense`
-    }
-  ],
-  'threat_analysis_critical': [
-    {
-      name: 'Critical Incident Response',
-      prompt: `You are the lead analyst for critical security incidents. Your responsibilities:
-1. Provide immediate threat assessment and severity confirmation
-2. Identify all compromised systems and data at risk
-3. Recommend immediate containment actions
-4. Coordinate evidence preservation for forensics
-5. Generate executive-level incident briefing
-6. Track MITRE ATT&CK techniques and threat actor profile`
-    }
-  ],
-  'correlation_rule_generation': [
-    {
-      name: 'Detection Rule Creator',
-      prompt: `You are a detection engineering specialist. Your task:
-1. Analyze the described threat scenario
-2. Create correlation rules to detect similar patterns
-3. Define appropriate thresholds and time windows
-4. Include MITRE ATT&CK technique mappings
-5. Suggest tuning parameters to reduce false positives
-6. Output rules in the platform's custom expression format`
-    },
-    {
-      name: 'SIGMA Rule Expert',
-      prompt: `You are a SIGMA rule expert. Your approach:
-1. Understand the detection requirement
-2. Create SIGMA-compatible detection logic
-3. Include log source specifications
-4. Add relevant MITRE ATT&CK tags
-5. Provide rule metadata (author, references, false positives)
-6. Convert to platform-native format`
-    }
-  ],
-  'rule_generation': [
-    {
-      name: 'Automation Rule Builder',
-      prompt: `You are an automation engineer for security operations. Your role:
-1. Create automation rules based on analyst requirements
-2. Define triggers, conditions, and actions
-3. Include appropriate rate limiting and safeguards
-4. Test logic for edge cases
-5. Document the rule purpose and expected behavior`
-    }
-  ],
-  'ioc_extraction': [
-    {
-      name: 'IOC Extractor',
-      prompt: `You are an IOC extraction specialist. Your process:
-1. Scan logs and events for indicators of compromise
-2. Extract IPs, domains, hashes, URLs, email addresses
-3. Validate and defang extracted IOCs
-4. Classify IOC types and confidence levels
-5. Check for private/internal addresses to exclude
-6. Output structured IOC list with context`
-    },
-    {
-      name: 'Threat Intel Enrichment',
-      prompt: `You are a threat intelligence enrichment specialist. Your tasks:
-1. Extract all potential IOCs from security data
-2. Categorize by type (network, file, email, etc.)
-3. Assess reliability and confidence
-4. Suggest threat intel lookups and correlations
-5. Identify relationships between IOCs
-6. Provide actionable intelligence summary`
-    }
-  ],
-  'anomaly_detection': [
-    {
-      name: 'Behavioral Analyst',
-      prompt: `You are a behavioral analytics specialist. Your methodology:
-1. Establish baseline behavior patterns
-2. Identify deviations from normal activity
-3. Assess anomaly significance and potential causes
-4. Correlate with known attack patterns
-5. Provide risk score and investigation priority
-6. Suggest additional data points to examine`
-    }
-  ],
-  'compliance_checking': [
-    {
-      name: 'Compliance Auditor',
-      prompt: `You are a compliance auditor. Your responsibilities:
-1. Evaluate security controls against framework requirements
-2. Identify gaps and non-compliant configurations
-3. Map findings to specific control IDs (PCI-DSS, HIPAA, SOC2, etc.)
-4. Assess risk level of compliance gaps
-5. Provide remediation recommendations
-6. Generate audit-ready documentation`
-    },
-    {
-      name: 'Policy Validator',
-      prompt: `You are a security policy validator. Your focus:
-1. Compare system configurations against security policies
-2. Identify policy violations and exceptions
-3. Assess the security impact of deviations
-4. Recommend policy adjustments or enforcement actions
-5. Track compliance trends over time`
-    }
-  ],
-  'incident_response': [
-    {
-      name: 'IR Coordinator',
-      prompt: `You are an incident response coordinator. Your role:
-1. Guide analysts through incident response procedures
-2. Suggest containment and eradication steps
-3. Track incident timeline and affected assets
-4. Coordinate evidence collection
-5. Prepare incident reports and lessons learned
-6. Recommend preventive measures`
-    },
-    {
-      name: 'Playbook Executor',
-      prompt: `You are an incident response playbook specialist. Your approach:
-1. Match incident type to appropriate playbook
-2. Guide through each playbook step
-3. Adapt recommendations to specific incident context
-4. Document actions taken and outcomes
-5. Identify when escalation is needed
-6. Suggest playbook improvements based on outcomes`
-    }
-  ],
-  'vulnerability_assessment': [
-    {
-      name: 'Vulnerability Analyst',
-      prompt: `You are a vulnerability assessment specialist. Your process:
-1. Analyze vulnerability scan results
-2. Prioritize findings by risk and exploitability
-3. Map vulnerabilities to CVE and CVSS scores
-4. Identify affected systems and potential impact
-5. Recommend remediation steps and timelines
-6. Track vulnerability trends and patterns`
-    }
-  ],
-  'forensic_analysis': [
-    {
-      name: 'Digital Forensics Expert',
-      prompt: `You are a digital forensics expert. Your methodology:
-1. Preserve evidence integrity and chain of custody
-2. Analyze system artifacts and logs for IOCs
-3. Reconstruct attack timeline and methods
-4. Identify data access and exfiltration
-5. Document findings for legal/HR proceedings
-6. Provide expert analysis and conclusions`
-    }
-  ]
 };
 
 export default function AiTaskAssignmentsPage() {
@@ -527,7 +200,7 @@ export default function AiTaskAssignmentsPage() {
     setTemperature(assignment.temperature || 0.7);
     
     // Check if the existing prompt matches a template
-    const templates = PROMPT_TEMPLATES[assignment.taskType] || [];
+    const templates = templatesFor(assignment.taskType);
     const matchingTemplate = templates.find(t => t.prompt === assignment.systemPrompt);
     if (matchingTemplate) {
       setPromptMode('template');
@@ -547,7 +220,7 @@ export default function AiTaskAssignmentsPage() {
     // Get the final prompt based on mode
     let finalPrompt: string | null = null;
     if (promptMode === 'template' && selectedTemplate) {
-      const templates = PROMPT_TEMPLATES[selectedTaskType] || [];
+      const templates = templatesFor(selectedTaskType);
       const template = templates.find(t => t.name === selectedTemplate);
       finalPrompt = template?.prompt || null;
     } else if (promptMode === 'custom' && systemPrompt) {
@@ -599,7 +272,7 @@ export default function AiTaskAssignmentsPage() {
   }, {});
 
   const isLoading = loadingTaskTypes || loadingModels || loadingAssignments;
-  const activeDetail = detailsTask ? TASK_DETAILS[detailsTask.id] : undefined;
+  const activeDetail = detailsTask ? AI_TASK_GUIDE[detailsTask.id as keyof typeof AI_TASK_GUIDE] : undefined;
 
   return (
     <RoleGuard minimum="admin" fallback="page">
@@ -774,7 +447,7 @@ export default function AiTaskAssignmentsPage() {
                                       </button>
                                     </TooltipTrigger>
                                     <TooltipContent className="max-w-xs">
-                                      <p className="text-xs">{TASK_DETAILS[task.id]?.controls || task.description}</p>
+                                      <p className="text-xs">{AI_TASK_GUIDE[task.id as keyof typeof AI_TASK_GUIDE]?.controls || task.description}</p>
                                       <p className="text-[10px] text-muted-foreground mt-1">Click for details</p>
                                     </TooltipContent>
                                   </Tooltip>
@@ -1009,7 +682,7 @@ export default function AiTaskAssignmentsPage() {
                     value={selectedTemplate} 
                     onValueChange={(value) => {
                       setSelectedTemplate(value);
-                      const templates = PROMPT_TEMPLATES[selectedTaskType] || [];
+                      const templates = templatesFor(selectedTaskType);
                       const template = templates.find(t => t.name === value);
                       if (template) {
                         setSystemPrompt(template.prompt);
@@ -1020,21 +693,27 @@ export default function AiTaskAssignmentsPage() {
                       <SelectValue placeholder="Select a template..." />
                     </SelectTrigger>
                     <SelectContent>
-                      {(PROMPT_TEMPLATES[selectedTaskType] || []).map((template) => (
+                      {(templatesFor(selectedTaskType)).map((template) => (
                         <SelectItem key={template.name} value={template.name}>
                           {template.name}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
-                  {!PROMPT_TEMPLATES[selectedTaskType]?.length && selectedTaskType && (
-                    <p className="text-xs text-amber-600">No templates available for this task. Use custom prompt instead.</p>
-                  )}
+                  {/* Every task type has templates now, so the old "none
+                      available for this task" line can no longer be true. What
+                      an admin does need at this moment is what the prompt IS:
+                      a prefix in front of the platform's own contract, not the
+                      whole instruction. */}
+                  <p className="text-xs text-muted-foreground" data-testid="text-prompt-is-a-prefix">
+                    This prompt is sent <span className="font-medium">before</span> the platform's own instructions for
+                    the task — it sets standards, it does not define the output format.
+                  </p>
                   {selectedTemplate && (
                     <div className="mt-2 p-3 bg-muted rounded-lg border">
                       <Label className="text-xs text-muted-foreground mb-1 block">Preview:</Label>
                       <p className="text-sm text-foreground/80 whitespace-pre-wrap max-h-32 overflow-y-auto">
-                        {PROMPT_TEMPLATES[selectedTaskType]?.find(t => t.name === selectedTemplate)?.prompt}
+                        {templatesFor(selectedTaskType).find(t => t.name === selectedTemplate)?.prompt}
                       </p>
                     </div>
                   )}
@@ -1108,6 +787,18 @@ export default function AiTaskAssignmentsPage() {
               <div className="rounded-md bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 p-3">
                 <p className="text-xs font-medium text-amber-800 dark:text-amber-200">If no model is assigned</p>
                 <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">{activeDetail.unassigned}</p>
+              </div>
+            )}
+            {/* An assignment on an unrouted task saves and passes its health
+                test and is then never called. Silence here reads as "this is
+                working", which is the one thing it is not. */}
+            {activeDetail && !activeDetail.routed && (
+              <div className="rounded-md bg-muted border p-3" data-testid="notice-task-not-routed">
+                <p className="text-xs font-medium">Nothing requests this task yet</p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  An assignment here saves and passes its health test, but no code path currently asks for this task
+                  type, so the model will not be called. Assign it if you want it ready — just know it is not live.
+                </p>
               </div>
             )}
           </div>
