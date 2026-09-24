@@ -7271,6 +7271,14 @@ mean-time-to-resolve; anything already closed is not reopened, and the
 confirmation tells you when fewer rows changed than you selected rather than
 claiming them all.
 
+**And the state is set where the offense is read.** The same row on the offense
+page now carries its status — acknowledge, resolve, close, or mark it a false
+positive — next to the owner picker, so working an offense no longer means going
+back to the queue to say what happened to it. The page sends only the new
+state; the server stamps the time-to-resolve on the first resolution, keeps it
+if you close later, clears it if you reopen, and refuses any change at all to a
+closed or false-positive offense. Both controls disable there rather than fail.
+
 ### 12. Pivot from a case straight into the logs
 
 The first question anyone asks about a case is *what else did this touch?* — and

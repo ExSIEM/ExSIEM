@@ -2323,6 +2323,14 @@ jobs:
       # its own.
       - name: An offense can be assigned from the page it is read on, and never to another tenant's user
         run: npx tsx tests/offense-assignment.test.ts
+      # Same harness again: drives the REAL PATCH /api/offenses/:id with the
+      # exact `{ status }` body the offense page sends and reads the row back —
+      # resolved_at stamped on resolve, kept on close, cleared on reopen, and a
+      # closed/false_positive offense refusing every further edit, which is why
+      # the page freezes both its state and owner controls there. The states
+      # the page offers are read from the route's own list.
+      - name: An offense's state can be changed from the page it is read on
+        run: npx tsx tests/offense-status-on-the-page.test.ts
       # Drives POST /api/siem/suppression-rules as a content developer and reads
       # the case timeline back: a rule tuned from a case leaves a
       # suppression_created row, the case is rescored (that row is a triage

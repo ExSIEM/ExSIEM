@@ -19,7 +19,6 @@ import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { apiJson, apiRequest } from "@/lib/queryClient";
@@ -1617,6 +1616,32 @@ function getStatusBadge(status: string) {
   return map[status?.toLowerCase()] || "bg-muted text-foreground/80 border-border";
 }
 
+// ─── Status control ───────────────────────────────────────────────────────────
+//
+// The states PATCH /api/offenses/:id accepts, in the order an offense moves
+// through them. `in_progress` is a legacy alias the route normalises to
+// investigating and is deliberately not offered. closed and false_positive are
+// terminal on the server — any further change to the offense is a 400 — which
+// is why both controls in the action row are disabled once it reaches either.
+type OffenseStatus = "open" | "investigating" | "resolved" | "closed" | "false_positive";
+const OFFENSE_STATUSES: ReadonlyArray<{ value: OffenseStatus; label: string }> = [
+  { value: "open", label: "Open" },
+  { value: "investigating", label: "Investigating" },
+  { value: "resolved", label: "Resolved" },
+  { value: "closed", label: "Closed" },
+  { value: "false_positive", label: "False positive" },
+];
+const isFrozenStatus = (s: string | undefined) => s === "closed" || s === "false_positive";
+// What each transition means for the analyst, said once, when it happens.
+// resolvedAt is stamped and cleared by the server; the toast only says so.
+const STATUS_CHANGED: Record<OffenseStatus, { title: string; description: string }> = {
+  open: { title: "Reopened", description: "Back in the open queue; the time-to-resolve stamp is cleared." },
+  investigating: { title: "Acknowledged", description: "Marked investigating — it is being worked." },
+  resolved: { title: "Resolved", description: "Time to resolve is stamped now and kept if it is closed later." },
+  closed: { title: "Closed", description: "Frozen: a closed offense cannot be edited or reopened." },
+  false_positive: { title: "Marked false positive", description: "Frozen like a closed offense. Tune it so the pattern stops firing." },
+};
+
 // ─── Loading Skeleton ─────────────────────────────────────────────────────────
 
 function LoadingSkeleton() {
@@ -1941,6 +1966,23 @@ export default function OffenseDetail() {
       toast({ title: "Could not assign", description: err?.message || "Operation failed", variant: "destructive" }),
   });
 
+  // The state is changed HERE, where the offense is being read. The queue's
+  // row button cycles open → investigating → resolved and its edit dialog has
+  // the full list; the page an analyst actually reads an offense on had
+  // neither, so every acknowledge, resolve and close meant a trip back to the
+  // list. Only `status` is sent: the route stamps resolvedAt on the first
+  // resolution, preserves it across resolved → closed and clears it on reopen.
+  const setStatus = useMutation({
+    mutationFn: (status: OffenseStatus) => apiJson(`/api/offenses/${id}`, "PATCH", { status }),
+    onSuccess: (_d, status) => {
+      void queryClient.invalidateQueries({ queryKey: [`/api/offenses/${id}`] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
+      toast(STATUS_CHANGED[status]);
+    },
+    onError: (err: any) =>
+      toast({ title: "Could not change status", description: err?.message || "Operation failed", variant: "destructive" }),
+  });
+
   const exportForensic = useMutation({
     // The server streams the report as raw text/html (not JSON), so apiJson would
     // short-circuit any non-JSON response to null and discard the whole report.
@@ -2070,13 +2112,41 @@ export default function OffenseDetail() {
                     )}
                     Export
                   </Button>
+                  {/* The state is decided here too. Disabled once the server
+                      would refuse: closed and false_positive are terminal, and
+                      a terminal offense refuses every other edit as well, so the
+                      assignee picker below freezes with it. */}
+                  <Select
+                    value={offense.status}
+                    onValueChange={(v) => setStatus.mutate(v as OffenseStatus)}
+                    disabled={setStatus.isPending || isFrozenStatus(offense.status)}
+                  >
+                    <SelectTrigger
+                      className="h-8 w-[150px] border-border text-foreground/80 text-xs"
+                      data-testid="select-offense-status"
+                      aria-label="Change this offense's status"
+                      title={isFrozenStatus(offense.status)
+                        ? `This offense is ${offense.status?.replace("_", " ")} — a terminal state that cannot be reopened or edited`
+                        : "Acknowledge, resolve, close or mark this offense a false positive"}
+                    >
+                      {setStatus.isPending
+                        ? <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                        : <Activity className="h-3 w-3 mr-1 shrink-0" />}
+                      <SelectValue placeholder="Status" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {OFFENSE_STATUSES.map((s) => (
+                        <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   {/* Ownership is decided here, where the offense is being
                       read — not announced by a toast that sent the analyst to a
                       page which cannot assign either. */}
                   <Select
                     value={offense.assignedTo ?? "unassigned"}
                     onValueChange={(v) => assign.mutate(v === "unassigned" ? "" : v)}
-                    disabled={assign.isPending}
+                    disabled={assign.isPending || isFrozenStatus(offense.status)}
                   >
                     <SelectTrigger
                       className="h-8 w-[150px] border-border text-foreground/80 text-xs"
