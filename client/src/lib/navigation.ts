@@ -786,3 +786,56 @@ export const DASHBOARD_TABS: CatalogEntry[] = [
   ...CATALOG.filter((e) => e.href === "/custom-dashboards"),
   ...DASHBOARD_CATALOG,
 ];
+
+/**
+ * Acronyms the console writes a particular way, learned from the nav's own
+ * item labels: any word one of them spells with a capital after its first
+ * letter — AI, SIEM, SOAR, ExQL, UEBA, MITRE, IOC, EDR, SSO, SLA, API, IP,
+ * LDAP, ROI, SOC.
+ *
+ * Learned rather than listed because a hand-kept list is a list that goes
+ * stale: add a page called "NDR Overview" to NAV_SECTIONS and `/ndr-overview`
+ * starts rendering correctly with no second edit. SECTION labels are excluded
+ * on purpose — they are shouted ("DATA ENGINEERING", "AGENT HUB"), so learning
+ * from them would teach that "dashboard" is an acronym and turn
+ * "Security Dashboard" into "Security DASHBOARD".
+ */
+const NAV_ACRONYMS: ReadonlyMap<string, string> = (() => {
+  const m = new Map<string, string>();
+  const learn = (label: string) => {
+    for (const w of label.split(/[^A-Za-z0-9&]+/)) {
+      if (w.length > 1 && /[A-Z]/.test(w.slice(1))) m.set(w.toLowerCase(), w);
+    }
+  };
+  for (const section of NAV_SECTIONS) for (const item of section.items) learn(item.label);
+  // The few the nav cannot teach because no page is named after them, but a
+  // ROUTE is. Kept short deliberately; anything that gains a nav label should
+  // be deleted from here rather than maintained in two places.
+  for (const extra of ["MFA", "OTLP", "MSSP", "SCIM", "DNS", "MISP", "XDR", "NDR", "FIM", "OCSF", "TLS", "CSV", "PDF", "URL", "VPN", "HTTP"]) {
+    if (!m.has(extra.toLowerCase())) m.set(extra.toLowerCase(), extra);
+  }
+  return m;
+})();
+
+/**
+ * A route path as a page title: `/ai-task-assignments` → "AI Task Assignments".
+ *
+ * The app shell used to build this header with
+ * `location.replace(/\b\w/g, c => c.toUpperCase())`, which capitalises the
+ * first letter of every word and nothing else. So the console's own acronyms
+ * came out as words — "Ai Task Assignments", "Exql", "Ueba", "Soar Playbooks",
+ * "Siem Alerts", "Mitre Coverage" — on 38 routes, while each page's own header
+ * spelled them correctly one line further down.
+ *
+ * Only the FIRST path segment is read: `/cases/9f3c…` is the Cases page, not
+ * "Cases/9f3c…".
+ */
+export function titleCaseRoute(path: string): string {
+  const head = path.replace(/^\/+/, "").split("/")[0];
+  if (!head) return "Operations Center";
+  return head
+    .split("-")
+    .filter(Boolean)
+    .map((w) => NAV_ACRONYMS.get(w.toLowerCase()) ?? w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}

@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
-import { NAV_SECTIONS, effectiveMinRole } from "@/lib/navigation";
+import { NAV_SECTIONS, effectiveMinRole, titleCaseRoute } from "@/lib/navigation";
 import { ReadinessStrip } from "@/components/ReadinessCard";
 import { GlobalSearch } from "@/components/GlobalSearch";
 import { DashboardTabs } from "@/components/DashboardTabs";
@@ -413,9 +413,11 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
     return null;
   })();
 
-  const pageLabel = location === "/"
-    ? "Operations Center"
-    : location.slice(1).replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  // Capitalising the first letter of every word turned the console's own
+  // acronyms into words — "Ai Task Assignments", "Exql", "Ueba", "Soar
+  // Playbooks", "Siem Alerts", "Mitre Coverage" — on 21 routes, each one
+  // directly above a page header that spelled the same name correctly.
+  const pageLabel = titleCaseRoute(location);
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-3 px-3 bg-background border-b border-border">
