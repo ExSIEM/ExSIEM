@@ -1714,6 +1714,13 @@ jobs:
       # instead of /offenses/:id and silently landed on the generic queue.
       - name: A failed AI investigation says so, everywhere it can happen
         run: npx tsx tests/ai-investigation-honesty.test.ts
+      # wouter v3's useLocation() returns the pathname only, never the query
+      # string — correlation-rules.tsx read MITRE Coverage's ?mitre=<id> deep
+      # link off it anyway, so the create-rule dialog it was meant to open
+      # (pre-filled with the technique) never opened. Fixed to useSearch(),
+      # the hook every other query-param reader in the app already uses.
+      - name: MITRE Coverage's "Add Detection Rule" deep link opens the form it links to
+        run: npx tsx tests/mitre-deep-link-opens-rule.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

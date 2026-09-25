@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useLocation, Link } from "wouter";
+import { useSearch, Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -255,9 +255,14 @@ export default function CorrelationRules() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const [location] = useLocation();
-  const params = new URLSearchParams(location.split("?")[1] ?? "");
-  const initialMitre = params.get("mitre") ?? "";
+  // wouter's useLocation() returns the PATHNAME only (never the query
+  // string) — location.split("?")[1] was always undefined, so a deep link
+  // from MITRE Coverage's "Add Detection Rule" button silently landed on a
+  // plain, empty create form. useSearch() is the hook that actually reads
+  // location.search; every other page in this app that parses a query
+  // param (offenses.tsx, cases.tsx, log-search.tsx) already uses it.
+  const searchString = useSearch();
+  const initialMitre = new URLSearchParams(searchString).get("mitre") ?? "";
 
   useEffect(() => {
     if (initialMitre) {
