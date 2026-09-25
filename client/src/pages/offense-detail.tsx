@@ -1067,6 +1067,13 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
             </Badge>
           )}
         </CardTitle>
+        {/* The page carries a second, differently-scoped AI panel below (AI
+            Investigation) — this line is the only thing that tells the two
+            apart before either has run. Kept here rather than only in the
+            empty state below, which disappears once a report exists. */}
+        <p className="text-xs text-muted-foreground mt-0.5">
+          MITRE mapping, IOC correlation and playbook picks — runs fresh each visit, not saved.
+        </p>
       </CardHeader>
       <CardContent className="space-y-3">
         {!report && !investigate.isPending && (

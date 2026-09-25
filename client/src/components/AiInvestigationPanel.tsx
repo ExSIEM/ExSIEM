@@ -138,6 +138,13 @@ export function AiInvestigationPanel({ offenseId, existingInvestigation, offense
               ))}
           </div>
         </div>
+        {/* Distinguishes this from the "Threat Investigation" card above it
+            on offense-detail.tsx: this one is checked against its own
+            evidence and, unlike that one, survives a reload — it writes into
+            the offense record itself. */}
+        <p className="text-xs text-muted-foreground mt-0.5">
+          Grounded in this offense's own evidence and saved to the record.
+        </p>
       </CardHeader>
       <AnimatePresence>
         {expanded && result && (

@@ -7306,6 +7306,14 @@ status is), **Add Artifact** for registering an indicator by hand, and the
 **live kill chain**, which reads this offense's own alerts and logs against
 MITRE tactics rather than inferring a single stage from its category.
 
+The page also carries two separate AI investigation panels — **Threat
+Investigation** and **AI Investigation** — and until now nothing on either
+said how they differed. They now do: Threat Investigation correlates IOCs,
+MITRE technique mapping and playbook picks fresh on every visit and does not
+save; AI Investigation is grounded in the offense's own evidence and writes
+its result into the record, so it is still there next time you open the
+page.
+
 ### 12. Pivot from a case straight into the logs
 
 The first question anyone asks about a case is *what else did this touch?* — and

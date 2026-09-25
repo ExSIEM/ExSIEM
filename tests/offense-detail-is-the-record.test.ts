@@ -298,6 +298,30 @@ async function main() {
       ok(/the modal\nis gone, and everything it had that the page did not carries over/.test(readme),
         "…and names what the modal had that moved to the page");
     }
+
+    console.log("\n=== 5. the page's two AI panels say, up front, how they differ ===");
+    {
+      // This commit's own header comment named a follow-up finding: the page
+      // carries two AI-investigation panels for one job, hitting two
+      // different routes, with nothing telling an analyst apart. This section
+      // is that follow-up's first, safest step — label them, touch neither
+      // route — pinned so it is not silently reverted by a later edit to
+      // either file.
+      const detail = stripComments(read("client/src/pages/offense-detail.tsx"));
+      const shared = stripComments(read("client/src/components/AiInvestigationPanel.tsx"));
+      ok(/Threat Investigation/.test(detail), "the local panel keeps its title");
+      ok(/runs fresh each visit, not saved/.test(detail),
+        "…and says, before either has run, that it is NOT the one that persists");
+      ok(/Grounded in this offense's own evidence and saved to the record/.test(shared),
+        "the shared panel says it IS the one that persists");
+      // Both subtitles are unconditional — visible whether or not a report
+      // exists yet, unlike the local panel's older empty-state text, which
+      // disappears once a report is showing.
+      const localSubtitleAt = detail.indexOf("runs fresh each visit, not saved");
+      const localReportGateAt = detail.indexOf("{!report && !investigate.isPending && (");
+      ok(localSubtitleAt > 0 && localReportGateAt > 0 && localSubtitleAt < localReportGateAt,
+        "the local panel's subtitle sits above the report-gated empty state, not inside it");
+    }
   } finally {
     server.close();
     await cleanup();
