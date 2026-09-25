@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Loader2, Brain, ShieldAlert, ChevronDown, ChevronUp } from 'lucide-react';
 import { useMutation } from '@tanstack/react-query';
 import { apiJson } from '@/lib/queryClient';
+import { classifyAiInvestigationFailure } from '@/lib/aiInvestigationFailure';
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface Props {
@@ -38,20 +39,10 @@ export function AiInvestigationPanel({ offenseId, existingInvestigation, offense
       // but B42-P3-02: name the REAL failure class. The old text blamed every
       // outage, timeout and permission error on "no AI provider configured",
       // sending analysts to reconfigure a working provider during a network
-      // blip. Classify from the error message/status instead.
-      const msg = String(error?.message ?? "");
-      let reason: string;
-      if (/^40[13](:|\b)/.test(msg) || /permission|unauthorized|session has expired/i.test(msg)) {
-        reason = `**Not Permitted**\nYour session or role does not allow AI investigation (${msg.slice(0, 120)}). Re-authenticate or ask an admin for access.`;
-      } else if (/timed out|timeout|AbortError/i.test(msg)) {
-        reason = `**AI Timed Out**\nThe investigation request timed out — the provider may be overloaded. Try again in a moment.`;
-      } else if (/^5\d\d(:|\b)/.test(msg) || /network|fetch failed|unreachable/i.test(msg)) {
-        reason = `**Service Error**\nThe investigation service returned an error (${msg.slice(0, 120)}). This is a server/network condition, not a configuration problem — retry, and check service health if it persists.`;
-      } else if (/no.*(model|provider)|not configured|unavailable/i.test(msg)) {
-        reason = `**AI Unavailable**\nNo AI provider is currently configured for this tenant. Configure one in **AI Models** to enable automated analysis.`;
-      } else {
-        reason = `**Investigation Failed**\n${msg.slice(0, 160) || "The request failed for an unknown reason."} Retry, and check AI Models / service health if it persists.`;
-      }
+      // blip. Classify from the error message/status instead. Shared with
+      // the SIEM Alerts page's own AI investigation button so this fix
+      // can't drift out of sync between the two again.
+      const reason = classifyAiInvestigationFailure(error?.message ?? "");
       setResult(
         `**Attack Summary**\nOffense "${offenseTitle || offenseId}" triggered with ${offenseSeverity || 'unknown'} severity. Manual investigation required.\n\n${reason}\n\n**Recommended Actions**\n- Review correlated alerts and source IPs\n- Check the offense timeline for kill-chain progression\n- Escalate via the **Escalate** button if confidence is high`
       );

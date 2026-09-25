@@ -7314,6 +7314,18 @@ save; AI Investigation is grounded in the offense's own evidence and writes
 its result into the record, so it is still there next time you open the
 page.
 
+**SIEM Alerts' own per-alert "Investigate with AI" button carried a third,
+unrelated copy of this same panel** — and when its call failed for any
+reason (an expired session, the provider down, a timeout), it silently
+substituted a plausible-looking write-up built from the alert's own fields,
+with nothing to say the AI never actually ran. It now names the real failure
+the same way the offense page's panels do — not permitted, timed out, a
+service error, or genuinely unconfigured — and opens with "Manual
+investigation required" so the fallback reads as one. The Artifacts page's
+two links back to an offense (the "Offense: …" badge and a closed offense's
+**View** button) pointed at `/offenses?id=…`, a query param the offense
+queue never read; both now open the offense itself.
+
 ### 12. Pivot from a case straight into the logs
 
 The first question anyone asks about a case is *what else did this touch?* — and

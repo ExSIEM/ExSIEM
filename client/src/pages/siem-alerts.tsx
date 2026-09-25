@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { apiJson, apiRequest } from "@/lib/queryClient";
+import { classifyAiInvestigationFailure } from "@/lib/aiInvestigationFailure";
 import { IpReputationBadge } from "@/components/IpReputationBadge";
 import { SoarActionsPanel } from "@/components/SoarActionsPanel";
 import { EnrichmentBadge } from "@/components/EnrichmentBadge";
@@ -98,9 +99,14 @@ function AlertAiInvestigateButton({ alert }: { alert: Alert }) {
       setResult(data.investigation);
       setExpanded(true);
     },
-    onError: () => {
+    onError: (error: any) => {
+      // Deterministic fallback so the analyst still gets actionable guidance,
+      // but B42-P3-02 (already applied to the sibling AiInvestigationPanel,
+      // missed here): name the REAL failure class instead of presenting a
+      // plausible-looking answer with no indication the AI call ever failed.
+      const reason = classifyAiInvestigationFailure(error?.message ?? "");
       setResult(
-        `**Attack Summary**\nAlert "${alert.title}" triggered with ${alert.severity} severity.\n\n**Why This Alert Fired**\n${alert.description || 'No description available'}\n\n**Recommended Actions**\n- Review source IP ${alert.sourceIp || 'unknown'}\n- Check related offense context\n- Escalate if severity is high/critical`
+        `**Attack Summary**\nAlert "${alert.title}" triggered with ${alert.severity} severity. Manual investigation required.\n\n${reason}\n\n**Why This Alert Fired**\n${alert.description || 'No description available'}\n\n**Recommended Actions**\n- Review source IP ${alert.sourceIp || 'unknown'}\n- Check related offense context\n- Escalate if severity is high/critical`
       );
       setExpanded(true);
     },

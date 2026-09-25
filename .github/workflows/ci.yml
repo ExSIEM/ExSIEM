@@ -1705,6 +1705,15 @@ jobs:
         run: bash tests/uninstaller-safety.test.sh
       - name: exsiem-update/rollback root-state safety (snapshot root is root-only, timestamp validated, restores never follow a destination symlink)
         run: bash tests/update-rollback-root-state.test.sh
+      # SIEM Alerts had its own copy of AiInvestigationPanel's B42-P3-02 fix —
+      # missed it. A failed /api/alerts/:id/investigate call rendered a
+      # plausible-looking "AI Investigation" card with no error text at all,
+      # indistinguishable from a real answer. Both call sites now share one
+      # classifier (client/src/lib/aiInvestigationFailure.ts); also pins the
+      # Artifacts page's two offense links, which pointed at /offenses?id=
+      # instead of /offenses/:id and silently landed on the generic queue.
+      - name: A failed AI investigation says so, everywhere it can happen
+        run: npx tsx tests/ai-investigation-honesty.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

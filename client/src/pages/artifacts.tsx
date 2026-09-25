@@ -568,7 +568,7 @@ export default function ArtifactsPage() {
                                 )}
                               </div>
                               <div className="mt-2">
-                                <Link href={`/offenses?id=${artifact.offenseId}`}>
+                                <Link href={`/offenses/${artifact.offenseId}`}>
                                   <Badge variant="secondary" className="cursor-pointer hover:bg-secondary/80">
                                     Offense: {getOffenseTitle(artifact.offenseId)}
                                   </Badge>
@@ -738,7 +738,7 @@ export default function ArtifactsPage() {
                                 </div>
                               )}
                             </div>
-                            <Button variant="outline" size="sm" data-testid={`button-view-offense-${offense.id}`} onClick={() => window.location.href = `/offenses?id=${offense.id}`}>
+                            <Button variant="outline" size="sm" data-testid={`button-view-offense-${offense.id}`} onClick={() => window.location.href = `/offenses/${offense.id}`}>
                               <ExternalLink className="h-4 w-4 mr-1" />
                               View
                             </Button>
