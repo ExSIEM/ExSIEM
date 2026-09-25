@@ -248,10 +248,14 @@ console.log("\n=== the converted call sites kept their response shape ===");
   // the multipart framing AND attaches the tenant from ONE place. Same two
   // invariants, one mechanism instead of three copies (Build 50 continued
   // audit: the copies are exactly what drifted, per B50-UI-006/013).
+  // offenses.tsx is deliberately absent from this list: its only multipart
+  // upload was the detail modal's note-attachment uploader, and the modal is
+  // gone — the row, Enter and Investigate all open the offense's page now,
+  // which never had a note-attachment upload of its own (see
+  // offense-detail-is-the-record.test.ts for the boundary that replaced it).
   for (const f of [
     "client/src/components/FileUpload.tsx",
     "client/src/pages/network-hierarchy.tsx",
-    "client/src/pages/offenses.tsx",
   ]) {
     const src = read(f);
     const hasForm = /new FormData\(\)/.test(src);

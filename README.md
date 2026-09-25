@@ -7296,6 +7296,16 @@ the server refuses. The offense **queue** answers the case queue's keys too:
 acknowledges it, `x` selects it for a bulk action, `/` jumps to search, `?`
 lists them.
 
+**And a click on the row opens the same place `Enter` does.** The queue used to
+open a second, different copy of the offense on row click — its own timeline,
+its own tabs, its own dialogs, nothing in common with what `Enter` or the
+row's own **Investigate** button opened. One record, one page now: the modal
+is gone, and everything it had that the page did not carries over — a
+**severity** control beside status (frozen on a closed offense exactly like
+status is), **Add Artifact** for registering an indicator by hand, and the
+**live kill chain**, which reads this offense's own alerts and logs against
+MITRE tactics rather than inferring a single stage from its category.
+
 ### 12. Pivot from a case straight into the logs
 
 The first question anyone asks about a case is *what else did this touch?* — and

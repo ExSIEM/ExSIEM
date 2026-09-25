@@ -1,9 +1,9 @@
 {
-  "total": 3421,
+  "total": 3404,
   "byRule": {
-    "@typescript-eslint/no-floating-promises": 417,
-    "@typescript-eslint/no-misused-promises": 1952,
-    "@typescript-eslint/no-unused-vars": 870,
+    "@typescript-eslint/no-floating-promises": 408,
+    "@typescript-eslint/no-misused-promises": 1951,
+    "@typescript-eslint/no-unused-vars": 863,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
     "no-case-declarations": 2,
@@ -109,7 +109,7 @@
     "client/src/pages/notifications.tsx": 12,
     "client/src/pages/observability.tsx": 9,
     "client/src/pages/offense-detail.tsx": 7,
-    "client/src/pages/offenses.tsx": 28,
+    "client/src/pages/offenses.tsx": 11,
     "client/src/pages/onboarding.tsx": 10,
     "client/src/pages/operations-dashboard.tsx": 14,
     "client/src/pages/purple-team.tsx": 7,

@@ -101,8 +101,8 @@ console.log("\n=== 3. each binding does its thing; the guards and the cursor hol
   ok(frozen.length === 2, `a and i on a frozen offense explain rather than ask the server  [${frozen.length} of 2]`);
   ok(/if \(tag === "input" \|\| tag === "textarea" \|\| tag === "select" \|\| t\?\.isContentEditable\) \{\s*if \(e\.key === "Escape"\) \(t as HTMLElement\)\.blur\(\);\s*return;\s*\}/.test(page),
     "nothing is stolen from a field being typed into — except Esc, which leaves it");
-  ok(/if \(isDetailModalOpen \|\| isCreateModalOpen \|\| isNoteDialogOpen \|\| isArtifactDialogOpen \|\| isLinkLogsDialogOpen \|\| shortcutsOpen\) return;/.test(page),
-    "…nor while any of the page's dialogs is open");
+  ok(/if \(isCreateModalOpen \|\| shortcutsOpen\) return;/.test(page),
+    "…nor while any of the queue's dialogs is open — the detail modal is gone, so only Create Offense and the shortcuts sheet remain");
   ok(/if \(e\.metaKey \|\| e\.ctrlKey \|\| e\.altKey\) return;/.test(page), "…nor from a modifier combination");
   ok(/useEffect\(\(\) => \{ setCursor\(-1\); \}, \[offensePage, debouncedSearch, statusFilter, severityFilter\]\);/.test(page),
     "the cursor resets when the rows under it change — page, search, filter");

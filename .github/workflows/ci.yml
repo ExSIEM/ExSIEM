@@ -2381,6 +2381,16 @@ jobs:
       # tenant's own feeds before this.
       - name: Case observables carry a threat-intel verdict that knows the tenant's own feeds
         run: npx tsx tests/observable-intel-verdicts.test.ts
+      # Drives PATCH /api/offenses/:id (severity) and POST /api/offense-artifacts
+      # with the exact bodies the page now sends — the same routes the queue's
+      # deleted detail modal used — and reads the rows back: severity stored,
+      # frozen refused, an artifact tenant-stamped from its parent offense,
+      # cross-tenant refused. Then pins the queue (the row's click handler is
+      # the same function Enter calls; every symbol the modal alone used is
+      # gone from the source) and the page (severity control, Add Artifact,
+      # the live kill chain).
+      - name: The offense queue's row opens the page, and the modal's capabilities live there now
+        run: npx tsx tests/offense-detail-is-the-record.test.ts
       # Drives POST /api/siem/suppression-rules as a content developer and reads
       # the case timeline back: a rule tuned from a case leaves a
       # suppression_created row, the case is rescored (that row is a triage

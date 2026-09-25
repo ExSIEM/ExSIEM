@@ -21,6 +21,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Slider } from "@/components/ui/slider";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import { ObservablePivots } from "@/components/ObservablePivots";
 import { copyText } from "@/lib/copyText";
@@ -30,6 +32,7 @@ import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { extractObservablesFrom, logSearchHref } from "@/lib/observables";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { OffenseKillChain } from "@/components/OffenseKillChain";
 import {
   AreaChart,
   Area,
@@ -1651,6 +1654,17 @@ const OFFENSE_STATUSES: ReadonlyArray<{ value: OffenseStatus; label: string }> =
   { value: "false_positive", label: "False positive" },
 ];
 const isFrozenStatus = (s: string | undefined) => s === "closed" || s === "false_positive";
+// The offenses.severity enum the PATCH route accepts (off-enum values are
+// silently ignored server-side, per server/routes.ts's offense PATCH) — every
+// value offered here, nothing else. Escalating to critical or high auto-opens
+// a linked case (autoCreateCaseForOffense), same as the queue's own control did.
+type OffenseSeverity = "critical" | "high" | "medium" | "low";
+const OFFENSE_SEVERITIES: ReadonlyArray<{ value: OffenseSeverity; label: string }> = [
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "critical", label: "Critical" },
+];
 // What each transition means for the analyst, said once, when it happens.
 // resolvedAt is stamped and cleared by the server; the toast only says so.
 const STATUS_CHANGED: Record<OffenseStatus, { title: string; description: string }> = {
@@ -2020,6 +2034,21 @@ export default function OffenseDetail() {
       toast({ title: "Could not change status", description: err?.message || "Operation failed", variant: "destructive" }),
   });
 
+  // Severity sits beside status for the same reason: the queue's own edit
+  // dialog could change it and the page an analyst reads it on could not.
+  // Escalating to critical/high runs the server's own auto-case-creation path
+  // (same PATCH the queue used) — nothing about that is re-implemented here.
+  const setSeverity = useMutation({
+    mutationFn: (severity: OffenseSeverity) => apiJson(`/api/offenses/${id}`, "PATCH", { severity }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [`/api/offenses/${id}`] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
+      toast({ title: "Severity updated" });
+    },
+    onError: (err: any) =>
+      toast({ title: "Could not change severity", description: err?.message || "Operation failed", variant: "destructive" }),
+  });
+
   // The first thing `s` will search for — the same extraction the Observables
   // panel below renders, so the key and the panel cannot disagree.
   const firstObservable = extractObservablesFrom(offense?.title, offense?.description, offense?.impactAssessment)[0];
@@ -2081,6 +2110,31 @@ export default function OffenseDetail() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [offense, myUserId, firstObservable, tuneOpen, shortcutsOpen, assign, setStatus, setLocation, toast]);
+
+  // Adding a manually-observed indicator to the offense — the one write path
+  // IOC Enrichment below had no way to reach (it can only display what
+  // auto-extraction already found). The server does not freeze this on a
+  // closed/false_positive offense (unlike the PATCH route above): evidence
+  // can still be attached after the offense is closed.
+  const [isArtifactDialogOpen, setIsArtifactDialogOpen] = useState(false);
+  const [newArtifact, setNewArtifact] = useState({
+    artifactType: "ip_address",
+    value: "",
+    description: "",
+    confidence: 80,
+    isMalicious: false,
+  });
+  const createArtifact = useMutation({
+    mutationFn: () => apiJson(`/api/offense-artifacts`, "POST", { ...newArtifact, offenseId: id }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [`/api/offense-artifacts`, id] });
+      setIsArtifactDialogOpen(false);
+      setNewArtifact({ artifactType: "ip_address", value: "", description: "", confidence: 80, isMalicious: false });
+      toast({ title: "Artifact added" });
+    },
+    onError: (err: any) =>
+      toast({ title: "Could not add artifact", description: err?.message || "Operation failed", variant: "destructive" }),
+  });
 
   const exportForensic = useMutation({
     // The server streams the report as raw text/html (not JSON), so apiJson would
@@ -2211,6 +2265,34 @@ export default function OffenseDetail() {
                     )}
                     Export
                   </Button>
+                  {/* Severity sits before status — the same read that could
+                      change status could always change this too, just not from
+                      here. Frozen with status: a terminal offense refuses every
+                      field, severity included. */}
+                  <Select
+                    value={offense.severity}
+                    onValueChange={(v) => setSeverity.mutate(v as OffenseSeverity)}
+                    disabled={setSeverity.isPending || isFrozenStatus(offense.status)}
+                  >
+                    <SelectTrigger
+                      className="h-8 w-[130px] border-border text-foreground/80 text-xs"
+                      data-testid="select-offense-severity"
+                      aria-label="Change this offense's severity"
+                      title={isFrozenStatus(offense.status)
+                        ? `This offense is ${offense.status?.replace("_", " ")} — a terminal state that cannot be reopened or edited`
+                        : "Escalating to critical or high opens a linked case if none exists yet"}
+                    >
+                      {setSeverity.isPending
+                        ? <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                        : <AlertTriangle className="h-3 w-3 mr-1 shrink-0" />}
+                      <SelectValue placeholder="Severity" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {OFFENSE_SEVERITIES.map((sv) => (
+                        <SelectItem key={sv.value} value={sv.value}>{sv.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   {/* The state is decided here too. Disabled once the server
                       would refuse: closed and false_positive are terminal, and
                       a terminal offense refuses every other edit as well, so the
@@ -2295,6 +2377,22 @@ export default function OffenseDetail() {
         <PageContainer wide className="max-w-screen-2xl space-y-4 py-5">
           {/* ── Kill Chain Strip ─────────────────────────────────────────────── */}
           <KillChainStrip offense={offense} />
+
+          {/* ── Live Kill Chain — MITRE phases observed from this offense's own
+              alerts and logs, with the endpoints that carried them. The strip
+              above infers a single stage from the offense's category; this
+              reads the actual correlated evidence. ────────────────────────── */}
+          <Card className="bg-card border-border">
+            <CardHeader className="pb-2 pt-4 px-4">
+              <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
+                <Crosshair className="h-4 w-4 text-red-400" />
+                Live Kill Chain
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="px-4 pb-4">
+              <OffenseKillChain offenseId={id!} />
+            </CardContent>
+          </Card>
 
           {/* ── AI Incident Narrative (high/critical only) ────────────────────── */}
           {(offense.severity === "critical" || offense.severity === "high") && (
@@ -2448,9 +2546,19 @@ export default function OffenseDetail() {
                 <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
                   <Shield className="h-4 w-4 text-green-400" />
                   IOC Enrichment
-                  <Badge variant="outline" className="ml-auto border-border text-muted-foreground text-xs">
+                  <Badge variant="outline" className="border-border text-muted-foreground text-xs">
                     {artifacts.length}
                   </Badge>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="ml-auto h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    onClick={() => setIsArtifactDialogOpen(true)}
+                    data-testid="button-add-artifact"
+                  >
+                    <Plus className="h-3 w-3 mr-1" />
+                    Add
+                  </Button>
                 </CardTitle>
               </CardHeader>
               <CardContent className="px-4 pb-4">
@@ -2515,6 +2623,97 @@ export default function OffenseDetail() {
           onClose={() => setShortcutsOpen(false)}
           shortcuts={OFFENSE_SHORTCUTS}
         />
+
+        <Dialog open={isArtifactDialogOpen} onOpenChange={setIsArtifactDialogOpen}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Add Digital Artifact</DialogTitle>
+              <DialogDescription>
+                Add a new artifact (IP, domain, hash, URL, etc.) to this offense
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Artifact Type</label>
+                <Select
+                  value={newArtifact.artifactType}
+                  onValueChange={(value) => setNewArtifact((prev) => ({ ...prev, artifactType: value }))}
+                >
+                  <SelectTrigger data-testid="select-artifact-type">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ip_address">IP Address</SelectItem>
+                    <SelectItem value="domain">Domain</SelectItem>
+                    <SelectItem value="url">URL</SelectItem>
+                    <SelectItem value="hash_md5">Hash (MD5)</SelectItem>
+                    <SelectItem value="hash_sha1">Hash (SHA1)</SelectItem>
+                    <SelectItem value="hash_sha256">Hash (SHA256)</SelectItem>
+                    <SelectItem value="email">Email Address</SelectItem>
+                    <SelectItem value="file_name">File Name</SelectItem>
+                    <SelectItem value="user_agent">User Agent</SelectItem>
+                    <SelectItem value="registry_key">Registry Key</SelectItem>
+                    <SelectItem value="process">Process</SelectItem>
+                    <SelectItem value="port">Port</SelectItem>
+                    <SelectItem value="other">Other</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Value *</label>
+                <input
+                  className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors"
+                  value={newArtifact.value}
+                  onChange={(e) => setNewArtifact((prev) => ({ ...prev, value: e.target.value }))}
+                  placeholder="Enter artifact value (e.g., 192.168.1.1)"
+                  data-testid="input-artifact-value"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Description</label>
+                <Textarea
+                  value={newArtifact.description}
+                  onChange={(e) => setNewArtifact((prev) => ({ ...prev, description: e.target.value }))}
+                  placeholder="Additional context about this artifact"
+                  data-testid="input-artifact-description"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Confidence ({newArtifact.confidence}%)</label>
+                <Slider
+                  value={[newArtifact.confidence]}
+                  onValueChange={([value]) => setNewArtifact((prev) => ({ ...prev, confidence: value }))}
+                  max={100}
+                  min={0}
+                  step={5}
+                  data-testid="slider-artifact-confidence"
+                />
+              </div>
+              <div className="flex items-center space-x-2">
+                <input
+                  type="checkbox"
+                  id="offenseArtifactIsMalicious"
+                  checked={newArtifact.isMalicious}
+                  onChange={(e) => setNewArtifact((prev) => ({ ...prev, isMalicious: e.target.checked }))}
+                  data-testid="checkbox-is-malicious"
+                />
+                <label htmlFor="offenseArtifactIsMalicious" className="text-sm">Mark as malicious</label>
+              </div>
+              <div className="flex justify-end gap-3 pt-4">
+                <Button variant="outline" onClick={() => setIsArtifactDialogOpen(false)} data-testid="button-cancel-artifact">
+                  Cancel
+                </Button>
+                <Button
+                  onClick={() => createArtifact.mutate()}
+                  disabled={!newArtifact.value.trim() || createArtifact.isPending}
+                  data-testid="button-save-artifact"
+                >
+                  {createArtifact.isPending ? "Adding..." : "Add Artifact"}
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
       </div>
     </RoleGuard>
   );
