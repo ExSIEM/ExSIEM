@@ -24,6 +24,14 @@
  *   5. Another tenant's cases appear in none of the three.
  *   6. The page uses these functions, mounts the panel ABOVE the offense list,
  *      and follows a taken case to its page.
+ *   7. "All at risk" actually opens the SLA-at-risk tab. It used to link to
+ *      /cases?sla=at_risk — "sla" is the internal API param cases.tsx builds
+ *      FROM its tab state (server/routes.ts's ?sla= filter), not a key the
+ *      page's own URL-state decoder (CASE_QUEUE_SPEC) reads on mount; that
+ *      decoder only knows "tab". The link landed on the default Active tab,
+ *      same class of bug as the MITRE Coverage and Vulnerability Overview
+ *      dead deep links fixed earlier — a query string the destination never
+ *      reads at all.
  *
  * Run: DATABASE_URL=… npx tsx tests/home-starts-the-shift.test.ts
  *
@@ -37,6 +45,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { stripComments } from "./_strip-comments";
 import { shiftQueries, readTotal, SHIFT_LIST_LIMIT } from "../client/src/lib/shiftQueue";
+import { decodeQueueState, CASE_QUEUE_SPEC } from "../client/src/lib/queueUrlState";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -195,6 +204,17 @@ async function main() {
       ok(/data-testid="button-shift-take-next"/.test(home) && /"\/api\/cases\/take-next", "POST"/.test(home),
         "…through the same locking claim the queue page uses");
       ok(/\/api\/offenses\/counts/.test(home), "the offense KPI cards still read the counts aggregate (the existing pin)");
+    }
+
+    console.log("\n=== 7. \"All at risk\" opens the tab the queue actually reads ===");
+    {
+      const home = stripComments(read("client/src/pages/home.tsx"));
+      ok(/<Link href="\/cases\?tab=at_risk">/.test(home), "the link uses ?tab=at_risk — the key cases.tsx's decoder reads");
+      ok(!/\/cases\?sla=at_risk/.test(home), "…not ?sla=at_risk, which the decoder does not have a field for and silently drops");
+      ok(decodeQueueState("?tab=at_risk", CASE_QUEUE_SPEC).tab === "at_risk",
+        "…and that URL really does decode to the at_risk tab, through the same helper the queue page calls on mount");
+      ok(decodeQueueState("?sla=at_risk", CASE_QUEUE_SPEC).tab === "active",
+        "…while the old link's URL decoded to the default Active tab — proving the old link was dead, not just untidy");
     }
   } finally {
     await cleanup();

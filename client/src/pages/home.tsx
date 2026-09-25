@@ -275,7 +275,7 @@ function YourShift({ myUserId }: { myUserId?: string }) {
             <Timer className="h-3.5 w-3.5 text-red-400" /> SLA at risk
             <span className="font-mono text-[10px] text-muted-foreground">{atRisk.data?.length ?? 0}{(atRisk.data?.length ?? 0) >= SHIFT_LIST_LIMIT ? "+" : ""}</span>
           </span>
-          <Link href="/cases?sla=at_risk"><a className="text-[11px] text-sky-400 hover:text-sky-300">All at risk</a></Link>
+          <Link href="/cases?tab=at_risk"><a className="text-[11px] text-sky-400 hover:text-sky-300">All at risk</a></Link>
         </div>
         {atRisk.data && atRisk.data.length > 0
           ? atRisk.data.map((c) => <ShiftCaseRow key={c.id} c={c} />)
