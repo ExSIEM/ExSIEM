@@ -11734,7 +11734,11 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // CVE vulnerability findings correlated from agent inventory (OSV-backed).
-  // ?severity= / ?hostname= / ?status= filters; status defaults to 'active'.
+  // ?severity= / ?hostname= / ?status= / ?q= filters; status defaults to
+  // 'active'. ?q= is the exact CVE (primary id or alias) or package name a
+  // click from the Vulnerability Overview's "Most widespread CVEs" / "Most
+  // exposed packages" tables carries in — matched in
+  // DatabaseStorage.vulnQCondition (server/storage.ts).
   // Findings arrive pre-sorted severity desc then lastSeen desc, capped at 1000.
   app.get('/api/vulnerabilities', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
@@ -11745,6 +11749,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Namespace facet: os-package (osv) vs app-dependency (osv-dep) vs
       // missing Windows updates (windows-update).
       const source = typeof req.query.source === "string" && req.query.source ? req.query.source : undefined;
+      const q = typeof req.query.q === "string" && req.query.q ? req.query.q : undefined;
 
       // Paginate the findings page, but compute the SUMMARY in SQL over the whole
       // filtered set. Deriving it from the returned rows (capped at 1000) made the
@@ -11755,8 +11760,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       const offset = Math.max(Number.isFinite(rawOffset) ? rawOffset : 0, 0);
 
       const [findings, summary] = await Promise.all([
-        storage.getVulnerabilityFindings(tenantId, { severity, hostname, status, source, limit, offset }),
-        storage.getVulnerabilityFindingSummary(tenantId, { severity, hostname, status, source }),
+        storage.getVulnerabilityFindings(tenantId, { severity, hostname, status, source, q, limit, offset }),
+        storage.getVulnerabilityFindingSummary(tenantId, { severity, hostname, status, source, q }),
       ]);
 
       res.setHeader("X-Total-Count", String(summary.total));

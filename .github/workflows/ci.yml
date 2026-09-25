@@ -2739,6 +2739,15 @@ jobs:
         run: npx tsx tests/v72-ai-search-consistency.test.ts
       - name: "Tiering drain reaches every object under a fully tied sort key (id tie-breaker; offset pagination cannot skip)"
         run: npx tsx tests/tiering-drain-tie-ordering.test.ts
+      # Vulnerability Overview's "Most widespread CVEs" / "Most exposed
+      # packages" rows sent /vulnerabilities?q=<value>, but the destination
+      # page and GET /api/vulnerabilities never read a q param at all — the
+      # click silently landed on the unfiltered list. q now filters on the
+      # same identity the overview groups by (case-insensitive vulnId /
+      # packageName, or cveIds containment), shared between the findings
+      # query and its summary, with %/_ escaped against wildcard injection.
+      - name: "Vulnerability Overview's CVE/package deep link actually filters the list it links to"
+        run: npx tsx tests/vulnerability-cve-deep-link.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

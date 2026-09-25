@@ -26,6 +26,7 @@ import {
   ExternalLink,
   Search,
   ShieldCheck,
+  X,
 } from "lucide-react";
 
 interface VulnFinding {
@@ -130,6 +131,13 @@ export default function VulnerabilitiesPage() {
     const match = SOURCE_FACETS.find((f) => f.source === s);
     return match ? match.value : "all";
   });
+  // ?q= — the exact CVE/alias or package name a click carries in from the
+  // Vulnerability Overview's "Most widespread CVEs" and "Most exposed
+  // packages" tables (vulnerability-overview.tsx). It used to be a dead
+  // param: this page had no q handling at all, so the click silently
+  // dropped the analyst on the unfiltered list with no error and no sign
+  // anything happened.
+  const [q, setQ] = useState<string>(() => getInitialParam("q"));
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   // Debounce the hostname text filter so we don't refetch on every keystroke.
@@ -143,7 +151,7 @@ export default function VulnerabilitiesPage() {
   // SQL over the whole filtered set, not just the returned page.
   const VULN_PAGE_SIZE = 50;
   const [vulnPage, setVulnPage] = useState(0);
-  useEffect(() => { setVulnPage(0); }, [severity, status, hostname, sourceFacet]);
+  useEffect(() => { setVulnPage(0); }, [severity, status, hostname, sourceFacet, q]);
 
   const params = new URLSearchParams();
   if (severity !== "all") params.set("severity", severity);
@@ -151,6 +159,7 @@ export default function VulnerabilitiesPage() {
   if (hostname) params.set("hostname", hostname);
   const sourceValue = SOURCE_FACETS.find((f) => f.value === sourceFacet)?.source;
   if (sourceValue) params.set("source", sourceValue);
+  if (q) params.set("q", q);
   params.set("limit", String(VULN_PAGE_SIZE));
   params.set("offset", String(vulnPage * VULN_PAGE_SIZE));
   const vulnUrl = `/api/vulnerabilities?${params.toString()}`;
@@ -165,7 +174,7 @@ export default function VulnerabilitiesPage() {
   const summary = data?.summary;
   const totalFindings = data?.total ?? summary?.total ?? 0;
   const totalVulnPages = Math.max(1, Math.ceil(totalFindings / VULN_PAGE_SIZE));
-  const hasFilters = severity !== "all" || !!hostname || status !== "active" || sourceFacet !== "all";
+  const hasFilters = severity !== "all" || !!hostname || status !== "active" || sourceFacet !== "all" || !!q;
 
   const summaryCards: Array<{ label: string; value: number | undefined; className: string }> = [
     { label: "Total Active", value: summary?.total, className: "" },
@@ -302,6 +311,23 @@ export default function VulnerabilitiesPage() {
               />
             </div>
 
+            {/* Deep-linked from Vulnerability Overview: shown as a dismissible
+                chip so the analyst sees WHY the list is narrowed, rather than
+                a query string with no on-page trace. */}
+            {q && (
+              <Badge variant="secondary" className="gap-1.5 pl-2.5 pr-1.5 py-1" data-testid="badge-vuln-q-filter">
+                {q}
+                <button
+                  type="button"
+                  aria-label={`Clear filter: ${q}`}
+                  className="rounded-sm hover:bg-muted-foreground/20"
+                  onClick={() => setQ("")}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </Badge>
+            )}
+
             {hasFilters && (
               <Button
                 variant="ghost"
@@ -312,6 +338,7 @@ export default function VulnerabilitiesPage() {
                   setHostnameInput("");
                   setHostname("");
                   setSourceFacet("all");
+                  setQ("");
                 }}
               >
                 Clear filters

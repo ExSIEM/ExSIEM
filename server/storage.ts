@@ -442,8 +442,8 @@ export interface IStorage {
   getAssetsBySegment(segmentId: string): Promise<NetworkAsset[]>;
 
   // Vulnerability finding operations (agent-inventory CVE correlation)
-  getVulnerabilityFindings(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string; source?: string; limit?: number; offset?: number }): Promise<VulnerabilityFinding[]>;
-  getVulnerabilityFindingSummary(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string; source?: string }): Promise<{ total: number; critical: number; high: number; medium: number; low: number; hostsAffected: number }>;
+  getVulnerabilityFindings(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string; source?: string; q?: string; limit?: number; offset?: number }): Promise<VulnerabilityFinding[]>;
+  getVulnerabilityFindingSummary(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string; source?: string; q?: string }): Promise<{ total: number; critical: number; high: number; medium: number; low: number; hostsAffected: number }>;
   /** Active findings rolled up per hostname — the Agent Hub's per-agent posture (server/agentHubStatus.ts). */
   getVulnerabilityFindingsByHost(tenantId: string): Promise<import("./agentHubStatus").HostFindingSummary[]>;
   /** The newest inventory snapshot per hostname, summarised (counts and timestamps, never the package list). */
@@ -3007,16 +3007,36 @@ export class DatabaseStorage implements IStorage {
       .limit(500);
   }
 
+  /**
+   * ?q= on /api/vulnerabilities: the exact CVE (primary id or alias) or
+   * package name a click from the Vulnerability Overview's "Most widespread
+   * CVEs" / "Most exposed packages" tables carries in. Those two tables
+   * group by exactly this identity (getVulnerabilityOverview's topCves
+   * unnests cve_ids, topPackages groups by packageName), so the match here
+   * mirrors it: case-insensitive equality on vulnId or packageName, or
+   * containment in the cveIds alias array — not a substring/fuzzy search,
+   * so a click always lands on exactly what it named, nothing broader.
+   */
+  private vulnQCondition(q: string) {
+    const escaped = q.replace(/[%_]/g, (m: string) => "\\" + m);
+    return or(
+      ilike(vulnerabilityFindings.vulnId, escaped),
+      ilike(vulnerabilityFindings.packageName, escaped),
+      sql`${vulnerabilityFindings.cveIds} @> ${JSON.stringify([q])}::jsonb`,
+    )!;
+  }
+
   // Vulnerability finding operations (agent-inventory CVE correlation)
   async getVulnerabilityFindings(
     tenantId: string,
-    filters?: { severity?: string; hostname?: string; status?: string; source?: string; limit?: number; offset?: number },
+    filters?: { severity?: string; hostname?: string; status?: string; source?: string; q?: string; limit?: number; offset?: number },
   ): Promise<VulnerabilityFinding[]> {
     const conditions = [eq(vulnerabilityFindings.tenantId, tenantId)];
     if (filters?.severity) conditions.push(eq(vulnerabilityFindings.severity, filters.severity as any));
     if (filters?.hostname) conditions.push(eq(vulnerabilityFindings.hostname, filters.hostname));
     if (filters?.status) conditions.push(eq(vulnerabilityFindings.status, filters.status as any));
     if (filters?.source) conditions.push(eq(vulnerabilityFindings.source, filters.source));
+    if (filters?.q) conditions.push(this.vulnQCondition(filters.q));
     const q = db.select().from(vulnerabilityFindings)
       .where(and(...conditions))
       // Severity rank (critical first), then most recently seen, then id as a
@@ -3054,13 +3074,14 @@ export class DatabaseStorage implements IStorage {
    */
   async getVulnerabilityFindingSummary(
     tenantId: string,
-    filters?: { severity?: string; hostname?: string; status?: string; source?: string },
+    filters?: { severity?: string; hostname?: string; status?: string; source?: string; q?: string },
   ): Promise<{ total: number; critical: number; high: number; medium: number; low: number; hostsAffected: number }> {
     const conditions = [eq(vulnerabilityFindings.tenantId, tenantId)];
     if (filters?.severity) conditions.push(eq(vulnerabilityFindings.severity, filters.severity as any));
     if (filters?.hostname) conditions.push(eq(vulnerabilityFindings.hostname, filters.hostname));
     if (filters?.status) conditions.push(eq(vulnerabilityFindings.status, filters.status as any));
     if (filters?.source) conditions.push(eq(vulnerabilityFindings.source, filters.source));
+    if (filters?.q) conditions.push(this.vulnQCondition(filters.q));
     const [row] = await db.select({
       total: sql<number>`count(*)::int`,
       critical: sql<number>`count(*) FILTER (WHERE ${vulnerabilityFindings.severity} = 'critical')::int`,
