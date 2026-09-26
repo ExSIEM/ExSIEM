@@ -2984,6 +2984,10 @@ jobs:
       # MISP sync/import, SOC bulk import, Block IP and feed polls left it stale.
       - name: Every writer of IOC entries clears the cached IOC list
         run: npx tsx tests/ioc-writers-clear-the-list-cache.test.ts
+      # SOAR page filtered pending approvals out of the newest-500 executions fetch;
+      # a waiting_approval run buried under newer runs vanished until it expired.
+      - name: The SOAR approval queue sees every waiting run, not the newest 500
+        run: npx tsx tests/soar-approvals-see-every-waiting-run.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

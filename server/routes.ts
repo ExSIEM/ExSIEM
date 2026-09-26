@@ -18846,24 +18846,26 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const playbookId = req.query.playbookId as string | undefined;
-      // Entity-scoped listing: ?caseId= / ?triggerEntityType=&triggerEntityId=
-      // let a case or offense page ask "what did automation do to THIS thing"
-      // instead of receiving the tenant's newest 500 runs. Tenant filter is
-      // ALWAYS ANDed when present — these ids are user-controlled.
+      // Scoped listings: ?caseId= / ?triggerEntityType=&triggerEntityId= ("what did
+      // automation do to THIS thing") and ?status= (the approval queue: a
+      // waiting_approval run must not vanish under 500 newer automated runs).
+      // Tenant filter is ALWAYS ANDed when present — these ids are user-controlled.
       const caseId = typeof req.query.caseId === "string" ? req.query.caseId : "";
       const entityId = typeof req.query.triggerEntityId === "string" ? req.query.triggerEntityId : "";
       const entityType = typeof req.query.triggerEntityType === "string" ? req.query.triggerEntityType : "";
-      if (caseId || entityId) {
+      const status = typeof req.query.status === "string" ? req.query.status.trim() : "";
+      if (caseId || entityId || status) {
         const conds: any[] = [];
         if (tenantId) conds.push(eq(soarPlaybookExecutions.tenantId, tenantId));
         if (playbookId) conds.push(eq(soarPlaybookExecutions.playbookId, playbookId));
         if (caseId) conds.push(eq(soarPlaybookExecutions.caseId, caseId));
         if (entityId) conds.push(eq(soarPlaybookExecutions.triggerEntityId, entityId));
         if (entityType) conds.push(eq(soarPlaybookExecutions.triggerEntityType, entityType));
+        if (status) conds.push(eq(soarPlaybookExecutions.status, status as any));
         const rows = await db.select().from(soarPlaybookExecutions)
           .where(and(...conds))
           .orderBy(desc(soarPlaybookExecutions.createdAt))
-          .limit(100);
+          .limit(status && !caseId && !entityId ? 1000 : 100);
         return res.json(rows);
       }
       const executions = await storage.getSoarPlaybookExecutions(playbookId, tenantId);

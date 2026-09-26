@@ -1549,7 +1549,15 @@ export default function SoarPlaybooksPage() {
   // Pending approvals surface FIRST — a queued containment action waiting on a
   // human should never hide below ten newer completed runs (it also expires on
   // the playbook's approval timeout, so burying it means losing the window).
-  const pendingApprovals = executions.filter((e) => e.status === "waiting_approval");
+  // The approval queue is its own fetch, filtered on the server: the default
+  // list is the newest 500 runs, and a waiting_approval run pushed past 500
+  // newer automated runs vanished from this section until it expired.
+  const { data: waitingData = [] } = useQuery<Execution[]>({
+    queryKey: ["/api/soar/executions", "waiting_approval"],
+    queryFn: () => apiJson<Execution[]>("/api/soar/executions?status=waiting_approval"),
+    refetchInterval: 30_000,
+  });
+  const pendingApprovals = Array.isArray(waitingData) ? waitingData : [];
   const recentExecutions = [
     ...pendingApprovals,
     ...executions.filter((e) => e.status !== "waiting_approval"),
