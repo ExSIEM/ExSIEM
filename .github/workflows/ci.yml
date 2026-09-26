@@ -2848,6 +2848,12 @@ jobs:
       # query and its summary, with %/_ escaped against wildcard injection.
       - name: "Vulnerability Overview's CVE/package deep link actually filters the list it links to"
         run: npx tsx tests/vulnerability-cve-deep-link.test.ts
+      # The concurrent-analyst bench (BENCHMARKS.md) as a correctness smoke, not a
+      # timing gate: four analysts at once, quota unlimited. It exits non-zero if
+      # two analysts are handed the same case by "Take next", if a counter drifts
+      # from its rows under concurrent writers, or if any request 5xxs.
+      - name: Four analysts working the case queue at once get distinct cases and true counters
+        run: npx tsx tools/bench-case-analysts.ts --quota 0 --profiles 4 --cases 80 --seconds 3 --stagger-ms 200 --scenarios burst,shift,idle
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
