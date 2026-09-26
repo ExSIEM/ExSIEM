@@ -3438,14 +3438,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // can page through with ?limit=N&offset=M up to a 5000-row ceiling.
       const _limit  = Math.max(1, Math.min(parseInt(String(req.query.limit  ?? "1000"), 10) || 1000, 5000));
       const _offset = Math.max(0, parseInt(String(req.query.offset ?? "0"), 10) || 0);
+      // ?search= filters the directory BEFORE the page is cut (email, first/last
+      // name, role) — the page used to filter its first 1000 rows in the browser.
+      const _q = String(req.query.search ?? "").trim().toLowerCase();
       const userCache = CacheService.getInstance();
-      const userCacheKey = `users:${listTenantId ?? 'all'}:${_limit}:${_offset}`;
-      // Cache the page AND its total. The header must ride the cache-hit path
-      // too: caching only the page (as before) meant the first request for a
-      // (tenant,limit,offset) returned X-Total-Count but every repeat within the
-      // 5-min TTL returned the same rows with the header ABSENT — so the UI's
-      // truncation/paging logic flipped between "knows the total" and "has no
-      // total" for identical requests. (X-Total-Count is CORS-exposed.)
+      const userCacheKey = `users:${listTenantId ?? 'all'}:${_q}:${_limit}:${_offset}`;
+      // Cache the page AND its total: the X-Total-Count header must ride the
+      // cache-hit path too, or the UI's paging logic flips between "knows the
+      // total" and "has no total" for identical requests. (CORS-exposed.)
       const cached = userCache.get<{ items: any[]; total: number }>('query', userCacheKey);
       if (cached) {
         res.setHeader("X-Total-Count", String(cached.total));
@@ -3453,14 +3453,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const allUsers = await storage.getAllUsers(listTenantId);
-      const totalCount = allUsers.length;
-      const users = allUsers.slice(_offset, _offset + _limit);
+      const matched = _q ? allUsers.filter((u: any) => [u.email, u.firstName, u.lastName, u.role].some((v) => String(v ?? "").toLowerCase().includes(_q))) : allUsers;
+      const totalCount = matched.length;
+      const users = matched.slice(_offset, _offset + _limit);
       // Strip sensitive fields before returning user list
       const safeUsers = users.map(({ passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...u }: any) => u);
       userCache.set('query', userCacheKey, { items: safeUsers, total: totalCount }, 5 * 60 * 1000);
-      // Surface total count via header so callers can detect truncation
-      // without bumping limit blindly.
-      res.setHeader("X-Total-Count", String(totalCount));
+      res.setHeader("X-Total-Count", String(totalCount)); // callers detect truncation without bumping limit blindly
       res.json(safeUsers);
     } catch (error: any) {
       routeLog.error(`Error fetching users: ${error?.message ?? String(error)}`, { stack: error?.stack });

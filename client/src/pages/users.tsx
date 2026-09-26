@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { RoleGuard } from "@/components/RoleGuard";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,12 +11,12 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { insertUserSchema, type User } from "@shared/schema";
 
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Link, useLocation } from "wouter";
 import {
@@ -164,9 +164,39 @@ export default function Users() {
 
   // Role guard is handled by <RoleGuard minimum="admin"> below
 
-  const { data: users = [] as any[], isLoading, error: usersError } = useQuery<any[]>({
-    queryKey: ["/api/users"],
+  // The search runs on the server over the whole directory. The page used to
+  // fetch the first 1000 rows and filter them in the browser, so a directory
+  // above 1000 users could not find the 1001st by search, and the row count
+  // was the loaded subset. The term is debounced so a keystroke is not a
+  // request; the list pages by offset and reads X-Total-Count.
+  const [searchQuery, setSearchQuery] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setSearchQuery(searchTerm.trim()), 300);
+    return () => clearTimeout(t);
+  }, [searchTerm]);
+  const USERS_FETCH = 1000;
+  const {
+    data: userPages, isLoading, error: usersError, fetchNextPage, hasNextPage, isFetchingNextPage,
+  } = useInfiniteQuery<{ items: any[]; total: number }>({
+    // Prefix-matches the /api/users invalidations the mutations fire.
+    queryKey: ["/api/users", searchQuery],
+    queryFn: async ({ pageParam }) => {
+      const params = new URLSearchParams({ limit: String(USERS_FETCH), offset: String(pageParam) });
+      if (searchQuery) params.set("search", searchQuery);
+      const r = await apiRequest(`/api/users?${params}`, "GET");
+      if (!r.ok) throw new Error(`Failed to fetch users: ${r.status}`);
+      const items = await r.json();
+      const total = parseInt(r.headers.get("X-Total-Count") || "0", 10);
+      return { items: Array.isArray(items) ? items : [], total: Number.isFinite(total) ? total : 0 };
+    },
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, p) => n + p.items.length, 0);
+      return last.items.length === USERS_FETCH && loaded < last.total ? loaded : undefined;
+    },
   });
+  const users = useMemo(() => userPages?.pages.flatMap((p) => p.items) ?? [], [userPages]);
+  const usersTotal = userPages?.pages[0]?.total ?? users.length;
 
   // The directory list defaults to 1000 rows, so these tiles must be counted
   // server-side — folded over `users` they stopped growing at the cap and the
@@ -408,16 +438,8 @@ export default function Users() {
     );
   }
 
-  const filteredUsers = (users as UserWithRole[]).filter((user) => {
-    if (!searchTerm) return true;
-    const searchLower = searchTerm.toLowerCase();
-    return (
-      user.email?.toLowerCase().includes(searchLower) ||
-      user.firstName?.toLowerCase().includes(searchLower) ||
-      user.lastName?.toLowerCase().includes(searchLower) ||
-      (user.role || "").toLowerCase().includes(searchLower)
-    );
-  });
+  // The server did the searching (email, first/last name, role); these are its rows.
+  const filteredUsers = users as UserWithRole[];
 
   if (isLoading) {
     return (
@@ -625,7 +647,7 @@ export default function Users() {
         {/* Users Table */}
         <Card>
           <CardHeader>
-            <CardTitle>Users</CardTitle>
+            <CardTitle>Users{usersTotal > filteredUsers.length ? ` (${filteredUsers.length} of ${usersTotal})` : filteredUsers.length ? ` (${filteredUsers.length})` : ""}</CardTitle>
             <CardDescription>
               Manage analyst accounts and permissions
             </CardDescription>
@@ -746,6 +768,13 @@ export default function Users() {
                   ))}
                 </TableBody>
               </Table>
+              {hasNextPage && (
+                <div className="flex justify-center pt-3">
+                  <Button variant="outline" size="sm" onClick={() => void fetchNextPage()} disabled={isFetchingNextPage} data-testid="button-load-more-users">
+                    {isFetchingNextPage ? "Loading…" : `Load ${Math.min(USERS_FETCH, usersTotal - users.length)} more (${usersTotal - users.length} on the server)`}
+                  </Button>
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>
