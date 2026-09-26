@@ -1721,6 +1721,15 @@ jobs:
       # the hook every other query-param reader in the app already uses.
       - name: MITRE Coverage's "Add Detection Rule" deep link opens the form it links to
         run: npx tsx tests/mitre-deep-link-opens-rule.test.ts
+      # attack-path.tsx's "Discover Chains" mutation invalidated only the
+      # ["/api/attack-paths"] list query — TanStack Query matches by
+      # key-array equality, not URL prefix, so the page's four estate-wide
+      # summary cards (a DISTINCT ["/api/attack-paths/stats", …] query) never
+      # refetched, sitting stale next to the success toast and the updated
+      # list. Drives the real @tanstack/react-query library to prove the
+      # matching rule, then pins the second invalidateQueries call it takes.
+      - name: Discover Chains refreshes the Attack Path summary cards, not just the list
+        run: npx tsx tests/attack-path-stats-invalidation.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

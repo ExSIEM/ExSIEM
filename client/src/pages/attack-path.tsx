@@ -178,6 +178,11 @@ export default function AttackPathPage() {
     },
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/attack-paths"] });
+      // A distinct query key ("/api/attack-paths/stats") — TanStack Query
+      // matches invalidateQueries by array-element equality, not URL prefix,
+      // so the summary cards above need their own invalidation or they sit
+      // stale next to the toast and the freshly-updated list below.
+      void queryClient.invalidateQueries({ queryKey: ["/api/attack-paths/stats"] });
       toast({
         title: "Causality Analysis Complete",
         description: `Discovered ${data.chainsDiscovered || 0} attack chains from ${data.totalEvents || 0} events`,

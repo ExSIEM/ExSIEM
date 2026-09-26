@@ -8239,6 +8239,7 @@ is honest — and the docs say so in the same words.
 | **MITRE ATT&CK** | Live coverage heatmap across all 14 tactics, gap analysis, recommended rules — an uncovered technique's **Add Detection Rule** opens Correlation Rules with the create form already open and the technique ID filled in |
 | **Cases** | Full incident management: evidence upload, activity timeline, offense linking; **auto-created** on high/critical offense escalation with SLA deadlines; linked Jira/ServiceNow tickets sync status both ways |
 | **Network Hierarchy** | Asset and network segment management, attack path visualization |
+| **Attack Path Analysis** | Causality-engine chain discovery across offenses; **Discover Chains** refreshes both the path list and its estate-wide summary cards (Attack Paths, High Severity, Affected Nodes, Active Threats — separate, uncapped counts, kept in sync with the list on every run) |
 | **Network Baseline** (`/network-baseline`) | 30-day statistical profiling per IP; 3σ volume spike detection; off-hours detection; active hours heatmap |
 | **NetFlow** | Layer-3 flow analysis, top talkers, traffic timeline (NetFlow v5/v9/IPFIX) |
 | **Deception** | Honeypot deployment, honey token management, attacker intelligence |
