@@ -728,6 +728,11 @@ export default function LogSearchPage() {
     setSearchQuery(q);
     saveQueryToHistory(q);
     if (view.range !== timeRange) setTimeRange(view.range);
+    // The tab a run came from, not just its text — without this, returning
+    // from an "Ask AI" or ExQL search always reopened on Filters, so the box
+    // actually holding what ran was never the one on screen.
+    if (view.mode !== searchMode) setSearchMode(view.mode as typeof searchMode);
+    if (view.mode === "exql") setExqlText(q);
     searchMutation.mutate({
       query: q,
       timeRange: view.range,
@@ -738,11 +743,11 @@ export default function LogSearchPage() {
     // The dependency list is intentionally narrower than what the effect reads.
   }, [searchString]);
 
-  /** Put a run in the URL: the query that ran, its range, the case it came from. */
+  /** Put a run in the URL: the query that ran, its range, its mode and the case it came from. */
   const rememberRun = (q: string, from?: string, to?: string) => {
     lastRunRef.current = q;
     syncQueueUrl(encodeQueueState(
-      { q, range: timeRange, from: timeRange === "custom" ? (from ?? "") : "", to: timeRange === "custom" ? (to ?? "") : "", case: fromCaseId ?? "" },
+      { q, range: timeRange, from: timeRange === "custom" ? (from ?? "") : "", to: timeRange === "custom" ? (to ?? "") : "", case: fromCaseId ?? "", mode: searchMode },
       LOG_SEARCH_SPEC,
     ));
   };
@@ -917,6 +922,9 @@ export default function LogSearchPage() {
    */
   const searchQueryRef = useRef(searchQuery);
   searchQueryRef.current = searchQuery;
+  /** Same reason as searchQueryRef: read the active tab without it becoming a dep. */
+  const searchModeRef = useRef(searchMode);
+  searchModeRef.current = searchMode;
 
   /**
    * Narrow the current search to one value and re-run it.
@@ -933,7 +941,7 @@ export default function LogSearchPage() {
     setSearchQuery(next);
     searchMutation.mutate({ query: next, timeRange, logLevel });
     lastRunRef.current = next;
-    syncQueueUrl(encodeQueueState({ q: next, range: timeRange, from: "", to: "", case: fromCaseIdRef.current ?? "" }, LOG_SEARCH_SPEC));
+    syncQueueUrl(encodeQueueState({ q: next, range: timeRange, from: "", to: "", case: fromCaseIdRef.current ?? "", mode: searchModeRef.current }, LOG_SEARCH_SPEC));
     toast({ title: "Narrowed", description: label });
   }, [searchMutation.mutate, timeRange, logLevel, toast]);
 
