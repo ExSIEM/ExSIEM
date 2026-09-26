@@ -494,7 +494,7 @@ export default function SigmaRulesPage() {
                             size="sm"
                             className="text-red-400 hover:text-red-300 hover:bg-red-500/10 h-8 w-8 p-0"
                             onClick={() => deleteMutation.mutate(rule.id)}
-                            disabled={deleteMutation.isPending}
+                            disabled={deleteMutation.isPending && deleteMutation.variables === rule.id}
                             aria-label={`Delete sigma rule ${rule.id}`}
                           >
                             <Trash2 className="h-4 w-4" />

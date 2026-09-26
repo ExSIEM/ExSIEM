@@ -381,7 +381,7 @@ export default function Integrations() {
                               size="sm"
                               variant="outline"
                               onClick={() => testMutation.mutate(integration.id)}
-                              disabled={testMutation.isPending}
+                              disabled={testMutation.isPending && testMutation.variables === integration.id}
                               data-testid={`btn-test-${integration.id}`}
                             >
                               <TestTube className="h-4 w-4 mr-1" />
@@ -407,7 +407,7 @@ export default function Integrations() {
                               }}
                               aria-label={`Delete integration ${integration.id}`}
                               data-testid={`btn-delete-${integration.id}`}
-                             disabled={deleteMutation.isPending}>
+                             disabled={deleteMutation.isPending && deleteMutation.variables === integration.id}>
                               <Trash2 className="h-4 w-4" />
                             </Button>
                           </div>

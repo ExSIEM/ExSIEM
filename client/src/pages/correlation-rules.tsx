@@ -809,7 +809,7 @@ export default function CorrelationRules() {
                             data-testid={`btn-delete-${rule.id}`}
                             aria-label={`Delete ${rule.name}`}
                             title={`Delete ${rule.name}`}
-                           disabled={deleteMutation.isPending}>
+                           disabled={deleteMutation.isPending && deleteMutation.variables === rule.id}>
                             <Trash2 className="h-4 w-4" />
                           </Button>
                         </div>

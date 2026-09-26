@@ -229,7 +229,7 @@ export default function AgentGroupsPage() {
                       <Button variant="outline" size="sm" onClick={() => openEdit(g)}>
                         <Settings2 className="w-4 h-4 mr-2" /> Edit Template
                       </Button>
-                      <Button variant="destructive" size="sm" disabled={deleteMutation.isPending}
+                      <Button variant="destructive" size="sm" disabled={deleteMutation.isPending && deleteMutation.variables === g.id}
                         aria-label={`Delete agent group ${g.name}`}
                         onClick={() => { if (confirm(`Delete group "${g.name}"? Members will be unassigned (not deleted).`)) deleteMutation.mutate(g.id); }}>
                         <Trash2 className="w-4 h-4" />

@@ -1547,6 +1547,11 @@ jobs:
       # Case" navigated to /cases with no data — both honesty bugs, task #117.
       - name: Breach Calculator's export label and case-creation link tell the truth
         run: npx tsx tests/breach-calculator-honest-actions.test.ts
+      # Same defect class as task #113/#114/#116, found eight more times across
+      # Correlation Rules, Integrations, Sigma Rules, Roles (role delete and
+      # session terminate), Agent Groups, and IP Access Rules — task #118.
+      - name: Eight more row actions (rules/integrations/roles/groups/IP rules) are scoped to their own row
+        run: npx tsx tests/row-action-shared-pending-round2.test.ts
       # The offense page binds the case page's key vocabulary (a i r s t c u ?)
       # with the same typing/dialog guards; the help sheet must list exactly
       # the keys the handler handles, derived from its switch.

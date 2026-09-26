@@ -601,7 +601,7 @@ export default function RolesPage() {
                             <Edit className="h-4 w-4" />
                           </Button>
                           {!role.isSystemRole && (
-                            <Button variant="outline" size="sm" onClick={() => handleDeleteRole(role.id)} disabled={deleteRoleMutation.isPending} data-testid={`button-delete-role-${role.id}`} aria-label={`Delete role ${role.displayName}`} title={`Delete role ${role.displayName}`}>
+                            <Button variant="outline" size="sm" onClick={() => handleDeleteRole(role.id)} disabled={deleteRoleMutation.isPending && deleteRoleMutation.variables === role.id} data-testid={`button-delete-role-${role.id}`} aria-label={`Delete role ${role.displayName}`} title={`Delete role ${role.displayName}`}>
                               <Trash2 className="h-4 w-4" />
                             </Button>
                           )}
@@ -1038,7 +1038,7 @@ export default function RolesPage() {
                         <TableCell>{session.createdAt && !isNaN(new Date(session.createdAt).getTime()) ? new Date(session.createdAt).toLocaleString() : "N/A"}</TableCell>
                         <TableCell>{session.lastSeenAt && !isNaN(new Date(session.lastSeenAt).getTime()) ? `${Math.floor((Date.now() - new Date(session.lastSeenAt).getTime()) / 60000)} min ago` : "N/A"}</TableCell>
                         <TableCell className="text-right">
-                          <Button variant="ghost" size="sm" className="text-destructive" disabled={revokeSessionMutation.isPending} onClick={() => revokeSessionMutation.mutate(session.sessionId)} data-testid={`button-terminate-session-${session.id}`}>
+                          <Button variant="ghost" size="sm" className="text-destructive" disabled={revokeSessionMutation.isPending && revokeSessionMutation.variables === session.sessionId} onClick={() => revokeSessionMutation.mutate(session.sessionId)} data-testid={`button-terminate-session-${session.id}`}>
                             <LogOut className="h-4 w-4 mr-1" />
                             Terminate
                           </Button>

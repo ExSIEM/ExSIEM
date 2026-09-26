@@ -354,7 +354,7 @@ export default function IpAccessRules() {
                                 size="sm"
                                 className="text-muted-foreground hover:text-foreground hover:bg-muted"
                                 onClick={() => toggleMutation.mutate({ id: rule.id, status: rule.status })}
-                                disabled={toggleMutation.isPending}
+                                disabled={toggleMutation.isPending && toggleMutation.variables?.id === rule.id}
                               >
                                 {rule.status === "active" ? "Deactivate" : "Activate"}
                               </Button>
@@ -363,7 +363,7 @@ export default function IpAccessRules() {
                                 size="sm"
                                 className="text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30"
                                 onClick={() => deleteMutation.mutate(rule.id)}
-                                disabled={deleteMutation.isPending}
+                                disabled={deleteMutation.isPending && deleteMutation.variables === rule.id}
                                 aria-label={`Delete IP access rule ${rule.id}`}
                               >
                                 <Trash2 className="h-4 w-4" />
