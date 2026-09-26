@@ -3828,7 +3828,28 @@ export function parseJSON(line: string): NormalizedLog | null {
         || _houseCategory(obj.event_type) || _houseCategory(obj.eventType)
         || _houseCategory(obj.event_category) || _houseCategory(obj.eventCategory)
         || _houseCategory(obj.c) || "application",
-      message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
+      // `message` is REQUIRED, and its fallback is a raw JSON dump — so a product
+      // whose sentence sat under any other spelling did not lose it, it buried
+      // it: the column an analyst reads showed serialised JSON instead of
+      // "Failed login for user alice from 203.0.113.9". Fifteen spellings did
+      // that, including `Message` (what Windows and Azure write), `short_message`
+      // (REQUIRED by GELF, so every Graylog shipper) and `@message` (Logstash).
+      //
+      // GELF order is deliberate: `short_message` is the summary line and
+      // `full_message` the long form with the backtrace, so the summary wins.
+      //
+      // REFUSED, because each names something narrower or different, and a JSON
+      // dump at least does not misrepresent which field is the event's sentence:
+      // `description` and `summary` (in a vulnerability record these are static
+      // prose about the finding, not a narrative of what happened), `reason` (a
+      // fragment presented as the whole message) and `text` (no specification
+      // behind it — it is whatever the producer felt like).
+      message: _str(obj.message) || _str(obj.msg) || _str(obj.log)
+        || _str(obj.Message) || _str(obj.MSG)
+        || _str(obj.messageText) || _str(obj.MessageText)
+        || _str(obj.logMessage) || _str(obj.eventMessage) || _str(obj.event_message)
+        || _str(obj["@message"]) || _str(obj.short_message) || _str(obj.full_message)
+        || JSON.stringify(obj).substring(0, 500),
       sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _caseSrcIp || _nestedSrcIp),
       destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip)
         || _str(obj.destinationIp) || _str(obj.dstIp) || _str(obj.destIp) || _nestedDstIp),
@@ -3866,6 +3887,20 @@ export function parseJSON(line: string): NormalizedLog | null {
       // BOTH lanes: neither lane reads them, `subject` may be an email's
       // subject line, and an id is not a principal — the rule the comment above
       // states, that a fabricated user is worse than an empty one.
+      // The fallback set no `application` at all, so the producing program was
+      // dropped even when the record named it outright. Unlike the columns
+      // above this one is OPTIONAL, so the old behaviour was an honest absence
+      // rather than a wrong value — but `app`, `appName` and `process.name` are
+      // in front of us and cost nothing to read.
+      //
+      // `service` is NOT read here: the source chain already claims it, and
+      // filing one value as both the log source and the producing program
+      // states twice over something the record said once.
+      application: _str(obj.application) || _str(obj.app) || _str(obj.appName)
+        || _str(obj.app_name) || _str(obj.AppName) || _str(obj.program)
+        || _str(obj.processName) || _str(obj.process_name) || _str(obj.ProcessName)
+        || _str(obj?.process?.name) || (typeof obj.process === "string" ? obj.process : undefined)
+        || undefined,
       user: safeUser(_str(obj.user) || _str(obj.username) || _str(obj.userName) || _str(obj.Username)
         || _str(obj.user_name) || _str(obj.UserName) || _str(obj.account) || _str(obj.accountName)
         || _str(obj.account_name) || _str(obj.principal) || _str(_nestedUser) || _caseUser),

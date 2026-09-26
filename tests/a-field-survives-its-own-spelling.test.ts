@@ -545,6 +545,76 @@ for (const [col, key, val, why] of NOT_SIBLINGS) {
     `12: a stated \`category\` still outranks \`eventType\``);
 }
 
+// ── 13. The last required column, and the one that was never set at all ─────
+//
+// `message` is required and its fallback is a raw JSON DUMP, so a product whose
+// sentence sat under another spelling did not lose it — it buried it. The column
+// an analyst reads showed serialised JSON instead of "Failed login for user
+// alice from 203.0.113.9". Fifteen spellings did that, including `Message` (what
+// Windows and Azure write), `short_message` (REQUIRED by GELF, so every Graylog
+// shipper) and `@message` (Logstash).
+//
+// `application` was not set by this lane AT ALL. That column is optional, so the
+// old behaviour was an honest absence rather than a wrong value — which is why
+// it is fixed here and not filed as the same severity as the rest.
+{
+  const SENT = "Failed login for user alice from 203.0.113.9";
+  const lane = (o: Record<string, unknown>) =>
+    parseLogLine(JSON.stringify({ some_unique_marker_xyz: "v", ...o })) as any;
+
+  for (const k of ["message", "msg", "log", "Message", "MSG", "MessageText", "messageText",
+                   "logMessage", "eventMessage", "event_message", "@message",
+                   "short_message", "full_message"]) {
+    const r = lane({ [k]: SENT });
+    ok(r?.parserUsed === "json", `13: the \`${k}\` probe is answered by the fallback`);
+    ok(r?.message === SENT,
+      `13: the sentence under \`${k}\` reaches the message column instead of a JSON dump ` +
+      `(got ${JSON.stringify(String(r?.message).slice(0, 44))})`);
+  }
+
+  // GELF specifies short_message as the summary and full_message as the long
+  // form with the backtrace, so the summary wins when both are present.
+  ok(lane({ short_message: "summary line", full_message: "summary line\n  at foo()\n  at bar()" })?.message
+      === "summary line",
+    `13: GELF's short_message outranks full_message`);
+
+  // REFUSED, each because it names something narrower or different. A JSON dump
+  // is ugly but it does not misrepresent which field is the event's sentence.
+  const REFUSED: Array<[string, string]> = [
+    ["description", "in a vulnerability record this is static prose about the finding, not a narrative"],
+    ["summary", "same"],
+    ["reason", "a fragment presented as the whole message"],
+    ["text", "no specification behind it — whatever the producer felt like"],
+  ];
+  for (const [k, why] of REFUSED) {
+    const r = lane({ [k]: SENT });
+    ok(r?.message !== SENT,
+      `13: \`${k}\` is NOT read as the message — ${why} (got ${JSON.stringify(String(r?.message).slice(0, 40))})`);
+  }
+
+  // The application column, which this lane never populated.
+  for (const k of ["application", "app", "appName", "app_name", "AppName", "program",
+                   "processName", "process_name", "ProcessName"]) {
+    ok(lane({ [k]: "nginx", message: SENT })?.application === "nginx",
+      `13: \`${k}\` names the producing program ` +
+      `(got ${JSON.stringify(lane({ [k]: "nginx", message: SENT })?.application)})`);
+  }
+  ok(lane({ process: { name: "nginx" }, message: SENT })?.application === "nginx",
+    `13: …and so does ECS \`process.name\``);
+
+  // `service` is refused here on purpose: the source chain already claims it,
+  // and filing one value as both the log source and the producing program states
+  // twice over something the record said once.
+  const svc = lane({ service: "nginx", message: SENT });
+  ok(svc?.source === "nginx" && svc?.application === undefined,
+    `13: \`service\` names the source, not also the application ` +
+    `(source ${JSON.stringify(svc?.source)}, application ${JSON.stringify(svc?.application)})`);
+
+  // A stated `message` still wins over every alternative.
+  ok(lane({ message: "the real one", Message: "a variant", short_message: "another" })?.message === "the real one",
+    `13: a stated \`message\` outranks the alternatives`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); fails.forEach((f) => console.log(`  - ${f}`)); process.exit(1); }
 console.log("\n✅ a field is read whichever way the vendor spelled its key");
