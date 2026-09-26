@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1348.0] - 2026-09-26
+
+### Fixed
+- **`source` and `category` were required columns with a confident wrong default** — the same shape as the severity defect fixed last release. Because the schema requires them, a spelling the generic JSON fallback did not read produced a *wrong* value, not an empty one.
+- **`source`** came out as the literal string `"json"`: unfilterable, attributed to nothing. Splunk's `sourcetype`, CEF's `deviceProduct`, and plain `product`, `vendor`, `logSource` and `serviceName` all landed there.
+- **`category`** came out `"application"`. A record whose product said `"authentication"` under `Category`, `Type`, `event_type`, `eventType`, `event_category` or `eventCategory` was filed in the wrong domain — in a column used for filtering and grouping.
+
+### Notes
+- Widening `category` is only safe because `_houseCategory` answers `undefined` for anything outside the house vocabulary, so a junk value falls through instead of landing in the column. That was checked before the keys were added, and the gate pins it — otherwise every new key would be a route for junk into a filter.
+- **Refused:** `kind` and `event.kind`. ECS defines `event.kind` as a small fixed vocabulary — alert, event, metric, state, signal — which says what *kind* of record this is, not what domain it belongs to. A different field, not another spelling.
+- **Not decided, and pinned either way:** the `source` chain prefers a *machine* name (`hostname`, `host`) over a *product* name, which is arguably backwards for a column whose job is to attribute the log source. The new keys are appended after the existing four so nothing that resolves today moves; reordering needs its own evidence and is not taken here.
+- **Two probe keys excluded from the finding rather than "fixed":** `source_type` and `service_name` looked like gaps but are claimed by `parseVectorJson` and `parseKongB221Json` — dedicated parsers, not this lane. The gate now asserts the fallback is what answers each probe, so a future sweep cannot mistake one lane for the other.
+- Blast radius over the corpus: **0**.
+- Shown to fail four ways: the source keys removed (10 failures), the category keys removed (4), `kind` accepted as a category (2), and the source precedence flipped so product outranks hostname (1).
+
 ## [2.1347.0] - 2026-09-26
 
 ### Fixed
