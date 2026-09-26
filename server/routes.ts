@@ -11680,8 +11680,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Process the CSV file
       const results = await processCsvImport(csvUrl, importType, user.tenantId);
       
-      res.json({
-        message: `Successfully imported ${results.success} ${importType}(s)`,
+      res.json({ // the counts, not "Successfully imported 0"
+        message: `Imported ${results.success} of ${results.success + results.errors.length} ${importType}(s)${results.errors.length ? `; ${results.errors.length} failed` : ""}`,
         results,
         objectPath
       });

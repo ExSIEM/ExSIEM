@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
+import { importOutcome } from "@/lib/importOutcome";
 import { apiJson } from "@/lib/queryClient";
 import { insertNetworkAssetSchema, insertNetworkSegmentSchema, type NetworkAsset, type InsertNetworkAsset, type NetworkSegment, type InsertNetworkSegment } from "@shared/schema";
 import { 
@@ -424,7 +425,7 @@ export default function AssetsPage() {
       const csvUrl = uploadedFile.uploadURL;
       
       try {
-        const data = await apiJson<{ message: string }>("/api/assets/bulk-import", "POST", {
+        const data = await apiJson<{ message: string; results?: { success?: number; failed?: number; errors?: string[] } }>("/api/assets/bulk-import", "POST", {
           csvUrl,
           importType: uploadType
         });
@@ -436,10 +437,10 @@ export default function AssetsPage() {
           queryClient.invalidateQueries({ queryKey: ["/api/network-segments"] });
         }
         
-        toast({
-          title: "Import Successful",
-          description: data?.message || "Import completed",
-        });
+        // The route answers 200 with per-row results: an import where every row
+        // failed used to toast "Import Successful — Successfully imported 0
+        // asset(s)". Say what happened to the rows.
+        toast(importOutcome(uploadType, data?.results, data?.message));
       } catch (error: any) {
         toast({
           title: "Import Failed", 
