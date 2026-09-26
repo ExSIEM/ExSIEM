@@ -362,7 +362,7 @@ function BoardReportModal({
   onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
-  const { data: reportText, isLoading } = useQuery<string>({
+  const { data: reportText, isLoading, isError, error, refetch } = useQuery<string>({
     queryKey: ["/api/executive/report"],
     enabled: open,
     queryFn: async () => {
@@ -392,6 +392,20 @@ function BoardReportModal({
         {isLoading ? (
           <div className="flex items-center justify-center py-12">
             <Loader2 className="h-8 w-8 animate-spin text-cyan-400" />
+          </div>
+        ) : isError ? (
+          // Same philosophy as the page's own risk-summary error state: a board
+          // briefing that failed must say so, never render as an empty box next
+          // to an enabled Copy button that quietly does nothing.
+          <div className="flex flex-col items-center justify-center py-12 text-center" data-testid="board-report-unavailable">
+            <XCircle className="h-10 w-10 text-red-500 mb-3" />
+            <p className="text-base font-semibold text-foreground">Board briefing could not be generated</p>
+            <p className="text-sm text-muted-foreground mt-2 max-w-md">
+              {(error as any)?.message || "The report request failed."}
+            </p>
+            <Button onClick={() => void refetch()} variant="outline" className="mt-4">
+              <RefreshCw className="h-4 w-4 mr-2" /> Retry
+            </Button>
           </div>
         ) : (
           <div className="flex flex-col gap-3 overflow-hidden">

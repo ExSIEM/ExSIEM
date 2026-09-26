@@ -2397,6 +2397,13 @@ jobs:
       # tenant's own feeds before this.
       - name: Case observables carry a threat-intel verdict that knows the tenant's own feeds
         run: npx tsx tests/observable-intel-verdicts.test.ts
+      # Drives GET /api/executive/report for real (success path over a fresh
+      # empty tenant, and apiRequest's own non-2xx contract via a stub route),
+      # then pins the route's 503/RiskDataUnavailable branch and the modal's
+      # isError/error/refetch handling — the one query on the executive
+      # dashboard that used to fall through to its success view on failure.
+      - name: The Board Report modal says so when the briefing could not be generated
+        run: npx tsx tests/board-report-failure-honesty.test.ts
       # Drives PATCH /api/offenses/:id (severity) and POST /api/offense-artifacts
       # with the exact bodies the page now sends — the same routes the queue's
       # deleted detail modal used — and reads the rows back: severity stored,

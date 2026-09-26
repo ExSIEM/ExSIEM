@@ -8513,6 +8513,13 @@ with nothing delivered, and a schedule producing nothing for a month looked
 identical to one working perfectly. It now carries `last_status` / `last_error`
 alongside `last_run_at`.
 
+The **on-demand Board Report modal** — the same 503 rendered as a click, not a
+schedule — used to miss its own fix: it read only `data`/`isLoading` from the
+report query, so a failed generation settled `isLoading` to false and fell
+through to the success view, an empty box beside a Copy button that silently
+does nothing on no report text. It now reads `isError`/`error` too and shows
+the failure plainly, with the query's own message and a Retry.
+
 ### Easy TLS certificate replacement
 
 Replacing the server certificate is normally an SSH-and-edit-nginx ordeal. On the System Health **TLS Certificate** card you:
