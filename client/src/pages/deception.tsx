@@ -299,6 +299,8 @@ export default function DeceptionPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/deception/events"] });
       queryClient.invalidateQueries({ queryKey: ["/api/deception/stats"] });
       queryClient.invalidateQueries({ queryKey: ["/api/deception/attacker-intel"] });
+      // The summary cards beside the toast read their own key.
+      void queryClient.invalidateQueries({ queryKey: ["/api/deception/attacker-intel/summary"] });
     }, 3000);
     const unsub = subscribe("deception_trigger", (data: any) => { lastHit.current = data; flush(); });
     return () => { unsub(); flush.cancel(); };

@@ -300,6 +300,7 @@ export default function TenantsPage() {
       // invalidate the query the summary is computed from, not only the one its
       // list is.
       queryClient.invalidateQueries({ queryKey: ["/api/tenants/health"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/tenants/health/summary"] });
       toast({
         title: "Success",
         description: "Tenant created successfully",
@@ -325,6 +326,7 @@ export default function TenantsPage() {
       // Same banner, same reason: an edit that changes a tenant's plan, quota or
       // active state moves the health aggregate too.
       queryClient.invalidateQueries({ queryKey: ["/api/tenants/health"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/tenants/health/summary"] });
       toast({
         title: "Success",
         description: "Tenant updated successfully",

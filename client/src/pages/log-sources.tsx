@@ -2620,6 +2620,7 @@ function CustomParsersSection() {
     mutationFn: (data: any) => apiJson("/api/custom-parsers", "POST", data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/custom-parsers"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/custom-parsers/stats"] });
       toast({ title: "Parser created and hot-loaded" });
       setShowCreate(false);
       resetForm();
@@ -2631,6 +2632,7 @@ function CustomParsersSection() {
     mutationFn: (id: string) => apiJson(`/api/custom-parsers/${id}`, "DELETE"),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/custom-parsers"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/custom-parsers/stats"] });
       toast({ title: "Parser deleted" });
     },
     onError: (e: any) => toast({ title: "Failed", description: e?.message || "Failed to delete parser", variant: "destructive" }),

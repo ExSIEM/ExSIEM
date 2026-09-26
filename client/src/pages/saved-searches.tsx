@@ -184,15 +184,20 @@ export default function SavedSearchesPage() {
       setRunningId(id);
       return apiJson(`/api/saved-searches/${id}/run`, "POST", {});
     },
-    onSuccess: (result) => {
+    onSuccess: (result, id) => {
       setLastRunResult(result);
       queryClient.invalidateQueries({ queryKey: ["/api/saved-searches"] });
+      // The row's "Last result N · ago" badge reads its own key, which the list
+      // key above does not match (keys match element-wise); the server rewrote
+      // that cache on this run.
+      void queryClient.invalidateQueries({ queryKey: [`/api/saved-searches/${id}/cached`] });
       toast({ title: "Search executed", description: `${(result as any)?.result?.totalCount || 0} results` });
-      setRunningId(null);
+      // Clear the spinner of the row that ran — not of whichever row is running now.
+      setRunningId((cur) => (cur === id ? null : cur));
     },
-    onError: (e: any) => {
+    onError: (e: any, id) => {
       toast({ title: "Run failed", description: e?.message || 'Operation failed', variant: "destructive" });
-      setRunningId(null);
+      setRunningId((cur) => (cur === id ? null : cur));
     },
   });
 

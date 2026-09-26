@@ -164,6 +164,8 @@ export default function RolesPage() {
     mutationFn: async (sessionId: string) => apiJson(`/api/security/sessions/${sessionId}/revoke`, "POST", { reason: "Terminated from Session Management" }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/security/sessions/tenant"] });
+      // The Active Sessions tile reads the count under its own key.
+      void queryClient.invalidateQueries({ queryKey: ["/api/security/sessions/tenant/count"] });
       toast({ title: "Session terminated" });
     },
     onError: (e: any) => toast({ title: "Could not terminate session", description: e?.message ?? String(e), variant: "destructive" }),
@@ -171,6 +173,7 @@ export default function RolesPage() {
 
   const refreshSessions = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/security/sessions/tenant"] });
+    void queryClient.invalidateQueries({ queryKey: ["/api/security/sessions/tenant/count"] });
     queryClient.invalidateQueries({ queryKey: ["/api/users"] });
   };
 

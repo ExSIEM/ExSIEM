@@ -112,6 +112,8 @@ export default function SLAConfiguration() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/sla-configs'] });
+      // The compliance metrics are computed FROM these configs and read their own key.
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/sla-metrics'] });
       toast({ title: "SLA saved", description: "SLA configuration has been saved." });
       setIsCreateOpen(false);
       setSelectedConfig(null);
@@ -128,6 +130,7 @@ export default function SLAConfiguration() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/sla-configs'] });
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/sla-metrics'] });
       toast({ title: "SLA deleted", description: "SLA configuration has been removed." });
     },
     onError: (e: any) => {
@@ -185,7 +188,7 @@ export default function SLAConfiguration() {
             </p>
           </div>
           <div className="flex gap-2">
-            <Button variant="outline" onClick={() => queryClient.invalidateQueries({ queryKey: ['/api/siem/sla-configs'] })}>
+            <Button variant="outline" onClick={() => { void queryClient.invalidateQueries({ queryKey: ['/api/siem/sla-configs'] }); void queryClient.invalidateQueries({ queryKey: ['/api/siem/sla-metrics'] }); }}>
               <RefreshCw className="h-4 w-4 mr-2" />
               Refresh
             </Button>

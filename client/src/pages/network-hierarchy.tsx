@@ -143,6 +143,7 @@ export default function NetworkHierarchy() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/network-segments"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/network-hierarchy/summary"] });
       setShowSegmentForm(false);
       setEditingSegment(null);
       toast({
@@ -176,6 +177,7 @@ export default function NetworkHierarchy() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/network-segments"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/network-hierarchy/summary"] });
       setShowSegmentForm(false);
       setEditingSegment(null);
       toast({ title: "Success", description: "Network segment updated successfully" });
@@ -196,6 +198,7 @@ export default function NetworkHierarchy() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/network-assets"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/network-hierarchy/summary"] });
       setShowAssetForm(false);
       setEditingAsset(null);
       toast({
@@ -229,6 +232,7 @@ export default function NetworkHierarchy() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/network-assets"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/network-hierarchy/summary"] });
       setShowAssetForm(false);
       setEditingAsset(null);
       toast({
@@ -271,6 +275,8 @@ export default function NetworkHierarchy() {
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/network-segments"] });
       queryClient.invalidateQueries({ queryKey: ["/api/network-assets"] });
+      // The four headline tiles read their own key; an import can change all four.
+      void queryClient.invalidateQueries({ queryKey: ["/api/network-hierarchy/summary"] });
       setImportResult(data);
       setCsvFile(null);
       toast({

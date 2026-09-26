@@ -493,6 +493,10 @@ export default function CommunityIntel() {
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/community/feed"] });
       queryClient.invalidateQueries({ queryKey: ["/api/community/stats"] });
+      // "Last synced" is rendered from the config (the server stamps last_sync_at),
+      // and the trending list moves with a sync; neither shares a key with the two above.
+      void queryClient.invalidateQueries({ queryKey: ["/api/community/config"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/community/trending"] });
       toast({ title: "Sync complete", description: data?.message ?? "Community feed updated." });
     },
     onError: (err: any) => {
