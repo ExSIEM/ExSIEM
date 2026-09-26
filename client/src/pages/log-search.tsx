@@ -657,6 +657,27 @@ export default function LogSearchPage() {
     : tenantScope === "custom" && selectedTenants.size > 0 ? { tenantIds: Array.from(selectedTenants) }
     : {};
 
+  /**
+   * The body EVERY search request carries for the query given: the window the
+   * operator chose (custom bounds included), the level/category/source filters
+   * and the tenant scope. One builder, because the narrow path, the refetch
+   * after Create Offense and the "hits by tenant" chip each used to assemble
+   * their own subset — a narrowed search sent `timeRange: "custom"` without
+   * its dates, which the server reads as the last 24 hours, and dropped the
+   * category and source filters, so the rows that came back were not the rows
+   * the analyst had just been looking at.
+   */
+  const currentSearchFields = (query: string) => ({
+    query,
+    timeRange,
+    startDate: timeRange === "custom" ? localInputToIso(customStartDate) : undefined,
+    endDate:   timeRange === "custom" ? localInputToIso(customEndDate)   : undefined,
+    logLevel: logLevel === "all" ? "" : logLevel,
+    category: categoryFilter === "all" ? undefined : categoryFilter,
+    source: sourceFilter === "all" ? undefined : sourceFilter,
+    ...tenantScopeFields(),
+  });
+
   const fromCase = useQuery<{ id: string; title: string }>({
     queryKey: [`/api/cases/${fromCaseId}`],
     queryFn: () => apiJson(`/api/cases/${fromCaseId}`),
@@ -670,6 +691,8 @@ export default function LogSearchPage() {
       startDate?: string;
       endDate?: string;
       logLevel: string;
+      category?: string;
+      source?: string;
       scopeAll?: boolean;
       tenantIds?: string[];
     }) => {
@@ -803,14 +826,7 @@ export default function LogSearchPage() {
       });
       queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
       // Refresh search results to show the new offense association
-      if (searchQuery) {
-        searchMutation.mutate({
-          query: searchQuery,
-          timeRange,
-          logLevel: logLevel === "all" ? "" : logLevel,
-          ...tenantScopeFields(),
-        } as any);
-      }
+      if (searchQuery) searchMutation.mutate(currentSearchFields(searchQuery));
     },
     onError: (error: any) => {
       toast({
@@ -869,17 +885,9 @@ export default function LogSearchPage() {
     }
     setShowSuggestions(false);
 
-    searchMutation.mutate({
-      query: effectiveQuery,
-      timeRange,
-      startDate: timeRange === "custom" ? localInputToIso(customStartDate) : undefined,
-      endDate:   timeRange === "custom" ? localInputToIso(customEndDate)   : undefined,
-      logLevel: logLevel === "all" ? "" : logLevel,
-      category: categoryFilter === "all" ? undefined : categoryFilter,
-      source: sourceFilter === "all" ? undefined : sourceFilter,
-      ...tenantScopeFields(),
-    } as any);
-    rememberRun(effectiveQuery, localInputToIso(customStartDate), localInputToIso(customEndDate));
+    const fields = currentSearchFields(effectiveQuery);
+    searchMutation.mutate(fields);
+    rememberRun(effectiveQuery, fields.startDate, fields.endDate);
   };
 
   const getThreatLevelColor = (level: string | null | undefined) => {
@@ -940,6 +948,9 @@ export default function LogSearchPage() {
   /** Same reason as searchQueryRef: read the active tab without it becoming a dep. */
   const searchModeRef = useRef(searchMode);
   searchModeRef.current = searchMode;
+  /** Same again: the window, filters and scope of the moment, without any of them becoming a dep. */
+  const searchFieldsRef = useRef(currentSearchFields);
+  searchFieldsRef.current = currentSearchFields;
 
   /**
    * Narrow the current search to one value and re-run it.
@@ -954,11 +965,12 @@ export default function LogSearchPage() {
     setIsLogDetailOpen(false);
     const next = `${searchQueryRef.current.trim()} | where ${fragment}`.trim();
     setSearchQuery(next);
-    searchMutation.mutate({ query: next, timeRange, logLevel });
+    const fields = searchFieldsRef.current(next);
+    searchMutation.mutate(fields);
     lastRunRef.current = next;
-    syncQueueUrl(encodeQueueState({ q: next, range: timeRange, from: "", to: "", case: fromCaseIdRef.current ?? "", mode: searchModeRef.current }, LOG_SEARCH_SPEC));
+    syncQueueUrl(encodeQueueState({ q: next, range: fields.timeRange, from: fields.startDate ?? "", to: fields.endDate ?? "", case: fromCaseIdRef.current ?? "", mode: searchModeRef.current }, LOG_SEARCH_SPEC));
     toast({ title: "Narrowed", description: label });
-  }, [searchMutation.mutate, timeRange, logLevel, toast]);
+  }, [searchMutation.mutate, toast]);
 
   // Per-result stats, computed once per result set instead of on every
   // keystroke in the search box.
@@ -1784,12 +1796,7 @@ export default function LogSearchPage() {
                           onClick={() => {
                             setTenantScope("custom");
                             setSelectedTenants(new Set([t.tenantId]));
-                            searchMutation.mutate({
-                              query: searchQuery,
-                              timeRange,
-                              logLevel: logLevel === "all" ? "" : logLevel,
-                              tenantIds: [t.tenantId],
-                            } as any);
+                            searchMutation.mutate({ ...currentSearchFields(searchQuery), scopeAll: undefined, tenantIds: [t.tenantId] });
                           }}
                         >
                           {t.tenantName}: {t.error ? "error" : t.count.toLocaleString()}

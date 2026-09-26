@@ -89,11 +89,11 @@ console.log("\n=== 2. the page writes the run and re-runs from it ===");
 
   const writes = ls.match(/syncQueueUrl\(encodeQueueState\(/g) ?? [];
   ok(writes.length === 2, `the URL is written from exactly the run sites: the search button (via rememberRun) and narrow-to  [${writes.length}]`);
-  ok(/\} as any\);\s*rememberRun\(effectiveQuery, localInputToIso\(customStartDate\), localInputToIso\(customEndDate\)\);\s*\};/.test(ls),
+  ok(/const fields = currentSearchFields\(effectiveQuery\);\s*searchMutation\.mutate\(fields\);\s*rememberRun\(effectiveQuery, fields\.startDate, fields\.endDate\);\s*\};/.test(ls),
     "the search button writes the run AFTER it starts, with the custom bounds it used");
   ok(/const rememberRun = \(q: string, from\?: string, to\?: string\) => \{\s*lastRunRef\.current = q;\s*syncQueueUrl\(encodeQueueState\(\s*\{[^}]*mode: searchMode \},/.test(ls),
     "rememberRun writes the CURRENT tab alongside the query — the mode is not inferred from the query's shape");
-  ok(/searchMutation\.mutate\(\{ query: next, timeRange, logLevel \}\);\s*lastRunRef\.current = next;\s*syncQueueUrl\(encodeQueueState\(\{ q: next, range: timeRange, from: "", to: "", case: fromCaseIdRef\.current \?\? "", mode: searchModeRef\.current \}/.test(ls),
+  ok(/const fields = searchFieldsRef\.current\(next\);\s*searchMutation\.mutate\(fields\);\s*lastRunRef\.current = next;\s*syncQueueUrl\(encodeQueueState\(\{ q: next, range: fields\.timeRange, from: fields\.startDate \?\? "", to: fields\.endDate \?\? "", case: fromCaseIdRef\.current \?\? "", mode: searchModeRef\.current \}/.test(ls),
     "narrow-to writes the narrowed query it ran, and the tab it ran from (read off a ref, not a dependency)");
   ok(!/useEffect\(\(\) => \{[^}]*syncQueueUrl/.test(ls), "…and no effect writes it on a keystroke — only a run does");
 

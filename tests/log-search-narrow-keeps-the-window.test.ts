@@ -1,0 +1,82 @@
+/**
+ * A narrowed Log Search runs over the window and filters the analyst chose.
+ *
+ * WHAT WAS WRONG. Log Search had four request sites and three request bodies.
+ * The search button sent the query, the time range WITH its custom bounds, the
+ * level, category and source filters and the tenant scope. The "narrow to this
+ * value" path (facet panel, every row's field table, the detail dialog) sent
+ * `{ query, timeRange, logLevel }`: for a custom window that is
+ * `timeRange: "custom"` with no dates, which the server reads as "last 24h" —
+ * so narrowing a search over last March silently re-ran it over today, and it
+ * dropped the category and source filters and the tenant scope besides. The
+ * refetch after Create Offense and the "hits by tenant" chip each dropped the
+ * dates, category and source the same way. The URL written by the narrow path
+ * recorded `from: "", to: ""` for a custom run, so reopening it lost the window
+ * again.
+ *
+ * WHAT THIS PINS. One builder, currentSearchFields(query), assembles the body,
+ * and every request site sends what it returns (the chip overrides only the
+ * tenant set). The narrow path reads it off a ref so its identity stays stable
+ * for the memoised result list. The server's fallback that made the omission
+ * silent is pinned too, so a future change there is a conscious one.
+ *
+ * Run: npx tsx tests/log-search-narrow-keeps-the-window.test.ts
+ *
+ * #StumpIndustriesLLC;)
+ */
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { stripComments } from "./_strip-comments";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p: string) => stripComments(readFileSync(join(ROOT, p), "utf8"));
+
+let passed = 0, failed = 0;
+const failures: string[] = [];
+function ok(cond: boolean, msg: string) {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; failures.push(msg); console.log(`  ✗ FAIL: ${msg}`); }
+}
+
+const ls = read("client/src/pages/log-search.tsx");
+
+console.log("\n=== 1. one builder carries the window, the filters and the scope ===");
+ok(/const currentSearchFields = \(query: string\) => \(\{\s*query,\s*timeRange,\s*startDate: timeRange === "custom" \? localInputToIso\(customStartDate\) : undefined,\s*endDate:\s*timeRange === "custom" \? localInputToIso\(customEndDate\)\s*: undefined,\s*logLevel: logLevel === "all" \? "" : logLevel,\s*category: categoryFilter === "all" \? undefined : categoryFilter,\s*source: sourceFilter === "all" \? undefined : sourceFilter,\s*\.\.\.tenantScopeFields\(\),\s*\}\);/.test(ls),
+  "currentSearchFields(query) builds the custom bounds, level, category, source and tenant scope in one place");
+ok(/category\?: string;\s*source\?: string;\s*scopeAll\?: boolean;\s*tenantIds\?: string\[\];/.test(ls),
+  "…and the mutation's own type names category and source, so no site needs an `as any` to send them");
+
+console.log("\n=== 2. every request site sends what the builder returns ===");
+const sites = ls.match(/searchMutation\.mutate\(/g) ?? [];
+ok(sites.length === 5, `five request sites: URL restore, post-create refetch, search button, narrow-to, tenant chip  [${sites.length}]`);
+ok(/if \(searchQuery\) searchMutation\.mutate\(currentSearchFields\(searchQuery\)\);/.test(ls),
+  "the refetch after Create Offense re-runs the search the analyst had on screen — window, filters and scope included");
+ok(/const fields = currentSearchFields\(effectiveQuery\);\s*searchMutation\.mutate\(fields\);\s*rememberRun\(effectiveQuery, fields\.startDate, fields\.endDate\);/.test(ls),
+  "the search button sends the builder's body and records the bounds it actually sent");
+ok(/const searchFieldsRef = useRef\(currentSearchFields\);\s*searchFieldsRef\.current = currentSearchFields;/.test(ls),
+  "narrow-to reads the builder off a ref, so the window and filters are current without being dependencies");
+ok(/const fields = searchFieldsRef\.current\(next\);\s*searchMutation\.mutate\(fields\);\s*lastRunRef\.current = next;/.test(ls),
+  "…narrowing sends the narrowed query WITH the current window, filters and scope");
+ok(/\}, \[searchMutation\.mutate, toast\]\);/.test(ls),
+  "…and its identity no longer changes when the range or level does (the memoised result list keeps one onPivot)");
+ok(/from: fields\.startDate \?\? "", to: fields\.endDate \?\? "", case: fromCaseIdRef\.current/.test(ls),
+  "…and the URL it writes carries the custom bounds, not empty strings");
+ok(!/searchMutation\.mutate\(\{ query: next, timeRange, logLevel \}\)/.test(ls),
+  "the bare { query, timeRange, logLevel } body is gone");
+ok(/searchMutation\.mutate\(\{ \.\.\.currentSearchFields\(searchQuery\), scopeAll: undefined, tenantIds: \[t\.tenantId\] \}\);/.test(ls),
+  "the hits-by-tenant chip narrows ONLY the tenant set; the window and filters ride along and scopeAll is cleared");
+ok(!/\bas any\);\s*(?:rememberRun|\}\s*\}\s*,\s*onError)/.test(ls), "no request site is cast to `any` any more");
+
+console.log("\n=== 3. the server fallback that made the omission silent is a known quantity ===");
+const rt = read("server/routes.ts");
+ok(/if \(filters\.startDate \|\| filters\.endDate\) \{[\s\S]{0,300}?\} else if \(filters\.timeRange && filters\.timeRange !== "custom"\) \{[\s\S]{0,400}?\} else \{\s*parts\.push\("last 24h"\);/.test(rt),
+  "a custom range that arrives without its dates falls back to last 24h — which is why the client must always send them");
+
+console.log("\n=== 4. README ===");
+const readme = read("README.md");
+ok(/\*\*Narrowing a search keeps its window, filters and tenant scope:\*\* clicking a facet, a field value or a "hits by tenant" chip re-runs the query with the same custom dates, level, category and source/.test(readme),
+  "README's Log Search row says a narrowed search keeps the window, filters and tenant scope");
+
+console.log(`\n=== log-search-narrow-keeps-the-window: ${passed} passed, ${failed} failed ===`);
+if (failed) { for (const f of failures) console.log(`  ✗ ${f}`); process.exitCode = 1; }

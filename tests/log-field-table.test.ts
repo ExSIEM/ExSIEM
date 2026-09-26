@@ -210,7 +210,7 @@ async function main() {
     // that typing does not re-reconcile 200 heavy cards. A `searchQuery` dep
     // would hand each card a new onPivot per keystroke and undo that.
     const deps = page.slice(page.indexOf("const refineSearch"), page.indexOf("const refineSearch") + 800);
-    ok(/\}, \[searchMutation\.mutate, timeRange, logLevel, toast\]\);/.test(deps) && !/searchQuery[,\]]/.test(deps),
+    ok(/\}, \[searchMutation\.mutate, toast\]\);/.test(deps) && !/searchQuery[,\]]/.test(deps),
       "the pivot handler reads the query text from a ref, so its identity survives a keystroke and the row memo still means something");
 
     // V75-EXQL-003 one layer down: the dialog kept the defaulting the row card
