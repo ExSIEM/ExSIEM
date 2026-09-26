@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1350.0] - 2026-09-26
+
+### Fixed
+- **The message column showed a JSON dump instead of the product's own sentence.** `message` is required and its fallback serialises the entire record, so a product whose sentence sat under another spelling did not lose it — it *buried* it. The column an analyst reads showed serialised JSON where `Failed login for user alice from 203.0.113.9` should have been.
+- Only `message`, `msg` and `log` were read. Fifteen other spellings dumped, including **`Message`** (what Windows and Azure write), **`short_message`** (*required* by the GELF spec, so every Graylog shipper) and **`@message`** (Logstash). Twelve unambiguous spellings now resolve, with GELF's documented order preserved — `short_message` is the summary line and `full_message` the long form carrying the backtrace, so the summary wins.
+- **The generic JSON fallback also set no `application` at all**, so the producing program was dropped even when the record named it outright. It now reads `application`, `app`, `appName`, `app_name`, `AppName`, `program`, `processName`, `process_name`, `ProcessName` and ECS `process.name`.
+
+### Notes
+- **Refused**, because each names something narrower or different — and a JSON dump is ugly but does not misrepresent which field is the event's sentence: `description` and `summary` (in a vulnerability record, static prose about the finding rather than a narrative of what happened), `reason` (a fragment presented as the whole message) and `text` (no specification behind it).
+- The `application` gap is recorded as **low** severity rather than alongside the required-column defects, and the distinction is the one this run of releases has turned on: `application` is *optional*, so the old behaviour was an honest absence, not a confident wrong value.
+- `service` is deliberately not read as the application: the source chain already claims it, and filing one value as both the log source and the producing program states twice over something the record said once.
+- Blast radius over the corpus: **0**.
+- Shown to fail four ways: the message spellings removed (11 failures), `description`/`reason` accepted (2), the GELF order reversed (1), and `service` filed as the application too (1).
+- **This closes the required-column family.** `timestamp`, `level`, `source`, `category` and `message` now all read the spellings they were missing, with the refusals pinned in both directions so consistency cannot be used to argue for reading an ambiguous key.
+
 ## [2.1349.0] - 2026-09-26
 
 ### Fixed
