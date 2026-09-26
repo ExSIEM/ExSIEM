@@ -100,9 +100,16 @@ export const OFFENSE_QUEUE_SPEC = {
 
 /**
  * Log Search's last RUN: the ExQL that ran, its time range (custom ranges
- * carry their ISO bounds), and the case the search came from. Written when
+ * carry their ISO bounds), the case the search came from, and which of the
+ * three input modes (Filters / ExQL / Ask AI) produced it. Written when
  * a search runs, not on a keystroke, so Back and refresh return to the
  * results on screen, and the query in the URL is always one that ran.
+ *
+ * `mode` matters as much as `q`: without it, returning to the page after an
+ * "Ask AI" search re-ran the same natural-language question but always
+ * reopened on the Filters tab, so the box holding what was actually typed
+ * was never the one on screen — indistinguishable, to the analyst, from the
+ * question having vanished.
  */
 export const LOG_SEARCH_SPEC = {
   q: { default: "" },
@@ -110,4 +117,5 @@ export const LOG_SEARCH_SPEC = {
   from: { default: "" },
   to: { default: "" },
   case: { default: "" },
+  mode: { default: "filters", allowed: ["filters", "exql", "ai"] as const },
 } as const satisfies QueueSpec;

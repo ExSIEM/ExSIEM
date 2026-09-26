@@ -7385,11 +7385,20 @@ type (after a short pause, at least two characters), and Enter opens the one you
 meant. The lists come from the same search the queue pages run, so a case is
 found by anything hanging off it: a comment, an evidence record, a Jira key.
 
-**Log Search remembers its last run.** The query that ran and its time range
-go into the URL when you run a search — not as you type — so Back from a
-row, an offense or a case returns to the results you had, a refresh keeps
-them, and the URL is a search you can hand to someone. The search that came
-from a case keeps the case with it.
+**Log Search remembers its last run.** The query that ran, its time range and
+which of the three tabs — Filters, ExQL, Ask AI — it ran from all go into the
+URL when you run a search — not as you type — so Back from a row, an
+offense or a case returns to the results you had **on the tab you were
+reading them from**, a refresh keeps them, and the URL is a search you can
+hand to someone. The search that came from a case keeps the case with it. An
+"Ask AI" question used to re-run correctly but reopen on the Filters tab, so
+the box actually holding what you asked was never the one on screen — now the
+mode rides along with the query.
+
+**AI Analyst keeps what you were doing.** Your question, its settings, and
+the last investigation you ran are restored if you leave the page — an
+offense link, the sidebar, the search palette — and come back, instead of
+starting over blank every time something else catches your eye mid-thought.
 
 ### 13. The scoreboard keeps itself
 

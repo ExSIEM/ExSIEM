@@ -1531,6 +1531,12 @@ jobs:
       # deep link and forget everything else.
       - name: Log Search remembers its last run across Back
         run: npx tsx tests/log-search-remembers-its-run.test.ts
+      # AI Analyst held its question, its settings and its last completed
+      # investigation in plain useState with nowhere else to live — leaving the
+      # page (an offense link, the sidebar, the search palette) unmounted it and
+      # discarded all four. Now mirrored to sessionStorage and restored on mount.
+      - name: AI Analyst keeps its question and its last result across a page leave
+        run: npx tsx tests/ai-analyst-draft-persists.test.ts
       # The offense page binds the case page's key vocabulary (a i r s t c u ?)
       # with the same typing/dialog guards; the help sheet must list exactly
       # the keys the handler handles, derived from its switch.

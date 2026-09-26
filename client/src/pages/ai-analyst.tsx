@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -58,14 +58,48 @@ interface AnalysisResult {
   synthesisRejected?: string | null;
 }
 
+/**
+ * The page held its question, its settings and its last result in plain
+ * useState — leaving via the sidebar or a linked offense (not clicking away
+ * within the page) unmounts it, and all four reset to blank. An analyst who
+ * had typed a question, or who had a completed investigation on screen, lost
+ * it the moment something else caught their eye. Restored from sessionStorage
+ * (a per-tab convenience, not a shareable link — the URL pattern the queue
+ * pages use doesn't fit a full investigation report) so leaving and coming
+ * back reads the page exactly as it was left.
+ */
+const AI_ANALYST_DRAFT_KEY = "exsiem:ai-analyst:draft";
+interface AIAnalystDraft {
+  query: string;
+  type: 'offense' | 'log' | 'general';
+  offenseId: string;
+  result: AnalysisResult | null;
+}
+function loadAiAnalystDraft(): AIAnalystDraft | null {
+  try {
+    const raw = sessionStorage.getItem(AI_ANALYST_DRAFT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function AIAnalystPage() {
-  const [analysisQuery, setAnalysisQuery] = useState("");
-  const [analysisType, setAnalysisType] = useState<'offense' | 'log' | 'general'>('general');
-  const [selectedOffense, setSelectedOffense] = useState<string>("");
+  const [analysisQuery, setAnalysisQuery] = useState(() => loadAiAnalystDraft()?.query ?? "");
+  const [analysisType, setAnalysisType] = useState<'offense' | 'log' | 'general'>(() => loadAiAnalystDraft()?.type ?? 'general');
+  const [selectedOffense, setSelectedOffense] = useState<string>(() => loadAiAnalystDraft()?.offenseId ?? "");
   const [offensePickerOpen, setOffensePickerOpen] = useState(false);
-  const [currentResult, setCurrentResult] = useState<AnalysisResult | null>(null);
+  const [currentResult, setCurrentResult] = useState<AnalysisResult | null>(() => loadAiAnalystDraft()?.result ?? null);
   const { toast } = useToast();
   const queryClient = useQueryClient();
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(AI_ANALYST_DRAFT_KEY, JSON.stringify({
+        query: analysisQuery, type: analysisType, offenseId: selectedOffense, result: currentResult,
+      }));
+    } catch { /* storage unavailable or full — draft persistence is a convenience, not a requirement */ }
+  }, [analysisQuery, analysisType, selectedOffense, currentResult]);
 
   // Fetch available offenses for analysis
   const { data: offenses = [], isError: offensesError } = useQuery<any[]>({
