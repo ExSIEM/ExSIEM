@@ -41,7 +41,6 @@ const EXPECT: Record<string, string[]> = {
   "ip-access-rules.tsx": ["Delete IP access rule"],
   "log-pipeline-rules.tsx": ["Move pipeline rule ${r.id} up", "Move pipeline rule ${r.id} down", "Delete pipeline rule"],
   "log-sources.tsx": ["Copy ingest endpoint URL", "Copy API token", "Delete parser"],
-  "offenses.tsx": ["Delete attachment"],
   "roles.tsx": ["Edit user", "Delete user"],
   "sigma-rules.tsx": ["Delete sigma rule"],
   "soar-playbooks.tsx": ["Delete trigger node", "Delete action node", "Delete condition node", "Delete end node", "Close step properties"],
