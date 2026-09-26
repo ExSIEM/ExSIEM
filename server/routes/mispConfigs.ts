@@ -19,6 +19,7 @@ import { isAllowedFetchUrl } from "../routes/shared";
 import { SecurityEvents, apiLimiter, assertTenantAccess, auditLog, enforceTenantIsolation } from "../security";
 import { storage } from "../storage";
 import { insertMispConfigurationSchema, iocEntries as iocEntriesTable } from "@shared/schema";
+import { invalidateIocList } from "../iocListCache";
 import { createChildLogger } from "../logger";
 
 const routeLog = createChildLogger("routes:misp-configs");
@@ -77,6 +78,7 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
       } catch (error: any) {
         errors.push(`Batch IOC insert failed: ${error instanceof Error ? error.message : String(error)}`);
       }
+      invalidateIocList(tenantId); // the Threat Intel page refetches the list right after "sync successful"
     }
 
     // Update last sync time
@@ -482,6 +484,7 @@ app.post("/api/misp-configs/:id/import-attributes", apiLimiter, isAuthenticated,
       } catch (error: any) {
         errors.push(`Batch insert error: ${error instanceof Error ? error.message : String(error)}`);
       }
+      invalidateIocList(tenantId);
     }
     
     auditLog(SecurityEvents.DATA_SYNC, { 

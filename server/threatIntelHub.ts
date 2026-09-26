@@ -31,6 +31,7 @@ import ipaddr from "ipaddr.js";
 import { probe, takeCapped } from "./sweepCoverage";
 import { FEED_CATALOGUE, catalogueFeedByUrl, defaultCatalogueFeeds } from "./threatFeedCatalogue";
 import { isUnsafeIocValue } from "./mispService";
+import { invalidateIocList } from "./iocListCache";
 
 // Every canonical textual form of an IP, so an IPv6 IOC matches a log regardless of
 // how the log stored the address — compressed (`2001:db8::1`), expanded
@@ -590,6 +591,7 @@ async function upsertIOCs(iocs: NormalizedIOC[], tenantId: string): Promise<numb
         .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.type, type), inArray(iocEntries.value, values)));
     }
   }
+  invalidateIocList(tenantId); // a feed poll is a write the Threat Intel page must see
   return inserted;
 }
 

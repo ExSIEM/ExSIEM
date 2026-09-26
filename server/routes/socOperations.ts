@@ -31,6 +31,7 @@ import { getPipelineStats } from "../realtimePipeline";
 import { createChildLogger } from "../logger";
 import { roleAtLeast, requireAnalyst, requireContentDev, requireAdmin, requireSuperAdmin } from "../rbac";
 import { requireScope } from "../apiKeyService";
+import { invalidateIocList } from "../iocListCache";
 
 const router = Router();
 const log = createChildLogger("soc-api");
@@ -191,6 +192,7 @@ router.post("/response/block-ip", isAuthenticated, requireScope("respond:actions
         description: `Blocked via API: ${reason || "manual block"}`,
       } as any,
     }).returning();
+    invalidateIocList(tenantId);
 
     // Also create containment alert
     await db.insert(alerts).values({
@@ -247,6 +249,7 @@ router.post("/response/unblock-ip", isAuthenticated, requireScope("respond:actio
     await db.update(iocEntries)
       .set({ isActive: false } as any)
       .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.value, ip), eq(iocEntries.type, "IP" as any)));
+    invalidateIocList(tenantId);
 
     // Actually lift it. The unblock path unregisters the PAN-OS DAG entry /
     // removes the FortiGate address-group member / drops the OPNsense alias, each
@@ -484,6 +487,7 @@ router.post("/iocs/bulk/import", isAuthenticated, requireContentDev, enforceTena
       const result = await db.insert(iocEntries).values(chunk).onConflictDoNothing();
       imported += Number((result as any).rowCount ?? chunk.length);
     }
+    invalidateIocList(tenantId);
 
     log.info("Bulk IOC import", { tenantId, imported, total: iocs.length });
     res.json({ success: true, imported, skipped: iocs.length - imported });

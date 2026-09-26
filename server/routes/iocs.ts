@@ -13,6 +13,7 @@ import type { Express } from "express";
 import { requireScope } from "../apiKeyService";
 import { isAuthenticated } from "../auth";
 import { CacheService } from "../cacheService";
+import { iocListCacheKey, invalidateIocList } from "../iocListCache";
 import { db } from "../db";
 import { safeDate } from "../lib/dates";
 import { requireContentDev } from "../rbac";
@@ -59,7 +60,7 @@ async function handleGetIocs(req: any, res: any) {
       // invalidated on create/update); paginated AND filtered requests bypass the
       // cache (else a filtered request would be served the unfiltered cached page).
       const isDefaultPage = limit === 5000 && offset === 0 && !iocFilters;
-      const cacheKey = `ioc:list:${tenantId}`;
+      const cacheKey = iocListCacheKey(tenantId);
       if (isDefaultPage) {
         const cached = cache.get<{ items: any[]; total: number }>('ioc', cacheKey);
         if (cached) {
@@ -216,7 +217,7 @@ app.post("/api/iocs", apiLimiter, isAuthenticated, requireScope("write:ioc"), re
       // and reliably detect the very NEXT matching event, rather than
       // whichever one happens to arrive after the timer.
       await refreshIocCache();
-      CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
+      invalidateIocList((req as any).tenantId);
       auditLog(SecurityEvents.IOC_CREATED, { iocId: ioc.id, type: ioc.type, value: ioc.value }, req);
       return res.status(201).json(ioc);
     } catch (createErr: any) {
@@ -313,7 +314,7 @@ app.patch("/api/iocs/:id", apiLimiter, isAuthenticated, requireContentDev, enfor
     // the retired indicator went on alerting for up to five more minutes.
     // Editing an indicator's value or threat level has the same lag.
     await refreshIocCache();
-    CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
+    invalidateIocList((req as any).tenantId);
     auditLog(SecurityEvents.IOC_UPDATED, { iocId: id, changes: Object.keys(updateData) }, req);
     res.json(ioc);
   } catch (error: any) {
@@ -336,7 +337,7 @@ app.delete("/api/iocs/:id", apiLimiter, isAuthenticated, requireContentDev, enfo
     // Alerts naming an IOC that no longer exists are unactionable: the analyst
     // follows the link and finds nothing.
     await refreshIocCache();
-    CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
+    invalidateIocList((req as any).tenantId);
     auditLog(SecurityEvents.IOC_DELETED, { iocId: id }, req);
     res.json({ message: "IOC deleted successfully" });
   } catch (error: any) {
