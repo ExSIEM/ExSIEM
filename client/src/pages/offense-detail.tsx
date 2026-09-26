@@ -1433,6 +1433,10 @@ export function LinkedCaseButton({ offense, actionRef }: {
       }),
     onSuccess: (created: any) => {
       queryClient.invalidateQueries({ queryKey: [`/api/cases`] });
+      // The server answers 200 + existing:true (not 201) when this offense already
+      // has an active case — the lookup above can be stale for up to its stale
+      // window, and a second case for one offense is never what was wanted.
+      if (created?.existing) toast({ title: "This offense already has a case", description: "Opened the existing case instead of creating a second one." });
       if (created?.id) setLocation(`/cases/${created.id}`);
       else toast({ title: "Case created" });
     },
@@ -2008,13 +2012,23 @@ export default function OffenseDetail() {
     return u.email ?? uid;
   };
 
+  // Every view an offense change is visible in. TanStack Query matches keys
+  // element-wise, so ["/api/offenses"] refreshes the queue's pages but NOT
+  // "/api/offenses/counts" (the queue's tiles) or "/api/offenses?limit=50" (Home's
+  // Priority Offenses and the SOC Command Center) — an offense closed here stayed
+  // listed as open on Home until its 2-minute stale window passed.
+  const invalidateOffenseViews = () => {
+    for (const key of [`/api/offenses/${id}`, "/api/offenses", "/api/offenses/counts", "/api/offenses?limit=50"]) {
+      void queryClient.invalidateQueries({ queryKey: [key] });
+    }
+  };
+
   const assign = useMutation({
     // "" is what the route reads as "unassign"; null works too, but the empty
     // string is the spelling its own comment documents.
     mutationFn: (assignedTo: string) => apiJson(`/api/offenses/${id}`, "PATCH", { assignedTo }),
     onSuccess: (_d, assignedTo) => {
-      void queryClient.invalidateQueries({ queryKey: [`/api/offenses/${id}`] });
-      void queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
+      invalidateOffenseViews();
       toast({
         title: assignedTo ? `Assigned to ${userLabel(assignedTo)}` : "Unassigned",
         description: assignedTo ? "It now counts against their workload." : "It is back in the unassigned pool.",
@@ -2033,8 +2047,7 @@ export default function OffenseDetail() {
   const setStatus = useMutation({
     mutationFn: (status: OffenseStatus) => apiJson(`/api/offenses/${id}`, "PATCH", { status }),
     onSuccess: (_d, status) => {
-      void queryClient.invalidateQueries({ queryKey: [`/api/offenses/${id}`] });
-      void queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
+      invalidateOffenseViews();
       toast(STATUS_CHANGED[status]);
     },
     onError: (err: any) =>
@@ -2047,10 +2060,15 @@ export default function OffenseDetail() {
   // (same PATCH the queue used) — nothing about that is re-implemented here.
   const setSeverity = useMutation({
     mutationFn: (severity: OffenseSeverity) => apiJson(`/api/offenses/${id}`, "PATCH", { severity }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: [`/api/offenses/${id}`] });
-      void queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
-      toast({ title: "Severity updated" });
+    onSuccess: (_d, severity) => {
+      invalidateOffenseViews();
+      // Escalating to high/critical makes the server create the linked case (the
+      // PATCH now waits for it). Refresh the "linked case" lookup so the header's
+      // button reads "Open Case" instead of offering to create a second one.
+      void queryClient.invalidateQueries({ queryKey: [`/api/cases`] });
+      toast(severity === "critical" || severity === "high"
+        ? { title: "Severity updated", description: "A case is linked to this offense — open it from the header." }
+        : { title: "Severity updated" });
     },
     onError: (err: any) =>
       toast({ title: "Could not change severity", description: err?.message || "Operation failed", variant: "destructive" }),

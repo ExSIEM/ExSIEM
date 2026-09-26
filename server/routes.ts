@@ -236,6 +236,7 @@ import { registerSavedSearchRoutes } from './routes/savedSearches';
 import { registerReferenceSetRoutes } from './routes/referenceSets';
 import { registerAttackPathRoutes } from './routes/attackPaths';
 import { registerUebaRoutes } from './routes/ueba';
+import { applyOffenseStatusChange } from './routes/offenseStatusTransition';
 import { registerAiAgentRoutes } from './routes/aiAgent';
 import { registerScheduledReportRoutes } from './routes/scheduledReports';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
@@ -13486,43 +13487,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (tags        !== undefined) updateData.mispTags    = Array.isArray(tags) ? tags : [tags];
       if (mispTags    !== undefined) updateData.mispTags    = Array.isArray(mispTags) ? mispTags : [mispTags];
       if (status !== undefined) {
-        // `in_progress` is what the UI's "In Progress" button sends and
-        // matches the analyst lifecycle most users describe; kept alongside
-        // `investigating` for back-compat with consumers that already pin
-        // to the older naming.
-        const validStatuses = ["open", "in_progress", "investigating", "resolved", "closed", "false_positive"];
-        if (!validStatuses.includes(status)) {
-          return res.status(400).json({ message: `Invalid status. Must be one of: ${validStatuses.join(", ")}` });
-        }
-        // Enforce forward-only state transitions (closed/false_positive are terminal)
-        const terminalStatuses = ["closed", "false_positive"];
-        if (terminalStatuses.includes(existingOffense.status ?? '') && existingOffense.status !== status) {
-          return res.status(400).json({ message: `Offense is ${existingOffense.status} and cannot be transitioned` });
-        }
-        // `in_progress` is accepted from legacy/mobile callers but is NOT a member
-        // of the offenses.status enum (open/investigating/resolved/closed/
-        // false_positive), so persisting it left the offense counted by NOTHING —
-        // every ('open','investigating') dashboard/metric bucket omits it, so
-        // openOffenses+resolvedOffenses < totalOffenses and active work went
-        // invisible. Normalize to the canonical active status the offense UI and
-        // all buckets already use.
-        const canonicalStatus = status === "in_progress" ? "investigating" : status;
-        updateData.status = canonicalStatus;
-        if (canonicalStatus === "resolved" || canonicalStatus === "closed") {
-          // Stamp resolvedAt only on the FIRST resolution and PRESERVE it across a
-          // later resolved→closed transition. MTTR = resolvedAt − createdAt
-          // measures time to *resolve*; overwriting it when an already-resolved
-          // offense is closed hours later inflated the sample (resolved@10:30 then
-          // closed@14:00 read as 240min instead of 30min). Only stamp when the
-          // offense isn't already resolved (direct open/investigating → closed).
-          updateData.resolvedAt = existingOffense.resolvedAt ?? new Date();
-        } else {
-          // Reopening a resolved offense must CLEAR resolvedAt. MTTR keys on
-          // resolvedAt presence (not status), so a reopened offense would keep
-          // contributing an MTTR sample while the same report counts it as open —
-          // an inconsistent, inflated MTTR over offenses treated as unresolved.
-          updateData.resolvedAt = null;
-        }
+        // Pure transition rule, extracted verbatim to server/routes/offenseStatusTransition.ts.
+        const refused = applyOffenseStatusChange(existingOffense, status, updateData);
+        if (refused) return res.status(400).json({ message: refused });
       }
       if (category    !== undefined) updateData.category    = category;
       if (source      !== undefined) updateData.source      = source;
@@ -13572,8 +13539,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Auto-create a linked case if severity was escalated to critical or high
       if (updateData.severity === "critical" || updateData.severity === "high") {
         const tenantId: string = (existingOffense as any).tenantId;
-        autoCreateCaseForOffense(id, tenantId, updateData.severity).catch((err: any) =>
-          routeLog.warn(`Auto case creation failed on escalation for offense ${id}: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+        // Awaited, not fire-and-forget: the response used to race the case's
+        // creation, so the page's "linked case" lookup — refreshed on this
+        // response — could still find none and offer "Create Case" for an
+        // offense that was about to have one. A failure is logged and the PATCH
+        // still succeeds; the offense update has already landed.
+        try {
+          await autoCreateCaseForOffense(id, tenantId, updateData.severity);
+        } catch (err: any) {
+          routeLog.warn(`Auto case creation failed on escalation for offense ${id}: ${err?.message ?? String(err)}`, { stack: err?.stack });
+        }
       }
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, changes: Object.keys(updateData) }, req);
       // Credit the resolver — verified against the offense's own record and deduped; see creditAnalystAction.

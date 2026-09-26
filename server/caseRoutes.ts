@@ -1,4 +1,4 @@
-import { sql, and, eq, or, desc, count } from "drizzle-orm";
+import { sql, and, eq, or, desc, count, notInArray } from "drizzle-orm";
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
 } from "drizzle-orm/pg-core";
@@ -1201,13 +1201,12 @@ export function registerCaseRoutes(app: any) {
 
       const id = randomUUID();
       const now = new Date();
-
-      await db.insert(cases).values({
+      const row = {
         id,
         tenantId,
         title,
         description: description ?? null,
-        status: "open",
+        status: "open" as const,
         priority: priority ?? "medium",
         severity: severity ?? "medium",
         category: category ?? null,
@@ -1221,7 +1220,36 @@ export function registerCaseRoutes(app: any) {
         createdBy: userId,
         createdAt: now,
         updatedAt: now,
-      });
+      };
+
+      // An offense has ONE active case. The offense page offers "Create Case"
+      // from a linked-case lookup that can be stale for its whole stale window
+      // (and, before the PATCH awaited the escalation auto-create, could miss a
+      // case that was being created that instant), so this route inserted a
+      // second case for an offense that already had one. Find-or-create under
+      // the same per-(tenant, offense) advisory lock autoCreateCaseForOffense
+      // takes, so a manual create and an escalation cannot fork each other
+      // either. "Active" is the case list's own definition (?active=true):
+      // status not resolved/closed — a closed case does not stop a new one.
+      if (offenseId) {
+        const existingId = await db.transaction(async (tx: typeof db) => {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${(tenantId || "") + ":case-for-offense:" + offenseId}))`);
+          const dup = await tx
+            .select({ id: cases.id })
+            .from(cases)
+            .where(and(eq(cases.offenseId, offenseId), eq(cases.tenantId, tenantId), notInArray(cases.status, [...TERMINAL_CASE_STATUSES] as Array<typeof cases.$inferSelect["status"]>)))
+            .limit(1);
+          if (dup.length > 0) return dup[0].id;
+          await tx.insert(cases).values(row);
+          return null;
+        });
+        if (existingId) {
+          const existing = await db.select().from(cases).where(eq(cases.id, existingId)).limit(1);
+          return res.status(200).json({ ...existing[0], existing: true });
+        }
+      } else {
+        await db.insert(cases).values(row);
+      }
 
       await logActivity(id, tenantId, "note", `Case created: ${title}`, userId);
 

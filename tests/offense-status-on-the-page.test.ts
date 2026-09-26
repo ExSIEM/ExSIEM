@@ -207,12 +207,16 @@ async function main() {
       // the route's own list, not a copy of it. The legacy alias is excluded on
       // purpose: section 6 showed it is rewritten, so offering it would be a
       // state that never exists.
+      // The transition rule (and its list) lives in server/routes/offenseStatusTransition.ts;
+      // the PATCH handler must delegate to it, so the list read here is the one in force.
       const handlerAt = rt.indexOf('app.patch("/api/offenses/:id"');
-      const listAt = handlerAt >= 0 ? rt.indexOf("const validStatuses = [", handlerAt) : -1;
-      const listSrc = listAt >= 0 ? rt.slice(listAt, rt.indexOf("]", listAt)) : "";
+      const delegatesAt = handlerAt >= 0 ? rt.indexOf("applyOffenseStatusChange(existingOffense, status, updateData)", handlerAt) : -1;
+      const tx = read("server/routes/offenseStatusTransition.ts");
+      const listAt = tx.indexOf("const validStatuses = [");
+      const listSrc = listAt >= 0 ? tx.slice(listAt, tx.indexOf("]", listAt)) : "";
       const serverStates = [...listSrc.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
-      ok(handlerAt >= 0 && listAt >= 0 && serverStates.length >= 5,
-        `the route's own list was read from source  [${serverStates.join(", ")}]`);
+      ok(handlerAt >= 0 && delegatesAt > handlerAt && listAt >= 0 && serverStates.length >= 5,
+        `the route delegates to the transition module, whose own list was read from source  [${serverStates.join(", ")}]`);
       const optionsAt = od.indexOf("const OFFENSE_STATUSES");
       const optionsSrc = optionsAt >= 0 ? od.slice(optionsAt, od.indexOf("];", optionsAt)) : "";
       for (const s of serverStates.filter((v) => v !== "in_progress")) {
