@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1346.0] - 2026-09-26
+
+### Fixed
+- **A stated ERROR arrived as `info`.** The generic JSON fallback read exactly two spellings of severity — `level` and `severity` — and the schema *requires* a level, so everything else did not go missing: it came out `info`. That is worse than an absent field. An empty field cannot be counted; a confident `info` sits below every alerting threshold while the product plainly said ERROR.
+- Measured with a marker no vendor parser claims, so only the fallback answers: ECS `log.level`, ECS `log.syslog.severity.name`, OTel `severityText`, and even bare `Level`, `LogLevel` and `loglevel` all arrived as `info`. **Eleven unambiguous spellings now resolve**, and the alternatives are consulted last so a product that states `level` or `severity` outright is unaffected.
+
+### Notes
+- **Why exactly one number is mapped by hand.** `normalizeLevel` reads a bare number on the CEF scale, where higher is worse (10 → error, 0 → debug). **Syslog severity runs the other way** — 0 is an *emergency* and 7 is debug — so handing `log.syslog.severity.code` to it would turn an emergency into a debug line. It is mapped explicitly instead, in the same direction the `syslog3164` PRI decoder already uses, verified against all eight codes; a code outside 0–7 is ignored rather than guessed. A comment in `normalizeLevel` claiming it understands the "CEF/syslog numeric scale" is corrected — it understands CEF only.
+- **Refused, and not an oversight:** ECS `event.severity`, which ECS defines as the product's own severity with no fixed direction; and OTel `severityNumber`, whose 1–24 range overlaps the CEF scale with the opposite meaning — OTel 9 is INFO, while 9 read as CEF is an ERROR.
+- Blast radius over the corpus: **0**.
+- **Two weak assertions in the new gate, found by sabotage and repaired before shipping.** The `severityNumber` refusal first used the value 17, which `normalizeLevel` maps to `info` anyway — so accepting the field changed nothing observable and the assertion was decoration; it now uses 9, where the scales genuinely disagree. And the out-of-range assertions survived removing the range check, because indexing the table out of bounds already yields `undefined`; the sabotage that reds them is *clamping* the index, which is now recorded beside them.
+- Shown to fail four ways: the alternative reads removed (18 failures), the syslog code handed to the CEF reading (8), `severityNumber` accepted (1), and the index clamped (4).
+
 ## [2.1345.0] - 2026-09-26
 
 ### Fixed
