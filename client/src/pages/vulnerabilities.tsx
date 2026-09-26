@@ -289,6 +289,7 @@ export default function VulnerabilitiesPage() {
                     if (hostname) params.set("hostname", hostname);
                     const src = SOURCE_FACETS.find((f) => f.value === sourceFacet)?.source;
                     if (src) params.set("source", src);
+                    if (q) params.set("q", q); // the CVE/package filter the list honours; the report used to drop it
                     // Through the transport helper, not a navigation: a navigation
                     // carries no selected-tenant header, so a superadmin working in
                     // another workspace would get their own tenant's report.

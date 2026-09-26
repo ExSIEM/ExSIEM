@@ -11860,6 +11860,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       hostname: q("hostname"),
       severity: q("severity"),
       source: q("source"),
+      q: q("q"),
     };
   };
   app.get('/api/vulnerabilities/report', apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {

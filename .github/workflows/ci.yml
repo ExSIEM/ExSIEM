@@ -2994,6 +2994,10 @@ jobs:
       # Federated Search: an empty instance selection was silently widened to all.
       - name: Federated Search "None" means none
         run: npx tsx tests/federated-none-means-none.test.ts
+      # Vulnerabilities: the Report buttons forwarded severity/hostname/source but not
+      # the q (CVE/package) filter the list honours — a filtered view, a whole-tenant report.
+      - name: The vulnerability report carries the CVE/package filter the list honours
+        run: npx tsx tests/vuln-report-carries-the-q-filter.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
