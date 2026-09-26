@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
 import { useAuth } from "@/hooks/useAuth";
 import { evidenceFromLog, caseEvidenceUrl, myOpenCasesUrl } from "@/lib/caseEvidenceFromLog";
 import { decodeQueueState, encodeQueueState, syncQueueUrl, LOG_SEARCH_SPEC } from "@/lib/queueUrlState";
@@ -781,10 +782,24 @@ export default function LogSearchPage() {
     mutationFn: async (offenseData: any) => {
       return apiJson("/api/offenses", "POST", offenseData);
     },
-    onSuccess: (data: any) => {
+    onSuccess: (data: any, vars: any) => {
+      // The detail panel and the result rows render snapshots. Apply the created
+      // offense to them, so "Create Offense" gives way to the linked offense at
+      // once — the panel used to keep offering Create after a 201 (the snapshot
+      // never learned its offenseId), and the natural second click created a
+      // second offense for the same log.
+      const linkedIds: string[] = Array.isArray(vars?.logIds) ? vars.logIds : [];
+      if (data?.id) {
+        const patch = { offenseId: data.id as string, offenseTitle: (data.title as string) ?? "Offense" };
+        setSelectedLog((prev) => (prev && linkedIds.includes(prev.id) ? { ...prev, ...patch } : prev));
+        setSearchResults((prev) => (prev ? { ...prev, logs: prev.logs.map((l) => (linkedIds.includes(l.id) ? { ...l, ...patch } : l)) } : prev));
+      }
       toast({
         title: "Offense Created",
-        description: "New offense has been created successfully",
+        description: data?.title ? `${data.title} — this log is linked to it.` : "New offense has been created successfully",
+        action: data?.id ? (
+          <ToastAction altText="Open offense" onClick={() => setLocation(`/offenses/${data.id}`)}>Open offense</ToastAction>
+        ) : undefined,
       });
       queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
       // Refresh search results to show the new offense association
@@ -2116,9 +2131,11 @@ export default function LogSearchPage() {
                           Create Offense
                         </Button>
                       )}
-                      <Button variant="outline" onClick={() => setLocation("/offenses")}>
+                      {/* Linking a log to an EXISTING offense has no route yet (task #129);
+                          this opens the queue and says so, instead of promising a link. */}
+                      <Button variant="outline" onClick={() => setLocation("/offenses")} title="Opens the offense queue. Linking this log to an existing offense from here is not available yet.">
                         <Link2 className="h-4 w-4 mr-2" />
-                        Link to Existing Offense
+                        Browse Offenses
                       </Button>
                     </div>
                   </div>
