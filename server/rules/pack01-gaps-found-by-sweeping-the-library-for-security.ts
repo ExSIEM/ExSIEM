@@ -426,6 +426,22 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // measured here: 500121 was still counted as a spray attempt on the pushed
       // path while being correctly excluded on the parsed one.
       { field: "message", operator: "not_regex", value: "(?i)(errorCode=|resultType[\"':\\s]{1,4}\"?)(50058|50072|50074|50076|50079|50097|50125|50129|50140|50158|500121|53000|53001|53002|53003|53004)\\b" },
+      // THE SAME ARGUMENT, IN WINDOWS' VOCABULARY. Entra says it in a numeric
+      // errorCode and was excluded above; Windows says it in the Status of a
+      // 4625, and was not. Measured: a 4625 carrying `Status: 0xC0000193` — a
+      // legitimate user whose PASSWORD HAS EXPIRED — was counted by this rule as
+      // an attempt to guess that user's password, as was `0xC0000072`, an account
+      // the administrator disabled. Neither is a guess: in both the credential
+      // presented is beside the point, because the platform refused the ACCOUNT.
+      // A password-change deadline that lands on a Monday morning therefore
+      // produced ten distinct users failing from one office NAT — this rule's
+      // exact threshold, at CRITICAL.
+      //
+      // A real spray is 0xC000006A (bad password) or 0xC0000064 (no such user),
+      // and those are untouched. The retired-credential case now has a rule of
+      // its own, `Disabled or Expired Account Still Being Used`, so excluding it
+      // here loses no coverage — it moves the record to the rule that names it.
+      { field: "message", operator: "not_regex", value: "(?i)Status[\"':=\\s]{1,4}0xC0000(?:072|071|193)\\b" },
     ],
     ruleLogic: { threshold: 10, groupBy: "sourceIp", uniqueField: "user" },
     timeWindowMinutes: 15,

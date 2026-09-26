@@ -136,6 +136,35 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1343.0 ─────────────────────────────────────────────────────────────
+  // Three rules whose premise was a fact no log carries. A SIEM is not told who
+  // resigned, who is on a performance plan, or whose statement of work ended;
+  // this product ingests no HR or procurement feed, so those rules could not be
+  // satisfied by any source a customer has.
+  //
+  // "Data Hoarding Prior to Resignation" — WITHDRAWN. A duplicate of
+  // `Departing Employee Data Staging`, which does the serviceable version: it
+  // reads a DLP or UEBA product's OWN departing-employee tag beside a
+  // data-movement event.
+  "Data Hoarding Prior to Resignation": null,
+  // "Disgruntled Employee Access Pattern" — WITHDRAWN. It wanted
+  // `grievance.*filed`, `disciplinary.*action` and `HR.*flag` in a security log.
+  // The equivalent tag a product does write — Code42's
+  // `watchlist=HIGH_RISK_EMPLOYEE`, Varonis's at-risk list — is folded into
+  // `Departing Employee Data Staging` in the same commit.
+  "Disgruntled Employee Access Pattern": null,
+  // RENAMED, because the rule could not know the thing it accused people of.
+  // "Contractor Account Access After Contract End" needed a contract end date;
+  // what a log states is the platform's own verdict — 4625 status 0xC0000072 or
+  // 0xC0000193, Kerberos 0x12, pam_unix's `account has expired`, Okta's
+  // USER_STATUS_DEPROVISIONED. Every one of those was either unread or reported
+  // as an ordinary mistyped password.
+  "Contractor Account Access After Contract End": "Disabled or Expired Account Still Being Used",
+  // RENAMED for the same reason. This rule counts a hundred file downloads by one
+  // user in an hour, which is a fact; "Before Resignation" is not, and the alert
+  // title said "Potential Departing Employee" about a named person on the
+  // strength of a download count.
+  "High Volume File Download Before Resignation": "High Volume File Download by One User",
   // ── 2.1338.0 ─────────────────────────────────────────────────────────────
   // "Evidence Destruction - Secure Delete Tool" — WITHDRAWN as a duplicate of
   // "Anti-Forensics Tool Detected", which claims the same tools at the same

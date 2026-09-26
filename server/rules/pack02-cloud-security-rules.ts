@@ -2023,8 +2023,9 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     mitreTechniqueIds: ["T1213"],
   },
   {
-    name: "High Volume File Download Before Resignation",
-    description: "Detects unusually high volume file downloads or copies by an employee who has recently submitted a resignation or is in a notice period.",
+    name: "High Volume File Download by One User",
+    description:
+      "One account downloading or copying more than a hundred files in an hour. That is a fact a log carries and this rule can count. Whether the person is leaving is not: no statement of resignation reaches a file server, and this rule was named and titled as though one did — a high-severity accusation about somebody's employment, raised by a download count. Its sibling 'Departing Employee Data Staging' reads a DLP product's own departing-employee tag, which is the only place that fact legitimately comes from.",
     ruleType: "threshold",
     conditions: [
       // `file.*download` matched the WINDOWS DOWNLOADS FOLDER. Every Sysmon
@@ -2040,7 +2041,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     timeWindowMinutes: 60,
     outputSeverity: "high",
     outputCategory: "Exfiltration",
-    alertTitle: "High Volume File Download - Potential Departing Employee",
+    alertTitle: "High Volume File Download by One User",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1213"],
   },

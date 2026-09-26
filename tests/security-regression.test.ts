@@ -18579,7 +18579,7 @@ function goCaseWords(src: string, probe: string): string[] {
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 562;
+  const CEILING = 519;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -23051,7 +23051,9 @@ function goCaseWords(src: string, probe: string): string[] {
 
   // The M365 and Drive download events are LEFT to the rule that already counts
   // them; this rule owns the object-storage APIs, which never say "download".
-  ok(readRuleSource().includes('name: "High Volume File Download Before Resignation"'),
+  // (Renamed in 2.1343.0 — it counts downloads by one user, and never knew
+  // whether that user was leaving.)
+  ok(readRuleSource().includes('name: "High Volume File Download by One User"'),
     "901: …and the rule that owns the M365 / Drive download events is still there to own them");
 
   // The parser side. Matching the condition and COUNTING are different
@@ -23976,6 +23978,139 @@ function goCaseWords(src: string, probe: string): string[] {
     const src = read(file);
     ok(!/["`']records dropped by ExSIEM noise filter["`']/.test(src),
       `913: ${file} does not hard-code the noise-filter reason for every drop`);
+  }
+}
+
+// ── 914. Three rules knew who had resigned, who was angry, and whose contract had ended ─
+//
+// None of those facts reaches a SIEM. No statement of work is written to a domain
+// controller, no grievance is filed into an authentication log, and this product
+// ingests no HR or procurement feed — so `contractor.*account.*expired.*active`,
+// `grievance.*filed.*elevated.*access` and `two.*week.*notice.*data.*access` were
+// asking their source for something it does not have.
+//
+// What a log DOES state is the platform's own verdict on the account, and it is
+// exact. Measured against the whole library first, every one of those records was
+// either unread or reported as an ordinary mistyped password.
+{
+  const compile914 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `914: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `914: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const ret = compile914("server/rules/pack06-supply-chain-third-party-risk.ts", "Disabled or Expired Account Still Being Used");
+  const dep = compile914("server/rules/pack12-insider-threat-advanced.ts", "Departing Employee Data Staging");
+  const spray = compile914("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts", "Password Spray - Failed Logins to Multiple Accounts");
+
+  // Five platforms, five ways of saying the same thing: this account is retired.
+  for (const [line, want, why] of [
+    ["4625 An account failed to log on. Account Name: contractor_svc Failure Information: Status: 0xC0000193 Sub Status: 0x0", true,
+      "Windows on an expired password — and the status code is `0xC0000` plus FOUR zeros' worth of digits, which a `0xC00000…` prefix silently misses"],
+    ["4625 An account failed to log on. Account Name: jsmith_ext Failure Information: Status: 0xC0000072 Logon Type: 10", true,
+      "…and on a disabled account, where the prefix has five"],
+    ["4768 A Kerberos authentication ticket (TGT) was requested. Account Name: contractor_svc Result Code: 0x12", true,
+      "…Kerberos on a revoked credential, which raised nothing at all before"],
+    ["sshd[4122]: User contractor_svc not allowed because account is locked", true, "…sshd on a locked account"],
+    ["pam_unix(sshd:account): account contractor_svc has expired (account expired)", true, "…PAM on an expired one"],
+    ["{\"eventType\":\"user.session.start\",\"reason\":\"USER_STATUS_DEPROVISIONED\"}", true, "…and Okta on a deprovisioned one"],
+    ["4625 An account failed to log on. Account Name: jdoe Failure Reason: Unknown user name or bad password. Status: 0xC000006D Sub Status: 0xC000006A", false,
+      "an ordinary mistyped password, which is what the spray rules are for"],
+    ["4725 A user account was disabled. Target Account: Account Name: leaver1", false,
+      "an administrator DISABLING an account — offboarding working, not a credential being used"],
+    ["password expiry notice: account jdoe@corp.example password will expire in 5 days", false,
+      "…and a notice that a password WILL expire, which every user gets"],
+    // A LOCKOUT is what the brute-force rules produce. Reading 0xC0000234 here
+    // would fire this rule on every one of them, so it is deliberately absent —
+    // and pinned by BEHAVIOUR, because the first version of this assertion
+    // searched the pattern source for the literal `C0000234` and could not see it
+    // inside `0xC0000(?:072|071|193|234)`. Adding the code back turns this red.
+    ["4625 An account failed to log on. Account Name: jdoe Failure Information: Status: 0xC0000234 Sub Status: 0x0", false,
+      "an account LOCKED OUT, which is the brute-force rules' own output rather than a retired credential"],
+  ] as Array<[string, boolean, string]>) {
+    ok(ret.fires(line) === want, `914: the retired-credential rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // AN EXPIRED PASSWORD IS NOT A GUESS AT A PASSWORD. Entra's equivalent codes
+  // were excluded from the spray rule a few releases ago; Windows says the same
+  // thing in a status code and was not.
+  for (const [line, want, why] of [
+    ["4625 An account failed to log on. Account Name: contractor_svc Failure Information: Status: 0xC0000193", false,
+      "an expired password — the credential presented is beside the point, the platform refused the ACCOUNT"],
+    ["4625 An account failed to log on. Account Name: jsmith_ext Failure Information: Status: 0xC0000072", false,
+      "…and a disabled account, for the same reason"],
+    ["4625 An account failed to log on. Account Name: jdoe Failure Reason: Unknown user name or bad password. Status: 0xC000006D Sub Status: 0xC000006A", true,
+      "a real credential guess, which is what this rule counts"],
+  ] as Array<[string, boolean, string]>) {
+    ok(spray.fires(line) === want, `914: the spray rule ${want ? "counts" : "does not count"} ${why}`);
+  }
+
+  // THE UNDERSCORE. Code42 names the event `eventType=FILE_UPLOAD`, and this rule
+  // could read neither half of it: `\bfile=` wanted an equals sign where the
+  // field has `FILE_`, and `\bupload` wanted a word boundary where the character
+  // is an underscore. The one record it had been rewritten to read raised nothing
+  // anywhere in the library. Either widening carries it now — which is why the
+  // mutation that pins this removes BOTH.
+  for (const [line, want, why] of [
+    ["code42: eventType=FILE_UPLOAD watchlist=DEPARTING_EMPLOYEE user=jdoe@corp.example destination=dropbox.com", true,
+      "a departing-employee upload in the product's OWN field spelling, which neither `\\bfile=` nor `\\bupload` could match"],
+    ["code42: eventType=FILE_UPLOAD watchlist=HIGH_RISK_EMPLOYEE user=mroe@corp.example destination=drive.google.com", true,
+      "…and the high-risk-employee tag, folded in from the withdrawn HR-prose rule"],
+    ["varonis: alert=abnormal access risk_list=at-risk employee user=mroe@corp.example files=42", true,
+      "…and an at-risk list beside `files=42`, which `file[=_]` fell one character short of"],
+    ["code42: eventType=FILE_UPLOAD user=bnorm@corp.example destination=corp-sharepoint.example", false,
+      "an upload with NO watchlist tag to the company's own store, which is every ordinary day"],
+  ] as Array<[string, boolean, string]>) {
+    ok(dep.fires(line) === want, `914: the watchlist rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // `[\b_-]` is a character class containing BACKSPACE and asserts nothing. The
+  // boundary has to be an alternation, and this went in the wrong way first.
+  ok(dep.pos.every((r) => !/\[\\b/.test(r.source)) && dep.pos.some((r) => /\(\?:\\b\|\[_-\]\)/.test(r.source)),
+    "914: …and the boundary is an ALTERNATION, not a class containing \\b, which matches a literal backspace");
+
+  {
+    const rules = stripComments(readRuleSource());
+    const oob = read("server/outOfBoxRules.ts");
+    for (const [gone, why] of [
+      ["Data Hoarding Prior to Resignation", "a duplicate of the watchlist rule, expressed as a rule that cannot fire"],
+      ["Disgruntled Employee Access Pattern", "no source in this product carries an HR disciplinary record"],
+    ] as Array<[string, string]>) {
+      ok(!rules.includes(`name: "${gone}"`), `914: "${gone}" is withdrawn — ${why}`);
+      ok(new RegExp(`"${gone}":\\s*null`).test(oob), `914: …and declared, so its rows are withdrawn rather than orphaned`);
+    }
+    for (const [from, to] of [
+      ["Contractor Account Access After Contract End", "Disabled or Expired Account Still Being Used"],
+      ["High Volume File Download Before Resignation", "High Volume File Download by One User"],
+    ] as Array<[string, string]>) {
+      ok(new RegExp(`"${from}": "${to}"`).test(oob),
+        `914: "${from}" is declared as a RENAME to "${to}", so the row keeps its id and its alert history`);
+      ok(!rules.includes(`name: "${from}"`), `914: …and the old name is gone from the packs`);
+    }
+    // The download rule counts downloads. It was titled as an accusation about
+    // somebody's employment, raised by a count.
+    const at = rules.indexOf('name: "High Volume File Download by One User"');
+    const blk = rules.slice(at, rules.indexOf("mitreTactics", at));
+    // Name and alertTitle only: the description is allowed to EXPLAIN that the
+    // rule cannot know about a resignation, and says so.
+    const claims = [/name: "([^"]+)"/, /alertTitle: "([^"]+)"/].map((r) => r.exec(blk)?.[1] ?? "").join(" | ");
+    ok(!/Resignation|Departing Employee/i.test(claims),
+      `914: …and neither its name nor its alert title still claims to know the person is leaving  [${claims}]`);
+    // The SOAR playbook binds on the alert title, so a rename that leaves the
+    // binding behind silently stops the playbook firing. Gate 868 catches it; the
+    // binding is updated in the same commit.
+    ok(read("server/outOfBoxPlaybooks.ts").includes("High Volume File Download by One User"),
+      "914: …and the playbook that triggers on it follows the new title");
+    const bl = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(bl !== null && Number(bl[1]) <= 327,
+      `914: …and the prose-chain baseline came down with this batch  [${bl?.[1] ?? "absent"}]`);
+    ok(/groupBy: "user"/.test(blk) && /threshold: 100/.test(blk),
+      "914: …while it still counts what it can count: a hundred downloads by one user");
   }
 }
 

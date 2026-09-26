@@ -2492,6 +2492,22 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // the attack and differ only in the value, which is exactly the shape a rule
   // fires on by accident — an alert on the administrator who turned the setting
   // OFF is worse than no alert at all.
+  // Offboarding working, and a password simply needing changing. The retired-
+  // credential rule keys on the platform REFUSING an account; administration
+  // retiring one, and a reminder that one is about to expire, are the opposite.
+  { id: "ad-account-disabled-by-admin", bucket: "clean", why: "An administrator DISABLING an account — event 4725, offboarding working. Only an attempt to use it afterwards is the finding.",
+    line: `<13>Sep 26 08:1{i} DC01 Microsoft-Windows-Security-Auditing: 4725 A user account was disabled. Subject: Account Name: admin Target Account: Account Name: leaver{i} Account Domain: CORP` },
+  { id: "password-expiry-reminder", bucket: "clean", why: "A notice that a password WILL expire. Every user gets one; nothing has been refused.",
+    line: `<13>Sep 26 08:2{i} DC01 exsiem-agent: password expiry notice: account jdoe{i}@corp.example password will expire in 5 days` },
+  // POLICY, not clean, and the bench settled it: `Failed Login Attempt` fires on
+  // this 100 times out of 100, by design — recording a failed logon is what that
+  // rule is for, and whether one typo deserves an alert is the customer's tuning
+  // choice. It is here because the RETIRED-CREDENTIAL rule must not read it: a
+  // mistyped password is 0xC000006A, and nothing about the account is wrong.
+  { id: "ad-bad-password-typo", bucket: "policy", why: "An ordinary mistyped password — 0xC000006A. `Failed Login Attempt` alerts on it deliberately; the retired-credential rule must stay quiet, because the account is fine.",
+    line: `<13>Sep 26 08:3{i} DC01 Microsoft-Windows-Security-Auditing: 4625 An account failed to log on. Account For Which Logon Failed: Account Name: jdoe{i} Failure Information: Failure Reason: Unknown user name or bad password. Status: 0xC000006D Sub Status: 0xC000006A Logon Type: 2 Source Network Address: 10.0.0.3{i}` },
+  { id: "dlp-upload-to-corporate-store", bucket: "clean", why: "A DLP upload event with NO watchlist tag, going to the company's own SharePoint — the ordinary case the watchlist rule must not read.",
+    line: `<13>Sep 26 09:0{i} dlp01 code42: eventType=FILE_UPLOAD user=bnorm{i}@corp.example fileName=slides.pptx destination=corp-sharepoint.example bytes=221200` },
   { id: "exo-autoforward-disabled", bucket: "clean", why: "An administrator turning tenant-wide auto-forwarding OFF — Microsoft's own recommended hardening, and the fix for the thing the rule detects.",
     line: `<14>Oct 06 09:0{i} exo01 audit: Set-RemoteDomain -Identity Default -AutoForwardEnabled $false by admin@contoso.com` },
   { id: "exo-outbound-spam-autoforward-off", bucket: "clean", why: "…and the outbound spam policy set to Off, which is the same hardening through the newer control.",

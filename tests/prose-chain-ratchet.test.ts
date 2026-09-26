@@ -23,15 +23,21 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch. Two left the class — the tenant-wide auto-forward
-// switch and the anti-forensics tool list, both rewritten onto evidence — and
-// one more prose rule was withdrawn as a duplicate.
+// The count as of this batch. One left the class — the retired-credential rule,
+// rewritten from `contractor.*account.*expired.*active` onto the status codes a
+// platform actually writes — and two more prose rules were withdrawn because
+// their premise was a fact no log carries: who had resigned, and who was on a
+// disciplinary process.
+//
+// Before that, in 2.1338.0: the tenant-wide auto-forward switch and the
+// anti-forensics tool list, both rewritten onto evidence, and one prose rule
+// withdrawn as a duplicate.
 //
 // Before that, in 2.1335.0: the malicious browser
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 330;
+const BASELINE = 327;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

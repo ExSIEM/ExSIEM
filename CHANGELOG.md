@@ -3,6 +3,116 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1343.0] - 2026-09-26
+
+### Fixed
+
+- **Three rules were premised on facts no log carries.** A SIEM is not told who
+  resigned, who is on a disciplinary process, or whose statement of work ended. This
+  product ingests no HR or procurement feed, so `contractor.*account.*expired.*active`,
+  `grievance.*filed.*elevated.*access` and `two.*week.*notice.*data.*access` were
+  asking their source for something it does not have — and could not have.
+
+  What a log does state is the platform's own verdict on the account, and it is exact:
+
+  | record | what it means | raised before |
+  |---|---|---|
+  | 4625 `Status: 0xC0000193` | the password expired | `Failed Login Attempt` + counted as a **spray** |
+  | 4625 `Status: 0xC0000072` | the account is disabled | the same two |
+  | 4768 `Result Code: 0x12` | credentials revoked | **nothing** |
+  | `sshd: … account is locked` | locked | **nothing** |
+  | `pam_unix … account has expired` | expired | **nothing** |
+  | Okta `USER_STATUS_DEPROVISIONED` | deprovisioned | a generic auth failure |
+
+  A failed offboarding — the leaver, the contractor or the ex-supplier gone and their
+  credential still being presented — was indistinguishable from a mistyped password.
+  `Contractor Account Access After Contract End` is renamed **`Disabled or Expired
+  Account Still Being Used`** and reads all six, with no `source` gate, since the
+  evidence is specific in every vendor's spelling.
+
+  `0xC0000234` (locked out) is deliberately not read: a lockout is what the
+  brute-force rules produce, and matching it would fire this rule on every one of
+  them. That is pinned by behaviour — the first version of the assertion searched the
+  pattern source for the literal `C0000234` and could not see it inside
+  `0xC0000(?:072|071|193|234)`, so it would have passed whatever the rule did.
+
+- **The status-code prefix was wrong, and the probe caught it rather than the code
+  review.** `0xC0000072` is `0xC0000` followed by `072`; `0xC0000193` is the same
+  prefix followed by `193`. Written as one `0xC00000…` alternation, the expired-
+  password code matched nothing — and the rule still appeared to work, because a
+  different branch read the sentence beside the code.
+
+- **An expired password was being counted as an attempt to guess a password.** Entra's
+  equivalent codes were excluded from `Password Spray - Failed Logins to Multiple
+  Accounts` a few releases ago; Windows says the same thing in a status code and was
+  not. A password-change deadline landing on a Monday morning therefore produced ten
+  distinct users failing from one office NAT — that rule's exact threshold, at
+  CRITICAL. A real spray is `0xC000006A` or `0xC0000064`, and those are untouched.
+
+- **`High Volume File Download Before Resignation` is renamed to what it measures**:
+  `High Volume File Download by One User`. It counts a hundred downloads by one
+  account in an hour, which is a fact; whether that person is leaving is not, and the
+  alert title said *Potential Departing Employee* about a named person on the strength
+  of a count. The SOAR playbook that triggers on that title is updated in the same
+  commit — a rename that leaves the binding behind silently stops the playbook firing,
+  which gate 868 catches.
+
+- **Two rules withdrawn.** `Data Hoarding Prior to Resignation` duplicated
+  `Departing Employee Data Staging`, which does the serviceable version of this — it
+  reads a DLP or UEBA product's own departing-employee tag rather than an English
+  sentence correlating HR with a filesystem. `Disgruntled Employee Access Pattern`
+  wanted HR case records that no source in this product carries; the tags those
+  products really write — Code42's `watchlist=HIGH_RISK_EMPLOYEE`, Varonis's at-risk
+  list — are folded into the surviving rule. Both are declared in
+  `RETIRED_RULE_NAMES`, so existing rows are withdrawn rather than orphaned.
+
+- **…and that surviving rule could not read the one event it had been rewritten for.**
+  Code42 names it `eventType=FILE_UPLOAD`, and neither half of the pattern could see
+  it: `\bfile=` wanted an equals sign where the field spelling has `FILE_`, and
+  `\bupload` wanted a word boundary where the character is an underscore — a word
+  character, so there is no boundary there. Measured: that record raised nothing
+  anywhere in the library. Both are widened (`file[=_]`, `files=` as Varonis counts
+  them, and a verb boundary of `(?:\b|[_-])`), and the boundary is an **alternation**
+  — `[\b_-]` puts a literal backspace in a character class and asserts nothing, which
+  is the shape this first went in as. This is the third time in this repo a `\b` has
+  failed against a SCREAMING_SNAKE_CASE field; `\bfailed\b` could not match
+  `AUTHENTICATION_FAILED` either.
+
+### Verification
+
+Gate 914, and twelve mutations shown red and restored: the status-code prefix back to
+five zeros, reading the lockout code, the spray rule forgetting the Windows codes, the
+verb boundary back to `\b` alone, the boundary as a character class containing `\b`,
+dropping the high/at-risk tags, `files=` back to `file=`, both widenings removed at
+once, un-declaring the two withdrawals, un-declaring the two renames, restoring the
+accusing alert title, and leaving the playbook binding on the old title.
+
+**One condition was deleted rather than shipped.** The retired-credential rule was
+written with a negation excluding 4725, `Disable-ADAccount` and `will expire in`.
+Removing it again left the whole suite green: the positive refuses all of those by
+itself, because every branch keys on an authentication being REFUSED. A condition that
+cannot be shown to change an outcome is decoration, and this repo has shipped one
+before. The benign decoys stay in the corpus, where they now prove the positive alone
+is enough.
+
+**And the false-positive bench caught this batch out.** A benign template for an
+ordinary mistyped password fired `Failed Login Attempt` 100 times out of 100, taking
+the rate to 0.11%. That is that rule working as designed — recording a failed logon is
+what it is for — so the template is bucketed `policy`, the same judgement the USB
+arrival got, rather than the rate being accepted.
+
+Measured on this build: efficacy **1381/1381**; false positives **0.00%** over 90,200
+clean events from a reseeded run; threshold-bench false positives **0** with its
+positive control firing; multiplicity **1.38** at coverage **1250**; PROVEN **752 →
+754**, UNTESTED **573 → 569**; prose chains **330 → 327**; pivot leads unchanged at
+**3**. `rules:verify`, `rules:collide`, `rules:deadbranch`, `rules:healthy` and
+`rules:evidence` are clean. The security-regression gate is at 12,199 assertions, and
+gate 852's prose-chain ceiling comes down from 562 to 519.
+
+Not exercised here: Docker, a live ClickHouse and any real provider key. No live Okta,
+Code42 or Varonis tenant was available; the records above are the documented shapes of
+those events, run through this product's own parsers and engine.
+
 ## [2.1342.0] - 2026-09-26
 
 ### Fixed

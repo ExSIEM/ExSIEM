@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1342.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,341 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1343.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,339 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,888 log parsers · 1,341 detection rules mapped to MITRE ATT&CK
-(1,268 out-of-box · 42 cloud · 31 AI/MCP), of which **1,326 are enabled on a fresh
+**In the box:** 3,888 log parsers · 1,339 detection rules mapped to MITRE ATT&CK
+(1,266 out-of-box · 42 cloud · 31 AI/MCP), of which **1,324 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -254,7 +254,9 @@ and the data volume are what you must decide) · **[Development setup](#developm
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1342.0)** — **CEF names every field twice, and only the addresses were read both ways.** The spec gives most keys a short form and a full one — `dpt` and `destinationPort`, `suser` and `sourceUserName` — and products emit either; ArcSight's own SDK writes the full form. Addresses already accepted both, which showed the intent; port, user, protocol, host and action accepted only the short name. `deviceAction` was the sharpest: with `act` absent the verdict fell through to the CEF header's event *name*, so the record carried a confident wrong answer rather than an empty one.
+> **Latest (2.1343.0)** — **three rules knew who had resigned, who was angry, and whose contract had ended.** None of those facts reaches a SIEM. No statement of work is written to a domain controller, no grievance is filed into an authentication log, and this product ingests no HR or procurement feed — so `contractor.*account.*expired.*active`, `grievance.*filed.*elevated.*access` and `two.*week.*notice.*data.*access` were asking their source for something it does not have. **What a log DOES state is the platform's own verdict on the account, and it is exact**: a 4625 with `Status: 0xC0000193` (the password expired) or `0xC0000072` (the account is disabled), Kerberos `Result Code: 0x12` (credentials revoked), `pam_unix … account has expired`, Okta's `USER_STATUS_DEPROVISIONED`. **Measured against the whole library, three of those five raised nothing at all and the other two raised the same two alerts a mistyped password raises** — a failed offboarding was indistinguishable from a fat finger. `Contractor Account Access After Contract End` is renamed **`Disabled or Expired Account Still Being Used`** and reads all five, with no source gate; the renames and withdrawals are declared, so rows keep their ids and their alert history. **And an expired password was being counted as a password spray.** Entra's equivalent codes were excluded from that rule a few releases ago; Windows says the same thing in a status code and was not, so a password-change deadline landing on a Monday produced ten distinct users failing from one office NAT — that rule's exact threshold, at CRITICAL. **`High Volume File Download Before Resignation` is renamed to what it measures**, a hundred downloads by one user, because its alert title said *Potential Departing Employee* about a named person on the strength of a count; the SOAR playbook that triggers on that title moved with it. **Two rules are withdrawn**: `Data Hoarding Prior to Resignation`, a duplicate of the rule that does this properly, and `Disgruntled Employee Access Pattern`, which no source could ever satisfy — the watchlist tags products really write, Code42's `HIGH_RISK_EMPLOYEE` and Varonis's at-risk list, are folded into `Departing Employee Data Staging`. **That rule could not read the one event it was rewritten for**: Code42 names it `eventType=FILE_UPLOAD`, and `\bfile=` wanted an equals sign while `\bupload` wanted a word boundary the underscore does not give — the third time in this repo a `\b` has failed against a SCREAMING_SNAKE_CASE field. Efficacy **1381/1381**, false positives **0.00%** over 90,200 clean events, threshold-bench FPs **0**, multiplicity **1.38** at coverage **1250**. PROVEN **754**, UNTESTED **569**. Prose chains **330 → 327**. New gate 914; twelve mutations shown red and restored, and one condition that could not be shown to matter was deleted rather than shipped as decoration. See [CHANGELOG.md](CHANGELOG.md).
+
+> **2.1342.0** — **CEF names every field twice, and only the addresses were read both ways.** The spec gives most keys a short form and a full one — `dpt` and `destinationPort`, `suser` and `sourceUserName` — and products emit either; ArcSight's own SDK writes the full form. Addresses already accepted both, which showed the intent; port, user, protocol, host and action accepted only the short name. `deviceAction` was the sharpest: with `act` absent the verdict fell through to the CEF header's event *name*, so the record carried a confident wrong answer rather than an empty one.
 
 > **2.1341.0** — **two defects that 2.1340.0 introduced and its own CI caught, plus the gates that would have caught them first.** Making the Windows and macOS lanes a release prerequisite meant a release run now starts when *either* lane finishes; the platform proof was written to wait for that race and the older CI proof was not, so the first automatic release asked whether CI had passed for a commit whose CI was still running. And the SSE role-loss check imported the role ladder from a module that imports the database at its top, which — because module imports hoist — made two database-free CI steps die with `DATABASE_URL must be set` instead of an assertion. Both proofs wait now, the ladder lives in a module that imports nothing, and each fix carries a gate with a control that proves the gate can fail. See [CHANGELOG.md](CHANGELOG.md).
 
@@ -7653,7 +7655,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,268 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,266 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -8093,7 +8095,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,268 out-of-box correlation rules, 3,888 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,266 out-of-box correlation rules, 3,888 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -8284,7 +8286,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,268 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,266 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

@@ -27,7 +27,36 @@ export const RULES_PACK12: SeedRule[] = [
       // list. So the rule reads a product's own departure tag beside a
       // data-movement event, in either order, rather than an English sentence
       // correlating HR with the filesystem.
-      { field: "message", operator: "regex", value: "(?i)((?:departing|resigning|offboard\\w{0,4}|terminat\\w{0,4}|notice[\\s_-]?period|flight[\\s_-]?risk|leaver)[\\s_-]{0,3}(?:employee|user|watchlist|list)?[^\\n]{0,130}(?:\\bupload|\\bdownload|\\bexfil|\\bcopie|\\bcopy\\b|\\bsync\\b|removable|\\bUSB\\b|\\barchiv|\\bzip\\b|\\bfile=)|(?:\\bupload|\\bdownload|\\bexfil|\\bcopie|removable|\\bUSB\\b|\\bfile=)[^\\n]{0,130}(?:departing|resigning|offboard\\w{0,4}|notice[\\s_-]?period|flight[\\s_-]?risk|leaver)[\\s_-]{0,3}(?:employee|user|watchlist))" },
+      //
+      // THE UNDERSCORE WAS THE WHOLE BUG, and it survived the rewrite above.
+      // Code42 names the event `eventType=FILE_UPLOAD`, and this rule could read
+      // neither half of that:
+      //
+      //   `\bfile=`  wanted an EQUALS sign, and the field spelling has `FILE_`
+      //   `\bupload` wanted a word boundary before `UPLOAD`, and the character
+      //              there is an underscore, which is a word character
+      //
+      // So the one record this rule was rewritten to read —
+      // `eventType=FILE_UPLOAD watchlist=DEPARTING_EMPLOYEE user=…
+      // destination=dropbox.com` — raised NOTHING anywhere in the library. Both
+      // halves are widened: `file[=_]` (and `files=`, which is how Varonis counts
+      // them) and a verb boundary of `(?:\b|[_-])`. Either carries the Code42
+      // record now; removing BOTH turns the gate red, which is how it is pinned.
+      //
+      // This is the third time in this repo a `\b` has failed against a
+      // SCREAMING_SNAKE_CASE field — `\bfailed\b` could not match
+      // `AUTHENTICATION_FAILED` either. And the boundary has to be an
+      // ALTERNATION: `[\b_-]` puts a literal BACKSPACE in a character class and
+      // asserts nothing at all, which is the shape this first went in as.
+      //
+      // `high[_-]risk` and `at[_-]risk` are here too, folded in from
+      // "Disgruntled Employee Access Pattern", withdrawn in this release. That
+      // rule wanted `grievance.*filed`, `disciplinary.*action` and `HR.*flag` in
+      // a security log — a SIEM receives no HR case records, and nothing in this
+      // product ingests any. What DOES exist is the same watchlist mechanism:
+      // Code42 writes `watchlist=HIGH_RISK_EMPLOYEE`, Varonis an at-risk list.
+      // One rule reads both kinds of tag; the prose one read neither.
+      { field: "message", operator: "regex", value: "(?i)((?:departing|resigning|offboard\\w{0,4}|terminat\\w{0,4}|notice[\\s_-]?period|(?:flight|high|at)[\\s_-]?risk|leaver)[\\s_-]{0,3}(?:employee|user|watchlist|list)?[^\\n]{0,130}(?:(?:\\b|[_-])(?:upload|download|exfil|copie|archiv|sync)|\\bcopy\\b|removable|\\bUSB\\b|\\bzip\\b|\\bfiles?[=_])|(?:(?:\\b|[_-])(?:upload|download|exfil|copie)|removable|\\bUSB\\b|\\bfiles?[=_])[^\\n]{0,130}(?:departing|resigning|offboard\\w{0,4}|notice[\\s_-]?period|(?:flight|high|at)[\\s_-]?risk|leaver)[\\s_-]{0,3}(?:employee|user|watchlist))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,

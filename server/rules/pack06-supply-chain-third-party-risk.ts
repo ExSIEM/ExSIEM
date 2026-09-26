@@ -1221,48 +1221,81 @@ export const RULES_PACK06: SeedRule[] = [
   },
 
   // ── Insider Threat Advanced ───────────────────────────────────────────────
+  // TWO RULES WITHDRAWN HERE, both for the same reason: their premise is a fact
+  // no log carries, and this product ingests no feed that would supply it.
+  //
+  // "Data Hoarding Prior to Resignation" wanted `resignation.*pending`,
+  // `two.*week.*notice` and `employee.*leaving` in a free-text security event. A
+  // file server does not know somebody resigned. `Departing Employee Data
+  // Staging` already covers the serviceable version of this — a DLP or UEBA
+  // product's OWN departure tag beside a data-movement event — so this was a
+  // duplicate of a rule that works, expressed as a rule that cannot.
+  //
+  // "Disgruntled Employee Access Pattern" wanted `grievance.*filed`,
+  // `disciplinary.*action`, `HR.*flag` and `performance.*plan`. A SIEM receives
+  // no HR case records at all; there is no source in this product that could
+  // ever satisfy it. The same watchlist mechanism DOES carry the equivalent —
+  // Code42 writes `watchlist=HIGH_RISK_EMPLOYEE`, Varonis an at-risk list — and
+  // those tags are folded into `Departing Employee Data Staging`, which reads a
+  // product's tag rather than an English sentence about somebody's mood.
+  //
+  // Both are declared in RETIRED_RULE_NAMES so existing rows are withdrawn
+  // rather than orphaned.
   {
-    name: "Data Hoarding Prior to Resignation",
-    description: "Detects pattern of bulk data access and collection by an employee who recently submitted resignation.",
+    name: "Disabled or Expired Account Still Being Used",
+    description:
+      "An authentication attempt against an account the platform has already retired — disabled, expired, locked or deprovisioned. This is what a failed offboarding looks like from a log: the leaver, the contractor or the ex-supplier is gone, their credential is not, and something is still presenting it. Windows says so in the status code of a 4625, Kerberos in result 0x12, Linux in pam_unix, and Okta in USER_STATUS_DEPROVISIONED.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(departing.*employee.*data.*collect|resignation.*pending.*bulk.*access|employee.*leaving.*data.*hoard|pre-departure.*bulk.*download|two.*week.*notice.*data.*access)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Departing Employee Data Hoarding Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
-  {
-    name: "Disgruntled Employee Access Pattern",
-    description: "Detects unusual access to sensitive systems by employees with recent HR disciplinary actions.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HR.*flag.*employee.*system.*access|disciplinary.*action.*sensitive.*access|performance.*plan.*sensitive.*data|grievance.*filed.*elevated.*access|at-risk.*employee.*unusual.*access)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "high",
-    outputCategory: "Collection",
-    alertTitle: "At-Risk Employee Anomalous Sensitive Data Access",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
-  {
-    name: "Contractor Account Access After Contract End",
-    description: "Detects contractor or vendor accounts accessing systems after their contract end date.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(contractor.*account.*expired.*active|vendor.*access.*contract.*expired|third-party.*account.*post.*contract|SOW.*expired.*vendor.*login|contractor.*offboard.*fail.*access)" },
+      // WHAT THIS REPLACED, and why the rename. Five prose chains —
+      // `contractor.*account.*expired.*active`, `SOW.*expired.*vendor.*login`,
+      // `third-party.*account.*post.*contract` — which need the log to know a
+      // contract had ended. NOTHING a SIEM receives knows that. No statement of
+      // work reaches a domain controller, and this product ingests no HR or
+      // procurement feed, so the rule's own premise was unavailable to it.
+      //
+      // What IS available is the platform's own verdict, and it is precise:
+      //
+      //   4625 … Status: 0xC0000193   the password expired
+      //   4625 … Status: 0xC0000072   the account is disabled
+      //
+      // and the PREFIX is `0xC0000` with four zeros for 193 and five for 072 —
+      // written as one `0xC00000…` alternation first, which silently matched
+      // neither the expired-password code nor anything else. The probe caught it:
+      // the rule appeared to work because a different branch read the sentence
+      // beside the code.
+      //   4768 … Result Code: 0x12    client credentials revoked
+      //   sshd: User x not allowed because account is locked
+      //   pam_unix(sshd:account): account x has expired
+      //   {"eventType":"user.session.start","reason":"USER_STATUS_DEPROVISIONED"}
+      //
+      // MEASURED, against the whole library: every one of those either raised
+      // nothing at all (the Kerberos code, both Linux forms) or raised `Failed
+      // Login Attempt` and `Password Spray` — the same two alerts a MISTYPED
+      // PASSWORD raises. A retired credential still in use was indistinguishable
+      // from a fat finger, and the fact that makes it serious — that the platform
+      // had already retired the account — was in the record and read by nobody.
+      //
+      // 0xC0000234 (locked out) is deliberately NOT here: a lockout is what the
+      // brute-force rules exist to produce, and matching it would fire this rule
+      // on every one of them. This rule is about an account that should no longer
+      // exist, not one being attacked.
+      { field: "message", operator: "regex", value: "(?i)(Status[\"':=\\s]{1,4}0xC0000(?:072|071|193)\\b|(?:Result|Error)[\\s_-]?Code[\"':=\\s]{1,4}0x12\\b|not allowed because account is locked|account[^\\n]{0,40}has expired|USER_STATUS_DEPROVISIONED|(?:account|user)[\\s_-]{0,2}(?:is[\\s_-])?(?:disabled|deprovisioned|expired)[^\\n]{0,30}(?:logon|login|sign[\\s_-]?in|authenticat)|(?:logon|login|authenticat\\w{0,4})[^\\n]{0,30}(?:disabled|deprovisioned|expired)[\\s_-]{0,2}account)" },
+      // THERE IS NO NEGATION HERE, and that is deliberate. One was written —
+      // excluding 4725, Disable-ADAccount, `user.lifecycle.deactivate` and
+      // `will expire in`, so the rule could not fire on administration retiring
+      // an account or on a password-expiry reminder. Removing it again left the
+      // whole suite green: the positive refuses all of those by itself, because
+      // every branch keys on the platform REFUSING an authentication and none of
+      // them matches `account was disabled` or `will expire`. A condition that
+      // cannot be shown to change an outcome is decoration, and this repo has
+      // shipped one of those before. The decoys stay in the benign corpus.
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Initial Access",
-    alertTitle: "Contractor Account Active After Contract Expiration",
+    alertTitle: "Retired Account Still Being Used",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078"],
   },

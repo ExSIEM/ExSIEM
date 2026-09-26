@@ -2664,7 +2664,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     triggerConditions: {
       alertCategories: ["policy_violation", "data_exfil"],
       alertSeverities: ["critical", "high", "medium"],
-      ruleNames: ["Large File Upload to Personal Cloud Storage", "High Volume File Download - Potential Departing Employee", "USB Storage Device Connected"],
+      ruleNames: ["Large File Upload to Personal Cloud Storage", "High Volume File Download by One User", "USB Storage Device Connected"],
     },
     priority: 7,
     requiresApproval: true,
