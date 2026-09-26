@@ -1543,6 +1543,8 @@ jobs:
         run: npx tsx tests/offense-queue-keys.test.ts
       - name: Icon-only action buttons have an accessible name (aria-label) — 2.550 audit A11Y-001..035
         run: npx tsx tests/a11y-icon-button-labels.test.ts
+      - name: 'Agent Hub''s rescan button is disabled per-row, not fleet-wide (rescanning one host used to gray out every other host''s rescan button too)'
+        run: npx tsx tests/agent-hub-rescan-per-row.test.ts
       - name: No license wall on authenticated root route
         run: npx tsx tests/no-license-wall.test.ts
       - name: "Licensing consistency (GPLv2 and the ULA described the same way in ULA.md, LICENSING.md, README and the in-app notice; the default tenant is unrestricted; nothing in the product enforces any of it)"

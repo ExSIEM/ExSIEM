@@ -442,7 +442,7 @@ function AgentHubPage() {
                           <Button variant="ghost" size="sm" onClick={() => downloadReport(r.hostname)} disabled={!r.hostname} title="Download this host's vulnerability report (PDF, last 30 days)" data-testid={`button-hub-report-${r.id}`}>
                             <FileDown className="h-4 w-4" />
                           </Button>
-                          <Button variant="ghost" size="sm" onClick={() => rescan.mutate(r)} disabled={!r.inventory?.assetId || rescan.isPending} title={r.inventory?.assetId ? "Rescan the stored inventory snapshot now" : "No inventory snapshot to rescan"} data-testid={`button-hub-rescan-${r.id}`}>
+                          <Button variant="ghost" size="sm" onClick={() => rescan.mutate(r)} disabled={!r.inventory?.assetId || (rescan.isPending && rescan.variables?.id === r.id)} title={r.inventory?.assetId ? "Rescan the stored inventory snapshot now" : "No inventory snapshot to rescan"} data-testid={`button-hub-rescan-${r.id}`}>
                             <ScanSearch className={cn("h-4 w-4", rescan.isPending && rescan.variables?.id === r.id && "animate-spin")} />
                           </Button>
                         </TableCell>
