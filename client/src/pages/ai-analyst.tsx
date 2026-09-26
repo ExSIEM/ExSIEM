@@ -129,7 +129,8 @@ export default function AIAnalystPage() {
   const recentAnalyses = Array.isArray(fileInsights) ? fileInsights.slice(0, 5).map((insight: any) => ({
     id: insight.id?.toString() || '0',
     type: insight.category === 'threat_detection' ? 'offense' as const : 'log' as const,
-    query: `Analysis of ${insight.category || 'security data'}`,
+    // An investigation is recorded under its own question (server/routes/investigationInsight.ts).
+    query: insight.category === 'investigation' ? String(insight.title || 'Investigation') : `Analysis of ${insight.category || 'security data'}`,
     timestamp: insight.createdAt || new Date().toISOString(),
     status: 'completed' as const,
     result: {
@@ -222,9 +223,9 @@ export default function AIAnalystPage() {
         description: "AI analyst has finished processing your request.",
       });
       setAnalysisQuery("");
-      // The history list below reads /api/insights — invalidating /api/ai-analyses
-      // refreshed nothing, so a new analysis never appeared until a hard reload.
-      queryClient.invalidateQueries({ queryKey: ["/api/insights"] });
+      // The route records each investigation as an insight, and the history list
+      // below reads /api/insights — so this refresh now shows the analysis just run.
+      void queryClient.invalidateQueries({ queryKey: ["/api/insights"] });
     },
     onError: (error: any) => {
       toast({

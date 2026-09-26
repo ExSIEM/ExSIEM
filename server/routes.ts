@@ -237,6 +237,7 @@ import { registerReferenceSetRoutes } from './routes/referenceSets';
 import { registerAttackPathRoutes } from './routes/attackPaths';
 import { registerUebaRoutes } from './routes/ueba';
 import { applyOffenseStatusChange } from './routes/offenseStatusTransition';
+import { recordInvestigationInsight } from './routes/investigationInsight';
 import { registerAiAgentRoutes } from './routes/aiAgent';
 import { registerScheduledReportRoutes } from './routes/scheduledReports';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
@@ -10239,8 +10240,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       const report = await storage.createReport(result.data);
-      // Set AND persist the download URL now that the row has an id: the list route
-      // reads download_url from the row, so a response-only rewrite left every Download link dead.
+      // Set AND persist the download URL: the list reads download_url from the row, so a response-only rewrite left every Download link dead.
       (report as any).downloadUrl = `/api/reports/${(report as any).id}/download.${format}`;
       await db.execute(sql`UPDATE reports SET download_url = ${(report as any).downloadUrl} WHERE id = ${(report as any).id}`);
       res.json(report);
@@ -13539,11 +13539,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Auto-create a linked case if severity was escalated to critical or high
       if (updateData.severity === "critical" || updateData.severity === "high") {
         const tenantId: string = (existingOffense as any).tenantId;
-        // Awaited, not fire-and-forget: the response used to race the case's
-        // creation, so the page's "linked case" lookup — refreshed on this
-        // response — could still find none and offer "Create Case" for an
-        // offense that was about to have one. A failure is logged and the PATCH
-        // still succeeds; the offense update has already landed.
+        // Awaited, not fire-and-forget: the response used to race the case's creation,
+        // so the page's "linked case" lookup (refreshed on this response) could still
+        // find none and offer "Create Case" for an offense about to have one. A
+        // failure is logged and the PATCH still succeeds; the offense update has landed.
         try {
           await autoCreateCaseForOffense(id, tenantId, updateData.severity);
         } catch (err: any) {
@@ -20995,6 +20994,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const context = { tenantId, userId, offenseId, agentRun, recordProvenance, verifyAction };
       const result = await agenticInvestigate(query.trim(), context);
+      void recordInvestigationInsight(tenantId, query.trim(), result, agentRun.modelId);
       // The instance dies with the request. Its private key never outlives the
       // investigation, so a key lifted from a later heap dump authorises nothing.
       if (agentInstanceId) {

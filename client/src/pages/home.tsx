@@ -443,7 +443,7 @@ export default function Home() {
           sub={`${highCount} high severity`}
           icon={Shield}
           iconClass="text-red-400"
-          href="/offenses"
+          href="/offenses?severity=critical"
           pulse={criticalCount > 0}
         />
         <MetricCard
@@ -452,7 +452,7 @@ export default function Home() {
           sub="need attention"
           icon={AlertTriangle}
           iconClass="text-amber-400"
-          href="/offenses"
+          href="/offenses?status=open"
         />
         <MetricCard
           label="Active alerts"

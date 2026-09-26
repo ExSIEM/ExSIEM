@@ -202,6 +202,11 @@ export default function AttackPathPage() {
     enabled: !!selectedPath?.id,
   });
 
+  // The header renders the FRESHEST copy of the selected path: `selectedPath` is
+  // the list card that was clicked — a snapshot — while the detail query above is
+  // refetched after Causality Analysis. It used to be read only for its nodes.
+  const shownPath = selectedPath ? (pathDetails?.id === selectedPath.id ? { ...selectedPath, ...pathDetails } : selectedPath) : null;
+
   const getSeverityColor = (severity: string) => {
     switch (severity) {
       case "critical": return "bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-300";
@@ -459,11 +464,11 @@ export default function AttackPathPage() {
                     <CardHeader>
                       <div className="flex items-center justify-between">
                         <div>
-                          <CardTitle>{selectedPath.name}</CardTitle>
-                          <CardDescription>{selectedPath.description}</CardDescription>
+                          <CardTitle>{shownPath!.name}</CardTitle>
+                          <CardDescription>{shownPath!.description}</CardDescription>
                         </div>
-                        <Badge className={getSeverityColor(selectedPath.severity)}>
-                          {selectedPath.severity}
+                        <Badge className={getSeverityColor(shownPath!.severity)}>
+                          {shownPath!.severity}
                         </Badge>
                       </div>
                     </CardHeader>
@@ -480,7 +485,7 @@ export default function AttackPathPage() {
                       <CardContent>
                         <div className="space-y-2">
                           {killChainPhases.map((phase, idx) => {
-                            const isActive = selectedPath.killChainPhases?.includes(phase);
+                            const isActive = shownPath!.killChainPhases?.includes(phase);
                             return (
                               <div key={phase ?? idx} className="flex items-center gap-2">
                                 <div className={`w-3 h-3 rounded-full ${isActive ? "bg-red-500" : "bg-gray-300"}`} />

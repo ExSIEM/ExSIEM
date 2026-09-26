@@ -741,7 +741,8 @@ export default function ExecutiveDashboard() {
                         variant="outline"
                         size="sm"
                         className="shrink-0 h-8 text-xs hover:border-cyan-500/50 hover:text-cyan-400"
-                        onClick={() => setLocation("/cases")}
+                        onClick={() => setLocation(`/cases?create=1&title=${encodeURIComponent(rec.title)}&description=${encodeURIComponent(rec.description ?? "")}`)}
+                        title="Opens a new case pre-filled with this recommendation"
                       >
                         <Users className="h-3 w-3 mr-1" />
                         Assign

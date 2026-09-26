@@ -1573,6 +1573,8 @@ jobs:
         run: npx tsx tests/ioc-dialog-waits-for-the-server.test.ts
       - name: Hunt Workbench shows the freshest hunt and files a run result under the hunt that ran
         run: npx tsx tests/hunt-workbench-freshest-hunt.test.ts
+      - name: Home tiles carry their filter, the executive Assign carries its prefill, the attack-path header is fresh
+        run: npx tsx tests/links-carry-their-filter.test.ts
       # Round 3 of query-key mismatches: eight pages refreshed one key while the
       # visible cards read another ("/api/x" never matches "/api/x/summary").
       - name: Headline cards refresh on the mutations that change them (round 3, eight pages)
@@ -2924,6 +2926,10 @@ jobs:
       # report generate route persisting the download URL it answers with.
       - name: Toasts and verdicts say what the server answered (round 2), and generated reports have a working download link
         run: npx tsx tests/toasts-tell-the-truth-round2.test.ts
+      # An AI investigation is recorded as an insight so the AI Analyst page's
+      # "Recent analyses" (GET /api/insights) shows it; it never did before.
+      - name: An AI investigation appears in Recent analyses
+        run: npx tsx tests/ai-investigation-in-history.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
