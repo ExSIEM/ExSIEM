@@ -11733,12 +11733,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  // CVE vulnerability findings correlated from agent inventory (OSV-backed).
-  // ?severity= / ?hostname= / ?status= / ?q= filters; status defaults to
-  // 'active'. ?q= is the exact CVE (primary id or alias) or package name a
-  // click from the Vulnerability Overview's "Most widespread CVEs" / "Most
-  // exposed packages" tables carries in — matched in
-  // DatabaseStorage.vulnQCondition (server/storage.ts).
+  // CVE vulnerability findings correlated from agent inventory (OSV-backed). ?severity=/?hostname=/?status=/?q= filters (q matched in vulnQCondition, server/vulnerabilityQuery.ts); status defaults to 'active'.
   // Findings arrive pre-sorted severity desc then lastSeen desc, capped at 1000.
   app.get('/api/vulnerabilities', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {

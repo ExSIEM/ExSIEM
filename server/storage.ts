@@ -194,6 +194,7 @@ import { db, pool, copyPool, isConnectionError } from "./db";
 // engines can never resolve a tenant to different policy rows.
 import { POLICY_PRECEDENCE_SQL, pickPolicyPerTenant } from "./retentionPolicyResolution";
 import { IPV4_SEARCH_RE } from "./lib/searchTerms";
+import { vulnQCondition } from "./vulnerabilityQuery";
 import { eq, desc, asc, and, or, sql, gt, gte, lt, lte, count, ilike, isNull, ne, inArray, getTableColumns } from "drizzle-orm";
 
 /**
@@ -3007,25 +3008,6 @@ export class DatabaseStorage implements IStorage {
       .limit(500);
   }
 
-  /**
-   * ?q= on /api/vulnerabilities: the exact CVE (primary id or alias) or
-   * package name a click from the Vulnerability Overview's "Most widespread
-   * CVEs" / "Most exposed packages" tables carries in. Those two tables
-   * group by exactly this identity (getVulnerabilityOverview's topCves
-   * unnests cve_ids, topPackages groups by packageName), so the match here
-   * mirrors it: case-insensitive equality on vulnId or packageName, or
-   * containment in the cveIds alias array — not a substring/fuzzy search,
-   * so a click always lands on exactly what it named, nothing broader.
-   */
-  private vulnQCondition(q: string) {
-    const escaped = q.replace(/[%_]/g, (m: string) => "\\" + m);
-    return or(
-      ilike(vulnerabilityFindings.vulnId, escaped),
-      ilike(vulnerabilityFindings.packageName, escaped),
-      sql`${vulnerabilityFindings.cveIds} @> ${JSON.stringify([q])}::jsonb`,
-    )!;
-  }
-
   // Vulnerability finding operations (agent-inventory CVE correlation)
   async getVulnerabilityFindings(
     tenantId: string,
@@ -3036,7 +3018,7 @@ export class DatabaseStorage implements IStorage {
     if (filters?.hostname) conditions.push(eq(vulnerabilityFindings.hostname, filters.hostname));
     if (filters?.status) conditions.push(eq(vulnerabilityFindings.status, filters.status as any));
     if (filters?.source) conditions.push(eq(vulnerabilityFindings.source, filters.source));
-    if (filters?.q) conditions.push(this.vulnQCondition(filters.q));
+    if (filters?.q) conditions.push(vulnQCondition(filters.q));
     const q = db.select().from(vulnerabilityFindings)
       .where(and(...conditions))
       // Severity rank (critical first), then most recently seen, then id as a
@@ -3081,7 +3063,7 @@ export class DatabaseStorage implements IStorage {
     if (filters?.hostname) conditions.push(eq(vulnerabilityFindings.hostname, filters.hostname));
     if (filters?.status) conditions.push(eq(vulnerabilityFindings.status, filters.status as any));
     if (filters?.source) conditions.push(eq(vulnerabilityFindings.source, filters.source));
-    if (filters?.q) conditions.push(this.vulnQCondition(filters.q));
+    if (filters?.q) conditions.push(vulnQCondition(filters.q));
     const [row] = await db.select({
       total: sql<number>`count(*)::int`,
       critical: sql<number>`count(*) FILTER (WHERE ${vulnerabilityFindings.severity} = 'critical')::int`,
@@ -5320,7 +5302,6 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-
   async getIntegrationWebhooks(tenantId?: string): Promise<IntegrationWebhook[]> {
     if (tenantId) {
       return await db
@@ -5333,12 +5314,10 @@ export class DatabaseStorage implements IStorage {
     return await db.select().from(integrationWebhooks).orderBy(desc(integrationWebhooks.createdAt)).limit(200);
   }
 
-
   async getIntegrationWebhook(id: string): Promise<IntegrationWebhook | undefined> {
     const [result] = await db.select().from(integrationWebhooks).where(eq(integrationWebhooks.id, id));
     return result;
   }
-
 
   async updateIntegrationWebhook(id: string, webhook: Partial<IntegrationWebhook>): Promise<IntegrationWebhook> {
     const [result] = await db
