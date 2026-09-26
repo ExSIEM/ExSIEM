@@ -1738,6 +1738,16 @@ jobs:
       # cards stayed stale indefinitely, not just briefly.
       - name: Polling, adding, or removing a threat-intel feed refreshes its own headline cards
         run: npx tsx tests/threat-intel-stats-invalidation.test.ts
+      # Third instance of the same bug (#101, #102): log-sources.tsx's
+      # create/update/delete/status/test/poll-now/bulk-import mutations all
+      # invalidated only ['/api/siem/log-sources'], never the distinct
+      # ['/api/siem/log-sources/stats'] key behind the Total Sources /
+      # Active / Total Events cards. Verified server-side that test and
+      # poll-now genuinely write eventsReceived/status; rotate-token and
+      # validate-endpoint are confirmed excluded since they touch nothing
+      # this stats query counts.
+      - name: Managing a log source refreshes its own Total/Active/Events cards
+        run: npx tsx tests/log-sources-stats-invalidation.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

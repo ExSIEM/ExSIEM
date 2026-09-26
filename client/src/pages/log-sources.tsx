@@ -668,6 +668,12 @@ export default function LogSources() {
     },
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
+      // A distinct query key (['/api/siem/log-sources/stats']) feeds the
+      // Total Sources / Active / Total Events cards above the table — the
+      // /log-sources invalidation above does not cover it (TanStack Query
+      // matches by key-array equality, not URL prefix), so each mutation
+      // that changes the source set or its counters needs its own call.
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources/stats'] });
       setIsCreateOpen(false);
       resetForm();
       if (data?.webhookToken) {
@@ -687,6 +693,7 @@ export default function LogSources() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources/stats'] });
       toast({ title: "Source updated", description: "Log source has been updated." });
       setSelectedSource(null);
     },
@@ -701,6 +708,7 @@ export default function LogSources() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources/stats'] });
       toast({ title: "Source deleted", description: "Log source has been deleted." });
     },
     onError: (err: any) => {
@@ -714,6 +722,7 @@ export default function LogSources() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources/stats'] });
     },
     onError: (err: any) => {
       toast({ title: "Error", description: err?.message || "Failed to update log source status.", variant: "destructive" });
@@ -748,6 +757,10 @@ export default function LogSources() {
       // The source test may update its exact source's liveness and counters.
       // Refresh the card immediately so a successful verification is visible.
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
+      // A successful synthetic test increments eventsReceived and can flip
+      // status to active server-side (see /log-sources/:id/test) — both feed
+      // the estate-wide stats cards, on a distinct query key from the above.
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources/stats'] });
     },
     onError: (err: any) => {
       toast({ title: "Test failed", description: err?.message || "Unknown error", variant: "destructive" });
@@ -788,6 +801,9 @@ export default function LogSources() {
       apiJson<{ success: boolean; ingested: number; message: string }>(`/api/siem/log-sources/${id}/poll-now`, 'POST'),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
+      // pollSourceById ingests events into eventsReceived, which the
+      // estate-wide Total Events card reads from a distinct query key.
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources/stats'] });
       toast({
         title: data.success ? "Poll complete" : "Poll failed",
         description: data.message,
@@ -823,9 +839,10 @@ export default function LogSources() {
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
-      toast({ 
-        title: "Bulk Import Complete", 
-        description: `Successfully created ${data.succeeded} log source(s)${data.failed > 0 ? `. ${data.failed} failed.` : '.'}` 
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources/stats'] });
+      toast({
+        title: "Bulk Import Complete",
+        description: `Successfully created ${data.succeeded} log source(s)${data.failed > 0 ? `. ${data.failed} failed.` : '.'}`
       });
       setIsBulkUploadOpen(false);
       setParsedSources([]);
