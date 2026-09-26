@@ -193,7 +193,7 @@ function AddInstanceDialog({
     instanceTenantId: "",
   });
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; ms: number } | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; ms: number; status?: number } | null>(null);
 
   const saveMutation = useMutation({
     mutationFn: (data: typeof form) =>
@@ -217,7 +217,10 @@ function AddInstanceDialog({
       const start = Date.now();
       const res = await fetch(`${form.baseUrl}/api/health`);
       const ms = Date.now() - start;
-      setTestResult({ ok: res.status < 500, ms });
+      // Only a 2xx is "connected": a 401/403 means the node is there but refused us,
+      // a 404 means there is no ExSIEM health endpoint at that URL. Both used to
+      // render green as "Connected" (the old test was status < 500).
+      setTestResult({ ok: res.ok, ms, status: res.status });
     } catch {
       setTestResult({ ok: false, ms: 0 });
     } finally {
@@ -278,7 +281,11 @@ function AddInstanceDialog({
               <p className={`text-xs mt-1 flex items-center gap-1 ${testResult.ok ? "text-green-400" : "text-red-400"}`}>
                 {testResult.ok
                   ? <><CheckCircle2 className="h-3 w-3" /> Connected ({testResult.ms}ms)</>
-                  : <><XCircle className="h-3 w-3" /> Unreachable</>}
+                  : testResult.status === 401 || testResult.status === 403
+                    ? <><XCircle className="h-3 w-3" /> Reachable, but refused (HTTP {testResult.status}) — check the API token</>
+                    : testResult.status === 404
+                      ? <><XCircle className="h-3 w-3" /> Reachable, but no ExSIEM health endpoint at this URL (HTTP 404)</>
+                      : <><XCircle className="h-3 w-3" /> Unreachable{testResult.status ? ` (HTTP ${testResult.status})` : ""}</>}
               </p>
             )}
           </div>

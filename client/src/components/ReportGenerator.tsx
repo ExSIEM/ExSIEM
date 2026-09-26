@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Download, FileText, FileSpreadsheet } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
 import type { Report } from "@shared/schema";
 
 export default function ReportGenerator() {
@@ -29,11 +30,14 @@ export default function ReportGenerator() {
       const response = await apiRequest('/api/reports/generate', 'POST', data);
       return response.json();
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/reports'] });
       toast({
         title: "Report generated successfully",
         description: "Your report is ready for download.",
+        action: data?.downloadUrl ? (
+          <ToastAction altText="Download report" onClick={() => window.open(data.downloadUrl, "_blank", "noopener")}>Download</ToastAction>
+        ) : undefined,
       });
     },
     onError: (error: any) => {

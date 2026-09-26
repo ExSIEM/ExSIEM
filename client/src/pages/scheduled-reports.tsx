@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
 import { apiJson } from "@/lib/queryClient";
 import { useRole } from "@/hooks/useRole";
 import {
@@ -281,9 +282,18 @@ export default function ScheduledReportsPage() {
   // Run-now mutation
   const runNowMutation = useMutation({
     mutationFn: (id: string) => apiJson(`/api/scheduled-reports/${id}/run-now`, "POST", {}),
-    onSuccess: (_data, id) => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/scheduled-reports"] });
-      toast({ title: "Report triggered", description: "Report is running now." });
+      // The route runs the report synchronously and answers with the outcome and,
+      // when the artifact was kept, its download URL — it is done, not "running".
+      toast({
+        title: data?.success === false ? "Report did not run" : "Report generated",
+        description: data?.message ?? "The report ran now.",
+        variant: data?.success === false ? "destructive" : undefined,
+        action: data?.downloadUrl ? (
+          <ToastAction altText="Download report" onClick={() => window.open(data.downloadUrl, "_blank", "noopener")}>Download</ToastAction>
+        ) : undefined,
+      });
     },
     onError: (e: any) => {
       toast({ title: "Failed to run report", description: e?.message || "Could not trigger report.", variant: "destructive" });

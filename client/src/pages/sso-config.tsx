@@ -96,7 +96,12 @@ export default function SsoConfig() {
     onSuccess: (data: any) => {
       setLdapResult(data);
       setLdapDialogOpen(true);
-      toast({ title: "LDAP sync triggered", description: "Sync completed." });
+      // A 200 can carry errors (connect/bind failures are reported, not thrown):
+      // say so instead of "Sync completed".
+      const errors: string[] = Array.isArray(data?.errors) ? data.errors : [];
+      toast(errors.length > 0
+        ? { title: `LDAP sync finished with ${errors.length} error${errors.length === 1 ? "" : "s"}`, description: errors[0], variant: "destructive" }
+        : { title: "LDAP sync complete", description: `${data?.synced ?? 0} users synced (${data?.created ?? 0} created, ${data?.updated ?? 0} updated).` });
     },
     onError: (e: any) => {
       toast({

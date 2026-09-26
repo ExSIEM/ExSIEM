@@ -155,13 +155,17 @@ export default function Integrations() {
     mutationFn: async (id: string) => {
       return apiJson(`/api/siem/integrations/${id}/test`, 'POST');
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations'] });
       // A successful test is the ONLY configuring→active promotion
       // (server/routes/productionSiem.ts), so it is precisely the action
       // that should move the Active tile — on a distinct query key.
       void queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations/stats'] });
-      toast({ title: "Test successful", description: "Integration connection verified." });
+      // The route distinguishes "contacted the vendor and it answered" (verified)
+      // from "configuration accepted, nothing was contacted"; say which one happened.
+      toast(data?.verified === false
+        ? { title: "Configuration accepted — not verified", description: data?.message ?? "This transport has no endpoint to probe, so nothing was contacted." }
+        : { title: "Test successful", description: data?.message ?? "Integration connection verified." });
     },
     onError: (err: any) => {
       toast({ title: "Test failed", description: err?.message || "Could not connect to the service.", variant: "destructive" });

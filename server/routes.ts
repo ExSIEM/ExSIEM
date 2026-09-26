@@ -10239,10 +10239,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       const report = await storage.createReport(result.data);
-      // Rewrite downloadUrl now that the report row has an ID. Old route
-      // /api/reports/download/:filename stays for back-compat with any
-      // pre-v10 generated URLs analysts may have copied around.
+      // Set AND persist the download URL now that the row has an id: the list route
+      // reads download_url from the row, so a response-only rewrite left every Download link dead.
       (report as any).downloadUrl = `/api/reports/${(report as any).id}/download.${format}`;
+      await db.execute(sql`UPDATE reports SET download_url = ${(report as any).downloadUrl} WHERE id = ${(report as any).id}`);
       res.json(report);
     } catch (error: any) {
       routeLog.error(`Error generating report: ${error?.message ?? String(error)}`, { stack: error?.stack });

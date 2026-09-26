@@ -561,9 +561,11 @@ export default function AttackChains() {
 
   const analyzeMutation = useMutation({
     mutationFn: () => apiJson("/api/attack-chains/analyze", "POST", {}),
-    onSuccess: () => {
-      toast({ title: "Analysis triggered", description: "Attack chain analysis is running." });
-      setTimeout(() => queryClient.invalidateQueries({ queryKey: ["/api/attack-chains"] }), 3000);
+    onSuccess: (data: any) => {
+      // The route awaits the analysis and answers with the active chain count —
+      // it has finished by the time this runs, so refresh now (no 3-second guess).
+      void queryClient.invalidateQueries({ queryKey: ["/api/attack-chains"] });
+      toast({ title: "Analysis complete", description: `${data?.activeChains ?? 0} active chain${data?.activeChains === 1 ? "" : "s"} after this run.` });
     },
     onError: (err: any) => {
       toast({ title: "Analysis failed", description: err?.message || 'Operation failed', variant: "destructive" });

@@ -2920,6 +2920,10 @@ jobs:
       # id/title are applied to the panel and the row; the toast opens the offense.
       - name: Creating an offense from a log links it once, and the panel stops offering Create
         run: npx tsx tests/log-create-offense-links-once.test.ts
+      # Round 2 of toasts that claimed more than the response established, and the
+      # report generate route persisting the download URL it answers with.
+      - name: Toasts and verdicts say what the server answered (round 2), and generated reports have a working download link
+        run: npx tsx tests/toasts-tell-the-truth-round2.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
