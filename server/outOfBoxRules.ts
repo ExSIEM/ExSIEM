@@ -136,6 +136,14 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1345.0 ─────────────────────────────────────────────────────────────
+  // "Default Password in Use on Network Device" — WITHDRAWN as a duplicate of
+  // `Default Credentials Used on Network Device`, which reads the evidence a log
+  // can carry (a default password visibly accepted, or a factory account name)
+  // rather than asking a switch to say that the password was the factory one.
+  // Measured on `Accepted password for ubnt from …`: that rule fires, this one
+  // never did.
+  "Default Password in Use on Network Device": null,
   // ── 2.1343.0 ─────────────────────────────────────────────────────────────
   // Three rules whose premise was a fact no log carries. A SIEM is not told who
   // resigned, who is on a performance plan, or whose statement of work ended;

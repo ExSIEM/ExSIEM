@@ -3,6 +3,98 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1345.0] - 2026-09-26
+
+### Fixed
+
+- **An administrator logging in to the company's own router, firewall or NAS from the
+  public internet raised nothing anywhere in the library.** That is the whole
+  compromise in one line for a small business: the management page should not be
+  reachable from outside, and a successful login from outside means it is.
+
+  `Exposed Management Interface Accessed from Internet` was six prose chains —
+  `SSH.*internet.*access`, `mgmt.*interface.*public.*ip`, `admin.*console.*external`
+  — waiting for a device to editorialise about its own exposure. Measured against the
+  whole library, before anything was edited, on six real records of a login from
+  `203.0.113.9`:
+
+  | vendor | the record | raised |
+  |---|---|---|
+  | Cisco IOS | `%SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: admin] [Source: …]` | nothing |
+  | FortiGate | `logdesc="Admin login successful" user="admin" ui="https(…)"` | nothing |
+  | Synology | `Connection user [admin] from [203.0.113.9] via [DSM] logged in successfully.` | nothing |
+  | pfSense | `/index.php: Successful login for user 'admin' from: 203.0.113.9` | nothing |
+  | UniFi | `admin login successful from 203.0.113.9` | nothing |
+  | OpenSSH | `Accepted password for admin from 203.0.113.9 port 51234 ssh2` | nothing |
+
+  Not this rule. Not `Default Credentials Used on Network Device`, because the
+  password was not a default. Not the brute-force rules, because **the login
+  succeeded**. No device writes the sentence the chains wanted; what they all write is
+  an ordinary successful administrative login with the peer address in it, and the
+  exposure is a property **of the address**.
+
+  The rule reads all six now, and tests the address with the same RFC 1918 negation
+  `Exposed RDP Port on Internet` uses — a negation rather than a guess at which public
+  addresses the customer owns, because a record cannot say that and a hardcoded range
+  would be wrong for every customer but one.
+
+- **Two decisions that keep it usable for anyone with a cloud server or a mesh VPN**,
+  both held to account by new benign decoys:
+
+  - The SSH branch requires `Accepted password`. An administrator reaching a server
+    over SSH from an office with a static public address is ordinary practice and does
+    it **with a key**; `Accepted publickey for admin from <public ip>` is not a finding.
+  - `100.64.0.0/10` is excluded. Tailscale peers and every carrier NAT live there, and
+    a management login over a mesh VPN is how a small business is supposed to reach its
+    router from outside.
+
+- **Scope stated rather than stretched.** A NAS **file-share** login from the internet
+  — Synology's `via [SMB]` from a public address — is a real finding and is not this
+  rule's; nothing in the library owns it today. That is recorded in the rule, because a
+  rule whose scope drifts to cover everything adjacent is a rule nobody can tune.
+
+- **`Default Password in Use on Network Device` is withdrawn.** Five prose chains
+  needing a switch to state, in one line and in that word order, that the password it
+  just accepted was the factory one. It also duplicated `Default Credentials Used on
+  Network Device`, which does the serviceable version — a default password visibly
+  accepted, a factory account name nobody deploys on purpose, or the device's own
+  verdict. Measured on `Accepted password for ubnt from 203.0.113.9`: that rule fires,
+  this one never did. Declared in `RETIRED_RULE_NAMES`.
+
+### Verification
+
+Gate 915, and ten mutations shown red and restored: dropping the private-range
+negation, accepting `publickey` in the SSH branch, forgetting the carrier-NAT range,
+dropping the Synology DSM-console test, dropping the requirement that a record carry an
+address at all, reducing the rule to the Cisco spelling alone, and un-declaring the
+withdrawal.
+
+**Three of those only went red after the gate was strengthened.** Dropping the DSM test
+left the suite green, because the one SMB case in the gate was refused by the *address*
+rather than by the DSM test — so a public-address SMB login was added, and that is what
+pins it. Dropping the address requirement left it green for the same reason, so a
+record with no address at all (`UniFi: admin login successful`) was added. And the
+"Cisco spelling alone" mutation had been malformed, cutting a pattern mid-string and
+crashing the suite rather than failing it; re-aimed, it takes down five assertions.
+
+**The false-positive bench caught this batch out as well.** A decoy written as
+`Accepted publickey for root` fired `Root Login Detected` 100 times out of 100 — a
+pre-existing CRITICAL that alerts on any root login by design, and nothing to do with
+this change. Borrowing `root` made the decoy measure that rule instead of this one, so
+it uses `admin`, which is equally in scope for the exposure rule.
+
+Measured on this build: efficacy **1387/1387**; false positives **0.00%** over 90,700
+clean events from a reseeded run; threshold-bench false positives **0** with its
+positive control firing; multiplicity **1.38** at coverage **1256**; PROVEN **754 →
+755**, UNTESTED **569 → 567**; prose chains **327 → 325**; pivot leads unchanged at
+**3**. `rules:verify`, `rules:collide`, `rules:deadbranch` and `rules:healthy` are
+clean. The security-regression gate is at 12,217 assertions.
+
+Not exercised here: Docker, a live ClickHouse and any real provider key. No live Cisco,
+FortiGate, Synology, pfSense or UniFi device was available; the records above are the
+documented shapes of those products' own log lines, run through this product's parsers
+and engine.
+
 ## [2.1344.0] - 2026-09-26
 
 ### Fixed

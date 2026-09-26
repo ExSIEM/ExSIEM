@@ -2074,4 +2074,13 @@ export const SCENARIOS: Scenario[] = [
   // `eventType=FILE_UPLOAD`, where `\bupload` has no word boundary to match.
   { technique: "T1074", desc: "A departing-employee watchlist upload, in Code42's own field spelling", line: "<13>Sep 26 09:00:00 dlp01 code42: eventType=FILE_UPLOAD watchlist=DEPARTING_EMPLOYEE user=jdoe@corp.example fileName=customers.xlsx destination=dropbox.com bytes=4211200" },
   { technique: "T1074", desc: "…and a high-risk-employee upload, the tag the withdrawn HR-prose rule wanted", line: "<13>Sep 26 09:01:00 dlp01 code42: eventType=FILE_UPLOAD watchlist=HIGH_RISK_EMPLOYEE user=mroe@corp.example fileName=salaries.xlsx destination=drive.google.com bytes=881200" },
+
+  // The admin panel of a small business's own router, firewall or NAS, reached
+  // from the public internet. All six of these raised NOTHING anywhere.
+  { technique: "T1133", desc: "A router's enable session opened from a public address (Cisco IOS)", line: "<13>Sep 26 10:01:00 rtr1 1234: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: admin] [Source: 203.0.113.9] [localport: 22] at 10:01:00 UTC Sat Sep 26 2026" },
+  { technique: "T1133", desc: "…and a FortiGate admin UI login from the same place", line: "<13>Sep 26 10:03:00 fgt1 date=2026-09-26 time=10:03:00 devname=\"FGT60F\" type=\"event\" subtype=\"system\" logdesc=\"Admin login successful\" user=\"admin\" ui=\"https(203.0.113.9)\" method=\"https\" srcip=203.0.113.9 status=\"success\" msg=\"Administrator admin logged in successfully from https(203.0.113.9)\"" },
+  { technique: "T1133", desc: "…and the NAS administration console, which holds the backups", line: "<13>Sep 26 10:02:00 nas1 Synology: Connection user [admin] from [203.0.113.9] via [DSM] logged in successfully." },
+  { technique: "T1133", desc: "…and pfSense's webConfigurator", line: "<13>Sep 26 10:04:00 pfsense php-fpm: /index.php: Successful login for user 'admin' from: 203.0.113.9" },
+  { technique: "T1133", desc: "…and a UniFi controller", line: "<13>Sep 26 10:05:00 unifi1 UniFi: admin login successful from 203.0.113.9" },
+  { technique: "T1133", desc: "…and a PASSWORD accepted for root over SSH from the open internet", line: "<13>Sep 26 10:00:00 fw1 sshd[1234]: Accepted password for admin from 203.0.113.9 port 51234 ssh2" },
 ];

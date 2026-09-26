@@ -1811,10 +1811,60 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
   },
   {
     name: "Exposed Management Interface Accessed from Internet",
-    description: "Detects access to management interfaces (SSH, RDP, Telnet, SNMP, management console) from internet-routable IPs.",
+    description:
+      "Somebody logged in to the administration plane of a router, firewall, NAS or switch, and the address they came from is on the public internet. For a small business this is the whole compromise in one line: the admin panel should not be reachable from outside at all, and a successful login from outside means it is. Six vendors' spellings of that event — Cisco, FortiGate, Synology DSM, pfSense, UniFi and OpenSSH — raised nothing anywhere in the library before this rewrite.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SSH.*internet.*access|RDP.*internet.*access|telnet.*external.*ip|SNMP.*internet.*query|mgmt.*interface.*public.*ip|admin.*console.*external)" },
+      // WHAT THIS REPLACED: six prose chains — `SSH.*internet.*access`,
+      // `mgmt.*interface.*public.*ip`, `admin.*console.*external` — waiting for a
+      // router to editorialise about its own exposure. No device writes that
+      // sentence. What they write is an ordinary successful administrative login
+      // with the peer address in it, and the exposure is a property OF THE
+      // ADDRESS, which the rule can test.
+      //
+      // MEASURED, against the whole library, on six real records of an
+      // administrator logging in from 203.0.113.9:
+      //
+      //   Cisco IOS  %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: admin] [Source: …]
+      //   FortiGate  logdesc="Admin login successful" user="admin" ui="https(…)"
+      //   Synology   Connection user [admin] from [203.0.113.9] via [DSM] logged in successfully.
+      //   pfSense    /index.php: Successful login for user 'admin' from: 203.0.113.9
+      //   UniFi      admin login successful from 203.0.113.9
+      //   OpenSSH    Accepted password for admin from 203.0.113.9 port 51234 ssh2
+      //
+      // Every single one raised NOTHING — not this rule, not `Default Credentials
+      // Used on Network Device` (the password was not a default), not the
+      // brute-force rules (the login succeeded). The most common way a small
+      // business is taken over was unwatched.
+      //
+      // TWO HALVES, because one of these platforms is not like the others.
+      // Branches 1-5 are DEVICE MANAGEMENT PLANES: a Cisco enable session, a
+      // FortiGate admin UI, Synology's DSM console (`via [DSM]` — not `via [SMB]`,
+      // which is file sharing and a different rule's business), pfSense's
+      // webConfigurator, a UniFi controller. Those should never face the
+      // internet, whatever the authentication method.
+      //
+      // A NAS FILE SHARE reachable from the internet — Synology's `via [SMB]`,
+      // from a public address — is a real finding and NOT this one. Nothing in the
+      // library owns it today, and that is a gap recorded here rather than
+      // absorbed: a rule whose scope drifts to cover everything adjacent is a rule
+      // nobody can tune, and this rule's claim is the management plane.
+      //
+      // Branch 6 is SSH, and it requires `Accepted password` specifically. An
+      // administrator reaching a cloud server over SSH from an office with a
+      // static public address is ordinary practice and does it WITH A KEY;
+      // `Accepted publickey for ubuntu from <public ip>` is not a finding and is
+      // deliberately not matched. A PASSWORD accepted for an administrative
+      // account from the open internet is the exposure.
+      { field: "message", operator: "regex", value: "(?i)(SEC_LOGIN-5-LOGIN_SUCCESS|logdesc=\"Admin login successful\"|Administrator[^\\n]{0,30}logged in successfully|via[\\s_-]?\\[DSM\\][^\\n]{0,30}logged in|webConfigurator[^\\n]{0,40}(success|login)|Successful login for user[^\\n]{0,40}from|admin login successful|Accepted password for (root|admin|administrator|ubnt|cisco|manager|sysadmin)\\b)" },
+      // THE EXPOSURE IS THE ADDRESS, and this is the same test `Exposed RDP Port
+      // on Internet` uses: RFC 1918, loopback, link-local and the carrier-grade
+      // NAT block are not the internet. It is a negation rather than a guess at
+      // the customer's own ranges, because a record cannot say which public
+      // addresses a company owns — and a rule that hardcoded a range would be
+      // wrong for every customer but one.
+      { field: "message", operator: "regex", value: "(?:\\d{1,3}\\.){3}\\d{1,3}" },
+      { field: "message", operator: "not_regex", value: "(?:\\[|from:?\\s|Source:\\s|srcip=|\\(|\\s)(10\\.|127\\.|192\\.168\\.|169\\.254\\.|100\\.6[4-9]\\.|100\\.[7-9]\\d\\.|100\\.1[01]\\d\\.|100\\.12[0-7]\\.|172\\.(1[6-9]|2\\d|3[01])\\.)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

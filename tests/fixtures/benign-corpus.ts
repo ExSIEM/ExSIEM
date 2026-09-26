@@ -2492,6 +2492,23 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // the attack and differ only in the value, which is exactly the shape a rule
   // fires on by accident — an alert on the administrator who turned the setting
   // OFF is worse than no alert at all.
+  // Administration reaching its own kit the way it is supposed to. The exposure
+  // rule tests the ADDRESS, so these are the addresses and methods that must not
+  // read as the internet.
+  // `admin`, not `root`: the account here only has to be one the exposure rule
+  // watches, and a key-based ROOT login is owned by `Root Login Detected`, which
+  // alerts on any root login at all by design. Borrowing it would have made this
+  // decoy measure that rule instead of this one — the bench said so, at 100/100.
+  { id: "ssh-key-admin-from-office", bucket: "clean", why: "An administrator reaching a cloud server over SSH from an office with a static public address, WITH A KEY. That is ordinary practice; the exposure rule requires a PASSWORD accepted for an admin account.",
+    line: `<13>Sep 26 10:2{i} srv0{i} sshd[512{i}]: Accepted publickey for admin from 203.0.113.5{i} port 51234 ssh2` },
+  { id: "ssh-admin-over-tailscale", bucket: "clean", why: "A management login over a mesh VPN. Tailscale peers — and every carrier NAT — live in 100.64.0.0/10, which is how a small business is supposed to reach its router from outside.",
+    line: `<13>Sep 26 10:3{i} rtr1 sshd[513{i}]: Accepted password for admin from 100.101.102.{i} port 51234 ssh2` },
+  { id: "pfsense-admin-from-lan", bucket: "clean", why: "The firewall's web UI reached from the LAN, which is where an administrator sits.",
+    line: `<13>Sep 26 10:4{i} pfsense php-fpm: /index.php: Successful login for user 'admin' from: 192.168.1.5{i}` },
+  { id: "synology-smb-from-lan", bucket: "clean", why: "A NAS FILE-SHARE login from the LAN — `via [SMB]`, not the DSM administration console, and from a private address.",
+    line: `<13>Sep 26 10:5{i} nas1 Synology: Connection user [jdoe] from [192.168.1.6{i}] via [SMB] logged in successfully.` },
+  { id: "cisco-enable-from-lan", bucket: "clean", why: "A router administered from inside the network, which is every ordinary change window.",
+    line: `<13>Sep 26 11:0{i} rtr1 124{i}: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: admin] [Source: 10.0.0.{i}] [localport: 22] at 11:00:00 UTC Sat Sep 26 2026` },
   // Offboarding working, and a password simply needing changing. The retired-
   // credential rule keys on the platform REFUSING an account; administration
   // retiring one, and a reminder that one is about to expire, are the opposite.

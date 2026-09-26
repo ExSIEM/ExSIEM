@@ -24114,6 +24114,91 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 915. The admin panel of a small business, reachable from the internet ────
+//
+// Six prose chains — `SSH.*internet.*access`, `mgmt.*interface.*public.*ip`,
+// `admin.*console.*external` — waiting for a router to editorialise about its own
+// exposure. Measured against the whole library, six real records of an
+// administrator logging in to a router, firewall, NAS or controller FROM
+// 203.0.113.9 raised nothing at all: not this rule, not the default-credential
+// rule (the password was not a default), not the brute-force rules (the login
+// succeeded). The commonest way a small business is taken over was unwatched.
+{
+  const compile915 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `915: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `915: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const mi = compile915("server/rules/pack03-powershell-advanced-attacks.ts", "Exposed Management Interface Accessed from Internet");
+
+  for (const [line, want, why] of [
+    ["1234: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: admin] [Source: 203.0.113.9] [localport: 22]", true,
+      "a Cisco enable session opened from a public address"],
+    ["logdesc=\"Admin login successful\" user=\"admin\" ui=\"https(203.0.113.9)\" srcip=203.0.113.9 status=\"success\"", true,
+      "…a FortiGate admin UI login"],
+    ["Connection user [admin] from [203.0.113.9] via [DSM] logged in successfully.", true,
+      "…the NAS administration console, which is where the backups are"],
+    ["php-fpm: /index.php: Successful login for user 'admin' from: 203.0.113.9", true, "…pfSense's webConfigurator"],
+    ["UniFi: admin login successful from 203.0.113.9", true, "…a UniFi controller"],
+    ["sshd[1234]: Accepted password for admin from 203.0.113.9 port 51234 ssh2", true,
+      "…and a PASSWORD accepted for an administrative account over SSH from the open internet"],
+    // THE ADDRESS IS THE WHOLE TEST, so the same six events from inside are not findings.
+    ["1240: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: admin] [Source: 10.0.0.5] [localport: 22]", false,
+      "the same router administered from inside the network, which is every change window"],
+    ["php-fpm: /index.php: Successful login for user 'admin' from: 192.168.1.50", false, "…the firewall UI from the LAN"],
+    ["sshd[1241]: Accepted password for admin from 192.168.1.50 port 51234 ssh2", false, "…and an admin SSH login from the LAN"],
+    ["Connection user [jdoe] from [192.168.1.61] via [SMB] logged in successfully.", false,
+      "a NAS FILE-SHARE login, which is `via [SMB]` and not the administration console"],
+    // The address alone does not settle this one, so it is what pins the DSM test:
+    // a file-share login FROM THE INTERNET is a real finding and not this rule's —
+    // this rule's claim is the management plane, and a rule whose scope drifts to
+    // cover everything adjacent is a rule nobody can tune. (Nothing else in the
+    // library owns it today; that is recorded in the rule, not papered over here.)
+    ["Connection user [jdoe] from [203.0.113.77] via [SMB] logged in successfully.", false,
+      "…and the same file-share login from a PUBLIC address, which is a different rule's business"],
+    // Without the condition that a record carry an address at all, a controller
+    // that logs a login and no peer would fire: the negation has nothing to refuse.
+    ["UniFi: admin login successful", false,
+      "an administrative login with NO address in the record, where an exposure test has nothing to test"],
+    // The two cases that would otherwise make this rule unusable for anyone with
+    // a cloud server or a mesh VPN.
+    ["sshd[5121]: Accepted publickey for admin from 203.0.113.50 port 51234 ssh2", false,
+      "a KEY-based admin login from a public office address — ordinary practice, and why branch 6 requires `Accepted password`"],
+    ["sshd[5131]: Accepted password for admin from 100.101.102.103 port 51234 ssh2", false,
+      "…and a management login over a mesh VPN, because Tailscale and every carrier NAT live in 100.64.0.0/10"],
+  ] as Array<[string, boolean, string]>) {
+    ok(mi.fires(line) === want, `915: the exposure rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // The externality test must stay a NEGATION of the private ranges rather than a
+  // guess at which public addresses the customer owns — the same reason the
+  // forwarding rule's hardcoded `@(?!corp\.)` was removed two dozen releases ago.
+  ok(mi.neg.some((r) => /192\\\.168\\\./.test(r.source) && /169\\\.254/.test(r.source)),
+    "915: …and the test is RFC 1918 and friends, not a hardcoded guess at the customer's own range");
+  ok(mi.pos.some((r) => /\\d\{1,3\}/.test(r.source)),
+    "915: …and the record must actually carry an address, or the negation has nothing to refuse");
+
+  {
+    const rules = stripComments(readRuleSource());
+    ok(!rules.includes('name: "Default Password in Use on Network Device"'),
+      "915: the duplicate default-password rule is withdrawn from the packs");
+    ok(/"Default Password in Use on Network Device":\s*null/.test(read("server/outOfBoxRules.ts")),
+      "915: …and declared, so its rows are withdrawn rather than orphaned");
+    ok(rules.includes('name: "Default Credentials Used on Network Device"'),
+      "915: …while the rule that actually reads a factory credential stays, because it is the one that fires");
+    const bl = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(bl !== null && Number(bl[1]) <= 325,
+      `915: …and the prose-chain baseline came down with this batch  [${bl?.[1] ?? "absent"}]`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -337,21 +337,19 @@ export const RULES_PACK10: SeedRule[] = [
   },
 
   // ── Security Posture & Hygiene Monitoring ─────────────────────────────────
-  {
-    name: "Default Password in Use on Network Device",
-    description: "Detects network devices authenticated with known default credentials.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(default.*password.*network.*device|cisco.*default.*enable.*password|router.*default.*credential.*auth|switch.*admin.*default.*password|network.*device.*factory.*cred.*auth)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Network Device Default Password Still in Use",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.001"],
-  },
+  // WITHDRAWN: "Default Password in Use on Network Device". Five prose chains —
+  // `default.*password.*network.*device`, `cisco.*default.*enable.*password`,
+  // `network.*device.*factory.*cred.*auth` — needing a switch to state, in one
+  // free-text line and in that word order, that the password it just accepted was
+  // the factory one.
+  //
+  // It was also a duplicate. `Default Credentials Used on Network Device` claims
+  // the same technique at the same severity and does it properly: it reads a
+  // default password visibly accepted (`password=admin`), a factory account name
+  // nobody deploys on purpose (`ubnt`, `cisco`, `dahua`, the numeric Hikvision
+  // accounts), or the device's own "default password" verdict. Measured on
+  // `Accepted password for ubnt from 203.0.113.9`, that rule fires and this one
+  // does not. Declared in RETIRED_RULE_NAMES.
   {
     name: "Exposed RDP Port on Internet",
     description: "Detects internet-facing RDP (port 3389) connections from public IP addresses.",
