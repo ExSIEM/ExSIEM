@@ -2865,6 +2865,13 @@ jobs:
       # created, by id, LIMIT 1.
       - name: Posting a comment returns the comment you posted, not the newest one on the case
         run: npx tsx tests/case-comment-returns-its-own-row.test.ts
+      # The per-tenant API quota is fair-share BETWEEN tenants; a single-
+      # organisation install is not rate-limited against itself (its old
+      # 1,000/min default measured as ~40 active analysts for one SOC). An
+      # explicit api_quota_per_minute still wins; mssp still inherits the
+      # (now 10,000/min) default; a read error fails closed.
+      - name: A single-organisation install is not quota-limited against itself; shared servers still are
+        run: npx tsx tests/tenant-quota-single-org-unlimited.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

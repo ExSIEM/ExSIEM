@@ -56,7 +56,8 @@ const STAGGER_MS = parseInt(arg("stagger-ms", "2000"), 10);
 const REPORT = arg("report", "");
 const JSON_OUT = arg("json", "");
 const DIAG = argv.includes("--diag");
-// --quota default → the seeded tenant inherits TENANT_DEFAULT_QUOTA (1000/min unless the env overrides it);
+// --quota default → the seeded tenant inherits TENANT_DEFAULT_QUOTA (10000/min unless the env overrides it;
+//                   on a single-organisation install the tenant quota is skipped entirely, see server/tenantQuotas.ts);
 // --quota 0       → the documented "trusted internal" setting (tenants.api_quota_per_minute = 0, unlimited);
 // --quota N       → an explicit per-tenant limit, as a superadmin would set it.
 const QUOTA = arg("quota", "default");
@@ -408,7 +409,7 @@ async function main() {
     const t0 = performance.now();
     const seeded = await seed(maxAnalysts, CASES);
     if (QUOTA !== "default") await pool.query(`UPDATE tenants SET api_quota_per_minute = $1 WHERE id = $2`, [parseInt(QUOTA, 10), TENANT]);
-    const quotaLabel = QUOTA === "default" ? `default (TENANT_DEFAULT_QUOTA=${process.env.TENANT_DEFAULT_QUOTA ?? "1000"}/min, shared by the whole tenant)` : QUOTA === "0" ? "0 = unlimited (trusted internal tenant)" : `${QUOTA}/min for this tenant`;
+    const quotaLabel = QUOTA === "default" ? `default (TENANT_DEFAULT_QUOTA=${process.env.TENANT_DEFAULT_QUOTA ?? "10000"}/min, shared by the whole tenant)` : QUOTA === "0" ? "0 = unlimited (trusted internal tenant)" : `${QUOTA}/min for this tenant`;
     console.log(`seeded ${maxAnalysts} analysts, ${CASES} cases (30% offense-linked), timeline + evidence rows in ${((performance.now() - t0) / 1000).toFixed(1)}s · tenant API quota: ${quotaLabel}`);
     const { analysts, caseIds } = seeded;
 
@@ -444,7 +445,7 @@ async function main() {
         await runShift(rec, ids, SECONDS, THINK_MS);
         const okReqs = [...rec.samples.values()].flat().filter((s) => s.status >= 200 && s.status < 300).length;
         const perAnalystPerMin = (okReqs / SECONDS) * 60 / N;
-        const quota = QUOTA === "default" ? parseInt(process.env.TENANT_DEFAULT_QUOTA ?? "1000", 10) : parseInt(QUOTA, 10);
+        const quota = QUOTA === "default" ? parseInt(process.env.TENANT_DEFAULT_QUOTA ?? "10000", 10) : parseInt(QUOTA, 10);
         const notes = [`measured pace: ${perAnalystPerMin.toFixed(0)} admitted requests/min per analyst at this think time`];
         if (quota > 0) notes.push(`→ a ${quota}/min tenant quota is exhausted by ~${Math.max(1, Math.floor(quota / perAnalystPerMin))} analysts working at this pace (or by ${Math.floor(quota / IDLE_REQ_PER_MIN.casePage)} analysts merely sitting on a case page, ${Math.floor(quota / IDLE_REQ_PER_MIN.queuePage)} on the queue page)`);
         return notes;
@@ -497,7 +498,7 @@ async function main() {
 
   const md = [
     `# Case management under concurrent analysts`, ``,
-    `Real routes (\`registerRoutes\` + \`registerCaseRoutes\`) in-process on Node ${process.version}, real PostgreSQL via \`DATABASE_URL\`, ${CASES} seeded cases (30% offense-linked, 0–6 timeline rows and 0–3 evidence rows each), ${SECONDS}s per timed scenario, think time ${THINK_MS} ms, tenant API quota: ${QUOTA === "default" ? `default (${process.env.TENANT_DEFAULT_QUOTA ?? "1000"}/min)` : QUOTA === "0" ? "unlimited" : `${QUOTA}/min`}. Latencies are end-to-end HTTP on loopback, nearest-rank percentiles, ms.`, ``,
+    `Real routes (\`registerRoutes\` + \`registerCaseRoutes\`) in-process on Node ${process.version}, real PostgreSQL via \`DATABASE_URL\`, ${CASES} seeded cases (30% offense-linked, 0–6 timeline rows and 0–3 evidence rows each), ${SECONDS}s per timed scenario, think time ${THINK_MS} ms, tenant API quota: ${QUOTA === "default" ? `default (${process.env.TENANT_DEFAULT_QUOTA ?? "10000"}/min)` : QUOTA === "0" ? "unlimited" : `${QUOTA}/min`}. Latencies are end-to-end HTTP on loopback, nearest-rank percentiles, ms.`, ``,
     ...results.flatMap((r) => [
       `## ${r.analysts} analysts — ${r.name}`, ``,
       `${r.requests} requests in ${r.seconds.toFixed(1)}s (${r.rps.toFixed(1)} req/s) · event-loop lag p95/max ${r.lag.p95.toFixed(1)}/${r.lag.max.toFixed(1)} ms · server pool max in use ${r.pool.maxTotal}/${r.pool.poolMax ?? "?"}, max waiting ${r.pool.maxWaiting} · ${r.transport} transport errors`, ``,

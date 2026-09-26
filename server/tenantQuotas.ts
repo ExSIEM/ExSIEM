@@ -33,9 +33,17 @@
  *
  * Operator controls:
  *   - Tenant has apiQuotaPerMinute column. NULL (unconfigured) → the default
- *     quota below; 0 → unlimited (see the "trusted internal" line). NULL is NOT
- *     unlimited — leaving it unset applies TENANT_DEFAULT_QUOTA, not a bypass.
- *   - Default per-tenant limit via TENANT_DEFAULT_QUOTA env (default 1000/min).
+ *     quota below; 0 → unlimited (see the "trusted internal" line). On a server
+ *     that tenants SHARE, NULL is NOT unlimited — leaving it unset applies
+ *     TENANT_DEFAULT_QUOTA, not a bypass.
+ *   - Default per-tenant limit via TENANT_DEFAULT_QUOTA env (default 10000/min;
+ *     it was 1000 until the concurrent-analyst benchmark in BENCHMARKS.md
+ *     measured that as ~40 active analysts for one SOC, with the console's own
+ *     polling spending 4–6 of them per minute per open tab).
+ *   - A SINGLE-ORGANISATION install (deployment shape single_org, or a lone
+ *     tenant with no shape chosen) is not fair-shared against itself: a NULL
+ *     column there means unlimited, and the per-user, per-IP and per-API-key
+ *     limiters remain. An explicit column value always wins.
  *   - Set tenant to 0 to mark "trusted internal" — bypasses quota.
  *
  * #StumpIndustriesLLC;)
@@ -49,7 +57,7 @@ import { ClusterRateLimiter, alignWindow } from "./clusterRateLimiter";
 
 const qlog = createChildLogger("tenant-quota");
 
-const DEFAULT_QUOTA = parseInt(process.env.TENANT_DEFAULT_QUOTA || "1000", 10);
+const DEFAULT_QUOTA = parseInt(process.env.TENANT_DEFAULT_QUOTA || "10000", 10);
 const WINDOW_MS = 60_000; // 1-minute fixed window (resets on the boundary)
 
 interface TenantBucket {
@@ -94,12 +102,42 @@ async function ensureQuotaColumn(): Promise<void> {
   }
 }
 
+// ── A single-organisation install is not rate-limited against itself ─────────
+// The quota is fair-share BETWEEN tenants. With one tenant there is nobody to
+// be fair to, so a NULL column on a single_org deployment — or on the lone
+// tenant of an install that never chose a shape — means unlimited; the
+// per-user, per-IP and per-API-key limiters still apply. Read here rather
+// than through readinessRoutes.getDeploymentShape: that module imports
+// security.ts, which imports this one. Fails CLOSED — a read error keeps the
+// quota in force — and is cached like the limit (env-overridable for tests,
+// the same precedent TENANT_QUOTA_MAX_BUCKETS set).
+const SHAPE_CACHE_TTL_MS = Math.max(0, parseInt(process.env.TENANT_QUOTA_SHAPE_TTL_MS || String(5 * 60_000), 10) || 0);
+let _singleOrg: { value: boolean; at: number } | null = null;
+async function isSingleOrgDeployment(): Promise<boolean> {
+  const now = Date.now();
+  if (_singleOrg && now - _singleOrg.at < SHAPE_CACHE_TTL_MS) return _singleOrg.value;
+  let value = false;
+  try {
+    const r: any = await db.execute(sql`SELECT value FROM system_settings WHERE key = 'deployment_shape' LIMIT 1`);
+    const shape = (r.rows ?? r)[0]?.value;
+    if (shape === "single_org") value = true;
+    else if (shape !== "mssp") {
+      const t: any = await db.execute(sql`SELECT count(*)::int AS n FROM tenants`);
+      value = Number((t.rows ?? t)[0]?.n ?? 0) <= 1;
+    }
+  } catch {
+    value = false;
+  }
+  _singleOrg = { value, at: now };
+  return value;
+}
+
 async function fetchTenantLimit(tenantId: string): Promise<number> {
   await ensureQuotaColumn();
   try {
     const rows = await db.execute(sql`SELECT api_quota_per_minute AS q FROM tenants WHERE id = ${tenantId} LIMIT 1`);
     const q = (rows as any).rows[0]?.q;
-    if (q === null || q === undefined) return DEFAULT_QUOTA;
+    if (q === null || q === undefined) return (await isSingleOrgDeployment()) ? 0 : DEFAULT_QUOTA;
     const n = Number(q);
     return Number.isFinite(n) ? n : DEFAULT_QUOTA;
   } catch {

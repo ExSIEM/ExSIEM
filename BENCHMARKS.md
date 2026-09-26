@@ -192,14 +192,14 @@ case as 50 people — which rescores it and reconciles its SLA on every read —
 *faster* than opening 50 different ones under the same load (132 vs 320 ms p95): the
 row-level serialisation is short and the row is hot in cache.
 
-### The limit you will actually hit first: the per-tenant API quota
+### The limit you would have hit first: the per-tenant API quota (changed because of this run)
 
-Every request is counted against `TENANT_DEFAULT_QUOTA` (**1,000 requests/minute
-per tenant**, see [docs/CONFIGURATION.md](docs/CONFIGURATION.md)). For a single-
-organisation install that is the **whole SOC's** budget, and the UI spends it on
-its own: the Cases page polls the queue and the summary every 30 s (4/min per open
-tab), a Case page polls the case every 30 s and its SOAR runs every 15 s (6/min).
-Measured with the quota at its default:
+Every request is counted against `TENANT_DEFAULT_QUOTA` — **1,000 requests/minute
+per tenant when this was measured** (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md)).
+For a single-organisation install that was the **whole SOC's** budget, and the UI
+spends it on its own: the Cases page polls the queue and the summary every 30 s
+(4/min per open tab), a Case page polls the case every 30 s and its SOAR runs
+every 15 s (6/min). Measured with the quota at that default:
 
 | Pace | Analysts | Demand | Admitted | Rejected with `429 tenant_quota_exceeded` |
 |---|---:|---:|---:|---|
@@ -211,11 +211,17 @@ Measured with the quota at its default:
 Once the budget is spent, **every analyst in the tenant** is refused for the rest
 of the minute ("Retry after 41s"); the query client retries 429s, so the console
 shows spinners rather than errors. Rule of thumb from these numbers: budget
-**≈25 requests/min per active analyst plus 4–6/min per idle open tab**, so the
-default supports roughly **35–40 active analysts**. A larger SOC sets the tenant's
-`api_quota_per_minute` (superadmin, `PATCH /api/tenants/:id`; `0` = unlimited) or
-raises `TENANT_DEFAULT_QUOTA` — the hardware above was nowhere near its ceiling
-when the quota tripped.
+**≈25 requests/min per active analyst plus 4–6/min per idle open tab**, so a
+1,000/min default supported roughly **35–40 active analysts** — while the hardware
+above was nowhere near its ceiling when the quota tripped.
+
+**What changed because of this measurement:** a single-organisation install
+(deployment shape `single_org`, or a lone tenant with no shape chosen) now skips
+the tenant quota entirely — with one tenant there is nobody to be fair to, and the
+per-user, per-IP and per-API-key limits remain — and the default for servers that
+tenants share is **10,000/min**. A shared (MSSP) server still caps a tenant whose
+`api_quota_per_minute` is `NULL` at that default; set the column (superadmin,
+`PATCH /api/tenants/:id`; `0` = unlimited) to override per tenant.
 
 ### What the wait-event sampler saw
 

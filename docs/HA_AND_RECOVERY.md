@@ -122,7 +122,7 @@ DATABASE_URL=postgres://…  npx tsx tests/ingestion-load.bench.ts 40000 5000
 - **Batch writer** spills-then-drops on lane/global saturation (`GLOBAL_QUEUE_MAX` 900k; 3M in fast-lane).
 - **Gate** applies a per-source EPS cap (`logGate.ts` `checkSourceRate`, `rate-blocked`/`rate-tighten`).
 - **HTTP** `apiLimiter` 500/15min per `${ip}:${userId}`; `authLimiter` 5/15min; `aiSearchLimiter` 10/5min.
-- **Per-tenant quota** `TENANT_DEFAULT_QUOTA` 1000/min (0 = unlimited; per-tenant `api_quota_per_minute`).
+- **Per-tenant quota** `TENANT_DEFAULT_QUOTA` 10000/min between tenants sharing a server; skipped on a single-organisation install (0 = unlimited; per-tenant `api_quota_per_minute`).
 - **Capacity monitor** exposes state/queueDepth/enqueueRate/drainRate at `/metrics` and `/api/health`.
 
 ### Sizing quick-reference
