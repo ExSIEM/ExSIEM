@@ -2956,6 +2956,10 @@ jobs:
       # Live: sort=risk|severity on GET /api/offenses ranks the whole active set.
       - name: The priority lists rank every active offense, not the 50 most recently touched
         run: npx tsx tests/priority-lists-rank-every-offense.test.ts
+      # SIEM Alerts bulk toasts read `data.updated || selection.size`, so a truthful
+      # 0 became the selection size. Live: updated is the rows the route changed.
+      - name: The bulk alert toasts report the server's count, never the selection size
+        run: npx tsx tests/bulk-alert-toasts-report-the-count.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

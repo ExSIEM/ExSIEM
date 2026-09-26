@@ -204,10 +204,23 @@ export default function SIEMAlerts() {
   const queryClient = useQueryClient();
   const { subscribe } = useWebSocket();
 
+  // The bulk routes answer { updated: N } — the rows the server actually
+  // changed, which is fewer than the selection when a selected alert is no
+  // longer in this tenant (deleted meanwhile, or the list was stale across a
+  // tenant switch). `data?.updated || size` read a truthful 0 as "use the
+  // selection size": "Acknowledged 5 alerts" when nothing changed. The toast
+  // now reports the server's count against the request, and is not a success
+  // when nothing was updated.
+  const bulkOutcome = (verb: string, data: any, requested: number) => {
+    const n = Number(data?.updated ?? 0);
+    if (n === 0) return { title: `No alerts ${verb}`, description: `None of the ${requested} selected are in this tenant any more — refresh the list.`, variant: "destructive" as const };
+    if (n < requested) return { title: `${verb[0].toUpperCase()}${verb.slice(1)} ${n} of ${requested} alerts`, description: `${requested - n} of the selection are no longer in this tenant — refresh the list.` };
+    return { title: `${verb[0].toUpperCase()}${verb.slice(1)} ${n} alert${n === 1 ? "" : "s"}` };
+  };
   const bulkAcknowledge = useMutation({
     mutationFn: () => apiJson<any>("/api/alerts/bulk/acknowledge", "POST", { alertIds: [...selectedAlertIds] }),
     onSuccess: (data: any) => {
-      toast({ title: `Acknowledged ${data?.updated || selectedAlertIds.size} alerts` });
+      toast(bulkOutcome("acknowledged", data, selectedAlertIds.size));
       setSelectedAlertIds(new Set());
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
     },
@@ -217,7 +230,7 @@ export default function SIEMAlerts() {
   const bulkClose = useMutation({
     mutationFn: () => apiJson<any>("/api/alerts/bulk/close", "POST", { alertIds: [...selectedAlertIds] }),
     onSuccess: (data: any) => {
-      toast({ title: `Closed ${data?.updated || selectedAlertIds.size} alerts` });
+      toast(bulkOutcome("closed", data, selectedAlertIds.size));
       setSelectedAlertIds(new Set());
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
     },
@@ -227,7 +240,7 @@ export default function SIEMAlerts() {
   const bulkEscalate = useMutation({
     mutationFn: () => apiJson<any>("/api/alerts/bulk/escalate", "POST", { alertIds: [...selectedAlertIds] }),
     onSuccess: (data: any) => {
-      toast({ title: `Escalated ${data?.updated || selectedAlertIds.size} alerts` });
+      toast(bulkOutcome("escalated", data, selectedAlertIds.size));
       setSelectedAlertIds(new Set());
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
     },
