@@ -130,6 +130,128 @@ That is exactly why this benchmark exists and runs the real pipeline instead of 
 
 ---
 
+## Case management under concurrent analysts (measured 2026-09-26)
+
+The question this answers: *what happens when a whole SOC works the case queue at
+once?* `tools/bench-case-analysts.ts` boots the real Express app in-process, seeds
+one tenant with N analysts (distinct users) and 2,000 cases (30% offense-linked,
+0–6 timeline rows and 0–3 evidence rows each), and drives the same requests the
+Cases and Case Detail pages issue: queue + summary tiles + assignee list on mount,
+open a case, comment, take next, change status/priority, search, assign, page,
+resolve. Every write goes through the real routes, so every open rescores the
+case, every comment bumps the counters, and every take-next contends on
+`FOR UPDATE SKIP LOCKED`.
+
+```bash
+DATABASE_URL=… npx tsx tools/bench-case-analysts.ts --quota 0 --profiles 10,25,50 --cases 2000 --seconds 20 --think-ms 300 --diag
+```
+
+| | |
+|---|---|
+| Hardware | 4 vCPU / 16 GB container, Node 22, **one** server worker (production runs up to 8) |
+| Postgres | 16, stock, on the **same** box; `pg_test_fsync` ≈ 0.2 ms per commit |
+| Transport | loopback HTTP; latencies are end-to-end as the browser would see them minus the network |
+| Method | nearest-rank percentiles, ms; 20 s per timed scenario; analysts start staggered over 2 s |
+
+### Humanlike pace — one action every ~0.45 s per analyst (≈225 requests/min each, a fast clicker)
+
+| Analysts | req/s | Open case p50 / p95 | Comment | Queue page | Take next | Status / priority | Search |
+|---:|---:|---|---|---|---|---|---|
+| 10 | 38 | **10 / 20** | 8 / 15 | 11 / 34 | 11 / 15 | 11 / 20 | 27 / 39 |
+| 25 | 93 | **9 / 21** | 8 / 18 | 10 / 18 | 10 / 21 | 9 / 21 | 28 / 47 |
+| 50 | 183 | **15 / 47** | 15 / 43 | 14 / 32 | 12 / 42 | 16 / 44 | 41 / 69 |
+
+Zero server errors, zero transport errors, no DB-pool waiting at any size.
+
+### Saturation — no think time at all (the ceiling of this box)
+
+| Analysts | req/s | Open case p50 / p95 | Comment | Queue page | Take next | Status / priority | Search |
+|---:|---:|---|---|---|---|---|---|
+| 10 | 241 | 49 / 75 | 41 / 62 | 29 / 46 | 45 / 68 | 41 / 67 | 56 / 78 |
+| 25 | 279 | 120 / 160 | 96 / 128 | 59 / 82 | 101 / 144 | 95 / 137 | 88 / 124 |
+| 50 | 306 | 250 / 320 | 195 / 258 | 112 / 164 | 95 / 142 | 181 / 254 | 162 / 222 |
+
+Throughput plateaus at **~300 requests/s** whatever the analyst count — that is the
+4-vCPU box saturating (Postgres CPU on the queue page's `SELECT` + `COUNT(*)`, plus
+WAL commits), not a lock or a pool limit: event-loop lag stayed under 60 ms and the
+50-connection pool never queued more than 18 requests. Latency under saturation is
+queueing, and it scales with hardware.
+
+### Concurrency correctness — the part a single-user test cannot show
+
+| Scenario | 10 | 25 | 50 |
+|---|---|---|---|
+| **Everyone presses "Take next" in the same instant** — distinct cases handed out | 10 / 10 | 25 / 25 | 50 / 50 |
+| …p95 of that press | 65 ms | 120 ms | 133 ms |
+| **Everyone opens the SAME hot case at once** (5 rounds) — p50 / p95 | 28 / 30 ms | 60 / 70 ms | 116 / 132 ms |
+| `activity_count` / `evidence_count` vs the real rows after ~40,000 concurrent writes | exact | exact | exact |
+
+`FOR UPDATE SKIP LOCKED` held at 50 simultaneous presses: no two analysts were handed
+the same case, and every hand-out was reflected in `assigned_to`. Opening the same
+case as 50 people — which rescores it and reconciles its SLA on every read — was
+*faster* than opening 50 different ones under the same load (132 vs 320 ms p95): the
+row-level serialisation is short and the row is hot in cache.
+
+### The limit you will actually hit first: the per-tenant API quota
+
+Every request is counted against `TENANT_DEFAULT_QUOTA` (**1,000 requests/minute
+per tenant**, see [docs/CONFIGURATION.md](docs/CONFIGURATION.md)). For a single-
+organisation install that is the **whole SOC's** budget, and the UI spends it on
+its own: the Cases page polls the queue and the summary every 30 s (4/min per open
+tab), a Case page polls the case every 30 s and its SOAR runs every 15 s (6/min).
+Measured with the quota at its default:
+
+| Pace | Analysts | Demand | Admitted | Rejected with `429 tenant_quota_exceeded` |
+|---|---:|---:|---:|---|
+| fast clicker (0.45 s) | 10 | ~2,400 /min | 505 in 20 s | 288 (36%) |
+| fast clicker | 25 | ~9,000 /min | 529 in 20 s | 2,460 (**82%**) |
+| human (one action per ~4.5 s, ≈26 req/min each) | 25 | ~650 /min | ~600 in 60 s | 44 (7%, the run straddled a window boundary) |
+| human | 50 | ~1,300 /min | 565 in 60 s | 837 (**60%**) |
+
+Once the budget is spent, **every analyst in the tenant** is refused for the rest
+of the minute ("Retry after 41s"); the query client retries 429s, so the console
+shows spinners rather than errors. Rule of thumb from these numbers: budget
+**≈25 requests/min per active analyst plus 4–6/min per idle open tab**, so the
+default supports roughly **35–40 active analysts**. A larger SOC sets the tenant's
+`api_quota_per_minute` (superadmin, `PATCH /api/tenants/:id`; `0` = unlimited) or
+raises `TENANT_DEFAULT_QUOTA` — the hardware above was nowhere near its ceiling
+when the quota tripped.
+
+### What the wait-event sampler saw
+
+`--diag` samples `pg_stat_activity` every 100 ms. Under load the busiest sessions
+were the queue page's `SELECT … FROM cases` and its `COUNT(*)` for `X-Total-Count`
+(both scale with the tenant's case count — 2,000 here), then WAL commits on
+`case_activities` inserts and the counter/score updates. Two things worth knowing:
+
+- **Gamification credit holds a connection idle-in-transaction.** During saturation
+  ~30% of samples showed a `soc_scored_actions` / `soc_analyst_metrics` transaction
+  sitting `idle in transaction` — the fire-and-forget resolve credit awaits JS work
+  inside an open transaction. It never failed a request here, but it is pool
+  pressure a burst of resolves does not need.
+- **`POST /api/cases/:id/activities` reads the whole timeline to return one row.**
+  It selects every activity on the case with no `LIMIT` and answers with the first.
+  Invisible with the 0–6 rows seeded here; a case with thousands of timeline rows
+  pays for all of them on every comment.
+
+### Honesty notes
+
+- **One box, one worker.** Node and Postgres shared 4 vCPUs, and the app ran a
+  single worker; a production cluster runs up to 8 and a separate database host,
+  so the ~300 req/s ceiling is a floor. The tenant quota is counted fleet-wide and
+  does **not** grow with workers.
+- **Loopback, stubbed session.** No TLS, no WAN, and the session middleware was
+  replaced by a per-request header so each simulated analyst is a distinct DB
+  user; `isAuthenticated`'s cached user lookup and tenant-policy read still ran.
+- **Small estate.** 2,000 cases with short timelines. The queue query's cost
+  grows with the tenant's case count; re-run with `--cases 100000` before quoting
+  these numbers for a large backlog.
+- **No SLA sweeper.** The once-a-minute breach sweep and stale-score rescore that
+  production runs were not started; they add a bounded background write per minute.
+- **Run on a quiet box.** The first attempt ran alongside a full `tsc` and
+  reported 600–1,300 ms writes; on an idle box the same sequence measured 22–26 ms.
+  The tool cannot tell the difference — you have to.
+
 ## Appendix: staging-mode ingest (measured 2026-08-26)
 
 A separate measurement of the `SYSLOG_STAGING_TABLE=true` ingest mode, run

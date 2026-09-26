@@ -27,6 +27,7 @@ pricing, no license key.
 | Cost of retaining **1 billion events for a month** (S3 list price) | **$0.95** (Glacier IR: $0.17) |
 | 95-day investigation across all three tiers (download + decrypt + merge) | **719–745 ms p50** |
 | Recent-window search | **4 ms p50** |
+| 50 analysts working the case queue at once (humanlike pace, 4 vCPU) | **15 ms p50 / 47 ms p95** to open a case, 0 errors, 50 simultaneous "Take next" → 50 distinct cases |
 
 Need more than ~25k EPS on one node? `SYSLOG_STAGING_TABLE=true` switches batch
 ingest to an unlogged staging table with a background drain — measured 7.6×
