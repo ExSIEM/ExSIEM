@@ -240,6 +240,11 @@ app.get("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, enforceTenantIso
   }
 });
 
+/** Every cached anomaly page for the tenant (any profile/status/limit variant). */
+const clearAnomalyListCache = (tenantId: string | undefined): void => {
+  if (tenantId) CacheService.getInstance().deletePattern('query', `^ueba-anomalies:${tenantId}:`);
+};
+
 app.patch("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
   try {
     const tenantId = (req as any).tenantId;
@@ -249,6 +254,10 @@ app.patch("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, requireAnalyst
     if (!assertTenantAccess(req, res, (existing as any).tenantId, "Anomaly")) return;
     const updateData = insertUebaAnomalySchema.partial().omit({ tenantId: true }).parse(req.body);
     const anomaly = await storage.updateUebaAnomaly(req.params.id, updateData);
+    // The list GET above serves a 15-second cache; the page invalidates and
+    // refetches right after this answer, and was answered with the row's OLD
+    // status — "new" with Investigate still enabled, inviting a second click.
+    clearAnomalyListCache(tenantId);
     res.json(anomaly);
   } catch (error: any) {
     routeLog.error(`Error updating UEBA anomaly: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -291,6 +300,7 @@ app.post("/api/ueba/anomalies/:id/feedback", apiLimiter, isAuthenticated, requir
     if (!anomaly) return;
     await recordAnomalyFeedback(anomaly, verdict, (req as any).tenantId);
     await storage.updateUebaAnomaly(req.params.id, { status: verdict } as any);
+    clearAnomalyListCache((req as any).tenantId); // same reason as the PATCH above
     res.json({ success: true, learned: true });
   } catch (error: any) {
     routeLog.error(`Anomaly feedback error: ${error?.message ?? String(error)}`, { stack: error?.stack });
