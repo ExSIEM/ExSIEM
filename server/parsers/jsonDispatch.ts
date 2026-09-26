@@ -3782,11 +3782,17 @@ export function parseJSON(line: string): NormalizedLog | null {
     // The nested and case-variant reads live in a bounded module — see
     // server/parsers/jsonFallbackFields.ts for what may be added to them.
     const { srcIp: _nestedSrcIp, dstIp: _nestedDstIp, user: _nestedUser,
-            caseSrcIp: _caseSrcIp, caseUser: _caseUser, action: _nestedAction } = jsonFallbackFields(obj);
+            caseSrcIp: _caseSrcIp, caseUser: _caseUser, action: _nestedAction,
+            level: _altLevel } = jsonFallbackFields(obj);
     return {
       timestamp: _ts,
       source: _str(obj.source) || _str(obj.hostname) || _str(obj.host) || _str(obj.service) || "json",
-      level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level) || _str(obj.s) || "info"),
+      // `_altLevel` is last, so a product that states `level` or `severity`
+      // outright is unaffected. Without it everything else came out `info` —
+      // and the schema requires a level, so that was a confident wrong value
+      // sitting below every alerting threshold, not an empty field.
+      level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level)
+        || _str(obj.s) || _altLevel || "info"),
       category: _houseCategory(obj.category) || _houseCategory(obj.type) || _houseCategory(obj.facility) || _houseCategory(obj?.event?.category) || _houseCategory(obj.c) || "application",
       message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
       sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _caseSrcIp || _nestedSrcIp),

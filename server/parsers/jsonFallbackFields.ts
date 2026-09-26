@@ -40,6 +40,8 @@ export interface JsonFallbackFields {
   caseUser: string | undefined;
   /** Action from a nested path. */
   action: unknown;
+  /** Severity under a case variant, a nested path, or the syslog code. */
+  level: string | undefined;
 }
 
 /**
@@ -99,6 +101,51 @@ function _fromEnvelope(obj: any, keys: readonly string[], subKeys: readonly stri
         if (v) return v;
       }
     }
+  }
+  return undefined;
+}
+
+/**
+ * Severity, wherever the product put it.
+ *
+ * The fallback read exactly two spellings — `level` and `severity` — and the
+ * schema REQUIRES a level, so everything else did not go missing, it came out
+ * `info`. That is worse than an absent field: an empty field cannot be counted,
+ * but a confident `info` sits below every alerting threshold while the product
+ * plainly said ERROR. Measured: ECS `log.level`, ECS
+ * `log.syslog.severity.name`, OTel `severityText`, and even bare `Level`,
+ * `LogLevel` and `loglevel` all arrived as `info`.
+ *
+ * The strings are case and separator siblings of what is already accepted, plus
+ * OTel's `severityText`, and go through normalizeLevel like every other string.
+ *
+ * The one NUMBER accepted here is `log.syslog.severity.code`, and it is mapped
+ * explicitly rather than handed to normalizeLevel — because syslog numbers run
+ * the OTHER WAY. normalizeLevel reads a bare number on the CEF scale, where
+ * higher is worse (10 -> error, 0 -> debug); syslog severity 0 is an EMERGENCY
+ * and 7 is debug. Passing the code through would inv­ert it, turning an
+ * emergency into a debug line. The syslog3164 parser already decodes the PRI in
+ * the correct direction, which is where this mapping comes from.
+ *
+ * WHAT IS REFUSED, and why it is not an oversight:
+ *   - `event.severity` — ECS defines this as the PRODUCT's own severity and
+ *     fixes no direction for it, so any reading is a guess.
+ *   - `severityNumber` — OTel defines 1..24, which OVERLAPS the CEF range with
+ *     the opposite meaning at the bottom: OTel 4 is TRACE, the least severe
+ *     thing there is, while 4 on the CEF scale is a warning. A number alone
+ *     cannot say which scale it is on.
+ */
+const _SYSLOG_CODE_LEVEL = ["error", "error", "error", "error", "warn", "warn", "info", "debug"] as const;
+
+function _fallbackLevel(obj: any): string | undefined {
+  const named = _str(obj.Level) || _str(obj.LogLevel) || _str(obj.logLevel) || _str(obj.loglevel)
+    || _str(obj.Severity) || _str(obj.severityText) || _str(obj.SeverityText)
+    || _str(obj.severity_label) || _str(obj.severityLabel)
+    || _str(obj?.log?.level) || _str(obj?.log?.syslog?.severity?.name);
+  if (named) return named;
+  const code = obj?.log?.syslog?.severity?.code;
+  if (typeof code === "number" && Number.isInteger(code) && code >= 0 && code <= 7) {
+    return _SYSLOG_CODE_LEVEL[code];
   }
   return undefined;
 }
@@ -207,6 +254,7 @@ export function jsonFallbackFields(obj: any): JsonFallbackFields {
     dstIp: dstIp ?? envDstIp,
     user: user ?? envUser,
     caseSrcIp, caseUser, action,
+    level: _fallbackLevel(obj),
   };
 }
 

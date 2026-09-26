@@ -389,8 +389,18 @@ export function normalizeLevel(level: unknown): "error" | "warn" | "info" | "deb
   // rather than "3" lost its vendor, its level, its host and every field.
   //
   // Numbers are stringified rather than dropped, because the regexes below
-  // already understand the CEF/syslog numeric scale ("10"|"9"|"8" → error) —
-  // a numeric severity is meaningful input, not junk.
+  // already understand the CEF numeric scale ("10"|"9"|"8" → error) — a numeric
+  // severity is meaningful input, not junk.
+  //
+  // CEF only, and the distinction matters: this comment used to say
+  // "CEF/syslog", but SYSLOG severity runs the other way. On the CEF scale
+  // higher is worse, so 0 reads as debug and 10 as error, which is what happens
+  // here. On the syslog scale 0 is an EMERGENCY and 7 is debug, so the same
+  // mapping would invert it. A bare number carries no scale, and CEF's
+  // direction is the right default for one — but a field DEFINED as a syslog
+  // code must not come through here. `log.syslog.severity.code` is mapped
+  // explicitly in jsonFallbackFields for exactly that reason, and the
+  // syslog3164 parser decodes the PRI itself.
   const raw = level == null ? ""
     : typeof level === "string" ? level
     : typeof level === "number" || typeof level === "boolean" ? String(level)

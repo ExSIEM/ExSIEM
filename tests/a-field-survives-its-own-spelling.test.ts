@@ -405,6 +405,81 @@ for (const [col, key, val, why] of NOT_SIBLINGS) {
     `10: …and likewise for the actor (got ${JSON.stringify(bothUser?.user)})`);
 }
 
+// ── 11. Severity, and the two scales that run in opposite directions ────────
+//
+// The fallback read exactly two spellings, `level` and `severity`. The schema
+// REQUIRES a level, so everything else did not go missing — it came out `info`.
+// That is worse than an absent field: an empty one cannot be counted, but a
+// confident `info` sits below every alerting threshold while the product
+// plainly said ERROR. Measured: ECS `log.level`, ECS
+// `log.syslog.severity.name`, OTel `severityText`, and even bare `Level`,
+// `LogLevel` and `loglevel` all arrived as `info`.
+{
+  const lvl = (o: Record<string, unknown>) =>
+    (parseLogLine(JSON.stringify({ some_unique_marker_xyz: "v", ...o, msg: "x" })) as any)?.level;
+
+  for (const o of [
+    { level: "error" }, { severity: "error" }, { log_level: "error" },
+    { Level: "error" }, { LogLevel: "error" }, { logLevel: "error" }, { loglevel: "error" },
+    { Severity: "error" }, { severity_label: "ERROR" }, { severityLabel: "ERROR" },
+    { severityText: "ERROR" }, { SeverityText: "ERROR" },
+    { log: { level: "error" } }, { log: { syslog: { severity: { name: "err" } } } },
+  ]) {
+    ok(lvl(o) === "error",
+      `11: a stated ERROR reaches level from ${JSON.stringify(o)} (got ${JSON.stringify(lvl(o))})`);
+  }
+
+  // The syslog scale runs the OTHER WAY: 0 is an emergency, 7 is debug. The one
+  // number accepted here is a field DEFINED as that code, and it is mapped
+  // explicitly — handing it to normalizeLevel, which reads a bare number on the
+  // CEF scale where higher is worse, would turn an emergency into a debug line.
+  // These expectations match what the syslog3164 PRI decoder already produces.
+  const CODE: Array<[number, string]> = [
+    [0, "error"], [1, "error"], [2, "error"], [3, "error"],
+    [4, "warn"], [5, "warn"], [6, "info"], [7, "debug"],
+  ];
+  for (const [code, want] of CODE) {
+    const got = lvl({ log: { syslog: { severity: { code } } } });
+    ok(got === want,
+      `11: syslog severity code ${code} is ${want}, not the CEF reading of the same number ` +
+      `(got ${JSON.stringify(got)})`);
+  }
+  // The inversion, stated as its own assertion: code 0 must NOT be debug.
+  ok(lvl({ log: { syslog: { severity: { code: 0 } } } }) !== "debug",
+    `11: an emergency is not a debug line`);
+  ok(lvl({ log: { syslog: { severity: { code: 7 } } } }) !== "error",
+    `11: …and a debug line is not an emergency`);
+
+  // A code outside 0..7 is not a syslog code, so it is ignored rather than
+  // guessed at. Note this is protected twice over — the explicit range check,
+  // and the fact that indexing the table out of bounds yields undefined — so a
+  // sabotage that only removes the range check leaves these green. The sabotage
+  // that reds them is CLAMPING the index, which is the mistake a reader would
+  // actually make.
+  for (const code of [8, -1, 99, 3.5]) {
+    ok(lvl({ log: { syslog: { severity: { code } } } }) === "info",
+      `11: an out-of-range code (${code}) is ignored, not guessed (got ${JSON.stringify(lvl({ log: { syslog: { severity: { code } } } }))})`);
+  }
+
+  // Refused, and not an oversight.
+  ok(lvl({ event: { severity: 7 } }) === "info",
+    `11: ECS \`event.severity\` is refused — ECS defines it as the PRODUCT's own severity and ` +
+    `fixes no direction, so any reading is a guess (got ${JSON.stringify(lvl({ event: { severity: 7 } }))})`);
+  // The value here is 9, chosen so the assertion can actually fail. OTel 9 means
+  // INFO; read on the CEF scale the same number is an ERROR. A first draft used
+  // 17, which normalizeLevel maps to `info` anyway — so accepting the field
+  // changed nothing observable and the assertion was decoration. Found by
+  // sabotage, which is what the sabotage step is for.
+  ok(lvl({ severityNumber: 9 }) === "info",
+    `11: OTel \`severityNumber\` is refused — its 1..24 range OVERLAPS the CEF scale with the ` +
+    `opposite meaning (OTel 9 is INFO, but 9 read on the CEF scale is an ERROR), so a number ` +
+    `alone cannot say which scale it is on (got ${JSON.stringify(lvl({ severityNumber: 9 }))})`);
+
+  // And a product that states its level outright is unaffected by any of this.
+  ok(lvl({ level: "debug", Level: "error" }) === "debug",
+    `11: a stated \`level\` still wins over a case variant (got ${JSON.stringify(lvl({ level: "debug", Level: "error" }))})`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); fails.forEach((f) => console.log(`  - ${f}`)); process.exit(1); }
 console.log("\n✅ a field is read whichever way the vendor spelled its key");
