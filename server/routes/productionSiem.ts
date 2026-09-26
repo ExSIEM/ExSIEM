@@ -1511,18 +1511,17 @@ router.get("/alerts", isAuthenticated, requireScope("read:alerts"), enforceTenan
     const conditions: any[] = [eq(alerts.tenantId, tenantId)];
     if (severity && severity !== 'all') conditions.push(eq(alerts.severity, severity as any));
     if (status && status !== 'all') conditions.push(eq(alerts.status, status as any));
-    if (search) conditions.push(
+    if (search) conditions.push( // title, description, category: what the page's old client-side search matched
       or(
         ilike(alerts.title, `%${escapeLike(String(search))}%`),
-        ilike(alerts.description, `%${escapeLike(String(search))}%`)
+        ilike(alerts.description, `%${escapeLike(String(search))}%`),
+        ilike(alerts.category, `%${escapeLike(String(search))}%`)
       )
     );
 
-    // Run the page and the count in parallel — count goes against the
-    // SAME predicate so the UI can show "showing 50 of N" and pagination
-    // controls without a follow-up round-trip. The UI was previously
-    // guessing total via "if (rows.length === limit) maybeMore" which
-    // breaks on the last page.
+    // Page and count in parallel, against the SAME predicate, so the UI can
+    // show "N of M" and page without a follow-up round-trip (it used to guess
+    // via "rows.length === limit", which breaks on the last page).
     const [pageResult, countResult] = await Promise.all([
       db.select().from(alerts)
         .where(and(...conditions))

@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { coalesce } from "@/lib/coalesce";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -264,20 +264,49 @@ export default function SIEMAlerts() {
     return () => { unsubAlert(); unsubOffense(); flushAlerts.cancel(); flushOffenses.cancel(); };
   }, [subscribe, queryClient, toast]);
 
-  const alertQueryParams = new URLSearchParams({ limit: "200" });
+  // The search box used to filter the 200 newest rows in the browser, so on a
+  // tenant with thousands of alerts a search for "phishing" found only the
+  // matches among the newest 200 and there was no way to reach the rest. The
+  // route already searched title/description server-side, paged by offset and
+  // answered X-Total-Count; the page now uses all three. The term is debounced
+  // so a keystroke is not a request.
+  const [searchTerm, setSearchTerm] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setSearchTerm(searchQuery.trim()), 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
+  const ALERTS_FETCH = 200;
+  const alertQueryParams = new URLSearchParams({ limit: String(ALERTS_FETCH) });
   if (severityFilter !== "all") alertQueryParams.set("severity", severityFilter);
   if (statusFilter !== "all") alertQueryParams.set("status", statusFilter);
+  if (searchTerm) alertQueryParams.set("search", searchTerm);
 
-  const { data: alerts = [], isLoading, isError: alertsError } = useQuery<Alert[]>({
-    queryKey: ['/api/siem/alerts', severityFilter, statusFilter],
+  const {
+    data: alertPages, isLoading, isError: alertsError, fetchNextPage, hasNextPage, isFetchingNextPage,
+  } = useInfiniteQuery<{ items: Alert[]; total: number }>({
+    // Prefix-matches the ['/api/siem/alerts'] invalidations the mutations fire.
+    queryKey: ['/api/siem/alerts', severityFilter, statusFilter, searchTerm],
     // Tenant-aware: the raw request omitted X-Selected-Tenant, so the alert list
     // queried the default tenant and missed the selected tenant's alerts entirely.
-    queryFn: () => apiRequest(`/api/siem/alerts?${alertQueryParams}`, "GET").then((r: Response) => {
+    queryFn: async ({ pageParam }) => {
+      const r = await apiRequest(`/api/siem/alerts?${alertQueryParams}&offset=${pageParam}`, "GET");
       if (!r.ok) throw new Error(`Failed to fetch alerts: ${r.status}`);
-      return r.json();
-    }),
+      const items = await r.json();
+      const total = parseInt(r.headers.get("X-Total-Count") || "0", 10);
+      return { items: Array.isArray(items) ? items : [], total: Number.isFinite(total) ? total : 0 };
+    },
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, p) => n + p.items.length, 0);
+      return last.items.length === ALERTS_FETCH && loaded < last.total ? loaded : undefined;
+    },
     refetchInterval: 30_000,
   });
+  const alerts = useMemo(() => alertPages?.pages.flatMap((p) => p.items) ?? [], [alertPages]);
+  // The predicate's population on the server, which the header and the
+  // load-more control report; never the loaded subset dressed up as the total.
+  const alertsTotal = alertPages?.pages[0]?.total ?? alerts.length;
 
   const { data: metrics, isError: metricsError } = useQuery<any>({
     queryKey: ['/api/siem/metrics/realtime'],
@@ -335,17 +364,15 @@ export default function SIEMAlerts() {
 
   const safeAlerts = useMemo(() => (Array.isArray(alerts) ? alerts : []), [alerts]);
 
+  // The search is the server's (title, description, category); only the
+  // status/severity guards remain here, for rows a live event pushed in.
   const filteredAlerts = useMemo(() => {
-    const q = searchQuery.toLowerCase();
     return safeAlerts.filter((alert: Alert) => {
-      const matchesSearch = (alert?.title || '').toLowerCase().includes(q) ||
-                           (alert?.description || '').toLowerCase().includes(q) ||
-                           (alert?.source || '').toLowerCase().includes(q);
       const matchesStatus = statusFilter === "all" || alert?.status === statusFilter;
       const matchesSeverity = severityFilter === "all" || alert?.severity === severityFilter;
-      return matchesSearch && matchesStatus && matchesSeverity;
+      return matchesStatus && matchesSeverity;
     });
-  }, [safeAlerts, searchQuery, statusFilter, severityFilter]);
+  }, [safeAlerts, statusFilter, severityFilter]);
 
   // Cap what reaches the DOM. The list fetches limit:200 and mapped every row —
   // each one an expanding card with badges, action buttons, an AI-investigate
@@ -382,7 +409,7 @@ export default function SIEMAlerts() {
     ? ((mAlerts.byStatus.new ?? 0) + (mAlerts.byStatus.investigating ?? 0)
        + (mAlerts.byStatus.escalated ?? 0) + (mAlerts.byStatus.acknowledged ?? 0))
     : openAlerts.length;
-  const kpiTotal = mAlerts?.total ?? alerts.length;
+  const kpiTotal = mAlerts?.total ?? alertsTotal;
 
   const selectAll = () => {
     if (selectedAlertIds.size === filteredAlerts.length) setSelectedAlertIds(new Set());
@@ -525,7 +552,7 @@ export default function SIEMAlerts() {
             <Card data-testid="card-alerts-list">
               <CardHeader>
                 <CardTitle>
-                  {mode === "clustered" ? "Clustered Alerts" : `Alerts (${filteredAlerts.length})`}
+                  {mode === "clustered" ? "Clustered Alerts" : alertsTotal > filteredAlerts.length ? `Alerts (${filteredAlerts.length} of ${alertsTotal})` : `Alerts (${filteredAlerts.length})`}
                 </CardTitle>
                 <CardDescription>
                   {mode === "clustered"
@@ -579,7 +606,7 @@ export default function SIEMAlerts() {
                       data-testid="checkbox-select-all"
                       aria-label={`Select all ${filteredAlerts.length} alerts`}
                     />
-                    <span>Select all {filteredAlerts.length}</span>
+                    <span>Select all {filteredAlerts.length}{alertsTotal > filteredAlerts.length ? ` loaded (${alertsTotal - filteredAlerts.length} more on the server)` : ""}</span>
                   </div>
                 )}
 
@@ -776,6 +803,19 @@ export default function SIEMAlerts() {
                           data-testid="button-show-more-alerts"
                         >
                           Show more ({filteredAlerts.length - visibleAlerts.length} remaining)
+                        </Button>
+                      </div>
+                    )}
+                    {filteredAlerts.length <= visibleAlerts.length && hasNextPage && (
+                      <div className="flex justify-center pt-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void fetchNextPage()}
+                          disabled={isFetchingNextPage}
+                          data-testid="button-load-more-alerts"
+                        >
+                          {isFetchingNextPage ? "Loading…" : `Load ${Math.min(ALERTS_FETCH, alertsTotal - alerts.length)} more (${alertsTotal - alerts.length} on the server)`}
                         </Button>
                       </div>
                     )}

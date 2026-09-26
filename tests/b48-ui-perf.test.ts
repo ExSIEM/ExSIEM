@@ -123,7 +123,7 @@ console.log("\n=== PERF-03: /siem-alerts caps what reaches the DOM ===");
   // Two things the cap must NOT change.
   ok(/setSelectedAlertIds\(new Set\(filteredAlerts\.map\(\(a: Alert\) => a\.id\)\)\)/.test(page),
     "'Select all' still selects every FILTERED alert, not just the rendered window");
-  ok(/const kpiTotal = mAlerts\?\.total \?\? alerts\.length/.test(page),
+  ok(/const kpiTotal = mAlerts\?\.total \?\? alertsTotal/.test(page),
     "…and the KPI cards still read global totals from /metrics/realtime, not the list");
   ok(/useEffect\(\(\) => \{ setAlertsShown\(ALERTS_PAGE\); \}, \[searchQuery, statusFilter, severityFilter\]\)/.test(page),
     "changing a filter resets the window, so a narrowed search starts at the top");
