@@ -601,6 +601,18 @@ export default function UebaPage() {
     enabled: !!selectedUser?.id,
   });
 
+  // The detail panel renders the FRESHEST copy of the selected profile. `selectedUser`
+  // is the list card the analyst clicked — a snapshot — and it used to be what the
+  // header, the Watch/Stop Watching button and the stat tiles read. A PATCH that
+  // flipped is_watched refreshed the list and this details query, but nothing read the
+  // details for anything except the anomaly list, so the button kept its old label
+  // until the analyst clicked another card and came back. Prefer the details response
+  // when it is for the same profile; fall back to the snapshot until it lands (or when
+  // the response is an error body with no id).
+  const shownUser: UserProfile | null = selectedUser
+    ? (userDetails?.id === selectedUser.id ? { ...selectedUser, ...userDetails } : selectedUser)
+    : null;
+
   const updateAnomalyMutation = useMutation({
     mutationFn: async ({ id, status }: { id: string; status: string }) =>
       apiJson(`/api/ueba/anomalies/${id}`, "PATCH", { status }),
@@ -637,10 +649,17 @@ export default function UebaPage() {
 
   const watchUserMutation = useMutation({
     mutationFn: async ({ id, isWatched, reason }: { id: string; isWatched: boolean; reason?: string }) =>
-      apiJson(`/api/ueba/user-profiles/${id}`, "PATCH", { isWatched, watchReason: reason }),
-    onSuccess: () => {
+      apiJson<UserProfile>(`/api/ueba/user-profiles/${id}`, "PATCH", { isWatched, watchReason: reason }),
+    onSuccess: (updated) => {
+      // The route answers with the updated row. Apply it to the snapshot the panel
+      // falls back to and to the details cache, so the button flips on the click —
+      // the invalidation below re-fetches the list and the details behind it.
+      if (updated?.id) {
+        setSelectedUser((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev));
+        queryClient.setQueryData(["/api/ueba/user-profiles", updated.id], (old: UserProfile | undefined) => (old ? { ...old, ...updated } : old));
+      }
       queryClient.invalidateQueries({ queryKey: ["/api/ueba/user-profiles"] });
-      toast({ title: "User watch status updated" });
+      toast({ title: updated?.isWatched ? `Now watching ${updated.username}` : `Stopped watching ${updated?.username ?? "user"}` });
     },
     onError: (e: any) => {
       toast({ title: "Failed to update watch status", description: e?.message, variant: "destructive" });
@@ -880,49 +899,49 @@ export default function UebaPage() {
               </div>
 
               <div className="lg:col-span-2">
-                {selectedUser ? (
+                {shownUser ? (
                   <div className="space-y-4">
                     <Card>
                       <CardHeader>
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-4">
-                            <div className={`p-4 rounded-full ${getRiskColor(selectedUser.riskLevel)}`}>
+                            <div className={`p-4 rounded-full ${getRiskColor(shownUser.riskLevel)}`}>
                               <User className="h-8 w-8" />
                             </div>
                             <div>
-                              <CardTitle>{selectedUser.username}</CardTitle>
-                              <CardDescription>{selectedUser.email}</CardDescription>
+                              <CardTitle>{shownUser.username}</CardTitle>
+                              <CardDescription>{shownUser.email}</CardDescription>
                             </div>
                           </div>
                           <Button
-                            variant={selectedUser.isWatched ? "destructive" : "outline"}
+                            variant={shownUser.isWatched ? "destructive" : "outline"}
                             onClick={() => watchUserMutation.mutate({
-                              id: selectedUser.id,
-                              isWatched: !selectedUser.isWatched,
+                              id: shownUser.id,
+                              isWatched: !shownUser.isWatched,
                               reason: "Manual watch"
                             })}
                            disabled={!canAct || watchUserMutation.isPending}>
                             <Eye className="h-4 w-4 mr-2" />
-                            {selectedUser.isWatched ? "Stop Watching" : "Watch User"}
+                            {shownUser.isWatched ? "Stop Watching" : "Watch User"}
                           </Button>
                         </div>
                       </CardHeader>
                       <CardContent>
                         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
                           <div className="text-center p-3 bg-muted rounded-lg">
-                            <p className="text-2xl font-bold">{( selectedUser.riskScore ?? 0).toFixed(0)}</p>
+                            <p className="text-2xl font-bold">{( shownUser.riskScore ?? 0).toFixed(0)}</p>
                             <p className="text-xs text-muted-foreground">Risk Score</p>
                           </div>
                           <div className="text-center p-3 bg-muted rounded-lg">
-                            <p className="text-2xl font-bold">{selectedUser.anomalyCount30Days || 0}</p>
+                            <p className="text-2xl font-bold">{shownUser.anomalyCount30Days || 0}</p>
                             <p className="text-xs text-muted-foreground">Anomalies (30d)</p>
                           </div>
                           <div className="text-center p-3 bg-muted rounded-lg">
-                            <p className="text-2xl font-bold">{selectedUser.normalDevices?.length || 0}</p>
+                            <p className="text-2xl font-bold">{shownUser.normalDevices?.length || 0}</p>
                             <p className="text-xs text-muted-foreground">Known Devices</p>
                           </div>
                           <div className="text-center p-3 bg-muted rounded-lg">
-                            <p className="text-2xl font-bold">{selectedUser.normalLocations?.length || 0}</p>
+                            <p className="text-2xl font-bold">{shownUser.normalLocations?.length || 0}</p>
                             <p className="text-xs text-muted-foreground">Known Locations</p>
                           </div>
                         </div>
@@ -930,25 +949,25 @@ export default function UebaPage() {
                         <div className="grid grid-cols-2 gap-4 text-sm">
                           <div>
                             <p className="text-muted-foreground mb-1">Department</p>
-                            <p className="font-medium">{selectedUser.department || "Not specified"}</p>
+                            <p className="font-medium">{shownUser.department || "Not specified"}</p>
                           </div>
                           <div>
                             <p className="text-muted-foreground mb-1">Role</p>
-                            <p className="font-medium">{selectedUser.role || "Not specified"}</p>
+                            <p className="font-medium">{shownUser.role || "Not specified"}</p>
                           </div>
                           <div>
                             <p className="text-muted-foreground mb-1">Last Login</p>
                             <p className="font-medium">
-                              {selectedUser.lastLoginAt && !isNaN(new Date(selectedUser.lastLoginAt).getTime())
-                                ? new Date(selectedUser.lastLoginAt).toLocaleString()
+                              {shownUser.lastLoginAt && !isNaN(new Date(shownUser.lastLoginAt).getTime())
+                                ? new Date(shownUser.lastLoginAt).toLocaleString()
                                 : "Never"}
                             </p>
                           </div>
                           <div>
                             <p className="text-muted-foreground mb-1">Last Anomaly</p>
                             <p className="font-medium">
-                              {selectedUser.lastAnomalyAt && !isNaN(new Date(selectedUser.lastAnomalyAt).getTime())
-                                ? new Date(selectedUser.lastAnomalyAt).toLocaleString()
+                              {shownUser.lastAnomalyAt && !isNaN(new Date(shownUser.lastAnomalyAt).getTime())
+                                ? new Date(shownUser.lastAnomalyAt).toLocaleString()
                                 : "None"}
                             </p>
                           </div>
@@ -957,8 +976,8 @@ export default function UebaPage() {
                     </Card>
 
                     {/* Peer Comparison widget for selected user */}
-                    {selectedUser.id && (
-                      <PeerComparisonWidget userId={selectedUser.id} username={selectedUser.username} />
+                    {shownUser.id && (
+                      <PeerComparisonWidget userId={shownUser.id} username={shownUser.username} />
                     )}
 
                     <Card>
