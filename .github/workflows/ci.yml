@@ -2854,6 +2854,12 @@ jobs:
       # from its rows under concurrent writers, or if any request 5xxs.
       - name: Four analysts working the case queue at once get distinct cases and true counters
         run: npx tsx tools/bench-case-analysts.ts --quota 0 --profiles 4 --cases 80 --seconds 3 --stagger-ms 200 --scenarios burst,shift,idle
+      # POST /api/cases/:id/activities answered with the NEWEST row on the case
+      # (whole timeline read, ORDER BY created_at DESC, [0]) — under concurrent
+      # commenting that was another analyst's comment. It now returns the row it
+      # created, by id, LIMIT 1.
+      - name: Posting a comment returns the comment you posted, not the newest one on the case
+        run: npx tsx tests/case-comment-returns-its-own-row.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

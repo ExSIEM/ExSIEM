@@ -321,9 +321,10 @@ async function logActivity(
   performedBy: string | null,
   oldValue?: string,
   newValue?: string,
-) {
+): Promise<string> {
+  const id = randomUUID();
   await db.insert(caseActivities).values({
-    id: randomUUID(),
+    id,
     caseId,
     tenantId,
     activityType: activityType as any,
@@ -341,6 +342,7 @@ async function logActivity(
       updatedAt: new Date(),
     })
     .where(and(eq(cases.id, caseId), eq(cases.tenantId, tenantId)));
+  return id;
 }
 
 /** The timeline writer, for the ticket-sync module (notes about ticket movement). */
@@ -1892,7 +1894,7 @@ export function registerCaseRoutes(app: any) {
       if (!c) return;
       const tenantId = c.tenantId;
 
-      await logActivity(id, tenantId, resolvedType, cappedContent, userId);
+      const activityId = await logActivity(id, tenantId, resolvedType, cappedContent, userId);
 
       // A timeline entry IS a scoring input: `last_activity_at` drives the
       // staleness factor, worth up to 6 points. Without this, a case somebody
@@ -1902,14 +1904,18 @@ export function registerCaseRoutes(app: any) {
       // least.
       await rescoreCases([id]);
 
-      const activities = await db
+      // The row THIS request created, by id — not "the newest on the case". Under
+      // concurrent commenting the newest row by created_at is whichever analyst
+      // posted last, so the old ORDER BY answered one analyst with another's
+      // comment; it also read the whole timeline to do it. One row, by key.
+      const [created] = await db
         .select()
         .from(caseActivities)
-        .where(and(eq(caseActivities.caseId, id), eq(caseActivities.tenantId, tenantId)))
-        .orderBy(desc(caseActivities.createdAt));
+        .where(and(eq(caseActivities.id, activityId), eq(caseActivities.tenantId, tenantId)))
+        .limit(1);
 
       emitCaseEvent("updated", tenantId, { id, activity: true });
-      res.status(201).json(activities[0]);
+      res.status(201).json(created);
     } catch (error: any) {
       caseLog.error(`POST /api/cases/:id/activities failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to add activity" });
