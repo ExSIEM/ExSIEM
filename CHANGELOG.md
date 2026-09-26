@@ -3,6 +3,109 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1347.0] - 2026-09-26
+
+### Fixed
+
+- **An exfiltration alert on saving a file to the company's own OneDrive.**
+  `Large File Upload to External Storage` is titled *"to Personal Cloud Storage"* and
+  had no test for personal. A size condition had been added earlier, correctly, because
+  the host alone would alert on every saved document — but size does not separate the
+  corporate tenant from a private one. Measured, on a real Netskope record:
+
+  ```
+  app="Microsoft OneDrive for Business" url=https://corp-my.sharepoint.com/upload numbytes=104857600
+  ```
+
+  fired at HIGH, on the strength of `\bonedrive` inside the app name. A designer saving
+  a 100 MB deck to the company's own store is the most ordinary large transfer there is,
+  and an exfiltration alert on it is a rule a customer switches off in week one.
+
+  The vendors state which tenant it is, and that is what the negation reads: `for
+  Business`, Netskope's and Zscaler's `instance=`/`instance_id=`, and a
+  `*.sharepoint.com` host — a business tenant by construction, since the consumer
+  product is `onedrive.live.com`. `instance_id=personal`, which the same vendors write
+  for a private tenant on the same app, is deliberately still matched: that is the case
+  this rule exists for.
+
+- **A private repository going public was reported as a Google Drive sharing change.**
+  A GitHub audit record carries the same key Google does:
+
+  ```
+  {"action":"repo.access","actor":"jdoe","repo":"corp/payroll","visibility":"public"}
+  ```
+
+  and `Google Drive Permissions Shared Externally` read `"visibility":"public"` without
+  checking the product. Measured: that record — the payroll repository going public on
+  the open internet — raised **that rule, and only that rule**. A responder was sent to
+  look at Drive while the code sat on github.com, and the event itself was owned by
+  nobody. The repository vocabulary is excluded there now, and the positive still
+  matches the record, which is the point: the key alone was never enough.
+
+- **`Data Exfiltration via GitHub / GitLab Repository` → `Source Repository Made Public
+  or Exported`.** Its five branches wanted a git host to call a push sensitive
+  (`github.*push.*sensitive`, `git.*exfil.*external`). No platform writes that, and a
+  push is the wrong event to watch: developers push all day and an audit log cannot see
+  the diff. What a platform states exactly once is the moment the code stops being
+  private — `repo.access` with `visibility: public`, `project_export_started`, a
+  transfer out of the organisation. The rename is declared, so the row keeps its id and
+  its alert history.
+
+  `repo.destroy` is deliberately not read: a deleted repository is destruction rather
+  than disclosure, and the impact rules own that shape. A site that schedules GitLab
+  exports as its backup will see this nightly — that is stated in the rule rather than
+  guessed away, because telling backup automation from an insider by the actor's name
+  would miss the export that matters.
+
+- **The GitLab parser called every line from that product a security finding.** Its gate
+  is the vendor name alone, and with no `scan_type`, no `severity` and no
+  `vulnerability`, `project_export_started project=corp/payroll user=jdoe` was composed
+  as:
+
+  ```
+  GitLab security: [?] finding in corp/payroll
+  ```
+
+  The export — the whole event, and the thing a rule about code leaving the company has
+  to read — was gone, replaced by a finding that does not exist and a severity of `?`.
+  It now requires scan evidence for the scan composition and writes audit events
+  faithfully, keeping the verb the record leads with, under `audit` rather than
+  `application_security`. A real scan result is still composed as one, which the gate
+  pins so the correction did not trade one silence for another.
+
+### Verification
+
+Gate 916, and eight mutations shown red and restored: dropping the corporate-tenant
+negation, removing the `sharepoint.com` host from it, letting the Drive rule take the
+repository vocabulary again, losing the export branch, dropping the private-again
+negation, reading `repo.destroy`, making the parser call every line a finding again, and
+un-declaring the rename.
+
+**Four of those needed the gate strengthened first, and each exposed an assertion
+passing for the wrong reason.** Removing `sharepoint.com` from the negation left the
+suite green because the Zscaler case in the gate never matched the *positive* — so the
+case was replaced with one that does (`app="OneDrive"` with the tenant named only in the
+URL), and the host is now the only thing that can refuse it. Dropping the private-again
+negation was green because the positive requires `public` — until the gate used the
+record GitHub actually writes, which carries `old_visibility: public` alongside the new
+private value, so the positive matches the remediation and only the negation refuses it.
+The other two mutations had been mis-aimed and edited nothing.
+
+Measured on this build: efficacy **1389/1389**; false positives **0.00%** over 91,100
+clean events from a reseeded run, with four new decoys including the corporate-OneDrive
+upload that used to fire at HIGH; threshold-bench false positives **0** with its
+positive control firing; multiplicity **1.38** at coverage **1258**; PROVEN **755 →
+756**, UNTESTED **567 → 566**; prose chains **325 → 324**; pivot leads unchanged at
+**3**. `rules:verify`, `rules:collide`, `rules:deadbranch` and `rules:healthy` are
+clean, `parsers:claims` reports no parser mis-claim causing a rule to fire, and
+`tests/parser-universe.test.ts` passes 1,695 assertions. The security-regression gate is
+at 12,246 assertions.
+
+Not exercised here: Docker, a live ClickHouse and any real provider key. No live
+GitHub, GitLab, Netskope or Zscaler tenant was available; the records above are the
+documented shapes of those products' own events, run through this product's parsers and
+engine.
+
 ## [2.1346.0] - 2026-09-26
 
 ### Fixed

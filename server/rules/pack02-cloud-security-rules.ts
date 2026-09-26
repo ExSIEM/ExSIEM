@@ -729,6 +729,27 @@ export const RULES_PACK02: SeedRule[] = [
       // (>=10 MB) adjacent to it, so a 41 KB .docx save stays quiet and a
       // multi-gigabyte archive does not.
       { field: "message", operator: "regex", value: "(?i)((\\bdropbox|\\bonedrive|drive\\.google|googledrive|box\\.com|mega\\.nz|\\bwetransfer|\\bicloud|\\bpcloud|\\bmediafire)[^\\n]{0,120}\\b\\d{8,}\\b|\\b\\d{8,}\\b[^\\n]{0,120}(\\bdropbox|\\bonedrive|drive\\.google|box\\.com|mega\\.nz|\\bwetransfer|\\bicloud)|upload[^\\n]{0,20}(\\bdropbox|mega\\.nz|\\bwetransfer)|bytes[^\\n]{0,10}sent[^\\n]{0,10}\\d{7,})" },
+      // THE RULE IS TITLED "to Personal Cloud Storage" AND HAD NO TEST FOR
+      // PERSONAL. The size condition above was added because the host alone would
+      // alert on every saved document — but size does not separate the company's
+      // own store from somebody's private one, and a multi-gigabyte upload to the
+      // corporate tenant is the most ordinary large transfer there is. Measured, on
+      // a real Netskope record:
+      //
+      //   app="Microsoft OneDrive for Business" url=https://corp-my.sharepoint.com/upload numbytes=104857600
+      //
+      // fired this rule at HIGH — an exfiltration alert on a designer saving a
+      // 100 MB deck to the company's own OneDrive, raised by `\bonedrive` in the
+      // app name. That is a rule a customer switches off in week one.
+      //
+      // The vendors say which tenant it is, and that is what the negation reads:
+      // Netskope and Zscaler name the app instance (`for Business`, `instance=`,
+      // `instance_id=corporate`), and a `*-my.sharepoint.com` or `*.sharepoint.com`
+      // host is a business tenant by construction — the consumer product is
+      // `onedrive.live.com`. `instance_id=personal`, which Netskope writes for a
+      // private tenant on the same app, is deliberately still matched: that is the
+      // case this rule exists for.
+      { field: "message", operator: "not_regex", value: "(?i)(for[\\s_-]Business\\b|sharepoint\\.com|\\bOneDrive[\\s_-]for|instance(?:_id|_name)?[=:\\s]{1,3}\"?(?:corp|corporate|business|company|tenant|enterprise)|\\bGoogle[\\s_-]Workspace\\b)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 30,

@@ -24199,6 +24199,105 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 916. The company's own store read as exfiltration, and a repository ──────
+//     going public reported as a Google Drive change
+//
+// Three rules and one parser, all measured on real records before anything moved.
+{
+  const compile916 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `916: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `916: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const up = compile916("server/rules/pack02-cloud-security-rules.ts", "Large File Upload to External Storage");
+  const dr = compile916("server/rules/pack07-mobile-security-advanced.ts", "Google Drive Permissions Shared Externally");
+  const rp = compile916("server/rules/pack05-saas-cloud-application-security.ts", "Source Repository Made Public or Exported");
+
+  // THE RULE IS TITLED "to Personal Cloud Storage" AND HAD NO TEST FOR PERSONAL.
+  for (const [line, want, why] of [
+    ["netskope: user=jdoe@corp.example activity=Upload app=\"WeTransfer\" url=https://wetransfer.com/upload object=customers.zip numbytes=104857600 action=allow", true,
+      "a 100 MB archive to WeTransfer, which belongs to nobody in the company"],
+    ["netskope: user=jdoe@corp.example activity=Upload app=\"Dropbox\" instance_id=personal object=finance-2026.xlsx numbytes=88388608 action=allow", true,
+      "…and a PERSONAL Dropbox tenant, which the vendor tags as such — the case this rule exists for"],
+    ["netskope: user=jdoe@corp.example activity=Upload app=\"Microsoft OneDrive for Business\" url=https://corp-my.sharepoint.com/upload object=slides.pptx numbytes=104857600 action=allow", false,
+      "a 100 MB deck saved to the company's OWN OneDrive, which fired this at HIGH on the strength of `onedrive` in the app name"],
+    // The vendor does not always spell out "for Business" — Netskope often logs the
+    // bare app name and the tenant in the URL. That record hits the positive on
+    // `onedrive`, so the HOST is the only thing that can refuse it.
+    ["netskope: user=jdoe@corp.example activity=Upload app=\"OneDrive\" url=https://corp-my.sharepoint.com/upload object=archive.zip numbytes=104857600 action=allow", false,
+      "…and a corporate tenant named only by its `*-my.sharepoint.com` host, where the app name says nothing"],
+  ] as Array<[string, boolean, string]>) {
+    ok(up.fires(line) === want, `916: the large-upload rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // A GITHUB AUDIT RECORD CARRIES `"visibility":"public"`, and the Drive rule read
+  // the key without checking the product.
+  const REPO_PUBLIC = '{"action":"repo.access","actor":"jdoe","repo":"corp/payroll","visibility":"public","org":"corp"}';
+  ok(!dr.fires(REPO_PUBLIC),
+    "916: the Drive rule no longer claims a repository going public — a responder was being sent to Google Drive");
+  ok(dr.pos.every((r) => r.test(REPO_PUBLIC)),
+    "916: …and it is the NEGATION that holds it, because the positive still matches the key — which is why the key alone was never enough");
+  ok(dr.fires('{"name":"change_user_access","visibility":"shared_externally","doc_title":"Payroll 2026"}'),
+    "916: …while Google's own sharing record still reaches it, which is its business");
+
+  for (const [line, want, why] of [
+    [REPO_PUBLIC, true, "a private repository made public, which raised only a Google Drive alert before"],
+    ["GitLab project_export_started project=corp/payroll user=jdoe ip=203.0.113.9", true,
+      "…and a project exported as an archive, which reached no rule at all"],
+    ["{\"action\":\"repo.transfer\",\"repo\":\"corp/backend\",\"org\":\"corp\"}", true,
+      "…and a repository transferred out of the organisation"],
+    ['{"action":"repo.access","actor":"jdoe","repo":"corp/website","visibility":"private","org":"corp"}', false,
+      "a repository being made PRIVATE, which is the remediation and uses the same key"],
+    // GitHub's own record of the remediation carries BOTH values, so the positive
+    // matches it on `old_visibility: public` and only the negation refuses it.
+    // Without that negation the alert lands on the person who fixed the problem.
+    ['{"action":"repo.access","actor":"jdoe","repo":"corp/payroll","visibility":"private","old_visibility":"public","org":"corp"}', false,
+      "…and the same remediation as GitHub actually writes it, naming the old value too"],
+    ["{\"action\":\"repo.destroy\",\"repo\":\"corp/old\",\"org\":\"corp\"}", false,
+      "a repository being DELETED, which is destruction rather than disclosure and is owned elsewhere"],
+  ] as Array<[string, boolean, string]>) {
+    ok(rp.fires(line) === want, `916: the repository rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE PARSER CALLED EVERY GITLAB LINE A SECURITY FINDING. With no scan fields,
+  // `project_export_started` was composed as "GitLab security: [?] finding in
+  // corp/payroll" — the export gone, a vulnerability invented, severity `?`.
+  {
+    const r = parseLogLine("<13>Sep 26 12:05:00 git1 gitlab: project_export_started project=corp/payroll user=jdoe ip=203.0.113.9");
+    const msg = String(r?.message ?? "");
+    ok(/project_export_started/.test(msg),
+      `916: the GitLab parser keeps the event the record names  [${msg}]`);
+    ok(!/finding|\[\?\]/.test(msg),
+      `916: …and invents no finding and no severity for a line that is not a scan result  [${msg}]`);
+    ok(String(r?.category ?? "") !== "application_security",
+      `916: …and does not file an audit event under application security  [${String(r?.category ?? "")}]`);
+    // The scan path itself must still work, or the correction traded one silence
+    // for another.
+    const scan = parseLogLine("<13>Sep 26 12:06:00 git1 gitlab: scan_type=sast severity=critical vulnerability=Hardcoded AWS key, project=corp/api");
+    ok(/sast/i.test(String(scan?.message ?? "")) && /critical/i.test(String(scan?.message ?? "")),
+      `916: …while a real scan result is still composed as one  [${String(scan?.message ?? "")}]`);
+  }
+
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    ok(/"Data Exfiltration via GitHub \/ GitLab Repository": "Source Repository Made Public or Exported"/.test(oob),
+      "916: the rename is declared, so the row keeps its id and its alert history");
+    ok(!stripComments(readRuleSource()).includes('name: "Data Exfiltration via GitHub / GitLab Repository"'),
+      "916: …and the old name is gone from the packs");
+    const bl = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(bl !== null && Number(bl[1]) <= 324,
+      `916: …and the prose-chain baseline came down with this batch  [${bl?.[1] ?? "absent"}]`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

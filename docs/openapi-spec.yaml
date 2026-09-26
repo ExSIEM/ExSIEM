@@ -3,7 +3,7 @@
 openapi: 3.0.3
 info:
   title: ExSIEM API
-  version: 2.1346.0
+  version: 2.1347.0
   description: "Complete REST API for the ExSIEM SIEM platform. Every endpoint the server serves is listed here (generated from the live route table via GET /api/meta/routes). All responses are JSON; the API is rate-limited, audited, and tenant-isolated."
   license:
     name: GPL-2.0

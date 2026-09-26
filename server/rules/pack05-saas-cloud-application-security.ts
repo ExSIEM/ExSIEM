@@ -804,17 +804,54 @@ export const RULES_PACK05: SeedRule[] = [
 
   // ── Advanced Exfiltration Techniques ──────────────────────────────────────
   {
-    name: "Data Exfiltration via GitHub / GitLab Repository",
-    description: "Detects use of public git repositories as exfiltration channels by pushing corporate data to personal or anonymous repos.",
+    name: "Source Repository Made Public or Exported",
+    description:
+      "A private repository was made public, exported as an archive, or transferred out of the organisation. For a company whose product is its code — and for anyone who has ever committed a credential — this is the whole loss in one audit record, and the platforms state it plainly: GitHub writes `repo.access` with `visibility: public`, GitLab writes `project_export_started`, and both write the transfer.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(git.*push.*personal.*repo.*corporate.*data|github.*push.*sensitive|gitlab.*upload.*internal.*code|bitbucket.*push.*confidential|git.*exfil.*external)" },
+      // WHAT THIS REPLACED: five prose chains — `github.*push.*sensitive`,
+      // `gitlab.*upload.*internal.*code`, `git.*exfil.*external` — needing a git
+      // host to call a push sensitive. No platform writes that, and a push is the
+      // wrong event to watch anyway: developers push all day, and the audit log
+      // does not see what is in the diff.
+      //
+      // What a platform DOES state, exactly once, is the moment the code stops
+      // being private:
+      //
+      //   {"action":"repo.access","actor":"jdoe","repo":"corp/payroll","visibility":"public"}
+      //   gitlab: project_export_started project=corp/payroll user=jdoe ip=203.0.113.9
+      //   {"action":"repo.transfer","repo":"corp/backend","org":"corp"}
+      //
+      // MEASURED against the whole library. The export raised nothing — the GitLab
+      // parser was calling every line from that product a security finding, so the
+      // word `export` never reached a rule at all, and that is fixed in the same
+      // commit. And the repository going public raised exactly one alert: **Google
+      // Drive Permissions Shared Externally**, because a GitHub audit record carries
+      // `"visibility":"public"` and that rule read the key without checking the
+      // product. A responder was sent to Google Drive while the payroll repository
+      // sat open on github.com. That rule now excludes the repository vocabulary.
+      //
+      // `repo.destroy` is NOT here: a deleted repository is destruction, not
+      // disclosure, and `Backup or Snapshot Protection Removed` and the impact
+      // rules own that shape of finding.
+      //
+      // KNOWN TUNING CASE, stated rather than guessed away: a site that schedules
+      // GitLab exports as its backup will see this nightly, by a service account
+      // from an internal address. The alternative — trying to tell backup
+      // automation from an insider by the actor's name — would miss the export that
+      // matters, since anyone exfiltrating a repository can use the CI account.
+      // Exports are rare enough on a normal estate that the rule fires on all of
+      // them and leaves the judgement to the customer.
+      { field: "message", operator: "regex", value: "(?i)((?:repo(?:sitory)?|project)[\\s_.-]?(?:access|visibility|change_visibility)[^\\n]{0,80}[\"'\\s:=]{1,4}public\\b|visibility[\"'\\s:=]{1,4}\"?public\\b[^\\n]{0,80}(?:repo|project)|project_export_(?:started|created)|repository_download|(?:repo|project)[\\s_.-]?transfer(?:red)?\\b|made[\\s_-]public[^\\n]{0,30}(?:repo|project))" },
+      // The reverse change — public to private — is the remediation, and it is
+      // written with the same words.
+      { field: "message", operator: "not_regex", value: "(?i)(visibility[\"'\\s:=]{1,4}\"?(?:private|internal)\\b|to[\\s_-]private\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
     outputSeverity: "high",
     outputCategory: "Exfiltration",
-    alertTitle: "Corporate Data Pushed to External Git Repository",
+    alertTitle: "Source Repository Made Public or Exported",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1567.001"],
   },

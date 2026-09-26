@@ -250,6 +250,18 @@ export const RULES_PACK07: SeedRule[] = [
       // product actually writes, and a document set to `"visibility":"private"`
       // stays quiet.
       { field: "message", operator: "regex", value: "(?i)(shared?[\\s_\"']{0,3}external|change_(user|document)_access|\"visibility\"\\s*:\\s*\"(shared_externally|people_with_link|public)|anyone[\\s_]?with[\\s_]?(the[\\s_])?link|(google|g)[\\s_-]?drive[^\\n]{0,40}(external|public|anyone))" },
+      // `"visibility": "public"` IS NOT ONLY A GOOGLE WORD. A GitHub audit record
+      // for a repository being made public carries exactly that key and value:
+      //
+      //   {"action":"repo.access","actor":"jdoe","repo":"corp/payroll","visibility":"public"}
+      //
+      // Measured: that record — the payroll repository going public on the open
+      // internet — raised THIS rule, and only this rule. A responder was sent to
+      // look at Google Drive while the code sat on github.com, and the event itself
+      // was owned by nobody. `Source Repository Made Public or Exported` owns it
+      // now, and the repository vocabulary is excluded here so one event raises one
+      // alert that names the right product.
+      { field: "message", operator: "not_regex", value: "(?i)(\"action\"\\s*:\\s*\"(?:repo|repository|project)\\.|\\brepo(?:sitory)?[\"'\\s]{0,3}[:=]|\\bgitlab\\b|\\bgithub\\b|\\bbitbucket\\b)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user", uniqueField: "file_id" },
     timeWindowMinutes: 30,

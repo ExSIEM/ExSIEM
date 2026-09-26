@@ -2492,6 +2492,17 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // the attack and differ only in the value, which is exactly the shape a rule
   // fires on by accident — an alert on the administrator who turned the setting
   // OFF is worse than no alert at all.
+  // The company's OWN store, and the remediation. A 100 MB upload to the corporate
+  // tenant is the most ordinary large transfer there is, and it was firing an
+  // exfiltration alert at HIGH.
+  { id: "onedrive-business-large-upload", bucket: "clean", why: "A 100 MB deck saved to the company's own OneDrive for Business. The upload rule is titled `to Personal Cloud Storage` and had no test for personal — this fired it at HIGH.",
+    line: `<13>Sep 26 12:1{i} proxy1 netskope: user=jdoe{i}@corp.example activity=Upload app="Microsoft OneDrive for Business" url=https://corp-my.sharepoint.com/upload object=slides.pptx numbytes=10485760{i} action=allow` },
+  { id: "sharepoint-corp-large-upload", bucket: "clean", why: "…and the same through Zscaler to the corporate SharePoint host, which is a business tenant by construction — the consumer product is onedrive.live.com.",
+    line: `<13>Sep 26 12:2{i} proxy1 zscaler: user=jdoe{i}@corp.example action=Allowed urlcategory="Professional Services" url="corp.sharepoint.com/upload" reqsize=5242880{i} appname="SharePoint"` },
+  { id: "repo-made-private-again", bucket: "clean", why: "A repository being made PRIVATE — the remediation, written with the same key as the disclosure.",
+    line: `{"action":"repo.access","actor":"jdoe","repo":"corp/website-{i}","visibility":"private","org":"corp","created_at":"2026-09-26T12:11:00Z"}` },
+  { id: "wetransfer-inbound-download", bucket: "clean", why: "A vendor quote DOWNLOADED from WeTransfer. Data coming in is not data going out, and the upload rule must not read the host alone.",
+    line: `<13>Sep 26 12:3{i} proxy1 netskope: user=jdoe{i}@corp.example activity=Download app="WeTransfer" url=https://wetransfer.com/download object=vendor-quote.pdf numbytes=20480{i} action=allow` },
   // Administration reaching its own kit the way it is supposed to. The exposure
   // rule tests the ADDRESS, so these are the addresses and methods that must not
   // read as the internet.

@@ -2083,4 +2083,9 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1133", desc: "…and pfSense's webConfigurator", line: "<13>Sep 26 10:04:00 pfsense php-fpm: /index.php: Successful login for user 'admin' from: 203.0.113.9" },
   { technique: "T1133", desc: "…and a UniFi controller", line: "<13>Sep 26 10:05:00 unifi1 UniFi: admin login successful from 203.0.113.9" },
   { technique: "T1133", desc: "…and a PASSWORD accepted for root over SSH from the open internet", line: "<13>Sep 26 10:00:00 fw1 sshd[1234]: Accepted password for admin from 203.0.113.9 port 51234 ssh2" },
+
+  // The moment code stops being private. The export reached no rule at all, and
+  // the repository going public raised a GOOGLE DRIVE alert.
+  { technique: "T1567.001", desc: "A private repository made public — the payroll repo, on the open internet", line: "{\"action\":\"repo.access\",\"actor\":\"jdoe\",\"repo\":\"corp/payroll\",\"visibility\":\"public\",\"org\":\"corp\",\"created_at\":\"2026-09-26T12:03:00Z\"}" },
+  { technique: "T1567.001", desc: "…and a GitLab project exported as an archive, which the parser had been calling a security finding", line: "<13>Sep 26 12:05:00 git1 gitlab: project_export_started project=corp/payroll user=jdoe ip=203.0.113.9" },
 ];

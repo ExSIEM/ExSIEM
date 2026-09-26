@@ -23,7 +23,11 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch. One left the class — the exposed-management-
+// The count as of this batch. One left the class — the git-exfiltration rule,
+// rewritten from `github.*push.*sensitive` onto the audit records that state a
+// repository has stopped being private.
+//
+// Before that, in 2.1345.0: one left the class — the exposed-management-
 // interface rule, rewritten from `mgmt.*interface.*public.*ip` onto six vendors'
 // spellings of an administrative login plus a test on the peer address — and one
 // more prose rule was withdrawn as a duplicate of a rule that fires.
@@ -42,7 +46,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 325;
+const BASELINE = 324;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

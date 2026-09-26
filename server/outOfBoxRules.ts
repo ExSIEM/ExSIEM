@@ -136,6 +136,17 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1347.0 ─────────────────────────────────────────────────────────────
+  // RENAMED. "Data Exfiltration via GitHub / GitLab Repository" watched for a git
+  // host to call a push sensitive, which none does, and a push is the wrong event
+  // anyway — developers push all day and an audit log cannot see the diff. The
+  // moment a platform DOES state plainly is the one where the code stops being
+  // private: `repo.access` with `visibility: public`, `project_export_started`, a
+  // transfer out of the organisation. Measured, the export reached no rule (the
+  // GitLab parser was calling every line from that product a security finding) and
+  // the repository going public raised only `Google Drive Permissions Shared
+  // Externally`, which read `"visibility":"public"` without checking the product.
+  "Data Exfiltration via GitHub / GitLab Repository": "Source Repository Made Public or Exported",
   // ── 2.1345.0 ─────────────────────────────────────────────────────────────
   // "Default Password in Use on Network Device" — WITHDRAWN as a duplicate of
   // `Default Credentials Used on Network Device`, which reads the evidence a log

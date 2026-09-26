@@ -2348,6 +2348,44 @@ export function parseGitLabSyslog(line: string): NormalizedLog | null {
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info", informational: "info", info: "info",
   };
+
+  // THIS PARSER USED TO CALL EVERY GITLAB LINE A SECURITY FINDING. Its gate is
+  // the vendor name alone, and GitLab writes far more than scan results down the
+  // same pipe — audit events above all. With no scan_type, no severity and no
+  // vulnerability, `project_export_started project=corp/payroll user=jdoe` was
+  // composed as:
+  //
+  //   GitLab security: [?] finding in corp/payroll
+  //
+  // The export — the whole event, and the thing a rule about code leaving the
+  // company has to read — was gone, replaced by a finding that does not exist and
+  // a severity of `?`. Measured: no rule in the library could see the export, and
+  // an analyst opening the alert would have been told about a vulnerability.
+  //
+  // So the scan composition now requires SCAN EVIDENCE, and anything else is
+  // composed as the audit event it is, keeping the verb the record leads with.
+  const scanish = scanType != null || severity != null || vulnerability != null;
+  if (!scanish) {
+    // `project_export_started`, `repository_download`, `user_created` — GitLab's
+    // audit events lead with a snake_case verb, either as `event=` or as the first
+    // token after the program name.
+    const audit = event ?? line.match(/\bgitlab[^\n]{0,12}?[:\]]\s*([a-z][a-z0-9]*(?:_[a-z0-9]+){1,4})\b/i)?.[1];
+    if (audit) {
+      const ip = line.match(/\bip=([0-9a-f.:]+)/i)?.[1];
+      return {
+        timestamp: new Date(),
+        source: "gitlab",
+        level: "info",
+        category: "audit",
+        message: `GitLab ${audit}${project ? ` project=${project}` : ""}${user ? ` user=${user}` : ""}${ip ? ` ip=${ip}` : ""}`,
+        user: safeUser(user),
+        sourceIp: ip,
+        rawLine: line,
+        parserUsed: "gitlab-syslog",
+      };
+    }
+  }
+
   return {
     timestamp: new Date(),
     source: "gitlab",
