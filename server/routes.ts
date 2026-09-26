@@ -8808,10 +8808,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         component,
         startDate,
         endDate,
-        limit = 1000
+        limit = 1000,
+        userId, // the actor filter the list route honours; the export dropped it
       } = req.query;
-
-      // Calculate date range
       let queryStartDate: Date | undefined;
       let queryEndDate: Date | undefined = new Date();
       
@@ -8844,10 +8843,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         search: search as string,
         startDate: queryStartDate,
         endDate: queryEndDate,
-        component: component as string
+        component: component as string,
+        userFilter: userId ? String(userId) : undefined,
       });
-
-      // Format logs for export
       const exportLogs = result.logs.map((log: any) => ({
         id: log.id,
         timestamp: log.timestamp,
@@ -8871,11 +8869,8 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "Unsupported format. Use 'csv' or 'json'" });
       }
 
-      // Bulk data egress — up to 10k raw security logs (message + source/dest IPs +
-      // threat score). Record WHO exported, in what format, how many rows, whether
-      // the pull was truncated, in the queryable audit trail — exactly like every
-      // sibling export path (forensic bundle L2489, IOC export, offense-evidence
-      // export). Previously this left no audit record of a bulk log pull.
+      // Bulk data egress (up to 10k raw logs): audit WHO exported what, how many
+      // rows and whether it was truncated, like every sibling export path.
       auditLog(SecurityEvents.DATA_EXPORT, {
         export: "logs_export",
         format,

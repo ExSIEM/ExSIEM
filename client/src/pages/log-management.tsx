@@ -187,18 +187,29 @@ export default function LogManagementPage() {
   });
 
   // Export logs mutation
+  // The export covers the FILTERED SET, not the page on screen: `query` carries
+  // the table's limit (50) and offset, and copying every field of it into the
+  // export URL made the "export" one page of rows, announced as a success. The
+  // filters go, the paging does not, and the route's ceiling (10,000) is asked
+  // for explicitly; the route answers X-Export-Row-Count / X-Export-Total /
+  // X-Export-Truncated, which the toast now reads instead of assuming.
   const exportMutation = useMutation({
     mutationFn: async (format: 'csv' | 'json') => {
       const params = new URLSearchParams();
       Object.entries(query).forEach(([key, value]) => {
+        if (key === 'limit' || key === 'offset') return;
         if (value && value !== 'all') {
           params.append(key, value.toString());
         }
       });
+      params.append('limit', '10000');
       params.append('format', format);
       
       const response = await apiRequest(`/api/logs/export?${params}`, 'GET');
       const blob = await response.blob();
+      const rowCount = parseInt(response.headers.get('X-Export-Row-Count') || '0', 10);
+      const total = parseInt(response.headers.get('X-Export-Total') || '0', 10);
+      const truncated = response.headers.get('X-Export-Truncated') === 'true';
       
       // Create download
       const url = window.URL.createObjectURL(blob);
@@ -210,13 +221,12 @@ export default function LogManagementPage() {
       document.body.removeChild(a);
       window.URL.revokeObjectURL(url);
       
-      return true;
+      return { rowCount, total, truncated };
     },
-    onSuccess: () => {
-      toast({
-        title: "Export Successful",
-        description: "Log export has been downloaded",
-      });
+    onSuccess: ({ rowCount, total, truncated }) => {
+      toast(truncated
+        ? { title: `Exported ${rowCount.toLocaleString()} of ${total.toLocaleString()} matching rows`, description: "The export stops at the server's ceiling. Narrow the time range or filters to export the rest.", variant: "destructive" }
+        : { title: "Export Successful", description: `${rowCount.toLocaleString()} matching row${rowCount === 1 ? "" : "s"} downloaded.` });
     },
     onError: (error: any) => {
       toast({

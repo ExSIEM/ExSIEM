@@ -2972,6 +2972,10 @@ jobs:
       # takes ?search= over the whole directory, and the page pages by offset.
       - name: The Users directory searches and pages on the server
         run: npx tsx tests/users-search-reaches-every-row.test.ts
+      # Log Management export copied the table's limit/offset into the export URL
+      # (one page, announced as a success), dropped userId, ignored X-Export-*.
+      - name: The log export covers the filtered set, honours the User ID filter, and says how much it exported
+        run: npx tsx tests/log-export-covers-the-filtered-set.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
