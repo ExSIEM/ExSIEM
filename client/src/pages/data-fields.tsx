@@ -236,6 +236,12 @@ export default function DataFields() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields"] });
+      // A distinct query key (["/api/siem/data-fields/stats"]) feeds the
+      // Total/Built-in/AI-detected tiles — the /data-fields invalidation
+      // above does not cover it (TanStack Query matches by key-array
+      // equality, not URL prefix), so each mutation that changes the field
+      // set needs its own call.
+      void queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields/stats"] });
       toast({ title: "Success", description: "Data field created successfully" });
       setIsCreateDialogOpen(false);
       resetForm();
@@ -255,6 +261,7 @@ export default function DataFields() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields/stats"] });
       toast({ title: "Success", description: "Data field updated successfully" });
       setEditingField(null);
       resetForm();
@@ -274,6 +281,7 @@ export default function DataFields() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields/stats"] });
       toast({ title: "Success", description: "Data field deleted successfully" });
     },
     onError: (error: any) => {
@@ -291,9 +299,10 @@ export default function DataFields() {
     },
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields"] });
-      toast({ 
-        title: "Success", 
-        description: data.message || `Seeded ${data.count} data fields` 
+      void queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields/stats"] });
+      toast({
+        title: "Success",
+        description: data.message || `Seeded ${data.count} data fields`
       });
     },
     onError: (error: any) => {
@@ -311,6 +320,7 @@ export default function DataFields() {
     },
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields/stats"] });
       toast({
         title: "Discovery complete",
         description: data.message || `Discovered ${data.discovered} fields`

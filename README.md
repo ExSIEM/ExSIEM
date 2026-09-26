@@ -8336,6 +8336,8 @@ The catalog installs itself. On boot ExSIEM tops the global field catalog up to 
 - **Discover From Logs** — samples your recent events and registers normalized-payload paths the catalog doesn't cover as tenant-local *discovered* fields, with inferred type, sample values, and source provenance. Discovery is governed: it never runs on the ingest hot path, registrations are capped per tenant and ranked by how often the path was seen, and every registered field is guaranteed queryable.
 - **Custom fields** — define your own with a name, type, category, validation pattern, and ECS/CIM mapping.
 
+Creating, editing, deleting, seeding, or discovering fields refreshes the page's Total/Built-in/AI-detected tiles immediately — not just the table below them.
+
 Four CI gates keep this honest: `tests/data-fields-catalog.test.ts` (the counts above are recomputed from the catalog source), `tests/data-field-catalog-installed.test.ts` (the catalog actually reaches an install — seeded on startup, global scope, topped up rather than rewritten, and installed once when several nodes boot together), `tests/field-discovery.test.ts` (discovery registers only queryable, typed, capped fields), and `tests/rule-fields-resolve.test.ts` (every shipped detection rule's fields resolve against the engine — a rule that names a field nothing serves cannot ship as silent coverage).
 
 ---
