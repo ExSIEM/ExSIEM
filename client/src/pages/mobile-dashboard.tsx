@@ -344,13 +344,18 @@ async function subscribeToPush(): Promise<boolean> {
     applicationServerKey: appKey,
   });
 
-  await fetch("/api/push/subscribe", {
+  const res = await fetch("/api/push/subscribe", {
     method: "POST",
     headers: tenantHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(sub.toJSON()),
     credentials: "include",
   });
-  return true;
+  // fetch() does not throw on 4xx/5xx — a rejected subscription (bad tenant
+  // context, the SSRF guard refusing the endpoint, a DB error) used to be
+  // reported as a successful "Offense alerts enabled", so an on-call analyst
+  // believed this device would page them for a critical offense when the
+  // server had saved nothing at all.
+  return res.ok;
 }
 
 async function unsubscribeFromPush(): Promise<boolean> {
@@ -434,12 +439,24 @@ export default function MobileDashboard() {
       }
       const ok = await subscribeToPush();
       setNotifState(ok ? "granted" : "unknown");
+      if (!ok) {
+        toast({
+          title: "Could not enable notifications",
+          description: "The server did not confirm the subscription. Please try again.",
+          variant: "destructive",
+        });
+      }
     } catch {
       setNotifState("unknown");
+      toast({
+        title: "Could not enable notifications",
+        description: "Something went wrong while subscribing. Please try again.",
+        variant: "destructive",
+      });
     } finally {
       setNotifLoading(false);
     }
-  }, [notifLoading]);
+  }, [notifLoading, toast]);
 
   const handleDisableNotifications = useCallback(async () => {
     if (notifLoading) return;
