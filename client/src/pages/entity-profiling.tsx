@@ -377,7 +377,7 @@ function EntityProfilesTab() {
                               variant={profile.status === s ? "default" : "outline"}
                               className={profile.status === s ? "bg-cyan-600 text-zinc-50 text-xs h-7" : "text-xs h-7 border-border text-foreground/80"}
                               onClick={(e) => { e.stopPropagation(); updateStatusMutation.mutate({ id: profile.id, status: s }); }}
-                              disabled={updateStatusMutation.isPending || !canWrite}
+                              disabled={(updateStatusMutation.isPending && updateStatusMutation.variables?.id === profile.id) || !canWrite}
                               title={writeGate}
                             >
                               {s}

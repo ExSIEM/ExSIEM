@@ -407,7 +407,7 @@ function WebhooksTab() {
                           size="sm"
                           variant="ghost"
                           onClick={() => deleteMutation.mutate(wh.id)}
-                          disabled={deleteMutation.isPending}
+                          disabled={deleteMutation.isPending && deleteMutation.variables === wh.id}
                           className="text-muted-foreground hover:text-red-400 hover:bg-muted"
                           title="Delete webhook"
                         >
@@ -868,7 +868,7 @@ function OtlpTab() {
                           className="text-muted-foreground hover:text-cyan-400 hover:bg-muted" title="Send test log">
                           {testingId === d.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                         </Button>
-                        <Button size="sm" variant="ghost" onClick={() => deleteMutation.mutate(d.id)} disabled={deleteMutation.isPending}
+                        <Button size="sm" variant="ghost" onClick={() => deleteMutation.mutate(d.id)} disabled={deleteMutation.isPending && deleteMutation.variables === d.id}
                           className="text-muted-foreground hover:text-red-400 hover:bg-muted" title="Delete drain">
                           <Trash2 className="h-4 w-4" />
                         </Button>

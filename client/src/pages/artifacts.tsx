@@ -599,7 +599,7 @@ export default function ArtifactsPage() {
                               data-testid={`button-delete-artifact-${artifact.id}`}
                               aria-label="Delete artifact"
                               title="Delete artifact"
-                             disabled={deleteArtifactMutation.isPending}>
+                             disabled={deleteArtifactMutation.isPending && deleteArtifactMutation.variables === artifact.id}>
                               <Trash2 className="h-4 w-4" />
                             </Button>
                           </div>

@@ -703,7 +703,7 @@ export default function DeceptionPage() {
                                     <Switch
                                       checked={hp.isActive}
                                       onCheckedChange={() => handleToggleActive(hp)}
-                                      disabled={updateTrapMutation.isPending}
+                                      disabled={updateTrapMutation.isPending && updateTrapMutation.variables?.id === hp.id}
                                       aria-label={`${hp.isActive ? 'Deactivate' : 'Activate'} ${hp.name || 'honeypot'}`}
                                     />
                                     <span className={`text-xs ${hp.isActive ? "text-green-600" : "text-muted-foreground"}`}>
@@ -735,7 +735,7 @@ export default function DeceptionPage() {
                                       size="sm"
                                       className="h-7 w-7 p-0 text-orange-500 hover:text-orange-700"
                                       title="Test Trigger"
-                                      disabled={testTrapMutation.isPending}
+                                      disabled={testTrapMutation.isPending && testTrapMutation.variables === hp.id}
                                       onClick={() => testTrapMutation.mutate(hp.id)}
                                     >
                                       <Play className="h-3.5 w-3.5" />
@@ -745,7 +745,7 @@ export default function DeceptionPage() {
                                       size="sm"
                                       className="h-7 w-7 p-0 text-red-500 hover:text-red-700"
                                       title="Delete"
-                                      disabled={deleteTrapMutation.isPending}
+                                      disabled={deleteTrapMutation.isPending && deleteTrapMutation.variables === hp.id}
                                       onClick={() => deleteTrapMutation.mutate(hp.id)}
                                     >
                                       <Trash2 className="h-3.5 w-3.5" />
@@ -999,7 +999,7 @@ export default function DeceptionPage() {
                                   size="sm"
                                   className="h-7 w-7 p-0 text-red-500 hover:text-red-700"
                                   title="Delete"
-                                  disabled={deleteTokenMutation.isPending}
+                                  disabled={deleteTokenMutation.isPending && deleteTokenMutation.variables === token.id}
                                   onClick={() => deleteTokenMutation.mutate(token.id)}
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />

@@ -302,11 +302,18 @@ export default function SIEMAlerts() {
     mutationFn: async ({ alertId, isFalsePositive }: { alertId: string; isFalsePositive: boolean }) => {
       return apiJson(`/api/siem/alerts/${alertId}/resolve`, 'POST', { isFalsePositive, resolution: isFalsePositive ? 'Marked as false positive' : 'Resolved' });
     },
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/metrics/realtime'] });
-      toast({ title: "Alert resolved", description: "The alert has been resolved." });
-      setIsDetailOpen(false);
+      // Say what happened: a false positive is not "resolved" in the analyst's
+      // vocabulary, and the toast used to read the same for both.
+      toast(vars.isFalsePositive
+        ? { title: "Marked as false positive", description: "The alert has been closed as a false positive." }
+        : { title: "Alert resolved", description: "The alert has been resolved." });
+      // Close the details dialog only when the alert it shows is the one that was
+      // resolved. Resolving a ROW inline while an unrelated alert's details were
+      // open used to close that dialog under the analyst.
+      if (selectedAlert?.id === vars.alertId) setIsDetailOpen(false);
     },
     onError: (err: any) => {
       toast({ title: "Error", description: err?.message || "Failed to resolve alert.", variant: "destructive" });
@@ -650,7 +657,7 @@ export default function SIEMAlerts() {
                                 size="sm"
                                 variant="outline"
                                 onClick={() => acknowledgeMutation.mutate(alert.id)}
-                                disabled={acknowledgeMutation.isPending}
+                                disabled={acknowledgeMutation.isPending && acknowledgeMutation.variables === alert.id}
                                 data-testid={`btn-ack-${alert.id}`}
                               >
                                 <CheckCircle className="h-4 w-4 mr-1" />
@@ -719,7 +726,7 @@ export default function SIEMAlerts() {
                                   <Button
                                     size="sm"
                                     onClick={() => resolveMutation.mutate({ alertId: alert.id, isFalsePositive: false })}
-                                    disabled={resolveMutation.isPending}
+                                    disabled={resolveMutation.isPending && resolveMutation.variables?.alertId === alert.id}
                                     data-testid={`btn-resolve-${alert.id}`}
                                   >
                                     <CheckCircle className="h-4 w-4 mr-1" />
@@ -729,7 +736,7 @@ export default function SIEMAlerts() {
                                     size="sm"
                                     variant="outline"
                                     onClick={() => resolveMutation.mutate({ alertId: alert.id, isFalsePositive: true })}
-                                    disabled={resolveMutation.isPending}
+                                    disabled={resolveMutation.isPending && resolveMutation.variables?.alertId === alert.id}
                                     data-testid={`btn-false-positive-${alert.id}`}
                                   >
                                     <XCircle className="h-4 w-4 mr-1" />
@@ -739,7 +746,7 @@ export default function SIEMAlerts() {
                                     size="sm"
                                     variant="outline"
                                     onClick={() => escalateMutation.mutate({ alertId: alert.id, escalateTo: 'security-team', reason: 'Requires further investigation' })}
-                                    disabled={escalateMutation.isPending}
+                                    disabled={escalateMutation.isPending && escalateMutation.variables?.alertId === alert.id}
                                     data-testid={`btn-escalate-${alert.id}`}
                                   >
                                     <ArrowUp className="h-4 w-4 mr-1" />

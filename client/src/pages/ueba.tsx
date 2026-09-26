@@ -1109,7 +1109,7 @@ export default function UebaPage() {
                             variant="outline"
                             size="sm"
                             onClick={() => triageMutation.mutate(anomaly.id)}
-                            disabled={!canAct || triageMutation.isPending}
+                            disabled={!canAct || (triageMutation.isPending && triageMutation.variables === anomaly.id)}
                             data-testid="ai-triage-btn">
                             <Sparkles className="h-4 w-4 mr-1" /> AI Triage
                           </Button>
@@ -1119,14 +1119,14 @@ export default function UebaPage() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "investigating" })}
-                               disabled={!canAct || updateAnomalyMutation.isPending}>
+                               disabled={!canAct || (updateAnomalyMutation.isPending && updateAnomalyMutation.variables?.id === anomaly.id)}>
                                 Investigate
                               </Button>
                               <Button
                                 variant="ghost"
                                 size="sm"
                                 onClick={() => feedbackMutation.mutate({ id: anomaly.id, verdict: "false_positive" })}
-                               disabled={!canAct || feedbackMutation.isPending}>
+                               disabled={!canAct || (feedbackMutation.isPending && feedbackMutation.variables?.id === anomaly.id)}>
                                 False Positive
                               </Button>
                             </>
@@ -1137,21 +1137,21 @@ export default function UebaPage() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() => feedbackMutation.mutate({ id: anomaly.id, verdict: "confirmed" })}
-                               disabled={!canAct || feedbackMutation.isPending}>
+                               disabled={!canAct || (feedbackMutation.isPending && feedbackMutation.variables?.id === anomaly.id)}>
                                 Confirm
                               </Button>
                               <Button
                                 variant="outline"
                                 size="sm"
                                 onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "resolved" })}
-                               disabled={!canAct || updateAnomalyMutation.isPending}>
+                               disabled={!canAct || (updateAnomalyMutation.isPending && updateAnomalyMutation.variables?.id === anomaly.id)}>
                                 Resolve
                               </Button>
                               <Button
                                 variant="ghost"
                                 size="sm"
                                 onClick={() => feedbackMutation.mutate({ id: anomaly.id, verdict: "false_positive" })}
-                               disabled={!canAct || feedbackMutation.isPending}>
+                               disabled={!canAct || (feedbackMutation.isPending && feedbackMutation.variables?.id === anomaly.id)}>
                                 False Positive
                               </Button>
                             </>
@@ -1161,7 +1161,7 @@ export default function UebaPage() {
                               variant="outline"
                               size="sm"
                               onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "resolved" })}
-                             disabled={!canAct || updateAnomalyMutation.isPending}>
+                             disabled={!canAct || (updateAnomalyMutation.isPending && updateAnomalyMutation.variables?.id === anomaly.id)}>
                               Resolve
                             </Button>
                           )}

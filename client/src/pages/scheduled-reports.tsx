@@ -435,7 +435,7 @@ export default function ScheduledReportsPage() {
                             size="icon-sm"
                             title="Run now"
                             onClick={() => runNowMutation.mutate(sched.id)}
-                            disabled={runNowMutation.isPending}
+                            disabled={runNowMutation.isPending && runNowMutation.variables === sched.id}
                             className="h-7 w-7 text-sky-400 hover:text-sky-300"
                           >
                             {runNowMutation.isPending ? (
@@ -454,7 +454,7 @@ export default function ScheduledReportsPage() {
                                   deleteMutation.mutate(sched.id);
                                 }
                               }}
-                              disabled={deleteMutation.isPending}
+                              disabled={deleteMutation.isPending && deleteMutation.variables === sched.id}
                               className="h-7 w-7 text-red-400 hover:text-red-300"
                             >
                               <Trash2 className="h-3.5 w-3.5" />

@@ -917,7 +917,7 @@ export default function IOCManagement() {
                             size="sm"
                             variant="outline"
                             onClick={() => testMispMutation.mutate(config.id)}
-                            disabled={testMispMutation.isPending}
+                            disabled={testMispMutation.isPending && testMispMutation.variables === config.id}
                             data-testid={`button-test-misp-${config.id}`}
                           >
                             <CheckCircle className="h-3 w-3 mr-1" />
@@ -927,7 +927,7 @@ export default function IOCManagement() {
                             size="sm"
                             variant="outline"
                             onClick={() => syncMispMutation.mutate(config.id)}
-                            disabled={syncMispMutation.isPending}
+                            disabled={syncMispMutation.isPending && syncMispMutation.variables === config.id}
                             data-testid={`button-sync-misp-${config.id}`}
                           >
                             <Download className="h-3 w-3 mr-1" />

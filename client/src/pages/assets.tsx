@@ -1084,7 +1084,7 @@ export default function AssetsPage() {
                               deleteAssetMutation.mutate(asset.id);
                             }
                           }}
-                          disabled={deleteAssetMutation.isPending}
+                          disabled={deleteAssetMutation.isPending && deleteAssetMutation.variables === asset.id}
                           aria-label={`Delete ${asset.hostname || asset.ipAddress || 'asset'}`}
                           title="Delete asset"
                         >
@@ -1166,7 +1166,7 @@ export default function AssetsPage() {
                               deleteSegmentMutation.mutate(segment.id);
                             }
                           }}
-                          disabled={deleteSegmentMutation.isPending}
+                          disabled={deleteSegmentMutation.isPending && deleteSegmentMutation.variables === segment.id}
                           aria-label={`Delete segment ${segment.name || ''}`.trim()}
                           title="Delete segment"
                         >
