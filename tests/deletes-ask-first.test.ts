@@ -62,6 +62,13 @@ for (const page of [...new Set(SITES.map(([p]) => p))]) {
   ok(bare.length === 0, `${page}: no bare delete onClick  [${bare.join(" | ")}]`);
 }
 
+console.log("\n=== a bulk purge asks too ===");
+{
+  const src = read("client/src/pages/network-flow.tsx");
+  ok(/onClick=\{\(\) => \{ if \(confirm\("Purge every flow record older than 30 days\? This cannot be undone\."\)\) deleteMutation\.mutate\(30\); \}\}/.test(src), "network-flow: Purge >30d asks before the bulk delete");
+  ok(!/onClick=\{\(\) => deleteMutation\.mutate\(30\)\}/.test(src), "…and the one-click form is gone");
+}
+
 console.log("\n=== README ===");
 ok(/Deleting a rule, feed, decoy, access rule, data field, monitored domain, search instance or task assignment asks first/.test(read("README.md")), "README says so");
 

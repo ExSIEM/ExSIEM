@@ -365,7 +365,7 @@ export default function NetworkFlowPage() {
                   variant="outline"
                   size="sm"
                   className="text-red-600 border-red-200 hover:bg-red-50"
-                  onClick={() => deleteMutation.mutate(30)}
+                  onClick={() => { if (confirm("Purge every flow record older than 30 days? This cannot be undone.")) deleteMutation.mutate(30); }}
                   disabled={deleteMutation.isPending}
                 >
                   {deleteMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
