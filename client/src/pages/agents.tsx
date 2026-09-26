@@ -2868,7 +2868,7 @@ export default function AgentsPage() {
                 groups={groups}
                 selected={selectedIds.has(agent.id)}
                 apiKeyVisible={showApiKey === agent.id}
-                revokePending={revokeAgentMutation.isPending}
+                revokePending={revokeAgentMutation.isPending && revokeAgentMutation.variables === agent.id}
                 onToggleSelect={toggleSelect}
                 onToggleApiKey={toggleApiKey}
                 onCopyApiKey={copyToClipboard}

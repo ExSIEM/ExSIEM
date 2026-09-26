@@ -1537,6 +1537,12 @@ jobs:
       # discarded all four. Now mirrored to sessionStorage and restored on mount.
       - name: AI Analyst keeps its question and its last result across a page leave
         run: npx tsx tests/ai-analyst-draft-persists.test.ts
+      # Same defect class as Agent Hub's rescan button (task #113) and Dark Web
+      # Monitoring's scan button (task #114), found six more times across three
+      # pages: a shared mutation.isPending disabled/spun EVERY row's action
+      # while only ONE row's independent server call was actually in flight.
+      - name: Row actions (Agents revoke, Log Sources' five, EDR poll) are scoped to their own row
+        run: npx tsx tests/row-action-shared-pending.test.ts
       # The offense page binds the case page's key vocabulary (a i r s t c u ?)
       # with the same typing/dialog guards; the help sheet must list exactly
       # the keys the handler handles, derived from its switch.

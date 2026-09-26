@@ -1268,7 +1268,7 @@ export default function LogSources() {
                                 data-testid={`btn-pause-${source.id}`}
                                 aria-label={`Pause ${source.name}`}
                                 title={`Pause ${source.name}`}
-                               disabled={statusMutation.isPending}>
+                               disabled={statusMutation.isPending && statusMutation.variables?.id === source.id}>
                                 <Pause className="h-4 w-4" />
                               </Button>
                             ) : source.status === 'paused' ? (
@@ -1279,7 +1279,7 @@ export default function LogSources() {
                                 data-testid={`btn-resume-${source.id}`}
                                 aria-label={`Resume ${source.name}`}
                                 title={`Resume ${source.name}`}
-                               disabled={statusMutation.isPending}>
+                               disabled={statusMutation.isPending && statusMutation.variables?.id === source.id}>
                                 <Play className="h-4 w-4" />
                               </Button>
                             ) : null}
@@ -1289,10 +1289,10 @@ export default function LogSources() {
                               className="text-cyan-600 hover:text-cyan-800 dark:text-cyan-400 dark:hover:text-cyan-200"
                               title="Send test event to verify ingestion pipeline"
                               onClick={() => testMutation.mutate(source.id)}
-                              disabled={testMutation.isPending}
+                              disabled={testMutation.isPending && testMutation.variables === source.id}
                               data-testid={`btn-test-${source.id}`}
                             >
-                              {testMutation.isPending ? (
+                              {testMutation.isPending && testMutation.variables === source.id ? (
                                 <Loader2 className="h-4 w-4 animate-spin" />
                               ) : (
                                 <CheckCircle className="h-4 w-4" />
@@ -1305,10 +1305,10 @@ export default function LogSources() {
                                 className="text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-200"
                                 title={!isAdmin ? "Poll Now requires admin role." : "Poll Now — immediately fetch new events from this cloud API source"}
                                 onClick={() => pollNowMutation.mutate(source.id)}
-                                disabled={pollNowMutation.isPending || !isAdmin}
+                                disabled={(pollNowMutation.isPending && pollNowMutation.variables === source.id) || !isAdmin}
                                 data-testid={`btn-poll-${source.id}`}
                               >
-                                {pollNowMutation.isPending ? (
+                                {pollNowMutation.isPending && pollNowMutation.variables === source.id ? (
                                   <Loader2 className="h-4 w-4 animate-spin" />
                                 ) : (
                                   <Download className="h-4 w-4" />
@@ -1326,7 +1326,7 @@ export default function LogSources() {
                                     rotateTokenMutation.mutate(source.id);
                                   }
                                 }}
-                                disabled={rotateTokenMutation.isPending}
+                                disabled={rotateTokenMutation.isPending && rotateTokenMutation.variables === source.id}
                                 data-testid={`btn-rotate-${source.id}`}
                               >
                                 <RefreshCw className="h-4 w-4" />
@@ -1368,7 +1368,7 @@ export default function LogSources() {
                               data-testid={`btn-delete-${source.id}`}
                               aria-label={`Delete ${source.name}`}
                               title={`Delete ${source.name}`}
-                             disabled={deleteMutation.isPending}>
+                             disabled={deleteMutation.isPending && deleteMutation.variables === source.id}>
                               <Trash2 className="h-4 w-4" />
                             </Button>
                           </div>
@@ -2930,7 +2930,7 @@ function CustomParsersSection() {
                 {/* Global rows are superadmin-managed; tenants see them (they run
                     on their stream) but cannot delete them. */}
                 {(p.tenantId != null || isSuperAdmin) && (
-                <Button size="sm" variant="ghost" aria-label={`Delete parser ${p.id}`} onClick={() => { if (confirm(p.tenantId == null ? "Delete this PLATFORM-GLOBAL parser? It runs for every tenant." : "Delete this parser?")) deleteMutation.mutate(p.id); }} disabled={deleteMutation.isPending}>
+                <Button size="sm" variant="ghost" aria-label={`Delete parser ${p.id}`} onClick={() => { if (confirm(p.tenantId == null ? "Delete this PLATFORM-GLOBAL parser? It runs for every tenant." : "Delete this parser?")) deleteMutation.mutate(p.id); }} disabled={deleteMutation.isPending && deleteMutation.variables === p.id}>
                   <Trash2 className="h-4 w-4 text-red-500" />
                 </Button>
                 )}

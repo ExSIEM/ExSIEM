@@ -195,7 +195,7 @@ export default function EdrIntegrations() {
                   <Switch checked={c.enabled} onCheckedChange={v => toggleMut.mutate({ id: c.id, enabled: v })} aria-label={`${c.enabled ? 'Disable' : 'Enable'} ${c.name || 'integration'}`} />
                   <div className="flex gap-1">
                     <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground hover:text-green-400" title="Test" onClick={() => handleTest(c.id)}><CheckCircle2 className="h-3.5 w-3.5" /></Button>
-                    <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground hover:text-cyan-400" title="Poll now" onClick={() => pollMut.mutate(c.id)} disabled={pollMut.isPending}><Play className="h-3.5 w-3.5" /></Button>
+                    <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground hover:text-cyan-400" title="Poll now" onClick={() => pollMut.mutate(c.id)} disabled={pollMut.isPending && pollMut.variables === c.id}><Play className="h-3.5 w-3.5" /></Button>
                     <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground hover:text-foreground" title="Edit" onClick={() => openEdit(c)}><Settings className="h-3.5 w-3.5" /></Button>
                     <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground hover:text-red-400" title="Delete" onClick={() => { if (confirm("Delete?")) deleteMut.mutate(c.id); }}><Trash2 className="h-3.5 w-3.5" /></Button>
                   </div>
