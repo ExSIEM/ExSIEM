@@ -1950,6 +1950,7 @@ export default function OffenseDetail() {
   const queryClient = useQueryClient();
   const [tuneOpen, setTuneOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [isArtifactDialogOpen, setIsArtifactDialogOpen] = useState(false);
   const linkedCaseAction = useRef<(() => void) | null>(null);
   const { user } = useAuth();
   const myUserId: string | undefined = (user as any)?.id ?? (user as any)?.claims?.sub ?? undefined;
@@ -2085,7 +2086,10 @@ export default function OffenseDetail() {
       // Never steal a keystroke from something being typed into — the note box,
       // the assignee picker, a dialog.
       if (tag === "input" || tag === "textarea" || tag === "select" || t?.isContentEditable) return;
-      if (tuneOpen || shortcutsOpen) return;
+      // Every dialog this page can open. A key pressed with focus on a dialog's
+      // button or radio is not "typed into" anything, so the tag check above
+      // does not catch it — "a" assigned the offense from inside Add Artifact.
+      if (tuneOpen || shortcutsOpen || isArtifactDialogOpen) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (!offense) return;
       const frozen = isFrozenStatus(offense.status);
@@ -2134,14 +2138,13 @@ export default function OffenseDetail() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [offense, myUserId, firstObservable, tuneOpen, shortcutsOpen, assign, setStatus, setLocation, toast]);
+  }, [offense, myUserId, firstObservable, tuneOpen, shortcutsOpen, isArtifactDialogOpen, assign, setStatus, setLocation, toast]);
 
   // Adding a manually-observed indicator to the offense — the one write path
   // IOC Enrichment below had no way to reach (it can only display what
   // auto-extraction already found). The server does not freeze this on a
   // closed/false_positive offense (unlike the PATCH route above): evidence
   // can still be attached after the offense is closed.
-  const [isArtifactDialogOpen, setIsArtifactDialogOpen] = useState(false);
   const [newArtifact, setNewArtifact] = useState({
     artifactType: "ip_address",
     value: "",

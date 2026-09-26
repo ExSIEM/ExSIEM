@@ -1293,7 +1293,9 @@ export default function CaseDetailPage() {
       // Never steal a keystroke from something being typed into — this page has
       // a comment box, a resolution note and several dialogs.
       if (tag === "input" || tag === "textarea" || tag === "select" || t?.isContentEditable) return;
-      if (addEvidenceOpen || runPlaybookOpen || resolveOpen || shortcutsOpen) return;
+      // Every dialog this page can open — Tune included; a key pressed with
+      // focus on a dialog's button is not "typed into" anything.
+      if (addEvidenceOpen || runPlaybookOpen || resolveOpen || shortcutsOpen || tuneOpen) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (!caseData) return;
 
@@ -1337,7 +1339,7 @@ export default function CaseDetailPage() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [caseData, myUserId, firstObservable, addEvidenceOpen, runPlaybookOpen, resolveOpen,
-      shortcutsOpen, takeNext, updateMutation, setLocation, toast]);
+      shortcutsOpen, tuneOpen, takeNext, updateMutation, setLocation, toast]);
 
   const userLabel = (id?: string) => {
     if (!id) return "Unassigned";

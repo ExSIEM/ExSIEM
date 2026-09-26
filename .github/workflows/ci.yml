@@ -2946,6 +2946,11 @@ jobs:
       # Live: a search finds a row beyond page 1; X-Total-Count is the predicate's.
       - name: SIEM Alerts searches and pages on the server, and says how many there are
         run: npx tsx tests/siem-alerts-search-reaches-every-row.test.ts
+      # Offense/case pages: the key guard skipped typing targets and SOME dialogs;
+      # Add Artifact (offense) and Tune (case) were missing, so a bare key pressed
+      # on a dialog button fired the page action. Every *Open state must be guarded.
+      - name: Every dialog a record page can open silences its single-key shortcuts
+        run: npx tsx tests/dialogs-silence-page-shortcuts.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

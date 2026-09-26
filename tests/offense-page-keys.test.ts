@@ -99,7 +99,7 @@ console.log("\n=== 3. each binding does its thing, and the guards hold ===");
 
   ok(/if \(tag === "input" \|\| tag === "textarea" \|\| tag === "select" \|\| t\?\.isContentEditable\) return;/.test(page),
     "nothing is stolen from a field being typed into");
-  ok(/if \(tuneOpen \|\| shortcutsOpen\) return;/.test(page), "…nor while a dialog is open");
+  ok(/if \(tuneOpen \|\| shortcutsOpen \|\| isArtifactDialogOpen\) return;/.test(page), "…nor while a dialog is open (Tune, Shortcuts, Add Artifact)");
   ok(/if \(e\.metaKey \|\| e\.ctrlKey \|\| e\.altKey\) return;/.test(page), "…nor from a modifier combination (⌘K stays the palette's)");
   ok(/const frozen = isFrozenStatus\(offense\.status\);/.test(page), "a terminal offense is recognised with the same predicate the controls use");
   for (const k of ["a", "i", "r"]) {
@@ -108,7 +108,7 @@ console.log("\n=== 3. each binding does its thing, and the guards hold ===");
   }
   ok(/const firstObservable = extractObservablesFrom\(offense\?\.title, offense\?\.description, offense\?\.impactAssessment\)\[0\];/.test(page),
     "s searches the same first observable the Observables panel shows");
-  ok(/\[offense, myUserId, firstObservable, tuneOpen, shortcutsOpen, assign, setStatus, setLocation, toast\]\);/.test(page),
+  ok(/\[offense, myUserId, firstObservable, tuneOpen, shortcutsOpen, isArtifactDialogOpen, assign, setStatus, setLocation, toast\]\);/.test(page),
     "the handler is re-bound when what it reads changes");
   const readme = read("README.md");
   ok(/answers the keys the case page taught you/.test(readme), "README says so");
