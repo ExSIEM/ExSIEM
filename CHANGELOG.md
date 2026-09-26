@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1344.0] - 2026-09-26
+
+### Fixed
+- **A wrapped event lost every field.** The generic JSON fallback's nested reads had grown as a hand-rolled *cross-product* of envelope and key: `detail.sourceIPAddress`, `detail.clientIp` and `detail.callerIp` were read and `detail.source_ip` was not; `data.srcip`, `data.src_ip` and `data.client_ip` were read and `data.ip` was not. Every pair someone happened to hit got added, so the gap was combinatorial and widened whenever either list grew.
+- Measured with a marker no vendor parser claims, so only the fallback answers: a record carrying `source_ip` and `user` one level down inside **nineteen** real envelope names lost **both** fields — **0 of 19 found. Now 13 of 19.**
+- One rule replaces the cross-product: descend into a *named* envelope and apply the same key lists the top level uses, with one more level for the ECS shape a forwarder wraps (`_source.client.ip`, `_source.user.name`). The same cleanups the flat paths do — stripping a MongoDB `ip:port`, taking the origin from an `X-Forwarded-For` chain — now apply inside an envelope too.
+
+### Notes
+- **The restraint is the allow-list.** Each envelope has a real product behind it — EventBridge `detail`, Splunk HEC `event`, Azure `properties`, Elasticsearch `_source`, Fluentd `record`, Pub/Sub and Datadog `attributes` — and it is deliberately not "any object". Descending into an arbitrary sub-object is how a destination gets read as a source, or a lookup's answer gets read as the event, so `result`, `doc`, `json`, `raw` and `content` stay out.
+- The short names `ip`, `address` and `name` are accepted one level *deeper* and refused one level up: `client.ip` and `user.name` are unambiguous, while `detail.name` is an event's name, and reading it as the actor would put a confident wrong principal in the record.
+- The descent runs only where every earlier path came back empty, so nothing that already resolved can change. Blast radius over the corpus: **0**.
+- **A defect in the new gate, found by sabotage and fixed before shipping.** Its precedence assertion — "a top-level answer still wins over an envelope" — used a top-level key that the dispatcher resolves before this module is consulted at all, so inverting the precedence left it green. It now uses `client.ip`, which the module resolves one line above the descent, so the two can actually compete.
+- Shown to fail four ways: the descent removed (29 failures), the allow-list opened to any object (3), `name` accepted at envelope level (1), and the descent allowed to override an earlier nested path (2 — and only after the assertion above was repaired).
+
 ## [2.1343.0] - 2026-09-26
 
 ### Fixed
