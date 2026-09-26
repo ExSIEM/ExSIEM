@@ -240,6 +240,85 @@ for (const [col, key, val, why] of NOT_SIBLINGS) {
   }
 }
 
+// ── 9. CEF defines a short name AND a full name for the same field ──────────
+//
+// The third lane. CEF's dictionary gives most keys two spellings — `src` and
+// `sourceAddress`, `dpt` and `destinationPort`, `suser` and `sourceUserName` —
+// and products emit either; ArcSight's own SDK writes the full form. The two
+// ADDRESSES already accepted both, which is the intent, but every other field
+// accepted only the short name, so a producer using full names lost its port,
+// user, protocol, host and action. `deviceAction` was the sharpest: it fell
+// through to the CEF header's event Name, so the record carried a confident
+// wrong verdict rather than an empty one.
+//
+// LEEF was swept the same way and needed nothing — all of `src`, `dst`,
+// `dstPort`, `dstport`, `usrName`, `proto` and `identHostName` were already
+// read. Recorded so the next sweep does not re-open it.
+{
+  const cef = (ext: string) =>
+    parseLogLine("CEF:0|TestVendor|TestProduct|1.0|100|Some Event|5|" + ext) as any;
+  const PAIRS: Array<[string, string, string, string]> = [
+    ["sourceIp", "src", "sourceAddress", "203.0.113.77"],
+    ["destinationIp", "dst", "destinationAddress", "198.51.100.5"],
+    ["port", "dpt", "destinationPort", "4443"],
+    ["user", "suser", "sourceUserName", "alice"],
+    ["user", "duser", "destinationUserName", "bob"],
+    ["protocol", "proto", "transportProtocol", "tcp"],
+    ["hostname", "dvchost", "deviceHostName", "web-01"],
+    ["hostname", "shost", "sourceHostName", "cli-01"],
+    ["hostname", "dhost", "destinationHostName", "srv-01"],
+  ];
+  for (const [col, shortKey, fullKey, val] of PAIRS) {
+    for (const key of [shortKey, fullKey]) {
+      const r = cef(`${key}=${val}`);
+      ok(String(r?.[col]) === val,
+        `9: CEF \`${key}\` reaches ${col} (got ${JSON.stringify(r?.[col])})`);
+    }
+  }
+  // `act` and `deviceAction` both normalise, so they are asserted on the
+  // normalised value rather than the literal.
+  for (const key of ["act", "deviceAction"]) {
+    const r = cef(`${key}=blocked`);
+    ok(r?.action === "block",
+      `9: CEF \`${key}\` reaches action as a verdict (got ${JSON.stringify(r?.action)})`);
+    ok(r?.action !== "Some Event",
+      `9: …and does NOT fall through to the header's event Name`);
+  }
+
+  // The ordering inside `hostname` is a recorded decision — source/destination
+  // host ahead of the reporting device, because for an EDR event the endpoint is
+  // the asset, not the console. Accepting the full names must not change it.
+  const both = cef(`shost=cli-01 dvchost=console-01`);
+  ok(both?.hostname === "cli-01",
+    `9: the shost-before-dvchost ordering is unchanged (got ${JSON.stringify(both?.hostname)})`);
+  const bothFull = cef(`sourceHostName=cli-01 deviceHostName=console-01`);
+  ok(bothFull?.hostname === "cli-01",
+    `9: …and the full-name spellings keep the same ordering (got ${JSON.stringify(bothFull?.hostname)})`);
+
+  // The schema carries one port and it is the destination, so the SOURCE port
+  // must not land there under either spelling.
+  for (const key of ["spt", "sourcePort"]) {
+    const r = cef(`${key}=51234`);
+    ok(r?.port !== 51234,
+      `9: CEF \`${key}\` is NOT read as the record's port — that column is the destination ` +
+      `(got ${JSON.stringify(r?.port)})`);
+  }
+
+  // LEEF, unchanged and pinned.
+  const leef = (ext: string) =>
+    parseLogLine("LEEF:2.0|TestVendor|TestProduct|1.0|100|^|" + ext) as any;
+  const LEEF: Array<[string, string, string]> = [
+    ["sourceIp", "src", "203.0.113.77"], ["destinationIp", "dst", "198.51.100.5"],
+    ["port", "dstPort", "4443"], ["port", "dstport", "4443"],
+    ["user", "usrName", "alice"], ["protocol", "proto", "tcp"],
+    ["hostname", "identHostName", "web-01"],
+  ];
+  for (const [col, key, val] of LEEF) {
+    const r = leef(`${key}=${val}`);
+    ok(String(r?.[col]) === val, `9: LEEF \`${key}\` reaches ${col} (got ${JSON.stringify(r?.[col])})`);
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); fails.forEach((f) => console.log(`  - ${f}`)); process.exit(1); }
 console.log("\n✅ a field is read whichever way the vendor spelled its key");

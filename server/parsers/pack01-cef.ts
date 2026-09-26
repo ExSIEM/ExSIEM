@@ -193,18 +193,34 @@ export function parseCEF(line: string): NormalizedLog | null {
     // real IP, breaking IP correlation / GeoIP / IOC-blocklist matching.
     sourceIp: safeIp(extensions.src || extensions.srcip || extensions.sourceAddress),
     destinationIp: safeIp(extensions.dst || extensions.dstip || extensions.destinationAddress),
-    port: safePort(extensions.dpt || extensions.dstport),
-    protocol: safeProto(extensions.proto),
+    // CEF defines a SHORT and a FULL name for most keys, and products emit
+    // either — ArcSight's own SDK writes the full form. The two addresses above
+    // already accept `sourceAddress`/`destinationAddress`, which is the intent;
+    // every other field accepted only the short name, so a producer using full
+    // names lost its port, user, protocol, host and action. `spt`/`sourcePort`
+    // is deliberately still absent: the schema carries ONE port and it is the
+    // destination.
+    port: safePort(extensions.dpt || extensions.dstport || extensions.destinationPort),
+    protocol: safeProto(extensions.proto || extensions.transportProtocol),
     // act is the canonical CEF action field ("blocked", "allowed", "alerted").
     // Fall back to the Name field (m[6]) when act is absent — many CEF
     // producers omit act for non-network events and rely on Name to convey
     // the operation. Length-bound so a giant Name doesn't pollute the
     // structured field.
-    action: extensions.act ?? labelledVerdict ?? (m[6] && m[6].length <= 64 ? m[6] : undefined),
-    user: safeUser(extensions.suser || extensions.duser || extensions.user),
+    action: extensions.act ?? extensions.deviceAction ?? labelledVerdict ?? (m[6] && m[6].length <= 64 ? m[6] : undefined),
+    user: safeUser(extensions.suser || extensions.sourceUserName
+      || extensions.duser || extensions.destinationUserName || extensions.user),
     // dvchost/ahost identify the reporting device/agent — the natural
     // hostname for endpoint (EDR) CEF events where shost/dhost are absent.
-    hostname: extensions.shost || extensions.dhost || extensions.dvchost || extensions.ahost,
+    // The full-name siblings are added IN THE SAME POSITIONS. The ordering here
+    // prefers the source/destination host over the reporting device, which is a
+    // deliberate choice the comment above records for EDR events — the endpoint
+    // is the asset, not the console. Reordering it is a separate decision with
+    // its own evidence, so accepting the spec's full names must not change it.
+    hostname: extensions.shost || extensions.sourceHostName
+      || extensions.dhost || extensions.destinationHostName
+      || extensions.dvchost || extensions.deviceHostName
+      || extensions.ahost || extensions.agentHostName,
     // app: the producing application (browser/process). Some CEF emitters
     // use requestClientApplication for the same concept (User-Agent).
     application: extensions.app || extensions.requestClientApplication,
