@@ -615,13 +615,14 @@ function RunPlaybookDialog({
           severity: caseData.severity,
         },
       }),
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseData.id}/soar`] });
-      toast({
-        title: selected?.requiresApproval
-          ? "Playbook queued pending approval"
-          : "Playbook execution started",
-      });
+      // Branch on what the server did (201 + status waiting_approval vs 202), not
+      // on the cached playbook's requiresApproval — the list can be stale since the
+      // dialog opened, and the SOAR page already reads the response the same way.
+      toast(data?.status === "waiting_approval"
+        ? { title: "Playbook queued — awaiting approval", description: "Nothing has run yet. A different analyst must approve it under Executions before any action fires." }
+        : { title: "Playbook execution started" });
       setPlaybookId("");
       onClose();
     },

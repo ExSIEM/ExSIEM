@@ -82,8 +82,10 @@ console.log("\n=== 3. the server contract the toast relies on, and the precedent
   ok(/res\.status\(202\)\.json\(\{ message: "Playbook execution started", playbookId: req\.params\.id \}\);/.test(routes),
     "…and only the immediate path says \"started\"");
   const cd = read("client/src/pages/case-detail.tsx");
-  ok(/selected\?\.requiresApproval\s*\? "Playbook queued pending approval"\s*: "Playbook execution started"/.test(cd),
-    "case-detail's run dialog already told the two apart — the SOAR page now agrees with it");
+  const cdRun = cd.slice(cd.indexOf("const runMutation = useMutation("), cd.indexOf("setPlaybookId(\"\");", cd.indexOf("const runMutation = useMutation(")));
+  ok(/onSuccess: \(data: any\) => \{/.test(cdRun) && /toast\(data\?\.status === "waiting_approval"\s*\? \{ title: "Playbook queued — awaiting approval", description: "Nothing has run yet\. A different analyst must approve it under Executions before any action fires\." \}\s*: \{ title: "Playbook execution started" \}\);/.test(cdRun),
+    "case-detail's run dialog branches on the response's waiting_approval status too, with the same words");
+  ok(!/selected\?\.requiresApproval\s*\?/.test(cd), "…not on the cached playbook's requiresApproval (stale since the dialog opened)");
 }
 
 console.log(`\n${"═".repeat(60)}\n  soar-run-toast-tells-the-truth: ${passed} passed, ${failed} failed\n${"═".repeat(60)}`);
