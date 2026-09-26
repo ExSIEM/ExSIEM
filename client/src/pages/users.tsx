@@ -214,6 +214,11 @@ export default function Users() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/users"] });
+      // A distinct query key (["/api/users/stats"]) feeds the Total/Admins/
+      // Non-Admins/Active tiles — the /users invalidation above does not
+      // cover it (TanStack Query matches by key-array equality, not URL
+      // prefix), so a newly created admin never bumps the Admins tile.
+      void queryClient.invalidateQueries({ queryKey: ["/api/users/stats"] });
       setIsCreateDialogOpen(false);
       createForm.reset();
       toast({
@@ -247,6 +252,7 @@ export default function Users() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/users"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/users/stats"] });
       setEditingUser(null);
       editForm.reset();
       toast({
@@ -280,6 +286,7 @@ export default function Users() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/users"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/users/stats"] });
       setDeletingUser(null);
       toast({
         title: "Success",

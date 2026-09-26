@@ -1748,6 +1748,14 @@ jobs:
       # this stats query counts.
       - name: Managing a log source refreshes its own Total/Active/Events cards
         run: npx tsx tests/log-sources-stats-invalidation.test.ts
+      # Fourth instance of the same bug (#101/#102/#103): users.tsx's
+      # create/update/delete mutations invalidated only ["/api/users"],
+      # never the distinct ["/api/users/stats"] key behind the
+      # Total/Admins/Non-Admins/Active tiles. Verified server-side that the
+      # stats route counts role and is_active, both editable fields, so
+      # these mutations genuinely change what the tiles report.
+      - name: Creating, editing, or deleting a user refreshes the Users summary tiles
+        run: npx tsx tests/users-stats-invalidation.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service
