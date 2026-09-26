@@ -1526,17 +1526,40 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     mitreTechniqueIds: ["T1190"],
   },
   {
-    name: "Cassandra / Elasticsearch Unauthenticated Access",
-    description: "Detects access to unprotected Cassandra or Elasticsearch instances, a common misconfiguration leading to data exposure.",
+    name: "Data Store Answered an Unauthenticated Request",
+    description:
+      "A search cluster or database served a request that carried no credentials — the request SUCCEEDED. This is the shape of nearly every open-datastore breach: nobody exploited anything, the store simply answered. Elasticsearch and OpenSearch write it as an audit record granting access to `_anonymous`; Cassandra and MongoDB announce it at startup, as AllowAllAuthenticator or authorization disabled.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(elasticsearch.*no.*auth.*access|cassandra.*no.*auth|kibana.*anonymous.*access|elastic.*unauthenticated.*index|_cat.*indices.*unauthori[sz]ed)" },
+      // WHAT THIS REPLACED: five prose chains — `elasticsearch.*no.*auth.*access`,
+      // `cassandra.*no.*auth`, `_cat.*indices.*unauthori[sz]ed` — and it fired on
+      // none of them, because no cluster writes that sentence.
+      //
+      // THE MEASUREMENT THAT MATTERS IS WHICH WAY ROUND THE LIBRARY HAD IT. Three
+      // rules claimed this technique, and against real Elasticsearch audit records:
+      //
+      //   access_granted   user.name=_anonymous  GET /_cat/indices   → NOTHING fired
+      //   anonymous_access_denied                GET /customers/_search → TWO CRITICALS
+      //
+      // The denial is the cluster's security WORKING. The grant is the open cluster,
+      // and it was invisible — which is exactly backwards, and it is how an exposed
+      // cluster stays exposed while an analyst tunes out the alerts from the one
+      // that is configured properly. This rule takes the grant; the two rules that
+      // took the denial now exclude the audit actions that name a refusal.
+      //
+      // Cassandra and MongoDB do not log per-request anonymity at all: an open
+      // instance is a CONFIGURATION, and both state it once, at startup, in a line
+      // an operator can act on. That is what the second half reads.
+      { field: "message", operator: "regex", value: "(?i)((?:access_granted|authentication_success)[^\\n]{0,120}\"?_anonymous|\"?_anonymous\"?[^\\n]{0,120}(?:access_granted|authentication_success)|user\\.?name[\"':=\\s]{1,4}\"?_anonymous|AllowAll(?:Authenticator|Authorizer)|(?:authorization|authentication)[\"':=\\s]{1,4}\"?disabled|--noauth\\b|security[\\s_.-]?enabled[\"':=\\s]{1,4}\"?false)" },
+      // The DENIAL, in every spelling the products use, is the control working and
+      // belongs to nothing here.
+      { field: "message", operator: "not_regex", value: "(?i)(_denied\\b|access[\\s_-]?denied|authentication[\\s_-]?failed|security_exception)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "high",
+    outputSeverity: "critical",
     outputCategory: "Intrusion",
-    alertTitle: "Unprotected Database Instance Accessed",
+    alertTitle: "Data Store Answered an Unauthenticated Request",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },

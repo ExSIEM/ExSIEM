@@ -136,6 +136,21 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1349.0 ─────────────────────────────────────────────────────────────
+  // RENAMED, twice over, because both old names claimed knowledge the log does not
+  // carry and both fired on nothing.
+  //
+  // "Database Connection from Unexpected Subnet" needed to know which subnets are
+  // approved; no PostgreSQL line says, and this product ingests no asset inventory.
+  // What every database DOES state is the peer in the line where it accepts the
+  // connection, so the rule reads that and tests the address.
+  "Database Connection from Unexpected Subnet": "Database Accepted a Connection from the Public Internet",
+  // "Cassandra / Elasticsearch Unauthenticated Access" waited for a cluster to say
+  // "no auth". Measured, the library had this exactly backwards: the audit record
+  // GRANTING access to `_anonymous` raised nothing, while the record DENYING an
+  // anonymous request raised two CRITICALs. The rule now reads the grant, and the
+  // name says what it detects.
+  "Cassandra / Elasticsearch Unauthenticated Access": "Data Store Answered an Unauthenticated Request",
   // ── 2.1347.0 ─────────────────────────────────────────────────────────────
   // RENAMED. "Data Exfiltration via GitHub / GitLab Repository" watched for a git
   // host to call a push sensitive, which none does, and a push is the wrong event

@@ -24298,6 +24298,142 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 917. The library had the data store exactly backwards ────────────────────
+//
+// Three rules claimed unauthenticated access to a search cluster. Measured against
+// real Elasticsearch audit records:
+//
+//   access_granted   user.name=_anonymous          → NOTHING fired
+//   anonymous_access_denied                        → TWO CRITICALS
+//
+// The denial is the cluster's security working. The grant is the open cluster. An
+// analyst learns to ignore the alerts from the properly configured cluster and is
+// then not listening when the open one answers.
+{
+  const compile917 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `917: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `917: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const ds = compile917("server/rules/pack04-security-tools-abuse.ts", "Data Store Answered an Unauthenticated Request");
+  const db = compile917("server/rules/pack11-cryptocurrency-blockchain-security.ts", "Database Accepted a Connection from the Public Internet");
+  const e1 = compile917("server/rules/pack12-insider-threat-advanced.ts", "Elasticsearch/OpenSearch Unauthorized Data Access");
+  const e2 = compile917("server/rules/pack13-kubernetes-container-advanced.ts", "Elasticsearch Unauthorized Index Access");
+
+  // Both carry the program name, because a rule matches the WIDENED surface —
+  // message plus raw line — and `es01 elasticsearch:` is in the raw. Written
+  // without it, the first version of these fixtures made the two CRITICALs look
+  // innocent: their positives need `elasticsearch` adjacent to the vocabulary, so
+  // a bare JSON body matched neither and the assertion below passed for no reason.
+  const GRANT = 'es01 elasticsearch: {"type":"audit","event.action":"access_granted","user.name":"_anonymous","request.method":"GET","url.path":"/_cat/indices","origin.address":"203.0.113.9:51234"}';
+  const DENY = 'es01 elasticsearch: {"type":"audit","event.action":"anonymous_access_denied","request.method":"GET","url.path":"/customers/_search","origin.address":"203.0.113.9:51240"}';
+
+  ok(ds.fires(GRANT), "917: the open cluster — an audit record GRANTING access to _anonymous — is finally read");
+  ok(!ds.fires(DENY), "917: …and the cluster refusing an anonymous request is not, because that is the control working");
+  for (const [line, want, why] of [
+    ["cassandra: Initializing... authenticator=AllowAllAuthenticator authorizer=AllowAllAuthorizer", true,
+      "Cassandra announcing at startup that it authenticates nobody, which is a configuration rather than a request"],
+    ["mongod --noauth --bind_ip_all", true, "…and MongoDB started with authentication off"],
+    ["cassandra system.log: Using AllowAllAuthorizer - authorization is disabled", true,
+      "…and Cassandra naming the class alone, without the `authenticator=` key"],
+    // THE RECORD THE DENIAL NEGATION IS FOR. Elasticsearch names the attempted
+    // principal on a FAILURE too, so `user.name: _anonymous` appears in a record
+    // where nothing was granted. Every other refusal above is refused by the
+    // positive itself; this one is not, and without the negation the rule reports
+    // an open cluster on the evidence of a cluster that just said no.
+    ['es01 elasticsearch: {"type":"audit","event.action":"authentication_failed","user.name":"_anonymous","url.path":"/customers/_search"}', false,
+      "…while an authentication FAILURE naming `_anonymous` is the cluster refusing, not answering"],
+    ['es01 elasticsearch: {"type":"audit","event.action":"access_granted","user.name":"kibana_system","url.path":"/_cat/indices"}', false,
+      "an authenticated internal service reading the catalogue, which is every Kibana on earth"],
+  ] as Array<[string, boolean, string]>) {
+    ok(ds.fires(line) === want, `917: …and it ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // The two rules that had it backwards.
+  ok(!e1.fires(DENY) && !e2.fires(DENY),
+    "917: neither CRITICAL still fires on the denial, which was raising two alerts for a cluster behaving correctly");
+  ok(e1.pos.some((r) => r.test(DENY)) || e2.pos.some((r) => r.test(DENY)),
+    "917: …and it is the NEGATION that holds them, because their positives still match the refusal");
+
+  // A DATABASE THAT ANSWERS THE OPEN INTERNET. Every one of these raised nothing;
+  // the only database record the library read was the FAILED login, so an attacker
+  // who guessed wrong was detected and one who guessed right was not.
+  for (const [line, want, why] of [
+    ["postgres[2211]: connection authorized: user=app database=payroll host=203.0.113.9 port=51322 SSL=on", true,
+      "PostgreSQL authorising a connection from a public peer"],
+    ["mongod: connection accepted remote=203.0.113.9:44000", true,
+      "…MongoDB accepting one, which needed the parser to keep the peer in the message"],
+    ["mysqld: Connect app@203.0.113.9 on payroll", true, "…MySQL"],
+    ["sqlservr: Login succeeded for user 'app'. CLIENT: 203.0.113.9", true, "…and SQL Server"],
+    ["postgres[2212]: connection authorized: user=app database=payroll host=10.0.0.44 port=51323 SSL=on", false,
+      "the application connecting from inside the network, which is every request the product serves"],
+    ["mongod: connection accepted remote=10.0.0.55:44100", false, "…and the same on MongoDB"],
+    ["mysqld: Access denied for user 'root'@'203.0.113.9' (using password: YES)", false,
+      "a REFUSED login, which the brute-force rules own — this rule is about the database having answered"],
+    ["postgres[2213]: no pg_hba.conf entry for host \"203.0.113.9\", user \"app\"", false,
+      "…and pg_hba refusing the connection outright, which is the configuration working"],
+  ] as Array<[string, boolean, string]>) {
+    ok(db.fires(line) === want, `917: the database-exposure rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE PARSER LOST THE PEER. `connection accepted` was composed as those two words
+  // alone: the address reached the SQL column, which a regex on `message` cannot see.
+  {
+    const r = parseLogLine('{"t":{"$date":"2026-09-27T09:02:00Z"},"s":"I","c":"NETWORK","msg":"connection accepted","attr":{"remote":"203.0.113.9:44000","connectionId":41,"connectionCount":3}}');
+    const msg = String(r?.message ?? "");
+    ok(/203\.0\.113\.9/.test(msg), `917: the mongod parser keeps the peer in the message  [${msg}]`);
+    ok(String(r?.sourceIp ?? "") === "203.0.113.9", `917: …and still sets the column  [${String(r?.sourceIp ?? "")}]`);
+  }
+
+  // AND A PUBLIC WEBSITE IS SERVED EXACTLY LIKE THIS. The false-positive bench
+  // caught it: a security group opening 443 to 0.0.0.0/0 fired `Security Group Rule
+  // Allows All Traffic` 100 times out of 100 on the clean corpus. One web port
+  // reachable from any source is not all traffic.
+  {
+    const sg = compile917("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts", "Security Group Rule Allows All Traffic");
+    const perm = (from: number, to: number) =>
+      `{"eventName":"AuthorizeSecurityGroupIngress","requestParameters":{"groupId":"sg-0abc","ipPermissions":{"items":[{"ipProtocol":"tcp","fromPort":${from},"toPort":${to},"ipRanges":{"items":[{"cidrIp":"0.0.0.0/0"}]}}]}}}`;
+    for (const [line, want, why] of [
+      [perm(443, 443), false, "443 open to the world, which is how HTTPS works"],
+      [perm(80, 80), false, "…and 80, for the redirect that precedes it"],
+      [perm(22, 22), true, "SSH open to the world, which is what CIS flags and what this rule is for"],
+      [perm(3389, 3389), true, "…and RDP"],
+      [perm(0, 65535), true, "…and every port at once, which is the rule's own name"],
+      [perm(3306, 3306), true, "…and a database port"],
+      // A call that opens a web port AND an administrative one in the same
+      // permission set must still fire: the lookahead refuses any record naming a
+      // second port, so the narrowing cannot be used to smuggle 22 past it.
+      [`{"eventName":"AuthorizeSecurityGroupIngress","requestParameters":{"ipPermissions":{"items":[{"fromPort":443,"toPort":443},{"fromPort":22,"toPort":22}],"ipRanges":{"items":[{"cidrIp":"0.0.0.0/0"}]}}}}`, true,
+        "…and 443 opened alongside 22 in one call, which the single-port lookahead refuses to excuse"],
+    ] as Array<[string, boolean, string]>) {
+      ok(sg.fires(line) === want, `917: the all-traffic rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+    }
+  }
+
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    for (const [from, to] of [
+      ["Database Connection from Unexpected Subnet", "Database Accepted a Connection from the Public Internet"],
+      ["Cassandra / Elasticsearch Unauthenticated Access", "Data Store Answered an Unauthenticated Request"],
+    ] as Array<[string, string]>) {
+      ok(new RegExp(`"${from}": "${to}"`).test(oob),
+        `917: "${from}" is declared as a RENAME, so the row keeps its id and its alert history`);
+      ok(!rules.includes(`name: "${from}"`), `917: …and the old name is gone from the packs`);
+    }
+    const bl = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(bl !== null && Number(bl[1]) <= 322,
+      `917: …and the prose-chain baseline came down with this batch  [${bl?.[1] ?? "absent"}]`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

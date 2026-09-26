@@ -1365,17 +1365,57 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Database Security Advanced ────────────────────────────────────────────────
   {
-    name: "Database Connection from Unexpected Subnet",
-    description: "Detects database connection attempts from IP ranges not in the approved whitelist.",
+    name: "Database Accepted a Connection from the Public Internet",
+    description:
+      "A database server authorised a connection whose peer address is on the public internet. A database should be reachable from the application and nothing else; when it answers the open internet, the only thing between the data and everyone is the password. PostgreSQL, MySQL, SQL Server and MongoDB all name the peer in the line where they accept it.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(database.*connect.*unexpected.*subnet|DB.*access.*unauthori[sz]ed.*IP.*range|database.*connection.*non-whitelisted|SQL.*connect.*from.*external.*IP|database.*firewall.*denied.*unexpected|DB.*access.*policy.*violation.*IP)" },
+      // WHAT THIS REPLACED, and why the rename. Six prose chains —
+      // `database.*connection.*non-whitelisted`,
+      // `DB.*access.*policy.*violation.*IP` — premised on the log knowing which
+      // subnets are approved. NOTHING a SIEM receives knows that: there is no
+      // whitelist in a PostgreSQL line, and this product ingests no asset
+      // inventory that would supply one. The rule's own premise was unavailable
+      // to it, and it fired on nothing.
+      //
+      // What every one of these servers DOES state is the peer, in the line where
+      // the connection is accepted:
+      //
+      //   postgres: connection authorized: user=app database=payroll host=203.0.113.9
+      //   mysqld:   Connect  app@203.0.113.9 on payroll
+      //   mongod:   connection accepted ... remote=203.0.113.9:44000
+      //   mssql:    Login succeeded for user 'app'. CLIENT: 203.0.113.9
+      //
+      // MEASURED against the whole library: every one of those raised NOTHING. The
+      // only database record that raised anything at all was the FAILED login
+      // (`Access denied for user 'root'@'203.0.113.9'`), which `Database Brute
+      // Force Attack` took — so an attacker who guessed wrong was detected and one
+      // who guessed right was not.
+      //
+      // The mongod line needed the parser fixed in the same commit: `connection
+      // accepted` was composed as those two words alone, with the peer reaching
+      // the SQL column but never the message.
+      { field: "message", operator: "regex", value: "(?i)(connection authorized[^\\n]{0,80}host=|connection accepted[^\\n]{0,60}remote=|\\bConnect\\b[^\\n]{0,20}@|Login succeeded[^\\n]{0,60}CLIENT[:=\\s]|(?:mysql|mariadb|postgres|mongod|sqlservr)[^\\n]{0,40}(?:accepted|authorized|connected)[^\\n]{0,40}\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})" },
+      { field: "message", operator: "regex", value: "(?:\\d{1,3}\\.){3}\\d{1,3}" },
+      // The same externality test the exposed-management-interface rule uses: RFC
+      // 1918, loopback, link-local and the carrier-grade NAT block (where every
+      // mesh VPN also lives) are not the internet. A negation rather than a guess
+      // at which public addresses the customer owns, because a record cannot say.
+      { field: "message", operator: "not_regex", value: "(?:host=|remote=|CLIENT[:=\\s]|@|\\s)(10\\.|127\\.|192\\.168\\.|169\\.254\\.|100\\.6[4-9]\\.|100\\.[7-9]\\d\\.|100\\.1[01]\\d\\.|100\\.12[0-7]\\.|172\\.(1[6-9]|2\\d|3[01])\\.)" },
+      // THERE IS NO "REFUSED CONNECTION" NEGATION, and that is deliberate. One was
+      // written — excluding `access denied`, `no pg_hba.conf entry`, `login failed`
+      // — and removing it again left the whole suite green: every branch of the
+      // positive keys on the server ACCEPTING the connection (`connection
+      // authorized`, `connection accepted`, `Login succeeded`), so a refusal never
+      // reaches it. A condition that cannot be shown to change an outcome is
+      // decoration. The refused-connection decoys stay in the gate, where they now
+      // prove the positive alone is enough.
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Unauthorized Access",
-    alertTitle: "Database Connection from Unexpected Network",
+    alertTitle: "Database Answered the Public Internet",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },

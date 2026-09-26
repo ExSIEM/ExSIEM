@@ -3,6 +3,101 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1349.0] - 2026-09-26
+
+### Fixed
+
+- **The library had the data store exactly backwards.** Three rules claimed
+  unauthenticated access to a search cluster. Measured against real Elasticsearch
+  audit records, before anything was edited:
+
+  | record | what it means | raised |
+  |---|---|---|
+  | `access_granted` + `user.name: _anonymous` | the cluster ANSWERED a stranger | **nothing, anywhere** |
+  | `anonymous_access_denied` | the cluster's security working | **two CRITICALs** |
+
+  An analyst learns to ignore those two rules on the properly configured cluster, and
+  is then not listening when the open one answers. `Cassandra / Elasticsearch
+  Unauthenticated Access` — five prose chains (`elasticsearch.*no.*auth.*access`,
+  `cassandra.*no.*auth`) that fired on none of them — is renamed **`Data Store
+  Answered an Unauthenticated Request`** and reads the grant. Cassandra and MongoDB
+  do not log per-request anonymity at all: an open instance is a *configuration*, and
+  both state it once at startup, so `AllowAllAuthenticator`, `--noauth` and
+  `authorization: disabled` are the second half.
+
+  `Elasticsearch/OpenSearch Unauthorized Data Access` and `Elasticsearch Unauthorized
+  Index Access` now exclude the audit actions that name a refusal. A **burst** of
+  denials is an attacker probing and deserves its own threshold rule; that is not
+  covered today, and is written down rather than approximated by alerting on one.
+
+- **The same inversion held for databases.** `Database Connection from Unexpected
+  Subnet` was premised on knowing which subnets are approved. No PostgreSQL line says,
+  and this product ingests no asset inventory, so the rule's premise was unavailable
+  to it and it fired on nothing. Meanwhile the only database record the library read
+  at all was the **failed** login (`Access denied for user 'root'@'203.0.113.9'`,
+  taken by `Database Brute Force Attack`) — so an attacker who guessed wrong was
+  detected and one who guessed right was not.
+
+  It is renamed **`Database Accepted a Connection from the Public Internet`** and
+  reads the peer each server names in the line where it accepts the connection —
+  PostgreSQL's `connection authorized … host=`, MySQL's `Connect app@…`, MongoDB's
+  `connection accepted … remote=`, SQL Server's `Login succeeded … CLIENT:` — against
+  the same RFC 1918 and carrier-NAT negation the management-interface rule uses.
+
+- **MongoDB had to have the parser fixed to be readable at all.** `connection
+  accepted` was composed as those two words alone: `attr.remote` reached `sourceIp`
+  and the SQL column, but never the message, and a rule matching on the message has
+  nothing to see. The peer is in the message now, which is the entire content of a
+  NETWORK record.
+
+- **A public website was being reported as a firewall left wide open.** This batch
+  deliberately left a question open and let the false-positive bench answer it: a
+  benign template for a security group opening **443 to 0.0.0.0/0** — how every
+  public website is served — fired `Security Group Rule Allows All Traffic` **100
+  times out of 100**. One web port reachable from any source is not all traffic, and
+  the rule's name is its claim.
+
+  The narrowing is deliberately tight: it applies only when the record names a
+  **single** port and that port is 80 or 443. A lookahead refuses any record with a
+  second `fromPort`, so a call opening 443 *and* 22 still fires, as do `ipProtocol:
+  -1`, an `0-65535` range, and every administrative or database port. CIS flags
+  0.0.0.0/0 on 22 and 3389 for exactly this reason and does not flag the web ports.
+  `AWS Security Group Modified`, a change-tracking rule at medium, still reports the
+  change by design, so the template is bucketed `policy` — the same judgement the USB
+  arrival got.
+
+### Verification
+
+Gate 917, and ten mutations shown red and restored: dropping the denial negation,
+forgetting the Cassandra configuration half, letting either CRITICAL take the denial
+again, dropping the database rule's private-range negation, forgetting MongoDB and SQL
+Server, making the parser drop the peer again, un-declaring the two renames, dropping
+the web-port narrowing, and removing its single-port lookahead.
+
+**Two claims did not survive contact with the mutations, and were removed rather than
+shipped.** The database rule's "refused connection" negation — excluding `access
+denied`, `no pg_hba.conf entry` — could be deleted with the suite staying green,
+because every branch of the positive keys on the server *accepting* the connection; it
+is gone, and the refusal decoys stay in the gate to prove the positive alone is enough.
+And a second Cassandra branch (`authenticator=AllowAll…`) was redundant with the class
+name it sat beside, so it is gone too. **One fixture was also wrong rather than the
+rule**: the first version of the Elasticsearch test strings omitted the program name,
+and because a rule matches the widened surface — message plus raw line — the two
+CRITICALs looked innocent when they were not.
+
+Measured on this build: efficacy **1392/1392**; false positives **0.00%** over 91,500
+clean events from a reseeded run; threshold-bench false positives **0** with its
+positive control firing; multiplicity **1.38** at coverage **1261**; PROVEN **756 →
+758**, UNTESTED **566 → 564**; prose chains **324 → 322**; pivot leads unchanged at
+**3**. `rules:verify`, `rules:collide`, `rules:deadbranch` and `rules:healthy` are
+clean, and `parsers:claims` reports no parser mis-claim causing a rule to fire. The
+security-regression gate is at 12,293 assertions.
+
+Not exercised here: Docker, a live ClickHouse and any real provider key. No live
+Elasticsearch, Cassandra, MongoDB, PostgreSQL or AWS account was available; the records
+above are the documented shapes of those products' own logs, run through this product's
+parsers and engine.
+
 ## [2.1348.0] - 2026-09-26
 
 ### Fixed

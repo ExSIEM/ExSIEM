@@ -2088,4 +2088,10 @@ export const SCENARIOS: Scenario[] = [
   // the repository going public raised a GOOGLE DRIVE alert.
   { technique: "T1567.001", desc: "A private repository made public — the payroll repo, on the open internet", line: "{\"action\":\"repo.access\",\"actor\":\"jdoe\",\"repo\":\"corp/payroll\",\"visibility\":\"public\",\"org\":\"corp\",\"created_at\":\"2026-09-26T12:03:00Z\"}" },
   { technique: "T1567.001", desc: "…and a GitLab project exported as an archive, which the parser had been calling a security finding", line: "<13>Sep 26 12:05:00 git1 gitlab: project_export_started project=corp/payroll user=jdoe ip=203.0.113.9" },
+
+  // The data store answering strangers. The GRANT raised nothing anywhere; only
+  // the DENIAL — the control working — was alerting, twice.
+  { technique: "T1190", desc: "Elasticsearch granting access to _anonymous — the open cluster, which raised nothing", line: "<13>Sep 27 09:00:00 es01 elasticsearch: {\"type\":\"audit\", \"event.action\":\"access_granted\", \"user.name\":\"_anonymous\", \"request.method\":\"GET\", \"url.path\":\"/_cat/indices\", \"origin.address\":\"203.0.113.9:51234\"}" },
+  { technique: "T1190", desc: "…and PostgreSQL authorising a connection from the public internet", line: "<13>Sep 27 09:04:00 db1 postgres[2211]: connection authorized: user=app database=payroll host=203.0.113.9 port=51322 SSL=on" },
+  { technique: "T1190", desc: "…and MongoDB accepting one, which needed the parser to keep the peer", line: "{\"t\":{\"$date\":\"2026-09-27T09:02:00Z\"},\"s\":\"I\",\"c\":\"NETWORK\",\"msg\":\"connection accepted\",\"attr\":{\"remote\":\"203.0.113.9:44000\",\"connectionId\":41,\"connectionCount\":3}}" },
 ];

@@ -1904,6 +1904,19 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // grant/revoke distinction explicit.
 operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egress|Rule|SecurityGroup)).*(Authorize\\w{0,20}Ingress|security.?group|firewall.?rule|\\bNSG\\b|\\binbound|\\bingress)" },
       { field: "message", operator: "regex", value: "(?i)(0\\.0\\.0\\.0/0|::/0|\\bany\\b.{0,12}(\\bsource|\\bsrc)|source.{0,12}\\bany\\b|allow.{0,10}(\\ball|\\bany)|permit.{0,10}(\\ball|\\bany))" },
+      // A PUBLIC WEBSITE IS SERVED EXACTLY LIKE THIS, and the false-positive bench
+      // said so: a security group opening 443 to 0.0.0.0/0 fired this rule 100
+      // times out of 100 on the clean corpus. The rule's name is its claim — one
+      // web port reachable from any source is not "all traffic", it is how HTTPS
+      // works, and an alert on every web deployment is an alert nobody reads.
+      //
+      // The negation is narrow on purpose. It applies only when the record names a
+      // SINGLE port and that port is 80 or 443: the lookahead refuses any record
+      // with a second `fromPort`, so a call that opens 443 AND 22 in one go still
+      // fires, as does `ipProtocol: -1`, an 0-65535 range, or anything on an
+      // administrative port. CIS flags 0.0.0.0/0 on 22 and 3389 for this reason and
+      // does not flag it on the web ports.
+      { field: "message", operator: "not_regex", value: "(?i)^(?!(?:[^\\n]*fromPort){2})[^\\n]*fromPort[\"'\\s:=]{1,4}(?:80|443)\\b[^\\n]{0,60}toPort[\"'\\s:=]{1,4}(?:80|443)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

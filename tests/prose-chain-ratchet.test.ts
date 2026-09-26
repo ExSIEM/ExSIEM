@@ -23,7 +23,12 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch. One left the class — the git-exfiltration rule,
+// The count as of this batch. Two left the class — the data-store rule, rewritten
+// from `cassandra.*no.*auth` onto the audit record that GRANTS anonymous access,
+// and the database rule, rewritten from `database.*connection.*non-whitelisted`
+// onto the peer address every server names when it accepts a connection.
+//
+// Before that, in 2.1347.0: one left the class — the git-exfiltration rule,
 // rewritten from `github.*push.*sensitive` onto the audit records that state a
 // repository has stopped being private.
 //
@@ -46,7 +51,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 324;
+const BASELINE = 322;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

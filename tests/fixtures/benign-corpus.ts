@@ -2492,6 +2492,27 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // the attack and differ only in the value, which is exactly the shape a rule
   // fires on by accident — an alert on the administrator who turned the setting
   // OFF is worse than no alert at all.
+  // The data stores answering the people they are supposed to, and the security
+  // that refused somebody. A refusal is the control working.
+  { id: "es-anonymous-denied", bucket: "clean", why: "Elasticsearch REFUSING an anonymous request. That is its security working, and it was raising two CRITICALs while the record granting anonymous access raised nothing.",
+    line: `<13>Sep 27 09:0{i} es01 elasticsearch: {"type":"audit", "event.action":"anonymous_access_denied", "request.method":"GET", "url.path":"/customers/_search", "origin.address":"203.0.113.{i}:51240"}` },
+  { id: "es-authenticated-internal", bucket: "clean", why: "An authenticated internal service reading the catalogue from a private address — every Kibana on earth.",
+    line: `<13>Sep 27 09:1{i} es01 elasticsearch: {"type":"audit", "event.action":"access_granted", "user.name":"kibana_system", "request.method":"GET", "url.path":"/_cat/indices", "origin.address":"10.0.0.3{i}:51250"}` },
+  { id: "postgres-app-from-lan", bucket: "clean", why: "The application connecting to its database from inside the network, which is every request the product serves.",
+    line: `<13>Sep 27 09:2{i} db1 postgres[221{i}]: connection authorized: user=app database=payroll host=10.0.0.4{i} port=51323 SSL=on` },
+  { id: "mongod-accept-from-lan", bucket: "clean", why: "…and MongoDB accepting the same thing, from a private peer.",
+    line: `{"t":{"$date":"2026-09-27T09:07:00Z"},"s":"I","c":"NETWORK","msg":"connection accepted","attr":{"remote":"10.0.0.5{i}:44100","connectionId":4{i},"connectionCount":4}}` },
+  // A MEASUREMENT, not a claim: opening 443 to the world is how every website
+  // works, and `Security Group Rule Allows All Traffic` matches any 0.0.0.0/0
+  // ingress. If this fires, that rule alerts on every web deployment and the rate
+  // will say so here rather than in a customer's inbox.
+  // POLICY, and the bench decided which rule was at fault. Two fired: `Security
+  // Group Rule Allows All Traffic`, which was wrong and is narrowed in this commit,
+  // and `AWS Security Group Modified`, a change-tracking rule at medium that alerts
+  // on every security-group change by design — the same judgement the USB arrival
+  // got. It stays here because the ALL-TRAFFIC rule must not come back to it.
+  { id: "sg-open-443-to-world", bucket: "policy", why: "A security group opening 443 to 0.0.0.0/0 — how a public website is served. `AWS Security Group Modified` tracks every change by design; the ALL-TRAFFIC rule must stay quiet, because one web port open to any source is not all traffic.",
+    line: `{"eventSource":"ec2.amazonaws.com","eventName":"AuthorizeSecurityGroupIngress","userIdentity":{"arn":"arn:aws:iam::111122223333:user/jdoe"},"requestParameters":{"groupId":"sg-0we{i}","ipPermissions":{"items":[{"ipProtocol":"tcp","fromPort":443,"toPort":443,"ipRanges":{"items":[{"cidrIp":"0.0.0.0/0"}]}}]}},"responseElements":{"_return":true}}` },
   // The company's OWN store, and the remediation. A 100 MB upload to the corporate
   // tenant is the most ordinary large transfer there is, and it was firing an
   // exfiltration alert at HIGH.

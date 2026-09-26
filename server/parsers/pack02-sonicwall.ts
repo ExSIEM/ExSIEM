@@ -1508,7 +1508,16 @@ export function parseMongoDB(obj: any): NormalizedLog | null {
                 typeof obj.attr?.principalName === "string" ? `user=${obj.attr.principalName}` : "",
                 typeof obj.attr?.authenticationDatabase === "string" ? `db=${obj.attr.authenticationDatabase}` : "",
                 typeof obj.attr?.mechanism === "string" ? `mech=${obj.attr.mechanism}` : "",
-                typeof obj.attr?.error === "string" ? `error=${obj.attr.error.slice(0, 200)}` : ""]
+                typeof obj.attr?.error === "string" ? `error=${obj.attr.error.slice(0, 200)}` : "",
+                // THE PEER, which for a NETWORK record is the entire content of the
+                // event. `connection accepted` with `attr.remote` was composed as
+                // the two words alone, so `msg` said a connection had been accepted
+                // and did not say from where — and a rule asking whether a database
+                // is answering the open internet has nothing to read. The address
+                // reached `sourceIp` and the SQL column, which a regex on `message`
+                // cannot see. Measured: a mongod connection from 203.0.113.9 raised
+                // nothing anywhere in the library.
+                remoteStr ? `remote=${remoteStr}` : ""]
                .filter(Boolean).join(" "),
       sourceIp: safeIp(clientIp),
       port: safePort(remoteStr?.split(":")[1]),

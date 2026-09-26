@@ -805,6 +805,19 @@ export const RULES_PACK13: SeedRule[] = [
       // _all/_search with a four-digit size, or an auditor naming the port and
       // the missing authentication.
       { field: "message", operator: "regex", value: "(?i)((elasticsearch|\\bkibana|\\bopensearch)[^\\n]{0,80}(no auth|without auth|\\bunauth|\\banonymous|no authentication)|(:9200|:5601|:9300)[^\\n]{0,60}(\\bpublic|\\binternet|0\\.0\\.0\\.0)|GET\\s+/(_all|_cat/indices|_search)[^\\n]{0,80}\\bsize=\\d{4,}|_all/_search[^\\n]{0,60}\\b\\d{4,}\\b[^\\n]{0,20}document|elasticsearch[^\\n]{0,40}index[^\\n]{0,40}(\\bdump|\\bexfil))" },
+      // THE DENIAL IS THE CONTROL WORKING. Measured: `"event.action":
+      // "anonymous_access_denied"` on `GET /customers/_search` raised this rule AND
+      // its sibling in pack13, two CRITICALs at threshold 1, for a cluster that had
+      // just refused an anonymous request correctly — while the record where the
+      // cluster GRANTED access to `_anonymous` raised nothing anywhere. An analyst
+      // learns to ignore this rule on the properly configured cluster and is then
+      // not listening when the open one answers.
+      //
+      // `Data Store Answered an Unauthenticated Request` takes the grant. The audit
+      // actions that name a refusal are excluded here. A BURST of denials is an
+      // attacker probing and is worth its own threshold rule; that is not covered
+      // today, and is written down rather than approximated by alerting on one.
+      { field: "message", operator: "not_regex", value: "(?i)(anonymous_access_denied|authentication_failed|access_denied|run_as_denied)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
