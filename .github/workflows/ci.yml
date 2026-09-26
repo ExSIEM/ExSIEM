@@ -2988,6 +2988,9 @@ jobs:
       # a waiting_approval run buried under newer runs vanished until it expired.
       - name: The SOAR approval queue sees every waiting run, not the newest 500
         run: npx tsx tests/soar-approvals-see-every-waiting-run.test.ts
+      # MISP sync/import answered success:true with errors[] the page never showed.
+      - name: MISP sync and import say what happened, batch errors included
+        run: npx tsx tests/misp-outcome-reports-batch-errors.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

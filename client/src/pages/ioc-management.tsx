@@ -14,6 +14,7 @@ import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
+import { mispOutcome } from "@/lib/mispOutcome";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import { isUnauthorizedError } from "@/lib/authUtils";
@@ -280,11 +281,7 @@ export default function IOCManagement() {
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/iocs'] });
       queryClient.invalidateQueries({ queryKey: ['/api/misp-configs'] });
-      if (data.success) {
-        toast({ title: "MISP sync successful", description: `Synced ${data.syncedCount} IOCs from MISP` });
-      } else {
-        toast({ title: "MISP sync failed", description: data.message, variant: "destructive" });
-      }
+      toast(mispOutcome("sync", data)); // reads success, partial AND errors[]
     },
     onError: (error: any) => {
       if (isUnauthorizedError(error)) return;
@@ -1531,8 +1528,8 @@ export default function IOCManagement() {
                 setSelectedAttributes([]);
               }}
               onImportSuccess={() => {
+                // The browser already toasted the outcome (which may be a failure).
                 queryClient.invalidateQueries({ queryKey: ['/api/iocs'] });
-                toast({ title: "IOCs imported successfully" });
               }}
             />
           </DialogContent>
@@ -1636,10 +1633,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
       });
 
       const data = await response.json();
-      toast({ 
-        title: "Import successful", 
-        description: data.message 
-      });
+      toast(mispOutcome("import", data)); // reads success, partial AND errors[]
       
       onImportSuccess();
       setSelectedAttributes(new Set());

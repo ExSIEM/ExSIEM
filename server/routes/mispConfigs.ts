@@ -86,9 +86,11 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
       lastSync: new Date() 
     });
 
+    // A batch insert that failed is not a success: say so, with what did land.
     return {
-      success: true,
-      message: `Successfully synced ${syncedCount} IOCs from MISP (${skippedCount} duplicates, ${unsupportedCount} unsupported types)`,
+      success: errors.length === 0,
+      partial: errors.length > 0 && syncedCount > 0,
+      message: `${errors.length ? "Partially synced" : "Successfully synced"} ${syncedCount} IOCs from MISP (${skippedCount} duplicates, ${unsupportedCount} unsupported types${errors.length ? `, ${errors.length} batch errors` : ""})`,
       syncedCount,
       skippedCount,
       unsupportedCount,
@@ -496,9 +498,10 @@ app.post("/api/misp-configs/:id/import-attributes", apiLimiter, isAuthenticated,
       unsupportedTypes: Array.from(unsupportedTypes)
     }, req);
     
-    res.json({
-      success: true,
-      message: `Imported ${importedCount} IOCs (${skippedCount} duplicates, ${unsupportedCount} unsupported types)`,
+    res.json({ // a batch insert that failed is not a success
+      success: errors.length === 0,
+      partial: errors.length > 0 && importedCount > 0,
+      message: `Imported ${importedCount} IOCs (${skippedCount} duplicates, ${unsupportedCount} unsupported types${errors.length ? `, ${errors.length} batch errors` : ""})`,
       importedCount,
       skippedCount,
       unsupportedCount,
