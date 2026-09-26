@@ -83,6 +83,8 @@ interface HuntQuery {
   description: string;
   results: any[];
   resultCount: number;
+  /** True when resultCount is the server's row cap, not the population. */
+  capped?: boolean;
   executedAt: string;
 }
 
@@ -404,7 +406,7 @@ function QueryBuilderTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () =>
     mutationFn: (data: any) =>
       apiJson<HuntQuery>(`/api/threat-hunts/${hunt.id}/queries`, "POST", data),
     onSuccess: (result) => {
-      toast({ title: "Query executed", description: `${result.resultCount} result(s) found.` });
+      toast({ title: "Query executed", description: `${result.capped ? `${result.resultCount}+` : result.resultCount} result(s) found${result.capped ? ` — the first ${result.resultCount} are kept` : ""}.` });
       queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts", hunt.id] });
       onUpdate();
       setQuery(""); setDescription("");

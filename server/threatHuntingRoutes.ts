@@ -2,7 +2,7 @@
 // import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
 // registerThreatHuntingRoutes(app);
 
-import { sql, and, eq, or, desc, ilike } from "drizzle-orm";
+import { sql, and, eq, or, desc, ilike, gte, lte, inArray } from "drizzle-orm";
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, real, index,
 } from "drizzle-orm/pg-core";
@@ -12,6 +12,7 @@ import { enforceTenantIsolation, aiSearchLimiter } from "./security";
 import { isSafeRegex } from "./customParserEngine";
 import { db } from "./db";
 import { escapeLike } from "./storage";
+import { executeExQL } from "./exqlEngine";
 import { tenants, users, offenses, securityLogs } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
@@ -216,14 +217,83 @@ ${totalEvidence < 3
 
 // ── Execute Hunt Query ────────────────────────────────────────────────────────
 
+/** Rows a hunt query keeps. The response says when this cap was hit. */
+export const HUNT_QUERY_ROW_CAP = 50;
+
+/**
+ * The scope a hunt was given — its time window and the sources it targets —
+ * as bounds every one of its queries must honour. The scope used to be stored
+ * and displayed and never applied: a hunt scoped to last March over two
+ * firewalls searched every row the tenant had, so its evidence was drawn from
+ * outside the window the hypothesis named. Bare or unparseable values are no
+ * bound at all (never a silent empty result).
+ */
+export interface HuntScope { start?: Date; end?: Date; sources?: string[] }
+export function huntScopeOf(targetScope: unknown): HuntScope {
+  const ts: any = targetScope && typeof targetScope === "object" ? targetScope : {};
+  const at = (v: unknown): Date | undefined => {
+    if (typeof v !== "string" || !v.trim()) return undefined;
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? undefined : d;
+  };
+  const sources = Array.isArray(ts.sources)
+    ? ts.sources.filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0).map((x: string) => x.trim())
+    : [];
+  return { start: at(ts.timeRange?.start), end: at(ts.timeRange?.end), sources: sources.length ? Array.from(new Set(sources)) : undefined };
+}
+
+/**
+ * The window as ExQL clauses, spliced into the search head (before any pipe)
+ * so aggregation pipes see only in-scope rows. Whole seconds: the engine's
+ * after/before grammar stops at the seconds, and a trailing `.123Z` would be
+ * read as a free-text term that matches nothing (measured — the whole query
+ * returned zero rows).
+ */
+export function huntScopeInstant(d: Date): string { return d.toISOString().replace(/\.\d{3}Z$/, "Z"); }
+export function withHuntScope(query: string, scope: HuntScope): string {
+  const clauses: string[] = [];
+  if (scope.start) clauses.push(`after ${huntScopeInstant(scope.start)}`);
+  if (scope.end) clauses.push(`before ${huntScopeInstant(scope.end)}`);
+  if (!clauses.length) return query;
+  const pipe = query.indexOf("|");
+  const head = (pipe === -1 ? query : query.slice(0, pipe)).trim();
+  const rest = pipe === -1 ? "" : " " + query.slice(pipe).trim();
+  return `${head} ${clauses.join(" ")}${rest}`.trim();
+}
+
 async function executeHuntQuery(
   tenantId: string,
   query: string,
   queryType: "exql" | "regex" | "ioc",
+  scope: HuntScope = {},
 ): Promise<any[]> {
   try {
-    // Simple keyword/regex search against security_logs
-    const limit = 50;
+    const limit = HUNT_QUERY_ROW_CAP;
+    // The scope, as predicates. Every path below carries them.
+    const scoped = [
+      ...(scope.start ? [gte(securityLogs.timestamp, scope.start)] : []),
+      ...(scope.end ? [lte(securityLogs.timestamp, scope.end)] : []),
+      ...(scope.sources ? [inArray(securityLogs.source, scope.sources)] : []),
+    ];
+
+    if (queryType === "exql") {
+      // ExQL means ExQL. This path was `ILIKE %query%` over the message — the
+      // page's own placeholder, `category:malware AND sourceIp:10.0.0.0/8`,
+      // matched nothing because no message contains that text. The window goes
+      // into the search head; the source scope is applied to the rows that
+      // carry one (an aggregation's rows do not, and are left as the engine
+      // returned them).
+      const result = await executeExQL(withHuntScope(query, scope), tenantId);
+      if (!result.success) {
+        log.warn(`Hunt ExQL query refused: ${result.error ?? "unknown"}`, { query: query.slice(0, 200) });
+        return [];
+      }
+      const rows = Array.isArray(result.rows) ? result.rows : [];
+      const inScope = scope.sources
+        ? rows.filter((r: any) => !(r && typeof r === "object" && "source" in r) || scope.sources!.includes(String(r.source)))
+        : rows;
+      return inScope.slice(0, limit);
+    }
 
     if (queryType === "ioc") {
       // Match the IOC in message OR source_ip. The source_ip predicate was
@@ -236,6 +306,7 @@ async function executeHuntQuery(
         .where(
           and(
             eq(securityLogs.tenantId, tenantId),
+            ...scoped,
             or(
               // escapeLike: an IOC/keyword can contain LIKE metacharacters — most
               // critically `\` in a Windows path (`C:\Users\Public\evil.exe`), which
@@ -263,19 +334,23 @@ async function executeHuntQuery(
             FROM security_logs
             WHERE tenant_id = ${tenantId}
               AND message ~* ${query}
+              ${scope.start ? sql`AND timestamp >= ${scope.start}` : sql``}
+              ${scope.end ? sql`AND timestamp <= ${scope.end}` : sql``}
+              ${scope.sources ? sql`AND ${inArray(securityLogs.source, scope.sources)}` : sql``}
             ORDER BY timestamp DESC
             LIMIT ${limit}`
       );
       return rows.rows as any[];
     }
 
-    // Default: ExQL-style - treat as keyword search
+    // Keyword search (an unknown query type lands here, as before)
     const rows = await db
       .select()
       .from(securityLogs)
       .where(
         and(
           eq(securityLogs.tenantId, tenantId),
+          ...scoped,
           // escapeLike — see the IOC path above (LIKE metachars incl. `\` in paths).
           ilike(securityLogs.message, `%${escapeLike(query)}%`),
         )
@@ -509,16 +584,18 @@ export function registerThreatHuntingRoutes(app: any) {
       if (!rows[0]) return res.status(404).json({ error: "Hunt not found" });
 
       const hunt = rows[0];
-      const results = await executeHuntQuery(tenantId, query, queryType ?? "exql");
+      const results = await executeHuntQuery(tenantId, query, queryType ?? "exql", huntScopeOf(hunt.targetScope));
 
       const newQuery = {
         id: randomUUID(),
         query,
         queryType: queryType ?? "exql",
         description: description ?? "",
-        results: results.slice(0, 50),
+        results: results.slice(0, HUNT_QUERY_ROW_CAP),
         executedAt: new Date().toISOString(),
         resultCount: results.length,
+        // The count above is the cap, not the population, once the cap is hit.
+        capped: results.length >= HUNT_QUERY_ROW_CAP,
       };
 
       const existingQueries = (hunt.queries as any[]) ?? [];

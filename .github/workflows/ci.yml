@@ -2936,6 +2936,11 @@ jobs:
       # dropped category/source. One builder now feeds every request site.
       - name: A narrowed Log Search keeps its window, filters and tenant scope
         run: npx tsx tests/log-search-narrow-keeps-the-window.test.ts
+      # Threat hunting: a hunt's target scope (time window, sources) was stored
+      # and shown but never applied to its queries, and the "exql" query type was
+      # an ILIKE over the message. Live: scoped rows only; ExQL parsed as ExQL.
+      - name: A hunt's scope is applied to its queries, and an ExQL hunt query is ExQL
+        run: npx tsx tests/hunt-scope-applies-to-queries.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
