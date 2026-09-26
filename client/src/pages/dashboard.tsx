@@ -224,7 +224,7 @@ function LiveThreatFeed({ stats, loading }: { stats?: DashboardStats; loading?: 
             </div>
           ) : (
             threatEvents.map((event: any) => (
-              <Link key={event.id} href={`/offenses`}>
+              <Link key={event.id} href={`/offenses/${event.id}`}>
                 <div 
                   className="border border-border rounded-lg p-3 transition-all duration-300 hover:bg-muted cursor-pointer hover:border-primary/50 hover:shadow-md"
                   data-testid={`threat-event-${event.id}`}
@@ -1202,7 +1202,7 @@ export default function Dashboard() {
                   <button className="w-full text-left p-2 text-sm text-foreground/80 hover:bg-muted rounded" onClick={() => navigate("/executive-dashboard")}>
                     📄 Generate Report
                   </button>
-                  <button className="w-full text-left p-2 text-sm text-foreground/80 hover:bg-muted rounded" onClick={() => navigate("/offenses")}>
+                  <button className="w-full text-left p-2 text-sm text-foreground/80 hover:bg-muted rounded" onClick={() => navigate("/data-export")}>
                     📥 Export Data
                   </button>
                   <button className="w-full text-left p-2 text-sm text-foreground/80 hover:bg-muted rounded" onClick={() => navigate("/ai-models")}>

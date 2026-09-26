@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -8,7 +8,7 @@ import { Progress } from "@/components/ui/progress";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -494,9 +494,10 @@ function ChainDetailDialog({ chain, open, onClose }: {
                     onClose();
                     setLocation("/offenses");
                   }}
+                  title="Opens the offense queue. Linking this chain to an existing offense from here is not available yet."
                 >
                   <Link2 className="h-3.5 w-3.5" />
-                  Link to Offense
+                  Browse Offenses
                 </Button>
               )}
               <Button
@@ -568,6 +569,18 @@ export default function AttackChains() {
       toast({ title: "Analysis failed", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
+
+  // Deep link: /attack-chains?chain=<id> — the SOC Command Center's "View" on a
+  // chain used to land here on the unopened list. Open that chain's details once
+  // the list has loaded, once per id (closing the dialog must not reopen it).
+  const search = useSearch();
+  const wantedChain = new URLSearchParams(search).get("chain");
+  const openedFromLink = useRef<string | null>(null);
+  useEffect(() => {
+    if (!wantedChain || openedFromLink.current === wantedChain) return;
+    const hit = chains.find((c) => c.id === wantedChain);
+    if (hit) { openedFromLink.current = wantedChain; setSelectedChain(hit); }
+  }, [wantedChain, chains]);
 
   const activeChains   = chains.filter((c) => c.status === "active");
   const monitoringChains = chains.filter((c) => c.status === "monitoring");

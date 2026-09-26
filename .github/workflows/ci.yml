@@ -1565,6 +1565,12 @@ jobs:
       # inserted a duplicate rule / asset / role / user.
       - name: Saving an edit closes its dialog on Detection Rules, Assets and Roles/Users (no Create-mode leftovers)
         run: npx tsx tests/edit-dialog-closes-on-save.test.ts
+      - name: Case info-request and containment panels refresh the case query the timeline reads
+        run: npx tsx tests/case-panels-refresh-the-case.test.ts
+      - name: Dashboard threat events, Export Data and SOC chain View land on the record, not a list
+        run: npx tsx tests/links-land-on-the-record.test.ts
+      - name: IOC and reference-set dialogs report success only after the server answers
+        run: npx tsx tests/ioc-dialog-waits-for-the-server.test.ts
       # SOAR "Run" toasted "execution has been started" for an approval-gated
       # playbook whose run was only queued — an analyst read containment as
       # done. The toast now branches on the server's waiting_approval status.

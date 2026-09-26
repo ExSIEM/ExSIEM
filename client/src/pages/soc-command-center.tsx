@@ -852,7 +852,7 @@ export default function SocCommandCenter() {
                               size="sm"
                               variant="outline"
                               className="h-6 text-xs px-2"
-                              onClick={() => setLocation("/attack-chains")}
+                              onClick={() => setLocation(`/attack-chains?chain=${chain.id}`)}
                             >
                               View
                             </Button>

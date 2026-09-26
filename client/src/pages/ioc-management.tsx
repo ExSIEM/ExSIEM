@@ -103,6 +103,34 @@ export default function IOCManagement() {
   const [selectedAttributes, setSelectedAttributes] = useState<string[]>([]);
   const [editingIOC, setEditingIOC] = useState<IOCEntry | null>(null);
   const [editingRefSet, setEditingRefSet] = useState<RefSet | null>(null);
+  const [newIOC, setNewIOC] = useState<Partial<IOCEntry>>({
+    type: "IP",
+    confidence: 80,
+    threatLevel: "medium",
+    isActive: true,
+    tlp: "white",
+    tags: []
+  });
+
+  const [newRefSet, setNewRefSet] = useState<Partial<RefSet>>({
+    category: "General",
+    isPublic: false,
+    tags: []
+  });
+
+  // The dialogs close, reset and report ONLY when the server has answered. They
+  // used to do all three right after .mutate(), so a 400/409 showed "IOC Added"
+  // and then "Failed to create IOC", with the typed values already gone.
+  const resetIocDialog = () => {
+    setNewIOC({ type: "IP", confidence: 80, threatLevel: "medium", isActive: true, tlp: "white", tags: [] });
+    setEditingIOC(null);
+    setShowAddIOC(false);
+  };
+  const resetRefSetDialog = () => {
+    setNewRefSet({ category: "General", isPublic: false, tags: [] });
+    setEditingRefSet(null);
+    setShowAddRefSet(false);
+  };
   const [viewingRefSet, setViewingRefSet] = useState<RefSet | null>(null);
   const [showViewRefSet, setShowViewRefSet] = useState(false);
 
@@ -171,8 +199,10 @@ export default function IOCManagement() {
   // IOC and Reference Set mutations
   const createIocMutation = useMutation({
     mutationFn: (data: any) => apiJson('/api/iocs', 'POST', data),
-    onSuccess: () => {
+    onSuccess: (_created, data: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/iocs'] });
+      resetIocDialog();
+      toast({ title: "IOC Added", description: `Successfully added ${data.type} indicator: ${data.value}` });
     },
     onError: (error: any) => {
       toast({ title: "Failed to create IOC", description: error?.message || 'Operation failed', variant: "destructive" });
@@ -181,8 +211,10 @@ export default function IOCManagement() {
 
   const updateIocMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => apiJson(`/api/iocs/${id}`, 'PATCH', data),
-    onSuccess: () => {
+    onSuccess: (_updated, { data }) => {
       queryClient.invalidateQueries({ queryKey: ['/api/iocs'] });
+      resetIocDialog();
+      toast({ title: "IOC Updated", description: `Successfully updated ${data.type} indicator: ${data.value}` });
     },
     onError: (error: any) => {
       toast({ title: "Failed to update IOC", description: error?.message || 'Operation failed', variant: "destructive" });
@@ -191,8 +223,10 @@ export default function IOCManagement() {
 
   const createRefSetMutation = useMutation({
     mutationFn: (data: any) => apiJson('/api/reference-sets', 'POST', data),
-    onSuccess: () => {
+    onSuccess: (_created, data: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/reference-sets'] });
+      resetRefSetDialog();
+      toast({ title: "Reference Set Created", description: `Successfully created reference set: ${data.name}` });
     },
     onError: (error: any) => {
       toast({ title: "Failed to create reference set", description: error?.message || 'Operation failed', variant: "destructive" });
@@ -201,8 +235,10 @@ export default function IOCManagement() {
 
   const updateRefSetMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => apiJson(`/api/reference-sets/${id}`, 'PATCH', data),
-    onSuccess: () => {
+    onSuccess: (_updated, { data }) => {
       queryClient.invalidateQueries({ queryKey: ['/api/reference-sets'] });
+      resetRefSetDialog();
+      toast({ title: "Reference Set Updated", description: `Successfully updated reference set: ${data.name}` });
     },
     onError: (error: any) => {
       toast({ title: "Failed to update reference set", description: error?.message || 'Operation failed', variant: "destructive" });
@@ -271,21 +307,6 @@ export default function IOCManagement() {
     }
     createMispMutation.mutate(newMispConfig);
   };
-
-  const [newIOC, setNewIOC] = useState<Partial<IOCEntry>>({
-    type: "IP",
-    confidence: 80,
-    threatLevel: "medium",
-    isActive: true,
-    tlp: "white",
-    tags: []
-  });
-
-  const [newRefSet, setNewRefSet] = useState<Partial<RefSet>>({
-    category: "General",
-    isPublic: false,
-    tags: []
-  });
 
   const [bulkIOCText, setBulkIOCText] = useState("");
 
@@ -383,14 +404,8 @@ export default function IOCManagement() {
     } else {
       createIocMutation.mutate(payload);
     }
-    setNewIOC({ type: "IP", confidence: 80, threatLevel: "medium", isActive: true, tlp: "white", tags: [] });
-    setEditingIOC(null);
-    setShowAddIOC(false);
-
-    toast({
-      title: editingIOC ? "IOC Updated" : "IOC Added",
-      description: `Successfully ${editingIOC ? "updated" : "added"} ${eff.type} indicator: ${eff.value}`,
-    });
+    // Close, reset and report in the mutation's onSuccess — not here, before the
+    // server has answered.
   };
 
   const addRefSet = () => {
@@ -425,14 +440,7 @@ export default function IOCManagement() {
     } else {
       createRefSetMutation.mutate(payload);
     }
-    setNewRefSet({ category: "General", isPublic: false, tags: [] });
-    setEditingRefSet(null);
-    setShowAddRefSet(false);
-
-    toast({
-      title: editingRefSet ? "Reference Set Updated" : "Reference Set Created",
-      description: `Successfully ${editingRefSet ? "updated" : "created"} reference set: ${eff.name}`,
-    });
+    // Close, reset and report in the mutation's onSuccess — not here.
   };
 
   const [bulkImporting, setBulkImporting] = useState(false);

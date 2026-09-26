@@ -96,7 +96,9 @@ export function CaseInfoRequestPanel({ caseId, subjectHint }: { caseId: string; 
       }),
     onSuccess: (row) => {
       queryClient.invalidateQueries({ queryKey: key });
-      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}/activities`] });
+      // The timeline and triage score live on the case query; the server logged an
+      // activity and rescored, so refresh the case itself (no query reads /activities).
+      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
       setOpen(false); setRecipient(""); setRole(""); setQuestion("");
       toast({
         title: row.deliveredVia ? "Question sent" : "Question recorded — not delivered",
@@ -112,7 +114,9 @@ export function CaseInfoRequestPanel({ caseId, subjectHint }: { caseId: string; 
       apiJson(`/api/cases/${caseId}/info-requests/${id}/answer`, "POST", { answer, status: "answered" }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: key });
-      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}/activities`] });
+      // The timeline and triage score live on the case query; the server logged an
+      // activity and rescored, so refresh the case itself (no query reads /activities).
+      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
       setAnswering(null); setAnswerText("");
       toast({ title: "Answer recorded on the case" });
     },

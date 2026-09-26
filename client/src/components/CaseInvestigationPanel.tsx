@@ -122,7 +122,6 @@ export function CaseInvestigationPanel({
         description: res?.resultMessage || res?.message || (ok ? "Done" : "No effector could carry this out."),
         variant: ok ? undefined : "destructive",
       });
-      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}/activities`] });
       queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
     },
     onError: (e: any) => toast({ title: "Containment failed", description: String(e?.message ?? e), variant: "destructive" }),
