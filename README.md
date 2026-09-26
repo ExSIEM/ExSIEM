@@ -8257,7 +8257,7 @@ is honest — and the docs say so in the same words.
 | **Zero Trust** | Posture assessment, gap identification, remediation roadmap |
 | **Supply Chain** | Software dependency risk scanning, allowlist management |
 | **SOC Gamification** | Analyst performance scoring, achievements, leaderboard — awarded automatically by the work paths themselves (see below), never self-reported |
-| **Federated Search** | Cross-instance search across multiple ExSIEM deployments |
+| **Federated Search** | Cross-instance search across multiple ExSIEM deployments; **All Types** (the default) fans out to logs, alerts, offenses and IOCs together — it used to silently search logs only, with nothing on the page saying the other three were never queried |
 | **Fleet** | Multi-node health monitoring, EPS trends, storage status |
 | **System Health** (`/system-health`) | Nine operational probes with a three-way verdict — verified / not verified / not configured — maintenance-alert acknowledgement and muting, on-demand re-run, paste-to-install TLS certificate |
 | **Custom Dashboards** (`/custom-dashboards`) | Drag-and-drop widget builder: metric cards, alert trend charts, top-sources bar charts, category donut charts, recent alerts lists, MITRE coverage heatmaps |

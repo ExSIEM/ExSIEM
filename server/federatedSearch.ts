@@ -284,7 +284,7 @@ function scoreResult(item: Record<string, unknown>, query: string): number {
 
 export async function federatedSearch(
   query: string,
-  resultType: "logs" | "alerts" | "offenses" | "iocs",
+  resultType: "logs" | "alerts" | "offenses" | "iocs" | "all",
   instanceIds: string[],
   tenantId: string,
 ): Promise<FederatedResult[]> {
@@ -621,7 +621,10 @@ export function registerExternalFederatedEndpoint(app: import("express").Express
         }
 
         const tenantId = matched.tenantId;
-        const type = (resultType || "logs") as string;
+        // "logs" here silently narrowed every "All Types" search (no
+        // resultType at all in the request body) to log records only — see
+        // the "all" branch of queryLocalData().
+        const type = (resultType || "all") as string;
 
         // Query local data based on resultType
         const results = await queryLocalData(query || "", type, tenantId);
@@ -636,7 +639,7 @@ export function registerExternalFederatedEndpoint(app: import("express").Express
 
 // ── Local data query ──────────────────────────────────────────────────────────
 
-async function queryLocalData(
+export async function queryLocalData(
   query: string,
   resultType: string,
   tenantId: string,
@@ -645,6 +648,23 @@ async function queryLocalData(
   const limit = 50;
 
   try {
+    // "All Types" (the default when a caller sends no resultType at all — see
+    // both call sites below) used to fall through every branch below to the
+    // final `return []`, or — before that — get silently coerced to "logs"
+    // one level up, so a federated search with no type filter searched ONLY
+    // log records and never alerts, offenses or IOCs. Each sub-call below
+    // already caps at 50 and swallows its own query error (see the catch
+    // below), so a failure in one type cannot blank out the others.
+    if (resultType === "all") {
+      const [logs, alertHits, offenseHits, iocHits] = await Promise.all([
+        queryLocalData(query, "logs", tenantId),
+        queryLocalData(query, "alerts", tenantId),
+        queryLocalData(query, "offenses", tenantId),
+        queryLocalData(query, "iocs", tenantId),
+      ]);
+      return [...logs, ...alertHits, ...offenseHits, ...iocHits];
+    }
+
     if (resultType === "logs" || resultType === "log") {
       const { securityLogs } = await import("@shared/schema");
       const rows = await db
@@ -917,7 +937,12 @@ export function registerFederatedRoutes(app: import("express").Express): void {
 
       if (!query) return res.status(400).json({ error: "query is required" });
 
-      const type = (resultType || "logs") as "logs" | "alerts" | "offenses" | "iocs";
+      // "All Types" (the client's default) sends no resultType at all — this
+      // used to fall back to "logs", so a federated search across the whole
+      // fleet with the type filter left on its default only ever searched
+      // log records, never alerts, offenses or IOCs, with nothing telling
+      // the analyst their query had been narrowed.
+      const type = (resultType || "all") as "logs" | "alerts" | "offenses" | "iocs" | "all";
       const ids: string[] = Array.isArray(instanceIds) ? instanceIds : [];
 
       const results = await federatedSearch(query, type, ids, tenantId);

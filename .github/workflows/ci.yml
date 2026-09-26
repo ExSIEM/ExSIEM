@@ -2076,6 +2076,8 @@ jobs:
         run: npx tsx tests/migration-index-concurrency.test.ts
       - name: An anonymous federated search must not decrypt every stored key
         run: npx tsx tests/federated-key-lookup.test.ts
+      - name: 'Federated Search''s "All Types" (the default) actually searches all types — logs, alerts, offenses and IOCs — not logs only'
+        run: npx tsx tests/federated-search-all-types.test.ts
       - name: maxConcurrentExecutions must bound the approval path too
         run: npx tsx tests/soar-resume-concurrency-cap.test.ts
       - name: Correlation-rule stats follow the selected workspace (a superadmin viewing a customer tenant saw platform-wide counts)
