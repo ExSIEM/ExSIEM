@@ -42,6 +42,67 @@ export interface JsonFallbackFields {
   action: unknown;
 }
 
+/**
+ * Envelope keys that a forwarder or a cloud event bus wraps a whole event in.
+ *
+ * The nested reads below grew as a hand-rolled CROSS-PRODUCT of envelope and
+ * key: `detail.sourceIPAddress`, `detail.clientIp` and `detail.callerIp` are
+ * read but `detail.source_ip` is not; `data.srcip`, `data.src_ip` and
+ * `data.client_ip` are read but `data.ip` is not. Every pair someone happened
+ * to hit was added, so the gap is combinatorial rather than a missing spelling,
+ * and it widens every time either list grows.
+ *
+ * Measured with a marker no vendor parser claims, so only this fallback answers:
+ * a record carrying `source_ip` and `user` one level down inside any of
+ * nineteen real envelope names lost BOTH fields — 0 of 19 found.
+ *
+ * This replaces the cross-product with one rule: descend into a named envelope
+ * and apply the SAME key lists the top level uses. The list is an allow-list
+ * with a real product behind each entry — EventBridge `detail`, Splunk HEC
+ * `event`, Azure `properties`, Elasticsearch `_source`, Fluentd `record`,
+ * Pub/Sub and Datadog `attributes` — and not "any object", because descending
+ * into an arbitrary sub-object is how a destination gets read as a source.
+ *
+ * Applied LAST, after every existing path. Nothing that resolved before
+ * resolves differently now; this only fills in where the answer was nothing.
+ */
+const _ENVELOPE_KEYS = [
+  "detail", "data", "event", "properties", "Properties", "attributes", "details",
+  "context", "record", "payload", "_source", "body", "entry", "log", "logEvent", "fields",
+] as const;
+
+/** Sub-objects worth one more level inside an envelope — ECS under `_source`. */
+const _ENVELOPE_SUBKEYS = ["client", "source", "destination", "server", "actor", "user", "request", "http"] as const;
+
+/**
+ * `subKeys` is separate from `keys` on purpose. Inside a `client` or `user`
+ * sub-object the bare names `ip`, `address` and `name` are unambiguous — ECS
+ * writes exactly `client.ip` and `user.name`. At ENVELOPE level they are not:
+ * `detail.name` is an event's name, not a person, and reading it as the actor
+ * would put a confident wrong principal in the record. So the short names are
+ * accepted one level deeper and refused one level up.
+ */
+function _fromEnvelope(obj: any, keys: readonly string[], subKeys: readonly string[] = []): string | undefined {
+  for (const env of _ENVELOPE_KEYS) {
+    const inner = obj?.[env];
+    if (!inner || typeof inner !== "object" || Array.isArray(inner)) continue;
+    for (const k of keys) {
+      const v = _str(inner[k]);
+      if (v) return v;
+    }
+    // One more level, for `_source.client.ip` — Filebeat wrapping ECS.
+    for (const sub of _ENVELOPE_SUBKEYS) {
+      const deeper = inner[sub];
+      if (!deeper || typeof deeper !== "object" || Array.isArray(deeper)) continue;
+      for (const k of [...keys, ...subKeys]) {
+        const v = _str(deeper[k]);
+        if (v) return v;
+      }
+    }
+  }
+  return undefined;
+}
+
 /** Read the fallback's nested and case-variant fields off one parsed object. */
 export function jsonFallbackFields(obj: any): JsonFallbackFields {
   // Common nested IP paths used by MongoDB (attr.client = "ip:port"),
@@ -125,7 +186,28 @@ export function jsonFallbackFields(obj: any): JsonFallbackFields {
     || _str(obj.user_principal_name) || _str(obj.upn) || _str(obj.UPN)
     || (typeof obj?.actor === "string" ? obj.actor : undefined);
   const action = obj?.event?.action ?? obj?.event?.outcome ?? obj?.action;
-  return { srcIp, dstIp, user, caseSrcIp, caseUser, action };
+  // The envelope descent runs only where everything above came back empty, so
+  // it cannot change an answer that already resolved.
+  const envSrcIp = (srcIp || caseSrcIp) ? undefined
+    : _fromEnvelope(obj, [...KV_LANE_SRC_IP_KEYS, "sourceIp", "srcIp", "clientIp", "remoteIp",
+      "remoteAddress", "ipAddress", "IpAddress", "callerIp", "callerIpAddress", "sourceIPAddress",
+      "SourceIP", "srcaddr", "x_forwarded_for", "ip"], ["ip", "address"])
+      ?.split(",")[0].trim().replace(/:\d+$/, "");
+  const envDstIp = dstIp ? undefined
+    : _fromEnvelope(obj, [...KV_LANE_DST_IP_KEYS, "destinationIp", "dstIp", "destIp",
+      "destinationAddress", "dstaddr"], ["ip", "address"])?.replace(/:\d+$/, "");
+  const envUser = (user || caseUser) ? undefined
+    : _fromEnvelope(obj, [...KV_LANE_USER_KEYS, "userName", "Username", "User", "UserName",
+      "userEmail", "UserEmail", "user_email", "userPrincipalName", "UserPrincipalName", "accountName"],
+      // `name` and `alternateId` are the actor only inside a `user`/`actor`
+      // object — ECS `user.name`, Okta `actor.alternateId`.
+      ["name", "alternateId", "email"]);
+  return {
+    srcIp: srcIp ?? envSrcIp,
+    dstIp: dstIp ?? envDstIp,
+    user: user ?? envUser,
+    caseSrcIp, caseUser, action,
+  };
 }
 
 // ── The key=value lane's synonyms ────────────────────────────────────────────

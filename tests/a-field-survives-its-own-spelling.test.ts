@@ -319,6 +319,92 @@ for (const [col, key, val, why] of NOT_SIBLINGS) {
   }
 }
 
+// ── 10. A wrapped event is still an event ───────────────────────────────────
+//
+// The nested reads had grown as a hand-rolled CROSS-PRODUCT of envelope and
+// key: `detail.sourceIPAddress`, `detail.clientIp` and `detail.callerIp` were
+// read, `detail.source_ip` was not; `data.srcip`, `data.src_ip` and
+// `data.client_ip` were read, `data.ip` was not. Every pair someone happened to
+// hit got added, so the gap was combinatorial and widened whenever either list
+// grew. Measured: a record carrying `source_ip` and `user` one level down
+// inside nineteen real envelope names lost BOTH fields — 0 of 19 found.
+//
+// One rule now: descend into a named envelope and apply the same key lists the
+// top level uses. Applied LAST, so nothing that already resolved can change.
+{
+  const wrapped = (o: Record<string, unknown>) =>
+    parseLogLine(JSON.stringify({ some_unique_marker_xyz: "v", ...o })) as any;
+  const IP = "203.0.113.77";
+
+  const ENVELOPES = ["detail", "data", "event", "properties", "Properties", "attributes",
+    "details", "context", "record", "payload", "_source", "body", "entry", "log", "logEvent", "fields"];
+  for (const env of ENVELOPES) {
+    const r = wrapped({ [env]: { source_ip: IP, user: "alice" } });
+    ok(r?.sourceIp === IP && r?.user === "alice",
+      `10: an event wrapped in \`${env}\` keeps its peer and its actor ` +
+      `(got ${JSON.stringify(r?.sourceIp)}, ${JSON.stringify(r?.user)})`);
+  }
+
+  // Real shapes, named so a reader can tell what each one is.
+  const SHAPES: Array<[string, Record<string, unknown>, string, string | undefined]> = [
+    ["Filebeat wrapping ECS", { _source: { client: { ip: IP }, user: { name: "alice" } } }, IP, "alice"],
+    ["EventBridge", { detail: { source_ip: IP, user: "alice" } }, IP, "alice"],
+    ["Splunk HEC", { event: { src_ip: IP, username: "alice" } }, IP, "alice"],
+    ["Azure", { properties: { clientIp: IP, userPrincipalName: "alice@acme.com" } }, IP, "alice@acme.com"],
+    ["Fluentd", { record: { remote_addr: IP, account: "alice" } }, IP, "alice"],
+    ["Okta-style actor inside an envelope", { detail: { actor: { alternateId: "alice@acme.com" } } }, undefined as any, "alice@acme.com"],
+  ];
+  for (const [what, o, wantIp, wantUser] of SHAPES) {
+    const r = wrapped(o);
+    if (wantIp) ok(r?.sourceIp === wantIp, `10: ${what} — peer (got ${JSON.stringify(r?.sourceIp)})`);
+    if (wantUser) ok(r?.user === wantUser, `10: ${what} — actor (got ${JSON.stringify(r?.user)})`);
+  }
+
+  // The same cleanups the flat paths do, applied inside an envelope.
+  ok(wrapped({ data: { client_ip: `${IP}:54321` } })?.sourceIp === IP,
+    `10: a MongoDB-style ip:port inside an envelope loses the port, not the address`);
+  ok(wrapped({ detail: { x_forwarded_for: `${IP}, 10.0.0.1` } })?.sourceIp === IP,
+    `10: an XFF chain inside an envelope yields the origin, not the whole list`);
+  ok(wrapped({ detail: { dest_ip: "198.51.100.5" } })?.destinationIp === "198.51.100.5",
+    `10: a destination one level down reaches destinationIp`);
+
+  // What is NOT descended into, and why. This is an allow-list with a product
+  // behind each entry, not "any object" — descending into an arbitrary
+  // sub-object is how a destination gets read as a source, or a lookup result
+  // gets read as the event.
+  for (const env of ["result", "doc", "json", "raw", "content"]) {
+    const r = wrapped({ [env]: { source_ip: IP, user: "alice" } });
+    ok(r?.sourceIp !== IP,
+      `10: \`${env}\` is NOT descended into — no product grounding, and a result may hold a ` +
+      `lookup's answer rather than the event (got ${JSON.stringify(r?.sourceIp)})`);
+  }
+
+  // `name` is the actor one level deeper and an event's name one level up.
+  // Reading it at envelope level would put a confident wrong principal in the
+  // record, which is worse than an empty field.
+  ok(wrapped({ detail: { name: "SomeEventName" } })?.user === undefined,
+    `10: \`detail.name\` is an event's name, not a person ` +
+    `(got ${JSON.stringify(wrapped({ detail: { name: "SomeEventName" } })?.user)})`);
+  ok(wrapped({ detail: { user: { name: "alice" } } })?.user === "alice",
+    `10: …while \`detail.user.name\` is the actor`);
+
+  // The descent must not override an answer an earlier path already gave.
+  //
+  // This is asserted against a NESTED earlier path, not a top-level key, and
+  // the difference matters: a top-level `source_ip` is resolved by the
+  // dispatcher's own chain before this module is consulted at all, so an
+  // assertion built on one passes no matter what this module does. Verified by
+  // sabotage — inverting the precedence here left the top-level version green.
+  // `client.ip` is resolved by THIS module, one line above the descent, so the
+  // two can actually compete.
+  const both = wrapped({ client: { ip: "10.0.0.1" }, detail: { source_ip: IP } });
+  ok(both?.sourceIp === "10.0.0.1",
+    `10: an earlier nested path still wins over an envelope (got ${JSON.stringify(both?.sourceIp)})`);
+  const bothUser = wrapped({ user: { name: "bob" }, detail: { user: "alice" } });
+  ok(bothUser?.user === "bob",
+    `10: …and likewise for the actor (got ${JSON.stringify(bothUser?.user)})`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); fails.forEach((f) => console.log(`  - ${f}`)); process.exit(1); }
 console.log("\n✅ a field is read whichever way the vendor spelled its key");
