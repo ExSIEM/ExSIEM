@@ -3,6 +3,27 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1342.0] - 2026-09-26
+
+### Fixed
+- **CEF read the short key but not the full name the spec also defines.** CEF's dictionary gives most keys two spellings and products emit either — ArcSight's own SDK writes the full form. The two *addresses* already accepted both (`src`/`sourceAddress`, `dst`/`destinationAddress`), which is what showed the intent; every other field accepted only the short name.
+
+| field | short (read) | full (dropped) |
+|---|---|---|
+| port | `dpt` | `destinationPort` |
+| user | `suser`, `duser` | `sourceUserName`, `destinationUserName` |
+| protocol | `proto` | `transportProtocol` |
+| hostname | `dvchost`, `shost`, `dhost` | `deviceHostName`, `sourceHostName`, `destinationHostName` |
+| action | `act` | `deviceAction` |
+
+- **`deviceAction` was the sharpest.** With `act` absent, the action fell through to the CEF header's event *Name* — so the record carried a confident **wrong** verdict (`"Some Event"`) rather than an empty one. An empty field cannot be counted; a fabricated one is treated as real.
+
+### Notes
+- **What was deliberately not changed:** the ordering inside `hostname` prefers `shost`/`dhost` over `dvchost`/`ahost`, which a comment at the call site records as intentional — for an EDR event the endpoint is the asset, not the console. The full-name siblings were added *in the same positions* so accepting them cannot shift that, and the gate pins the ordering under both spellings. `spt` and `sourcePort` stay refused: the schema carries one port and it is the destination.
+- **LEEF was swept identically and needed nothing** — `src`, `dst`, `dstPort`, `dstport`, `usrName`, `proto` and `identHostName` were all already read. Recorded so a later sweep does not reopen it.
+- Blast radius over the corpus: **0**.
+- Shown to fail three ways — the CEF full names removed again (6 failures), `sourcePort` accepted as the record's port (2), and the recorded `shost`-before-`dvchost` ordering reversed (2).
+
 ## [2.1341.0] - 2026-09-21
 
 ### Fixed
