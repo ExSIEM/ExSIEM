@@ -16,6 +16,7 @@ import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
+import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
   Search,
@@ -39,6 +40,7 @@ import {
   Activity,
   Eye,
   Link2,
+  ExternalLink,
   RefreshCw,
   Minus,
 } from "lucide-react";
@@ -788,8 +790,12 @@ function ConcludeTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
       apiJson(`/api/threat-hunts/${hunt.id}/conclude`, "POST", data),
     onSuccess: () => {
       toast({ title: "Hunt concluded", description: "Findings have been recorded." });
-      queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts", hunt.id] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts", hunt.id] });
+      // The TP/month and average-duration tiles are counted server-side under
+      // their own key, which ["/api/threat-hunts"] does not match (keys match
+      // element-wise), so they lagged a conclusion by up to their 30s poll.
+      void queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts/stats"] });
       onUpdate();
     },
     onError: (err: any) => {
@@ -798,10 +804,16 @@ function ConcludeTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
   });
 
   const escalateMutation = useMutation({
-    mutationFn: () => apiJson<{ offenseId: string }>(`/api/threat-hunts/${hunt.id}/escalate`, "POST", {}),
+    mutationFn: () => apiJson<{ offenseId: string; existing?: boolean }>(`/api/threat-hunts/${hunt.id}/escalate`, "POST", {}),
     onSuccess: (data) => {
-      toast({ title: "Escalated to Offense", description: `Offense ${data.offenseId.slice(0, 8)}… created.` });
-      queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts", hunt.id] });
+      // The route finds-or-creates: a hunt that already has an offense answers
+      // with it (existing:true) instead of minting a second one.
+      toast(data.existing
+        ? { title: "This hunt already has an offense", description: `Offense ${data.offenseId.slice(0, 8)}… is linked below — no second offense was created.` }
+        : { title: "Escalated to Offense", description: `Offense ${data.offenseId.slice(0, 8)}… created.` });
+      void queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts", hunt.id] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts/stats"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
       onUpdate();
     },
     onError: (err: any) => {
@@ -949,7 +961,7 @@ function ConcludeTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
             Close Hunt
           </Button>
 
-          {verdict === "true" && (
+          {verdict === "true" && !hunt.relatedOffenseId && (
             <Button
               size="sm"
               variant="outline"
@@ -971,7 +983,13 @@ function ConcludeTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
       {hunt.relatedOffenseId && (
         <div className="bg-muted rounded p-2 text-xs flex items-center gap-2">
           <Link2 className="h-3.5 w-3.5 text-blue-500" />
-          Linked Offense: <code>{hunt.relatedOffenseId.slice(0, 16)}…</code>
+          Linked Offense:{" "}
+          <Link href={`/offenses/${hunt.relatedOffenseId}`} className="font-mono underline underline-offset-2 hover:text-foreground" data-testid="link-hunt-offense">
+            {hunt.relatedOffenseId.slice(0, 16)}…
+          </Link>
+          <Button asChild size="sm" variant="outline" className="ml-auto h-6 gap-1 text-xs">
+            <Link href={`/offenses/${hunt.relatedOffenseId}`}><ExternalLink className="h-3 w-3" /> Open Offense</Link>
+          </Button>
         </div>
       )}
     </div>
@@ -1207,6 +1225,16 @@ export default function ThreatHunting() {
                             </div>
                           )}
                         </div>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-6 w-6 shrink-0 text-muted-foreground hover:text-red-500"
+                          aria-label={`Delete hunt ${hunt.title}`}
+                          onClick={(e) => { e.stopPropagation(); if (confirm(`Delete hunt "${hunt.title}"? This cannot be undone.`)) deleteMutation.mutate(hunt.id); }}
+                          disabled={deleteMutation.isPending && deleteMutation.variables === hunt.id}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </Button>
                       </div>
                     </div>
                   ))}

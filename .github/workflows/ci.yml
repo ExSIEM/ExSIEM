@@ -2893,6 +2893,11 @@ jobs:
       # case with 200 + existing:true, and the page refreshes every view it changes.
       - name: An escalated offense has exactly one case, and creating another opens the existing one
         run: npx tsx tests/offense-escalation-case-is-one-case.test.ts
+      # Threat hunting: Escalate to Offense minted a NEW offense on every call and
+      # re-pointed the hunt at the newest; now find-or-create under a per-hunt lock,
+      # the client hides the button once an offense is linked, and DELETE works.
+      - name: A hunt escalates to one offense; a second escalate answers with the existing one
+        run: npx tsx tests/hunt-escalates-to-one-offense.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

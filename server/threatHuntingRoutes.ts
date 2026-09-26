@@ -763,33 +763,55 @@ export function registerThreatHuntingRoutes(app: any) {
 
       const hunt = rows[0];
 
-      // Create an offense record
-      const offenseId = randomUUID();
-      await db.execute(sql`
-        INSERT INTO offenses (id, tenant_id, title, description, severity, status, category, source, risk_score, created_by, created_at, last_updated)
-        VALUES (
-          ${offenseId},
-          ${tenantId},
-          ${"[Hunt Escalation] " + hunt.title},
-          ${"Escalated from threat hunt. Hypothesis: " + hunt.hypothesis + "\n\n" + (hunt.conclusion ?? "")},
-          ${hunt.severity ?? "medium"},
-          ${"open"},
-          ${"other"},
-          ${"threat_hunt"},
-          ${75},
-          ${userId},
-          ${new Date().toISOString()},
-          ${new Date().toISOString()}
-        )
-        ON CONFLICT DO NOTHING
-      `);
+      // A hunt escalates to ONE offense. This used to INSERT a fresh offense on
+      // every call and re-point the hunt at the newest — nothing hid the button
+      // after the first click, so the natural second click forked a duplicate
+      // offense and orphaned the first. Find-or-create under a per-(tenant,
+      // hunt) advisory lock: if the hunt's linked offense still exists in this
+      // tenant, answer with it and say so; only otherwise create.
+      const result = await db.transaction(async (tx: typeof db) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId + ":hunt-escalate:" + id}))`);
+        const current = await tx
+          .select({ relatedOffenseId: threatHunts.relatedOffenseId })
+          .from(threatHunts)
+          .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)))
+          .limit(1);
+        const linked = current[0]?.relatedOffenseId;
+        if (linked) {
+          const exists: any = await tx.execute(sql`SELECT id FROM offenses WHERE id = ${linked} AND tenant_id = ${tenantId} LIMIT 1`);
+          if ((exists.rows ?? exists).length > 0) return { offenseId: linked, existing: true };
+        }
 
-      await db
-        .update(threatHunts)
-        .set({ relatedOffenseId: offenseId, updatedAt: new Date() })
-        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
+        // Create an offense record
+        const offenseId = randomUUID();
+        await tx.execute(sql`
+          INSERT INTO offenses (id, tenant_id, title, description, severity, status, category, source, risk_score, created_by, created_at, last_updated)
+          VALUES (
+            ${offenseId},
+            ${tenantId},
+            ${"[Hunt Escalation] " + hunt.title},
+            ${"Escalated from threat hunt. Hypothesis: " + hunt.hypothesis + "\n\n" + (hunt.conclusion ?? "")},
+            ${hunt.severity ?? "medium"},
+            ${"open"},
+            ${"other"},
+            ${"threat_hunt"},
+            ${75},
+            ${userId},
+            ${new Date().toISOString()},
+            ${new Date().toISOString()}
+          )
+          ON CONFLICT DO NOTHING
+        `);
 
-      return res.json({ offenseId, message: "Offense created from threat hunt" });
+        await tx
+          .update(threatHunts)
+          .set({ relatedOffenseId: offenseId, updatedAt: new Date() })
+          .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
+        return { offenseId, existing: false };
+      });
+
+      if (result.existing) return res.json({ offenseId: result.offenseId, existing: true, message: "This hunt already has an offense" });
+      return res.json({ offenseId: result.offenseId, message: "Offense created from threat hunt" });
     } catch (err) {
       log.error(`POST /api/threat-hunts/:id/escalate failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
       return res.status(500).json({ error: "Failed to escalate hunt" });
