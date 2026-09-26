@@ -1730,6 +1730,14 @@ jobs:
       # matching rule, then pins the second invalidateQueries call it takes.
       - name: Discover Chains refreshes the Attack Path summary cards, not just the list
         run: npx tsx tests/attack-path-stats-invalidation.test.ts
+      # Same bug, same page's own sibling: threat-intel.tsx's poll/add/delete
+      # feed mutations invalidated ["/api/threat-intel/feeds"] (and, for
+      # poll, ["/api/iocs/count"]) but never the distinct
+      # ["/api/threat-intel/feeds/stats"] key behind the Active Feeds /
+      # Total IOCs cards — which also carries no refetchInterval, so the
+      # cards stayed stale indefinitely, not just briefly.
+      - name: Polling, adding, or removing a threat-intel feed refreshes its own headline cards
+        run: npx tsx tests/threat-intel-stats-invalidation.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

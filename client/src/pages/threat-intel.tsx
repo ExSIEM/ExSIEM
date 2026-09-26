@@ -51,6 +51,12 @@ export default function ThreatIntelHub() {
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/threat-intel/feeds"] });
       queryClient.invalidateQueries({ queryKey: ["/api/iocs/count"] });
+      // A distinct query key ("/api/threat-intel/feeds/stats") — feeding the
+      // Active Feeds / Total IOCs headline cards — is not covered by the
+      // /feeds invalidation above (TanStack Query matches by key-array
+      // equality, not URL prefix), so it needs its own invalidation or the
+      // cards sit on their pre-poll totals next to this very toast.
+      void queryClient.invalidateQueries({ queryKey: ["/api/threat-intel/feeds/stats"] });
       toast({
         title: "Threat Intel Poll Complete",
         description: `${data.feeds || 0} feeds polled, ${data.totalIngested || 0} IOCs processed, ${data.totalMatched || 0} log matches`,
@@ -63,6 +69,7 @@ export default function ThreatIntelHub() {
     mutationFn: (feed: any) => apiJson("/api/threat-intel/feeds", "POST", feed),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/threat-intel/feeds"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/threat-intel/feeds/stats"] });
       toast({ title: "Feed added" });
       setShowAddFeed(false);
       setNewFeed({ name: "", type: "taxii", url: "", apiKey: "", isEnabled: true, pollIntervalMinutes: 60 });
@@ -74,6 +81,7 @@ export default function ThreatIntelHub() {
     mutationFn: (id: string) => apiJson(`/api/threat-intel/feeds/${id}`, "DELETE"),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/threat-intel/feeds"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/threat-intel/feeds/stats"] });
       toast({ title: "Feed removed" });
     },
     onError: (err: any) => toast({ title: "Error", description: err.message || "Failed to remove feed", variant: "destructive" }),

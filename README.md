@@ -8233,7 +8233,7 @@ is honest — and the docs say so in the same words.
 | **AI Analyst** | Agentic natural language investigation — ask questions, get structured findings |
 | **Log Search (ExQL)** | ExQL query language (similar to Splunk SPL / QRadar AQL), saved searches; 256-entry parse cache for 10x repeated-query speedup. Attack strings are searched **verbatim** — `UNION SELECT`, `<script>`, apostrophes and `&` reach the engine unaltered, because on a SIEM those are the evidence (see `EXSIEM_BLOCK_SQLI_PATTERNS` in [docs/CONFIGURATION.md](docs/CONFIGURATION.md)) |
 | **Live Logs** (`/live-logs`) | SSE-based real-time terminal log viewer; filter by level/category/search; requestAnimationFrame batching; export to text; auto-scroll |
-| **Threat Intel** | IOC management, STIX/TAXII feeds, MISP integration |
+| **Threat Intel** | IOC management, STIX/TAXII feeds, MISP integration; **Active Feeds** / **Total IOCs** cards refresh on every poll, add, or remove — not just the feed table below them |
 | **BLADE / UEBA** | 22 behavioral anomaly detectors: Z-score baselines, impossible travel, lateral hopping, data staging, off-hours privileged access, mass file access; per-entity risk timeline and peer comparison |
 | **Threat Hunting** | Hypothesis-driven hunt management, query tracking, AI-assisted analysis, escalation |
 | **MITRE ATT&CK** | Live coverage heatmap across all 14 tactics, gap analysis, recommended rules — an uncovered technique's **Add Detection Rule** opens Correlation Rules with the create form already open and the technique ID filled in |
