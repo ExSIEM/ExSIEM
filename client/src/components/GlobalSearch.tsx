@@ -99,6 +99,12 @@ export function GlobalSearch() {
         return;
       }
       if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        // A page with its own "/" shortcut (cases.tsx, offenses.tsx — "jump to
+        // the queue's own search box") registers its listener in the capture
+        // phase specifically so it runs before this one and calls
+        // preventDefault() first; honor that instead of opening the palette
+        // on top of the field the page just focused.
+        if (e.defaultPrevented) return;
         const el = document.activeElement as HTMLElement | null;
         const typing =
           el &&

@@ -1047,8 +1047,14 @@ export default function Cases() {
         default:
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // Capture phase: GlobalSearch's own "/" listener (client/src/components/
+    // GlobalSearch.tsx) is also on window, in the default bubble phase — a
+    // capture-phase listener on the same target always runs first, so this
+    // page's preventDefault() on "/" reliably reaches GlobalSearch (which
+    // checks e.defaultPrevented) before it can open the palette on top of
+    // the search box this handler just focused.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [casesData, cursor, myUserId, createOpen, bulkOpen, slaSettingsOpen, shortcutsOpen,
       openCursor, takeNext, assignToMe, toast]);
 

@@ -48,7 +48,7 @@ const casePage = stripComments(read("client/src/pages/cases.tsx"));
 /** The keys a page's keydown switch handles, from the switch itself. */
 function boundKeys(src: string): string[] {
   const start = src.indexOf("const onKey = (e: KeyboardEvent) => {");
-  const end = src.indexOf('window.addEventListener("keydown", onKey);', start);
+  const end = src.indexOf('window.addEventListener("keydown", onKey', start);
   const body = start >= 0 && end > start ? src.slice(start, end) : "";
   return [...body.matchAll(/case "([^"]+)":/g)].map((m) => m[1]);
 }

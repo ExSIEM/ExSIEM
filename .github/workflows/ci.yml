@@ -2710,6 +2710,12 @@ jobs:
           kill "$SRV" 2>/dev/null || true
           if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 pagewalk-server.log; fi
           exit "$RC"
+      # No server boot needed — a synthetic page proves the DOM-ordering
+      # mechanism, and the rest pins source. It rides here (rather than
+      # typecheck-and-tests, which has no browser at all) because Chromium
+      # was only just installed, by the first-run-journey step above.
+      - name: 'The Cases/Offenses "/" shortcut is not stolen by the global search palette (capture-phase order proven in a real browser, both registration orders)'
+        run: npx tsx tests/keyboard-shortcut-collision.test.ts
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
         run: npx tsx tests/integration-http.test.ts
       - name: API coverage (boots server, sweeps every GET endpoint + CRUD smoke)

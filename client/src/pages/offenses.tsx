@@ -458,8 +458,11 @@ export default function OffensesPage() {
         default:
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // Capture phase: see the matching comment in cases.tsx — GlobalSearch's
+    // own "/" listener is on window in the default bubble phase, and a
+    // capture-phase listener on the same target always runs first.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [offenses, cursor, myUserId, isCreateModalOpen, shortcutsOpen, openCursor, updateOffenseMutation, toast]);
 
   if (isLoading) {

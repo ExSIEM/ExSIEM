@@ -7232,7 +7232,12 @@ Everything else on the queue is a key, so eyes stay on the screen:
 | `Esc` | Clear the cursor and the selection |
 | `?` | Show this list |
 
-Keys are ignored while you are typing in a field or a dialog is open.
+Keys are ignored while you are typing in a field or a dialog is open. The `/`
+here and the ⌘K palette's own `/` used to answer the same keypress in whichever
+order React happened to mount the two listeners — sometimes the palette popped
+open on top of the search box this page had just focused. The queue now claims
+`/` first (a capture-phase listener, which always runs before the palette's
+default one), so it reliably reaches the queue's own search box instead.
 
 **The case page speaks the same alphabet**, so the loop never passes back
 through the queue:
