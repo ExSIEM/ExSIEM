@@ -8267,7 +8267,7 @@ is honest — and the docs say so in the same words.
 | **Community Threat Network** | Anonymized threat sharing, community IOC feed, trending threats |
 | **Dark Web Monitor** | Monitored domains, leaked-credential breach findings, and dark-web mentions via HIBP/Firefox Monitor, gated by a shared circuit breaker, a per-domain scan cooldown and DNS-ownership verification; **Refresh breach data** now triggers the real manual scan and reports its actual outcome — new breach count on success, the endpoint's own guard reason (circuit open / cooldown / domain not verified) on failure — instead of only re-reading the cache and claiming a check had run |
 | **Compliance** (`/compliance`) | SOC2, HIPAA, PCI-DSS, NIST CSF, ISO27001 — one-click report generation with live DB evidence and CSV export |
-| **Executive & Risk** | Risk score summary, breach impact assessments, board-ready reports |
+| **Executive & Risk** | Risk score summary, breach impact assessments, board-ready reports. The Breach Calculator's exposure report **exports as CSV** — the button used to say "Export as PDF" while building a CSV under the hood, with no PDF ever generated; **Create Compliance Case** now opens Cases pre-filled with the assessment's actual exposure range, applicable regulations and reputation score instead of landing on a blank queue |
 | **Zero Trust** | Posture assessment, gap identification, remediation roadmap |
 | **Supply Chain** | Software dependency risk scanning, allowlist management |
 | **SOC Gamification** | Analyst performance scoring, achievements, leaderboard — awarded automatically by the work paths themselves (see below), never self-reported |

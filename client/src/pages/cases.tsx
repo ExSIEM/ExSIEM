@@ -412,15 +412,24 @@ function CreateCaseDialog({
   onClose,
   users,
   onCreated,
+  prefill,
 }: {
   open: boolean;
   onClose: () => void;
   users: User[];
   onCreated: () => void;
+  /** Title/description carried in from another page (e.g. the Breach
+   *  Calculator's computed exposure) — applied fresh each time the dialog
+   *  opens, so a stale prefill from a previous open never lingers. */
+  prefill?: { title?: string; description?: string } | null;
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [form, setForm] = useState<CreateCaseFormData>(defaultForm);
+
+  useEffect(() => {
+    if (open) setForm({ ...defaultForm, ...(prefill ?? {}) });
+  }, [open, prefill]);
 
   const createMutation = useMutation({
     mutationFn: (data: Partial<CreateCaseFormData>) =>
@@ -756,6 +765,7 @@ export default function Cases() {
   const [priorityFilter, setPriorityFilter] = useState(initialView.priority);
   const [search, setSearch] = useState(initialView.q);
   const [createOpen, setCreateOpen] = useState(false);
+  const [createPrefill, setCreatePrefill] = useState<{ title?: string; description?: string } | null>(null);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [slaSettingsOpen, setSlaSettingsOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -853,6 +863,22 @@ export default function Cases() {
   // The selection refers to visible rows; changing page or filter would leave it
   // pointing at off-screen cases a bulk action then silently hits.
   useEffect(() => { setSelected(new Set()); }, [casePage, debouncedSearch, statusFilter, priorityFilter, queueTab]);
+
+  // A one-shot "open Create New Case, pre-filled" deep link from another page
+  // (the Breach Calculator's computed exposure, so far) — deliberately NOT
+  // part of CASE_QUEUE_SPEC: that spec round-trips into the URL on every
+  // subsequent view change, which would leave a stale title/description
+  // parked in the address bar forever. Consumed once and stripped instead,
+  // the same shape as log-search.tsx's ?q= and the observable pivot's ?case=.
+  useEffect(() => {
+    const params = new URLSearchParams(searchString.startsWith("?") ? searchString.slice(1) : searchString);
+    if (params.get("create") !== "1") return;
+    setCreatePrefill({ title: params.get("title") ?? undefined, description: params.get("description") ?? undefined });
+    setCreateOpen(true);
+    params.delete("create"); params.delete("title"); params.delete("description");
+    const rest = params.toString();
+    window.history.replaceState(window.history.state, "", window.location.pathname + (rest ? `?${rest}` : ""));
+  }, [searchString]);
 
   // Build query params — the queue tab contributes server-side filters so its
   // pages and totals are true across the whole tenant, not the loaded slice.
@@ -1416,9 +1442,10 @@ export default function Cases() {
 
         <CreateCaseDialog
           open={createOpen}
-          onClose={() => setCreateOpen(false)}
+          onClose={() => { setCreateOpen(false); setCreatePrefill(null); }}
           users={usersData}
           onCreated={() => setSelected(new Set())}
+          prefill={createPrefill}
         />
 
         <BulkActionsDialog

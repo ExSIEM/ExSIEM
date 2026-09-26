@@ -8715,10 +8715,10 @@ function goCaseWords(src: string, probe: string): string[] {
   const has = (file: string, re: RegExp, msg: string) => ok(re.test(read(file)), msg);
   has("client/src/pages/dashboard.tsx", /navigate\("\/notifications"\)/,
     "dashboard: Notifications button navigates to /notifications");
-  has("client/src/pages/breach-calculator.tsx", /setLocation\("\/cases"\)/,
-    "breach-calculator: Create Compliance Case navigates to /cases");
-  has("client/src/pages/breach-calculator.tsx", /onClick=\{handleExportPdf\}/,
-    "breach-calculator: Export as PDF is wired");
+  has("client/src/pages/breach-calculator.tsx", /setLocation\(`\/cases\?create=1/,
+    "breach-calculator: Create Compliance Case navigates to /cases with a real prefill (task #117 — a bare setLocation(\"/cases\") created nothing)");
+  has("client/src/pages/breach-calculator.tsx", /onClick=\{handleExportCsv\}/,
+    "breach-calculator: Export as CSV is wired (task #117 — was mislabeled \"Export as PDF\" while producing a CSV)");
   has("client/src/pages/billing-dashboard.tsx", /onClick=\{handleExportReport\}/,
     "billing: Export Report is wired");
   has("client/src/pages/billing-dashboard.tsx", /handleDownloadInvoice\(/,

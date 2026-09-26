@@ -1543,6 +1543,10 @@ jobs:
       # while only ONE row's independent server call was actually in flight.
       - name: Row actions (Agents revoke, Log Sources' five, EDR poll) are scoped to their own row
         run: npx tsx tests/row-action-shared-pending.test.ts
+      # Breach Calculator: "Export as PDF" built a CSV, and "Create Compliance
+      # Case" navigated to /cases with no data — both honesty bugs, task #117.
+      - name: Breach Calculator's export label and case-creation link tell the truth
+        run: npx tsx tests/breach-calculator-honest-actions.test.ts
       # The offense page binds the case page's key vocabulary (a i r s t c u ?)
       # with the same typing/dialog guards; the help sheet must list exactly
       # the keys the handler handles, derived from its switch.

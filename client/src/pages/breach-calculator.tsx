@@ -517,7 +517,7 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
 
   const appliedRegs = Object.values(exposure.regulations).filter(r => r.applies);
 
-  const handleExportPdf = () => {
+  const handleExportCsv = () => {
     try {
       const rows: string[][] = [["Field", "Value"]];
       rows.push(["Assessment", assessment.assessmentName || "Untitled"]);
@@ -547,8 +547,20 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
   };
 
   const handleCreateComplianceCase = () => {
+    // A deep-link trigger, not a persistent view-state field — cases.tsx reads
+    // it once, opens Create New Case pre-filled, then strips it from the URL
+    // (the same one-shot pattern log-search.tsx's ?q= and the case observable
+    // pivot's ?case= already use). Without this, the button only navigated to
+    // a blank queue and the analyst retyped the exposure figures from memory.
+    const title = `Regulatory exposure review — ${assessment.assessmentName || "Untitled assessment"}`;
+    const regNames = appliedRegs.map(r => r.regulation).join(", ");
+    const description = [
+      `Estimated regulatory exposure: ${formatCurrency(exposure.totalLikelyFineUSD)} (range ${formatCurrency(exposure.totalMinFineUSD)}–${formatCurrency(exposure.totalMaxFineUSD)}).`,
+      regNames ? `Applicable regulations: ${regNames}.` : "No regulations were found to apply.",
+      `Reputation damage score: ${exposure.reputationScore}/100.`,
+    ].join(" ");
     toast({ title: "Opening Case Management", description: "Create a compliance case from the exposure assessment." });
-    setLocation("/cases");
+    setLocation(`/cases?create=1&title=${encodeURIComponent(title)}&description=${encodeURIComponent(description)}`);
   };
 
   return (
@@ -726,9 +738,9 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
 
       {/* Action buttons */}
       <div className="flex gap-3 pt-2">
-        <Button variant="outline" className="border-gray-600 text-foreground/80 hover:bg-gray-700 gap-2" onClick={handleExportPdf}>
+        <Button variant="outline" className="border-gray-600 text-foreground/80 hover:bg-gray-700 gap-2" onClick={handleExportCsv}>
           <FileText className="w-4 h-4" />
-          Export as PDF
+          Export as CSV
         </Button>
         <Button className="bg-blue-600 hover:bg-blue-700 gap-2" onClick={handleCreateComplianceCase}>
           <Shield className="w-4 h-4" />
