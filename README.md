@@ -8467,6 +8467,14 @@ ExSIEM can send alerts to:
 
 Configure in **Settings → Notification Channels**. All outbound webhooks enforce SSRF protection — private/loopback addresses are blocked.
 
+**Send Test** now says what actually happened. It used to report a generic
+"Failed to send test notification" on every failure — a missing recipient, a
+bad webhook URL and a provider outage all looked identical — and the page's
+own "Last test" badge could never render at all, because it read a field the
+server never wrote. Both are fixed: the specific reason (e.g. "No recipient
+configured", an HTTP status, a provider error) reaches the toast and is
+remembered on the channel, visible on the page without testing again.
+
 ---
 
 ## System Health & Maintenance Alerts

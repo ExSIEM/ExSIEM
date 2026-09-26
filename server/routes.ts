@@ -11052,7 +11052,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       const enriched = channels.map((ch: any) => maskChannelSecrets({
         ...ch,
         configuration: ch.config || ch.configuration || {},
-        testStatus: ch.testStatus || null,
+        // `testStatus` was never a real column — it read undefined forever, so
+        // this badge could never render. Derive it from the outcome the /test
+        // route actually persists (lastTestOk), which is already in `...ch`.
+        testStatus: ch.lastTestOk === true ? "success" : ch.lastTestOk === false ? "failed" : null,
       }));
       notifCache.set('query', notifCacheKey, enriched, 5 * 60 * 1000);
       res.json(enriched);
@@ -11092,7 +11095,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       const ch: any = await storage.getNotificationChannel(req.params.id);
       if (!ch) return res.status(404).json({ message: "Notification channel not found" });
       if (!assertTenantAccess(req, res, ch.tenantId, "Resource")) return;
-      res.json(maskChannelSecrets({ ...ch, configuration: ch.config || ch.configuration || {}, testStatus: ch.testStatus || null }));
+      res.json(maskChannelSecrets({
+        ...ch,
+        configuration: ch.config || ch.configuration || {},
+        testStatus: ch.lastTestOk === true ? "success" : ch.lastTestOk === false ? "failed" : null,
+      }));
     } catch (error: any) {
       routeLog.error(`Error fetching notification channel: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch notification channel" });
@@ -11255,22 +11262,38 @@ Be specific, actionable, and concise. Use security terminology.`;
           result = { success: false, message: `Channel type '${channelType}' not supported for testing` };
       }
 
+      // slack/discord/teams/telegram return the shared IntegrationResult shape
+      // (`.error` on failure), while email/webhook/sms/push above set `.message`
+      // directly — reading only `.message` silently lost the reason for the
+      // first four (last_test_error was written as "" for them even before the
+      // response-shape fix below existed).
+      const outcomeReason = result.message ?? result.error;
+
       // The outcome is remembered on the channel. The readiness model reads it:
       // a channel that has never PASSED a test is configured, not verified.
       try {
         await db.execute(sql`
           UPDATE notification_channels
-          SET last_test_at = NOW(), last_test_ok = ${!!result.success}, last_test_error = ${result.success ? null : String(result.message ?? "").slice(0, 500)}
+          SET last_test_at = NOW(), last_test_ok = ${!!result.success}, last_test_error = ${result.success ? null : String(outcomeReason ?? "").slice(0, 500)}
           WHERE id = ${id}`);
         invalidateReadiness(tenantId);
+        // The list/single GET handlers cache for 5 minutes and derive their
+        // testStatus badge from this same row — without busting it here, the
+        // page would keep showing the PREVIOUS test's outcome (or none) for up
+        // to 5 minutes after this one, the same way create/update/delete already bust it.
+        CacheService.getInstance().delete('query', `notif-channels:${tenantId}`);
       } catch (e: any) {
         routeLog.warn(`could not record channel test outcome: ${e?.message ?? String(e)}`);
       }
 
+      // The specific reason (e.g. "No recipient configured (set config.to)",
+      // "HTTP 404", "SMS delivery failed") lived only in `details` — the
+      // client's shared error helper (extractMessage) reads the top-level
+      // `message`, so the analyst only ever saw the generic text below it.
       if (result.success) {
-        res.json({ message: "Test notification sent successfully", details: result });
+        res.json({ message: outcomeReason || "Test notification sent successfully", details: result });
       } else {
-        res.status(400).json({ message: "Test notification failed", details: result });
+        res.status(400).json({ message: outcomeReason || "Test notification failed", details: result });
       }
     } catch (error: any) {
       routeLog.error(`Error testing notification channel: ${error?.message ?? String(error)}`, { stack: error?.stack });

@@ -2611,6 +2611,9 @@ jobs:
       - name: 'Readiness model (ADM-01/02/07/08/09) — a tenant is "monitoring" only when a REAL source delivered (demo rows do not count), a channel PASSED a send test, a backup completed and every admin has MFA; the wizard writes through (invite creates a real account, channel test outcome is remembered), deployment shape is recorded, listener addresses come from the running config; tenant B sees only its own state'
         run: npx tsx tests/readiness-model.test.ts
         timeout-minutes: 12
+      - name: 'Notification channel "Send Test" says why it failed (a specific reason at the top level, persisted, visible on the next GET without a stale cache) — not a generic "Failed to send test notification" every time'
+        run: npx tsx tests/notification-channel-test-feedback.test.ts
+        timeout-minutes: 10
       - name: 'EX25-001 acceptance — a REAL multi-worker ingest node (scaled to the runner): one enrollment token for the host, survives kill -9, keeps forwarding (regressing to per-worker identity delivers only ~1/8 of telemetry)'
         run: npx tsx tests/ingest-node-live-acceptance.test.ts
         timeout-minutes: 12

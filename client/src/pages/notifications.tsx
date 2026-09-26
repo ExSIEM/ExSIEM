@@ -48,6 +48,7 @@ interface NotificationChannel {
     [key: string]: any;
   };
   testStatus?: "success" | "failed" | "pending";
+  lastTestError?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -183,7 +184,7 @@ export default function Notifications() {
     onError: (error: any) => {
       toast({
         title: "Test Failed",
-        description: "Failed to send test notification",
+        description: error?.message || "Failed to send test notification",
         variant: "destructive",
       });
     },
@@ -332,6 +333,9 @@ export default function Notifications() {
                         )}
                         <span className="text-sm text-muted-foreground">
                           Last test: {channel.testStatus}
+                          {channel.testStatus === "failed" && channel.lastTestError
+                            ? ` — ${channel.lastTestError}`
+                            : ""}
                         </span>
                       </div>
                     )}
