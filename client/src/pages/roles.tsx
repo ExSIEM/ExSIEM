@@ -264,7 +264,11 @@ export default function RolesPage() {
       apiJson<Role>(`/api/roles/${id}`, "PATCH", data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/roles"] });
+      // Close and reset like the create path does: clearing editingRole alone left the
+      // dialog open in "Create New Role" mode, so a second submit created a duplicate.
       setEditingRole(null);
+      setRoleDialogOpen(false);
+      roleForm.reset();
       toast({ title: "Success", description: "Role updated successfully" });
     },
     onError: (error: any) => {
@@ -307,7 +311,10 @@ export default function RolesPage() {
       apiJson(`/api/users/${id}`, "PATCH", data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/users"] });
+      // Same as the role dialog: close and reset, or the next submit creates a user.
       setEditingUser(null);
+      setUserDialogOpen(false);
+      userForm.reset();
       toast({ title: "Success", description: "User updated successfully" });
     },
     onError: (error: any) => {

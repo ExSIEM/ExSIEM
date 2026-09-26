@@ -242,7 +242,12 @@ export default function AssetsPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/network-assets"] });
+      // Close and reset like the create path does. Clearing editingAsset alone left the
+      // dialog open in "Add Network Asset" mode with the edited values, so a second
+      // submit created a duplicate asset.
       setEditingAsset(null);
+      setAssetDialogOpen(false);
+      assetForm.reset();
       toast({
         title: "Success",
         description: "Asset updated successfully",

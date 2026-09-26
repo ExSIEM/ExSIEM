@@ -263,7 +263,12 @@ export default function DetectionRules() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/detection-rules"] });
       toast({ title: "Rule updated", description: "Detection rule has been updated." });
+      // Close the dialog the way the create path does. Clearing selectedRule alone
+      // left it OPEN with the edited fields, retitled "Create Detection Rule" and its
+      // button "Create Rule" — a second submit inserted a duplicate rule.
       setSelectedRule(null);
+      setIsCreateOpen(false);
+      setFormData(defaultForm());
     },
     onError: (err: any) => {
       toast({ title: "Error", description: err?.message || "Failed to update rule.", variant: "destructive" });
