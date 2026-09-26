@@ -434,9 +434,14 @@ export default function FederatedSearchPage() {
     setSearching(true);
     setSearchResults(null);
 
-    const ids = selectedInstances.size > 0
-      ? Array.from(selectedInstances)
-      : instances.map((i) => i.id);
+    // "None" means none. This used to substitute every instance for an empty
+    // selection, silently inverting the analyst's scoping choice.
+    if (selectedInstances.size === 0) {
+      toast({ title: "No instances selected", description: "Select at least one instance to search.", variant: "destructive" });
+      setSearching(false);
+      return;
+    }
+    const ids = Array.from(selectedInstances);
 
     try {
       const data = await apiJson<{ results: FederatedResult[]; count: number }>(
@@ -555,7 +560,7 @@ export default function FederatedSearchPage() {
                     <SelectItem value="iocs">IOCs</SelectItem>
                   </SelectContent>
                 </Select>
-                <Button type="submit" disabled={searching || !searchQuery.trim()} className="h-10 px-5">
+                <Button type="submit" disabled={searching || !searchQuery.trim() || selectedInstances.size === 0} title={selectedInstances.size === 0 ? "Select at least one instance" : undefined} className="h-10 px-5">
                   {searching ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Search className="h-4 w-4 mr-1" />}
                   Search
                 </Button>

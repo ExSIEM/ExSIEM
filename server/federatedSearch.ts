@@ -943,7 +943,11 @@ export function registerFederatedRoutes(app: import("express").Express): void {
       // log records, never alerts, offenses or IOCs, with nothing telling
       // the analyst their query had been narrowed.
       const type = (resultType || "all") as "logs" | "alerts" | "offenses" | "iocs" | "all";
-      const ids: string[] = Array.isArray(instanceIds) ? instanceIds : [];
+      // An empty selection is refused, not widened: federatedSearch() reads an
+      // empty id list as "every active instance", so a caller that deselected
+      // all partners and searched anyway used to query all of them.
+      const ids: string[] = Array.isArray(instanceIds) ? instanceIds.filter((x: unknown): x is string => typeof x === "string" && x.length > 0) : [];
+      if (ids.length === 0) return res.status(400).json({ error: "Select at least one instance to search" });
 
       const results = await federatedSearch(query, type, ids, tenantId);
       return res.json({ results, queryId: results[0]?.queryId || randomUUID(), count: results.length });
