@@ -71,10 +71,6 @@ function severityVariant(sev: string): "critical" | "high" | "medium" | "low" | 
   return "info";
 }
 
-function severityOrder(sev: string): number {
-  return { critical: 0, high: 1, medium: 2, low: 3 }[sev?.toLowerCase()] ?? 4;
-}
-
 function timeAgo(ts?: string): string {
   if (!ts) return "—";
   const d = new Date(ts);
@@ -345,13 +341,16 @@ export default function Home() {
 
   // Memoized: this page re-renders on every keystroke in the password dialog and on
   // each poll tick, and the copy+sort plus the three fallback filters ran every time.
-  const priorityOffenses = useMemo(
-    () => [...offenses]
-      .filter((o) => isActive(o.status))
-      .sort((a, b) => severityOrder(a.severity) - severityOrder(b.severity))
-      .slice(0, 10),
-    [offenses],
-  );
+  // Ranked over EVERY active offense on the server (severity, then recency),
+  // not over the 50 most recently touched: a critical offense nobody has
+  // touched in a week is the one this list exists to show.
+  const { data: rankedOffenses = [] } = useQuery<Offense[]>({
+    queryKey: ["/api/offenses?status=active&sort=severity&limit=10"],
+    refetchInterval: 120_000,
+    staleTime: 120_000,
+    retry: false,
+  });
+  const priorityOffenses = rankedOffenses;
 
   // Fallback tallies in a single pass over the bounded list.
   const localTallies = useMemo(() => {

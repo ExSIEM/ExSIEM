@@ -417,10 +417,18 @@ export default function SocCommandCenter() {
   // the arrays above still drive the recent-activity charts + severity coloring.
   const openCount = offenseCounts?.byStatus?.open ?? openOffenses.length;
   const criticalCount = offenseCounts?.activeBySeverity?.critical ?? criticalActive.length;
-  const priorityQueue = offenses
-    .filter((o) => ["open", "investigating"].includes(o.status?.toLowerCase()))
-    .sort((a, b) => (b.riskScore ?? 0) - (a.riskScore ?? 0))
-    .slice(0, 15);
+  // The queue ranks EVERY active offense by risk on the server. It used to rank
+  // the 50 most recently touched ones (the fetch above, kept for the timeline,
+  // category and workload views), so on a busy tenant the highest-risk open
+  // offense was missing from "Priority Queue" whenever it had not been touched
+  // lately — which is exactly when it needs surfacing.
+  const { data: rankedOffenses = [] } = useQuery<Offense[]>({
+    queryKey: ["/api/offenses?status=active&sort=risk&limit=15"],
+    refetchInterval,
+    staleTime: 10_000,
+    retry: 1,
+  });
+  const priorityQueue = rankedOffenses;
 
   const timelineData    = useMemo(() => buildTimeline(offenses), [offenses]);
   const categoryData    = useMemo(() => buildCategoryData(offenses), [offenses]);

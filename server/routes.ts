@@ -12044,17 +12044,17 @@ Be specific, actionable, and concise. Use security terminology.`;
           ));
         }
         const whereExpr = conds.length ? and(...conds) : undefined;
+        // sort=risk|severity ranks the whole predicate (the priority lists); default is recency.
+        const rank = req.query.sort === "risk" ? [desc(offensesTable.riskScore)] : req.query.sort === "severity" ? [sql`CASE ${offensesTable.severity} WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END`] : [];
         const [items, totalRows] = await Promise.all([
           db.select().from(offensesTable).where(whereExpr)
-            .orderBy(desc(offensesTable.lastUpdated), desc(offensesTable.id)).limit(limit).offset(offset),
+            .orderBy(...rank, desc(offensesTable.lastUpdated), desc(offensesTable.id)).limit(limit).offset(offset),
           db.select({ n: sql<number>`count(*)::int` }).from(offensesTable).where(whereExpr),
         ]);
         const total = Number((totalRows as any)[0]?.n ?? items.length);
-        // no-store, not max-age: the page refetches this URL right after
-        // creating an offense, and a browser-cached copy made the new offense
-        // (and its counters) invisible until a manual reload (B48-UI-P2-02).
-        // Load protection lives in the in-process CacheService, which the POST
-        // handler invalidates — an invalidation the browser cache can't see.
+        // no-store, not max-age: the page refetches this URL right after creating an
+        // offense, and a browser-cached copy hid the new offense until a reload
+        // (B48-UI-P2-02). Load protection is the in-process CacheService, which POST invalidates.
         res.set("Cache-Control", "private, no-store");
         res.setHeader("X-Total-Count", String(total));
         return res.json(items);
