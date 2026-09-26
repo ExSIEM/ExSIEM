@@ -8260,6 +8260,7 @@ is honest — and the docs say so in the same words.
 | **Reports** | On-demand reporting (PDF, CSV, JSON) |
 | **Sigma Rules** | Import SigmaHQ community rules (YAML); preview before import; full field modifier support (contains, regex, startswith, endswith); bulk multi-document YAML |
 | **SSO Config** (`/sso-config`) | SAML 2.0 with Okta, Azure AD, Ping Identity, any IdP; SP metadata export; LDAP sync trigger |
+| **Integrations** (`/integrations`) | Notification connectors — Slack, Teams, PagerDuty, Jira, Discord, Mattermost, and more; **Total/Active** tiles refresh on every create, edit, delete, or connectivity test — the only way a connector reaches "active" in the first place |
 | **Users** (`/users`) | Directory, role assignment, per-model/task AI access controls; **Total/Admins/Non-Admins/Active** tiles refresh on every create, edit, or delete — not just the table below them |
 | **Settings** | AI models, notification channels, API keys, retention policies, branding |
 | **Branding** (`/branding`) | Per-tenant logo URL, primary/accent color pickers, custom CSS — changes apply instantly across the UI; admin-only |

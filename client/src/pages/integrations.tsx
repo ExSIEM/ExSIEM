@@ -121,6 +121,12 @@ export default function Integrations() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations'] });
+      // A distinct query key (['/api/siem/integrations/stats']) feeds the
+      // Total/Active tiles — the /integrations invalidation above does not
+      // cover it (TanStack Query matches by key-array equality, not URL
+      // prefix), so each mutation that changes the connector set or its
+      // status needs its own call.
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations/stats'] });
       toast({ title: "Integration created", description: "Integration has been configured." });
       setIsCreateOpen(false);
       setSelectedProvider(null);
@@ -137,6 +143,7 @@ export default function Integrations() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations'] });
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations/stats'] });
       toast({ title: "Integration deleted", description: "Integration has been removed." });
     },
     onError: (err: any) => {
@@ -150,6 +157,10 @@ export default function Integrations() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations'] });
+      // A successful test is the ONLY configuring→active promotion
+      // (server/routes/productionSiem.ts), so it is precisely the action
+      // that should move the Active tile — on a distinct query key.
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations/stats'] });
       toast({ title: "Test successful", description: "Integration connection verified." });
     },
     onError: (err: any) => {
@@ -163,6 +174,7 @@ export default function Integrations() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations'] });
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations/stats'] });
       toast({ title: "Integration updated", description: "Changes have been saved." });
       setIsEditOpen(false);
       setEditingIntegration(null);

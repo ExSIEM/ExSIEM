@@ -1764,6 +1764,16 @@ jobs:
       # exist to bulk-add fields, and both left the tiles completely still.
       - name: Managing, seeding, or discovering data fields refreshes their own tiles
         run: npx tsx tests/data-fields-stats-invalidation.test.ts
+      # Sixth instance (#101/#102/#103/#105/#106): integrations.tsx's
+      # create/delete/test/update mutations invalidated only
+      # ['/api/siem/integrations'], never the distinct
+      # ['/api/siem/integrations/stats'] key behind the Total/Active tiles.
+      # Test is the sharpest case: it is the ONLY path that writes
+      # status: 'active' on a connector, and the stats route counts exactly
+      # that field — so the one action meant to move the Active tile never
+      # did.
+      - name: Creating, deleting, testing, or editing an integration refreshes its own tiles
+        run: npx tsx tests/integrations-stats-invalidation.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service
