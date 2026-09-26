@@ -2619,6 +2619,9 @@ jobs:
       - name: 'Mobile "Enable Offense Alerts" reports the REAL server outcome — a rejected/unsaved push subscription used to be reported as "enabled" (fetch() does not throw on 4xx/5xx), so an on-call analyst trusted a device that would never be paged'
         run: npx tsx tests/mobile-push-subscribe-honesty.test.ts
         timeout-minutes: 10
+      - name: 'Dark Web Monitoring "Refresh breach data" triggers the real manual-scan route instead of only re-reading the client cache — an analyst clicking it believed a fresh check ran; nothing new was ever checked. Pins the fixed button/mutation source and drives the real route''s pre-network guards (404 unknown domain, 403 DNS-unverified) over HTTP'
+        run: npx tsx tests/dark-web-refresh-triggers-scan.test.ts
+        timeout-minutes: 10
       - name: 'EX25-001 acceptance — a REAL multi-worker ingest node (scaled to the runner): one enrollment token for the host, survives kill -9, keeps forwarding (regressing to per-worker identity delivers only ~1/8 of telemetry)'
         run: npx tsx tests/ingest-node-live-acceptance.test.ts
         timeout-minutes: 12

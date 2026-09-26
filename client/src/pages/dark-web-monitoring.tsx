@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
+import { cn } from "@/lib/utils";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { 
   Eye, 
@@ -135,6 +136,28 @@ export default function DarkWebMonitoringPage() {
     },
     onError: (error: any) => {
       toast({ title: "Error", description: error.message || "Failed to remove domain", variant: "destructive" });
+    },
+  });
+
+  const scanDomainMutation = useMutation({
+    // "Refresh breach data" used to only invalidate the client's own cache —
+    // it re-read whatever the last scan already found and called that
+    // "refreshing", with nothing on the page ever triggering a new check.
+    // This is the real manual-scan endpoint (server/routes/featureRoutes.ts),
+    // guarded by the shared HIBP circuit breaker, a per-domain cooldown and
+    // domain-ownership (DNS) verification.
+    mutationFn: async (id: string) => apiJson<{ newBreaches: number }>(`/api/credential-monitoring/domains/${id}/scan`, "POST"),
+    onSuccess: (result, id) => {
+      const domain = domains.find((d) => d.id === id);
+      toast({
+        title: "Breach check complete",
+        description: `${result.newBreaches} new breach${result.newBreaches === 1 ? "" : "es"} found${domain ? ` for ${domain.domain}` : ""}.`,
+      });
+      queryClient.invalidateQueries({ queryKey: ["/api/credential-breaches"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/credential-monitoring/domains"] });
+    },
+    onError: (error: any) => {
+      toast({ title: "Breach check failed", description: error?.message || "Could not check for new breaches", variant: "destructive" });
     },
   });
 
@@ -341,13 +364,10 @@ export default function DarkWebMonitoringPage() {
                                 size="sm"
                                 aria-label="Refresh breach data"
                                 title="Refresh breach data"
-                                onClick={() => {
-                                  queryClient.invalidateQueries({ queryKey: ["/api/credential-breaches"] });
-                                  queryClient.invalidateQueries({ queryKey: ["/api/credential-monitoring/domains"] });
-                                  toast({ title: "Refreshing breach data", description: `Checking latest breaches for ${domain.domain}` });
-                                }}
+                                disabled={scanDomainMutation.isPending && scanDomainMutation.variables === domain.id}
+                                onClick={() => scanDomainMutation.mutate(domain.id)}
                               >
-                                <RefreshCw className="h-4 w-4" />
+                                <RefreshCw className={cn("h-4 w-4", scanDomainMutation.isPending && scanDomainMutation.variables === domain.id && "animate-spin")} />
                               </Button>
                               <AdminOnly>
                                 <Button
