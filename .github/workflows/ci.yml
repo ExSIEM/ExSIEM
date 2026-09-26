@@ -1552,6 +1552,11 @@ jobs:
       # session terminate), Agent Groups, and IP Access Rules — task #118.
       - name: Eight more row actions (rules/integrations/roles/groups/IP rules) are scoped to their own row
         run: npx tsx tests/row-action-shared-pending-round2.test.ts
+      # SOAR "Run" toasted "execution has been started" for an approval-gated
+      # playbook whose run was only queued — an analyst read containment as
+      # done. The toast now branches on the server's waiting_approval status.
+      - name: SOAR Run tells the truth about an approval-gated playbook, and its row buttons are scoped
+        run: npx tsx tests/soar-run-toast-tells-the-truth.test.ts
       # The offense page binds the case page's key vocabulary (a i r s t c u ?)
       # with the same typing/dialog guards; the help sheet must list exactly
       # the keys the handler handles, derived from its switch.

@@ -1354,8 +1354,20 @@ export default function SoarPlaybooksPage() {
 
   const executeMutation = useMutation({
     mutationFn: async (playbookId: string) => apiJson(`/api/soar/playbooks/${playbookId}/execute`, "POST", { triggerSource: "manual" }),
-    onSuccess: () => {
-      toast({ title: "Playbook Triggered", description: "Playbook execution has been started" });
+    onSuccess: (data: any) => {
+      // The server answers an approval-gated playbook with a waiting_approval
+      // row (201) and runs NOTHING until a different analyst approves it; the
+      // immediate path answers 202 "started". Saying "started" for both told
+      // an analyst who clicked Run on host isolation that the host was being
+      // contained while the run sat in a queue.
+      if (data?.status === "waiting_approval") {
+        toast({
+          title: "Playbook queued — awaiting approval",
+          description: "Nothing has run yet. A different analyst must approve it under Executions before any action fires.",
+        });
+      } else {
+        toast({ title: "Playbook Triggered", description: "Playbook execution has been started" });
+      }
       queryClient.invalidateQueries({ queryKey: ["/api/soar/executions"] });
     },
     onError: (error: any) => {
@@ -2143,7 +2155,7 @@ export default function SoarPlaybooksPage() {
                           variant="outline"
                           size="sm"
                           onClick={() => executeMutation.mutate(playbook.id)}
-                          disabled={!playbook.isEnabled || executeMutation.isPending}
+                          disabled={!playbook.isEnabled || (executeMutation.isPending && executeMutation.variables === playbook.id)}
                           title={!playbook.isEnabled ? "Enable the playbook to run it" : "Run playbook now"}
                           className="h-8 border-primary/40 text-primary hover:bg-primary hover:text-primary-foreground"
                         >
@@ -2293,7 +2305,7 @@ export default function SoarPlaybooksPage() {
                                 <Button
                                   size="sm"
                                   className="bg-green-600 hover:bg-green-700 text-zinc-50"
-                                  disabled={approvalMutation.isPending}
+                                  disabled={approvalMutation.isPending && approvalMutation.variables?.id === execution.id}
                                   onClick={() => approvalMutation.mutate({ id: execution.id, status: "approved" })}
                                   title="Approve and run — a different analyst than the requester must approve"
                                 >
@@ -2304,7 +2316,7 @@ export default function SoarPlaybooksPage() {
                                   size="sm"
                                   variant="outline"
                                   className="border-red-500 text-red-600 hover:bg-red-950/30"
-                                  disabled={approvalMutation.isPending}
+                                  disabled={approvalMutation.isPending && approvalMutation.variables?.id === execution.id}
                                   onClick={() => approvalMutation.mutate({ id: execution.id, status: "rejected" })}
                                   title="Reject — the queued run will not execute"
                                 >

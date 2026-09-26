@@ -8269,7 +8269,7 @@ is honest — and the docs say so in the same words.
 | **NetFlow** | Layer-3 flow analysis, top talkers, traffic timeline (NetFlow v5/v9/IPFIX) |
 | **Deception** | Honeypot deployment, honey token management, attacker intelligence |
 | **Entity Profiling** | Behavioral profiles for hosts, users, and IPs; sighting history |
-| **SOAR** | Playbook automation, 16 action types, 52 seeded playbooks + 5 builder templates, import/export, real async execution engine; **visual drag-drop canvas builder** with ReactFlow nodes |
+| **SOAR** | Playbook automation, 16 action types, 52 seeded playbooks + 5 builder templates, import/export, real async execution engine; **visual drag-drop canvas builder** with ReactFlow nodes. **Run** on an approval-gated playbook (every AI draft with containment steps is one) now says "queued — awaiting approval, nothing has run yet" instead of "execution has been started"; Run/Approve/Reject are each scoped to the row they were clicked on |
 | **Suppression Rules** (`/suppression-rules`) | Manage alert suppression with condition builder; false-positive-based auto-suggest |
 | **Community Threat Network** | Anonymized threat sharing, community IOC feed, trending threats |
 | **Dark Web Monitor** | Monitored domains, leaked-credential breach findings, and dark-web mentions via HIBP/Firefox Monitor, gated by a shared circuit breaker, a per-domain scan cooldown and DNS-ownership verification; **Refresh breach data** now triggers the real manual scan and reports its actual outcome — new breach count on success, the endpoint's own guard reason (circuit open / cooldown / domain not verified) on failure — instead of only re-reading the cache and claiming a check had run |
