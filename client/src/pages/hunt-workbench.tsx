@@ -811,10 +811,20 @@ export default function HuntWorkbenchPage() {
 
   const runMutation = useMutation({
     mutationFn: (id: string) => apiJson<RunResponse>(`/api/hunts/${id}/run`, "POST"),
-    onSuccess: (result) => {
-      setRunResult(result);
+    onSuccess: (result, id) => {
+      // Refresh the list (lastRunAt) and the results of the hunt that RAN — not of
+      // whichever hunt is selected now.
       queryClient.invalidateQueries({ queryKey: ["/api/hunts"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/hunts", selectedHunt?.id, "results"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/hunts", id, "results"] });
+      if (id !== selectedHunt?.id) {
+        // The analyst moved on while this run was in flight. Its result belongs
+        // to the hunt that ran; showing it under the hunt now on screen filed it
+        // under the wrong hunt. Say what finished instead.
+        const ran = hunts.find((h) => h.id === id);
+        toast({ title: `Hunt finished: ${ran?.name ?? id.slice(0, 8)}`, description: `${result.resultCount} events found — open it to see them.` });
+        return;
+      }
+      setRunResult(result);
       if (result.triggered) {
         toast({
           title: "Alert triggered!",
@@ -832,6 +842,12 @@ export default function HuntWorkbenchPage() {
       toast({ title: "Run failed", description: err?.message || "Error", variant: "destructive" });
     },
   });
+
+  // The editor renders the FRESHEST copy of the selected hunt. `selectedHunt` is
+  // the list entry that was clicked (or hunts[0] on load) — a snapshot — so its
+  // "Last Run" never moved after a run, even though the list, refreshed by the
+  // run's invalidation, already carried the new lastRunAt.
+  const shownHunt = selectedHunt ? (hunts.find((h) => h.id === selectedHunt.id) ?? selectedHunt) : null;
 
   // ── Handlers ────────────────────────────────────────────────────────────────
 
@@ -911,12 +927,12 @@ export default function HuntWorkbenchPage() {
             {/* Right: Editor + Results (~70%) */}
             <div className="flex-1 rounded-lg border border-border bg-card overflow-hidden flex flex-col">
               <HuntEditor
-                hunt={selectedHunt}
+                hunt={shownHunt}
                 onSave={handleSave}
                 onDelete={handleDelete}
                 onRun={handleRun}
                 isSaving={updateMutation.isPending}
-                isRunning={runMutation.isPending}
+                isRunning={runMutation.isPending && runMutation.variables === selectedHunt?.id}
                 runResult={runResult}
                 runHistory={runHistory.slice(0, 10)}
               />
