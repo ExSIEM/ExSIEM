@@ -480,6 +480,71 @@ for (const [col, key, val, why] of NOT_SIBLINGS) {
     `11: a stated \`level\` still wins over a case variant (got ${JSON.stringify(lvl({ level: "debug", Level: "error" }))})`);
 }
 
+// ── 12. The two remaining REQUIRED columns with a confident wrong default ────
+//
+// `level` was the first of these: required by the schema, so a spelling it did
+// not read came out `info` rather than empty. `source` and `category` are the
+// same shape. A product whose name sat under any other key arrived as the
+// literal string "json" — unfilterable and attributed to nothing — and a record
+// whose product said "authentication" under a different key arrived as
+// "application", a wrong value in a column used for filtering and grouping.
+//
+// Only rows the FALLBACK answers count here. Two probe keys that looked like
+// gaps, `source_type` and `service_name`, are claimed by parseVectorJson and
+// parseKongB221Json — dedicated parsers, not this lane — so they are excluded
+// from the finding rather than "fixed".
+{
+  const lane = (o: Record<string, unknown>) => {
+    const r = parseLogLine(JSON.stringify({ some_unique_marker_xyz: "v", ...o, msg: "x" })) as any;
+    return r;
+  };
+
+  for (const k of ["source", "service", "product", "Product", "vendor", "Vendor", "sourcetype",
+                   "logSource", "log_source", "deviceProduct", "device_product", "serviceName"]) {
+    const r = lane({ [k]: "MyProduct" });
+    ok(r?.parserUsed === "json", `12: the \`${k}\` probe is answered by the fallback, not a vendor parser`);
+    ok(r?.source === "MyProduct",
+      `12: \`${k}\` names the log source instead of the literal "json" (got ${JSON.stringify(r?.source)})`);
+  }
+
+  for (const k of ["category", "Category", "type", "Type", "event_type", "eventType",
+                   "event_category", "eventCategory", "facility"]) {
+    const r = lane({ [k]: "authentication" });
+    ok(r?.category === "authentication",
+      `12: a stated "authentication" under \`${k}\` reaches category instead of "application" ` +
+      `(got ${JSON.stringify(r?.category)})`);
+  }
+
+  // `kind` is refused. ECS defines `event.kind` as a small fixed vocabulary —
+  // alert, event, metric, state, signal — saying what KIND of record this is,
+  // not what domain it belongs to. A different field, not another spelling.
+  ok(lane({ kind: "authentication" })?.category === "application",
+    `12: \`kind\` is NOT read as a category — ECS event.kind is its own vocabulary ` +
+    `(got ${JSON.stringify(lane({ kind: "authentication" })?.category)})`);
+  ok(lane({ event: { kind: "authentication" } })?.category === "application",
+    `12: …nor is \`event.kind\``);
+
+  // Widening category is only safe because a value outside the house vocabulary
+  // answers undefined and falls through. If that stopped holding, every new key
+  // would become a route for junk into a filtering column.
+  for (const junk of ["SomeRandomProductString", "ComputerPolicyFinished", "", "42"]) {
+    ok(lane({ eventType: junk })?.category === "application",
+      `12: a non-house value under a newly-read key does not land in category ` +
+      `(${JSON.stringify(junk)} -> ${JSON.stringify(lane({ eventType: junk })?.category)})`);
+  }
+
+  // Precedence is unchanged, which is deliberate and recorded rather than
+  // decided: the existing order prefers a MACHINE name over a PRODUCT name in
+  // the source column. That is arguably backwards for a column that attributes
+  // the log source, but changing it moves records that resolve today, so it
+  // needs its own evidence. Pinned so it cannot change by accident either way.
+  ok(lane({ hostname: "web-01", product: "MyProduct" })?.source === "web-01",
+    `12: hostname still outranks product in the source column — recorded, not endorsed ` +
+    `(got ${JSON.stringify(lane({ hostname: "web-01", product: "MyProduct" })?.source)})`);
+  ok(lane({ category: "firewall", eventType: "authentication" })?.category === "firewall",
+    `12: a stated \`category\` still outranks \`eventType\``);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); fails.forEach((f) => console.log(`  - ${f}`)); process.exit(1); }
 console.log("\n✅ a field is read whichever way the vendor spelled its key");

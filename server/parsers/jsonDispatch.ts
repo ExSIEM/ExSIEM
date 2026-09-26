@@ -3786,14 +3786,48 @@ export function parseJSON(line: string): NormalizedLog | null {
             level: _altLevel } = jsonFallbackFields(obj);
     return {
       timestamp: _ts,
-      source: _str(obj.source) || _str(obj.hostname) || _str(obj.host) || _str(obj.service) || "json",
+      // `source` is REQUIRED, so a product whose name is under any other key did
+      // not arrive empty — it arrived as the literal string "json", which cannot
+      // be filtered, grouped or attributed to anything. Splunk's `sourcetype`,
+      // CEF's `deviceProduct` and a plain `product` all landed there.
+      //
+      // Appended AFTER the existing four, not merged into them: the current
+      // order prefers a MACHINE name (`hostname`, `host`) over a PRODUCT name,
+      // which is arguably backwards for a column that attributes the log
+      // source — but changing it moves records that resolve today, so it is a
+      // separate decision needing its own evidence. Recorded rather than taken.
+      source: _str(obj.source) || _str(obj.hostname) || _str(obj.host) || _str(obj.service)
+        || _str(obj.product) || _str(obj.Product) || _str(obj.sourcetype)
+        || _str(obj.logSource) || _str(obj.log_source)
+        || _str(obj.deviceProduct) || _str(obj.device_product) || _str(obj.serviceName)
+        || _str(obj.vendor) || _str(obj.Vendor) || "json",
       // `_altLevel` is last, so a product that states `level` or `severity`
       // outright is unaffected. Without it everything else came out `info` —
       // and the schema requires a level, so that was a confident wrong value
       // sitting below every alerting threshold, not an empty field.
       level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level)
         || _str(obj.s) || _altLevel || "info"),
-      category: _houseCategory(obj.category) || _houseCategory(obj.type) || _houseCategory(obj.facility) || _houseCategory(obj?.event?.category) || _houseCategory(obj.c) || "application",
+      // Same shape: `category` is REQUIRED, so a record whose product said
+      // "authentication" under a different key arrived as "application" — a
+      // confident wrong value in a column used for filtering and grouping.
+      // `Category`/`Type` are case siblings of keys already read; `event_type`
+      // and `eventType` are siblings of `type`; `event_category` and
+      // `eventCategory` are siblings of `category`.
+      //
+      // `kind` and `event.kind` are NOT added. ECS defines `event.kind` as a
+      // small fixed vocabulary — alert, event, metric, state, signal — which
+      // says what KIND of record this is, not what domain it belongs to. It is
+      // a different field, not another spelling of this one.
+      //
+      // Safe to widen because _houseCategory answers undefined for anything
+      // outside the house vocabulary, so a junk value falls through rather than
+      // landing in the column.
+      category: _houseCategory(obj.category) || _houseCategory(obj.Category)
+        || _houseCategory(obj.type) || _houseCategory(obj.Type)
+        || _houseCategory(obj.facility) || _houseCategory(obj?.event?.category)
+        || _houseCategory(obj.event_type) || _houseCategory(obj.eventType)
+        || _houseCategory(obj.event_category) || _houseCategory(obj.eventCategory)
+        || _houseCategory(obj.c) || "application",
       message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
       sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _caseSrcIp || _nestedSrcIp),
       destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip)
