@@ -57,9 +57,16 @@ export default function ThreatIntelHub() {
       // equality, not URL prefix), so it needs its own invalidation or the
       // cards sit on their pre-poll totals next to this very toast.
       void queryClient.invalidateQueries({ queryKey: ["/api/threat-intel/feeds/stats"] });
+      // The cycle says when it did not run (busy) and what it left alone
+      // (skipped); "Poll Complete — 0 feeds polled" used to cover both.
+      if (data?.busy) {
+        toast({ title: "A poll is already running", description: "The scheduler's cycle is still in progress. Try again in a moment.", variant: "destructive" });
+        return;
+      }
       toast({
-        title: "Threat Intel Poll Complete",
-        description: `${data.feeds || 0} feeds polled, ${data.totalIngested || 0} IOCs processed, ${data.totalMatched || 0} log matches`,
+        title: data?.feeds ? "Threat Intel Poll Complete" : "Nothing polled",
+        description: `${data?.feeds || 0} feeds polled${data?.skipped ? `, ${data.skipped} skipped (within their interval)` : ""}, ${data?.totalIngested || 0} IOCs processed, ${data?.totalMatched || 0} log matches`,
+        ...(data?.feeds ? {} : { variant: "destructive" as const }),
       });
     },
     onError: (err: any) => toast({ title: "Poll Failed", description: err?.message || 'Operation failed', variant: "destructive" }),

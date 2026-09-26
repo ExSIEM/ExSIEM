@@ -2998,6 +2998,10 @@ jobs:
       # the q (CVE/package) filter the list honours — a filtered view, a whole-tenant report.
       - name: The vulnerability report carries the CVE/package filter the list honours
         run: npx tsx tests/vuln-report-carries-the-q-filter.test.ts
+      # Threat Intel "Poll All Feeds" ran the scheduler's cycle (skips feeds inside their
+      # interval, refuses while busy) and toasted "Poll Complete — 0 feeds polled".
+      - name: Poll All Feeds polls, and says what it skipped or why it did not run
+        run: npx tsx tests/poll-all-feeds-tells-the-truth.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

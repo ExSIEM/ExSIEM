@@ -1085,13 +1085,21 @@ export async function pollFeed(feed: ThreatFeed, tenantId: string, deps: PollFee
 let cycleTimer: NodeJS.Timeout | null = null;
 
 let _cycleRunning = false;
-export async function runThreatIntelCycle(tenantIdFilter?: string): Promise<{ feeds: number; totalIngested: number; totalMatched: number }> {
+/**
+ * What a cycle did. `skipped` counts feeds left alone because their interval
+ * has not elapsed; `busy` says the cycle never ran because one was already
+ * running. Both used to be invisible: the manual "Poll All Feeds" answered
+ * { feeds: 0 } for either, and the page called it "Poll Complete".
+ */
+export interface ThreatIntelCycleResult { feeds: number; totalIngested: number; totalMatched: number; skipped: number; busy: boolean }
+export async function runThreatIntelCycle(tenantIdFilter?: string, opts: { force?: boolean } = {}): Promise<ThreatIntelCycleResult> {
   let totalIngested = 0;
   let totalMatched = 0;
   let feedsPolled = 0;
+  let skipped = 0;
   // A multi-tenant estate routinely outran the 30-minute interval; the next
   // tick then fetched the same feeds again and the alert dedup raced.
-  if (_cycleRunning) { log.warn("Threat intel cycle skipped — previous cycle still running"); return { feeds: 0, totalIngested: 0, totalMatched: 0 }; }
+  if (_cycleRunning) { log.warn("Threat intel cycle skipped — previous cycle still running"); return { feeds: 0, totalIngested: 0, totalMatched: 0, skipped: 0, busy: true }; }
   _cycleRunning = true;
   feedBodyMemo.clear();
 
@@ -1114,10 +1122,11 @@ export async function runThreatIntelCycle(tenantIdFilter?: string): Promise<{ fe
       const feeds = feedRows.map(rowToFeed);
 
       for (const feed of feeds) {
-        // Check if it's time to poll
+        // Check if it's time to poll. A manual poll (opts.force) is an explicit
+        // ask and polls regardless; the scheduler honours the feed's interval.
         const lastPoll = feed.lastPollAt?.getTime() || 0;
         const intervalMs = feed.pollIntervalMinutes * 60000;
-        if (Date.now() - lastPoll < intervalMs) continue;
+        if (!opts.force && Date.now() - lastPoll < intervalMs) { skipped++; continue; }
 
         const result = await pollFeed(feed, tenant.id);
         totalIngested += result.ingested;
@@ -1143,7 +1152,7 @@ export async function runThreatIntelCycle(tenantIdFilter?: string): Promise<{ fe
     log.info("Threat intel cycle", { feeds: feedsPolled, ingested: totalIngested, matched: totalMatched });
   }
 
-  return { feeds: feedsPolled, totalIngested, totalMatched };
+  return { feeds: feedsPolled, totalIngested, totalMatched, skipped, busy: false };
 }
 
 export function startThreatIntelHub(): void {

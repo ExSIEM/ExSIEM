@@ -157,7 +157,10 @@ app.post("/api/threat-intel/poll", apiLimiter, isAuthenticated, requireContentDe
   try {
     // Scope the poll cycle to the calling tenant — global polls are reserved
     // for the background scheduler.
-    const result = await runThreatIntelCycle((req as any).tenantId);
+    // force: an operator clicking "Poll All Feeds" means now, not "if the
+    // interval has elapsed" — a manual poll right after the scheduler used to
+    // poll nothing and answer { feeds: 0 }.
+    const result = await runThreatIntelCycle((req as any).tenantId, { force: true });
     res.json(result);
   } catch (error: any) {
     routeLog.error(`Error polling threat-intel feeds: ${error?.message ?? String(error)}`, { stack: error?.stack });
