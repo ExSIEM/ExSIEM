@@ -499,7 +499,7 @@ export default function AiTaskAssignmentsPage() {
                                       size="sm" 
                                       variant="ghost"
                                       className="text-red-600 hover:text-red-700"
-                                      onClick={() => deleteMutation.mutate(assignment.id)}
+                                      onClick={() => { if (confirm(`Delete task assignment "${assignment.taskType}"? This cannot be undone.`)) deleteMutation.mutate(assignment.id); }}
                                       aria-label={`Delete task assignment ${task.id}`}
                                       data-testid={`button-delete-${task.id}`}
                                      disabled={deleteMutation.isPending && deleteMutation.variables === assignment.id}>

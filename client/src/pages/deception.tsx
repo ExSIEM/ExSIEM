@@ -748,7 +748,7 @@ export default function DeceptionPage() {
                                       className="h-7 w-7 p-0 text-red-500 hover:text-red-700"
                                       title="Delete"
                                       disabled={deleteTrapMutation.isPending && deleteTrapMutation.variables === hp.id}
-                                      onClick={() => deleteTrapMutation.mutate(hp.id)}
+                                      onClick={() => { if (confirm(`Delete honeypot "${hp.name}"? This cannot be undone.`)) deleteTrapMutation.mutate(hp.id); }}
                                     >
                                       <Trash2 className="h-3.5 w-3.5" />
                                     </Button>
@@ -1002,7 +1002,7 @@ export default function DeceptionPage() {
                                   className="h-7 w-7 p-0 text-red-500 hover:text-red-700"
                                   title="Delete"
                                   disabled={deleteTokenMutation.isPending && deleteTokenMutation.variables === token.id}
-                                  onClick={() => deleteTokenMutation.mutate(token.id)}
+                                  onClick={() => { if (confirm(`Delete honeytoken "${token.name}"? This cannot be undone.`)) deleteTokenMutation.mutate(token.id); }}
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </Button>

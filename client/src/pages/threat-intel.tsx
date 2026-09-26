@@ -245,7 +245,7 @@ export default function ThreatIntelHub() {
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => deleteFeedMutation.mutate(feed.id)}
+                      onClick={() => { if (confirm(`Delete feed "${feed.name}"? This cannot be undone.`)) deleteFeedMutation.mutate(feed.id); }}
                       disabled={deleteFeedMutation.isPending && deleteFeedMutation.variables === feed.id}
                       className="text-red-600 hover:text-red-700"
                       aria-label={`Delete feed ${feed.name || ''}`.trim()}

@@ -737,7 +737,7 @@ export default function DataFields() {
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => deleteMutation.mutate(field.id)}
+                            onClick={() => { if (confirm(`Delete data field "${field.displayName ?? field.fieldName}"? This cannot be undone.`)) deleteMutation.mutate(field.id); }}
                             disabled={field.isBuiltIn}
                             className="text-muted-foreground hover:text-destructive"
                             aria-label={`Delete field ${field.id}`}

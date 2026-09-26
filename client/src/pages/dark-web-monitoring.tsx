@@ -373,7 +373,7 @@ export default function DarkWebMonitoringPage() {
                                 <Button
                                   variant="ghost"
                                   size="sm"
-                                  onClick={() => deleteDomainMutation.mutate(domain.id)}
+                                  onClick={() => { if (confirm(`Delete monitored domain "${domain.domain}"? This cannot be undone.`)) deleteDomainMutation.mutate(domain.id); }}
                                   disabled={deleteDomainMutation.isPending && deleteDomainMutation.variables === domain.id}
                                   aria-label="Remove monitored domain"
                                   title="Remove domain"

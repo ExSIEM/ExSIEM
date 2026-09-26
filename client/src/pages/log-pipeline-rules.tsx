@@ -471,7 +471,7 @@ export default function LogPipelineRules() {
                           )}
                         </TableCell>
                         <TableCell className="text-right">
-                          <Button variant="ghost" size="sm" onClick={() => deleteMutation.mutate(r.id)} aria-label={`Delete pipeline rule ${r.id}`} data-testid={`button-delete-pr-${r.id}`}>
+                          <Button variant="ghost" size="sm" onClick={() => { if (confirm(`Delete pipeline rule "${r.name}"? This cannot be undone.`)) deleteMutation.mutate(r.id); }} aria-label={`Delete pipeline rule ${r.id}`} data-testid={`button-delete-pr-${r.id}`}>
                             <Trash2 className="h-4 w-4 text-red-600" />
                           </Button>
                         </TableCell>

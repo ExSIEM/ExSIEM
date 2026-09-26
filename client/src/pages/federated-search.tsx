@@ -163,7 +163,7 @@ function InstanceCard({
             variant="ghost"
             className="h-7 px-2 text-xs text-destructive hover:text-destructive"
             aria-label={`Delete search instance ${instance.id}`}
-            onClick={() => onDelete(instance.id)}
+            onClick={() => { if (confirm(`Delete search instance "${instance.name}"? This cannot be undone.`)) onDelete(instance.id); }}
           >
             <Trash2 className="h-3 w-3" />
           </Button>
@@ -775,7 +775,7 @@ export default function FederatedSearchPage() {
                                     size="sm"
                                     variant="ghost"
                                     className="h-7 px-2 text-destructive hover:text-destructive"
-                                    onClick={() => deleteMutation.mutate(inst.id)}
+                                    onClick={() => { if (confirm(`Delete search instance "${inst.name}"? This cannot be undone.`)) deleteMutation.mutate(inst.id); }}
                                     aria-label={`Delete search instance ${inst.id}`}
                                    disabled={deleteMutation.isPending}>
                                     <Trash2 className="h-3 w-3" />
