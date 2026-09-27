@@ -8,7 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { chartColor } from "@/lib/chartTheme";
@@ -296,11 +296,21 @@ function LeaderboardTab({
 }) {
   const [period, setPeriod] = useState<"all_time" | "monthly">("all_time");
 
-  const { data: leaderboard = [], isLoading } = useQuery<LeaderboardEntry[]>({
+  // The route falls back to the All Time board when the requested period has
+  // no standings yet, and says which it answered in X-Leaderboard-Period. Read
+  // it, so "This Month" never shows all-time standings without saying so.
+  const { data: board, isLoading } = useQuery<{ entries: LeaderboardEntry[]; answeredPeriod: string }>({
     queryKey: ["/api/soc-metrics/leaderboard", period],
-    queryFn: () => apiJson(`/api/soc-metrics/leaderboard?period=${period}`),
+    queryFn: async () => {
+      const r = await apiRequest(`/api/soc-metrics/leaderboard?period=${period}`, "GET");
+      if (!r.ok) throw new Error(`Failed to fetch leaderboard: ${r.status}`);
+      const entries = await r.json();
+      return { entries: Array.isArray(entries) ? entries : [], answeredPeriod: r.headers.get("X-Leaderboard-Period") || period };
+    },
     staleTime: 30000,
   });
+  const leaderboard: LeaderboardEntry[] = board?.entries ?? [];
+  const fellBackToAllTime = !!board && period !== "all_time" && board.answeredPeriod === "all_time";
 
   return (
     <div>
@@ -325,6 +335,12 @@ function LeaderboardTab({
           </button>
         </div>
       </div>
+
+      {fellBackToAllTime && !isLoading && (
+        <p className="text-xs text-muted-foreground mb-3" data-testid="leaderboard-period-fallback">
+          No standings recorded for this month yet — this is the All Time board.
+        </p>
+      )}
 
       {isLoading ? (
         <div className="flex items-center justify-center h-40 text-muted-foreground">

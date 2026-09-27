@@ -1162,7 +1162,12 @@ export function registerSOCGamificationRoutes(app: Express): void {
         .orderBy(desc(socAnalystMetrics.score))
         .limit(10);
 
+      // The fallback is fine; a SILENT fallback is not: the client used to
+      // render all-time standings under its "This Month" toggle with nothing
+      // saying so. Name the period actually answered so the page can say it.
+      let answeredPeriod = safePeriod;
       if (rows.length === 0 && safePeriod !== "all_time") {
+        answeredPeriod = "all_time";
         rows = await db
           .select()
           .from(socAnalystMetrics)
@@ -1201,6 +1206,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
         };
       });
 
+      res.setHeader("X-Leaderboard-Period", answeredPeriod);
       res.json(leaderboard);
     } catch (err: any) {
       gamLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });
