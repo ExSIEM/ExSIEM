@@ -9,6 +9,9 @@
  * reports — built their own CSV with no defang, and the IOC one left
  * type/value/source unquoted. One shared helper now; this pins that every
  * export site uses it and that the helper does what the server's does.
+ * (The IOC page no longer builds CSV in the browser at all — its Export is the
+ * server's /api/soc/iocs/export, whose cells go through the server defang — so
+ * it left this list; tests/ioc-export-covers-the-filtered-set pins that.)
  */
 import { readFileSync } from "fs";
 
@@ -33,7 +36,6 @@ async function main() {
     ["client/src/pages/exql-explorer.tsx", "toCsv"],
     ["client/src/pages/roles.tsx", "toCsv"],
     ["client/src/pages/compliance.tsx", "toCsv"],
-    ["client/src/pages/ioc-management.tsx", "toCsv"],
     ["client/src/pages/billing-dashboard.tsx", "csvCell"],
     ["client/src/pages/breach-calculator.tsx", "csvCell"],
   ] as const;

@@ -537,6 +537,10 @@ router.get("/iocs/export", isAuthenticated, requireScope("read:ioc"), enforceTen
       .orderBy(desc(iocEntries.createdAt))
       .limit(100_000);
 
+    // Tell the caller what it got: the row count, and whether the 100,000-row
+    // ceiling cut the set — the IOC page's Export reads both for its toast.
+    res.setHeader("X-Export-Row-Count", String(iocs.length));
+    res.setHeader("X-Export-Truncated", iocs.length >= 100_000 ? "true" : "false");
     // Bulk data egress is audit-critical everywhere else (backup/forensic routes);
     // this dumps the tenant's entire active IOC set, so it must leave an audit trail.
     auditLog(SecurityEvents.DATA_EXPORT, { action: "iocs_exported", format, rowCount: iocs.length, tenantId }, req);

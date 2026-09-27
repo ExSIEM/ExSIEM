@@ -48,7 +48,6 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
-import { toCsv } from "@/lib/csv";
 
 // DOM cap for the MISP attribute browser (see MispEventBrowser).
 const MAX_RENDERED_ATTRIBUTES = 200;
@@ -149,17 +148,28 @@ export default function IOCManagement() {
   }, [searchQuery]);
 
   // Fetch IOCs from API
-  const { data: iocsData = [], isLoading: iocsLoading, error: iocsError } = useQuery({
+  // The list's filters, as the list route and the export route both read them.
+  const iocListParams = () => {
+    const params = new URLSearchParams();
+    if (debouncedSearch) params.append('search', debouncedSearch);
+    if (typeFilter !== 'all') params.append('type', typeFilter);
+    if (threatLevelFilter !== 'all') params.append('threatLevel', threatLevelFilter);
+    return params;
+  };
+  // The list answers X-Total-Count; read it so the page can say how many
+  // indicators are on the server beyond the rows it loaded (5,000 by default).
+  const { data: iocsPage, isLoading: iocsLoading, error: iocsError } = useQuery<{ items: any[]; total: number }>({
     queryKey: ['/api/iocs', debouncedSearch, typeFilter, threatLevelFilter],
     queryFn: async () => {
-      const params = new URLSearchParams();
-      if (debouncedSearch) params.append('search', debouncedSearch);
-      if (typeFilter !== 'all') params.append('type', typeFilter);
-      if (threatLevelFilter !== 'all') params.append('threatLevel', threatLevelFilter);
-      
-      return apiJson(`/api/iocs?${params.toString()}`);
+      const r = await apiRequest(`/api/iocs?${iocListParams().toString()}`, "GET");
+      if (!r.ok) throw new Error(`Failed to fetch IOCs: ${r.status}`);
+      const items = await r.json();
+      const total = parseInt(r.headers.get("X-Total-Count") || "0", 10);
+      return { items: Array.isArray(items) ? items : [], total: Number.isFinite(total) ? total : 0 };
     }
   });
+  const iocsData = useMemo(() => iocsPage?.items ?? [], [iocsPage]);
+  const iocsTotal = iocsPage?.total ?? iocsData.length;
 
   // Transform API data to match component interface. Memoized: this allocates
   // two Dates per row for up to 5,000 rows, and running it on EVERY render
@@ -514,27 +524,40 @@ export default function IOCManagement() {
     }
   };
 
-  const exportIOCs = () => {
-    // Every cell through csvCell: feed-supplied values/descriptions are
-    // attacker-controlled, and the old template left type/value/source
-    // unquoted (a comma in a value split the row).
-    const csvContent = toCsv(
-      ["Type", "Value", "Confidence", "Source", "ThreatLevel", "TLP", "Description", "Tags"],
-      filteredIOCs.map(ioc => [ioc.type, ioc.value, ioc.confidence, ioc.source, ioc.threatLevel, ioc.tlp, ioc.description, ioc.tags.join(';')]),
-    );
+  // Export is the SERVER's export of the filtered set (up to 100,000 rows,
+  // every cell defanged there, with an audit record), not a CSV of the rows
+  // loaded in the browser: the old one wrote at most the 5,000 loaded rows and
+  // toasted that count as complete. includeInactive mirrors the list, which
+  // shows active and inactive rows alike.
+  const exportIOCs = async () => {
+    const params = iocListParams();
+    params.set("format", "csv");
+    params.set("includeInactive", "true");
+    try {
+      const r = await apiRequest(`/api/soc/iocs/export?${params.toString()}`, "GET");
+      if (!r.ok) throw new Error(`Export failed: ${r.status}`);
+      const csvContent = await r.text();
+      const rows = parseInt(r.headers.get("X-Export-Row-Count") || "", 10);
+      const truncated = r.headers.get("X-Export-Truncated") === "true";
 
-    const blob = new Blob([csvContent], { type: 'text/csv' });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `iocs_export_${new Date().toISOString().split('T')[0]}.csv`;
-    a.click();
-    window.URL.revokeObjectURL(url);
+      const blob = new Blob([csvContent], { type: 'text/csv' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `iocs_export_${new Date().toISOString().split('T')[0]}.csv`;
+      a.click();
+      window.URL.revokeObjectURL(url);
 
-    toast({
-      title: "Export Complete",
-      description: `Exported ${filteredIOCs.length} IOCs to CSV`,
-    });
+      toast({
+        title: truncated ? "Export Truncated" : "Export Complete",
+        description: truncated
+          ? `Exported the first ${rows.toLocaleString()} matching IOCs — the export ceiling. Narrow the filters to export the rest.`
+          : `Exported ${Number.isFinite(rows) ? rows.toLocaleString() : "the matching"} IOCs to CSV`,
+        variant: truncated ? "destructive" : undefined,
+      });
+    } catch (e: any) {
+      toast({ title: "Export Failed", description: e?.message ?? String(e), variant: "destructive" });
+    }
   };
 
   const copyIOC = (value: string) => {
@@ -571,7 +594,7 @@ export default function IOCManagement() {
                 Import
               </Button>
             </ContentDevOnly>
-            <Button variant="outline" onClick={exportIOCs}>
+            <Button variant="outline" onClick={() => void exportIOCs()} data-testid="button-export-iocs">
               <Download className="h-4 w-4 mr-2" />
               Export
             </Button>
@@ -706,7 +729,7 @@ export default function IOCManagement() {
               ) : null}
               {!iocsLoading && !iocsError && filteredIOCs.length > visibleIOCs.length && (
                 <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
-                  Showing the first {visibleIOCs.length} of {filteredIOCs.length} indicators. Use search or the type / threat-level filters to narrow the list.
+                  Showing the first {visibleIOCs.length} of {filteredIOCs.length} loaded indicators{iocsTotal > filteredIOCs.length ? ` (${iocsTotal.toLocaleString()} on the server)` : ""}. Use search or the type / threat-level filters to narrow the list; Export covers every matching indicator on the server.
                 </div>
               )}
               {!iocsLoading && !iocsError && visibleIOCs.map((ioc) => (
