@@ -4897,10 +4897,13 @@ function goCaseWords(src: string, probe: string): string[] {
   // false_positive offenses were determined NOT to be threats; folding them into
   // threatsBlocked inflated the security-value card (they are already surfaced as
   // falsePositivesReduced). Every dollar figure in the handler excludes FPs.
-  ok(/threatsBlocked: resolvedOffenses\.length,/.test(rt),
-    "routes.ts ROI metrics: threatsBlocked must be resolvedOffenses.length only (must NOT add falsePositiveOffenses.length)");
-  ok(!/threatsBlocked: resolvedOffenses\.length \+ falsePositiveOffenses\.length/.test(rt),
-    "routes.ts ROI metrics: threatsBlocked must not fold in falsePositiveOffenses.length");
+  // The period is counted in SQL now (server/routes/roiMetrics.ts, in the
+  // route corpus): resolvedCount is the resolved/closed total, falsePositiveCount
+  // the false positives, and the one must never fold in the other.
+  ok(/threatsBlocked: resolvedCount,/.test(rt),
+    "ROI metrics: threatsBlocked must be resolvedCount only (must NOT add falsePositiveCount)");
+  ok(!/threatsBlocked: resolvedCount \+ falsePositiveCount/.test(rt),
+    "ROI metrics: threatsBlocked must not fold in falsePositiveCount");
 }
 
 // ── 327. dashboard-stats DB-error fallback must count false_positive as resolved (parity with primary path) ─
