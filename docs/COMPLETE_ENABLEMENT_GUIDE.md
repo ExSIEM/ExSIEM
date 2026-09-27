@@ -151,6 +151,12 @@ Forwarder Ingest*.
   catalog doesn't cover as tenant-local discovered fields (typed, provenance-
   tagged, capped). Every dotted field — and anything else via `np.<path>` /
   `rp.<path>` — is queryable in ExQL.
+- **ExNorm** (the *ExNorm Model* tab on the same page): the normalized data
+  model — every field's canonical ECS name, short name and every spelling that
+  means it. Any of those spellings works in ExQL, in rule conditions and
+  `groupBy`, and is read at ingest; the tab's resolver box takes a spelling
+  (`ip_src`, `SourceAddress`, `EventID`) and shows exactly what a query runs it
+  against. Reference: [docs/EXNORM.md](EXNORM.md).
 
 **Verify:** ingest a vendor log line and check its parsed fields in the log
 detail drawer; run a Data Fields discovery pass and watch new fields appear.

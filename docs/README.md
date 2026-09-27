@@ -377,6 +377,7 @@ Every guide that ships with ExSIEM, grouped by task. Links are relative to this
 |---|---|
 | [LOG_INGESTION_GUIDE.md](LOG_INGESTION_GUIDE.md) | All ingestion paths (syslog UDP/TCP, HTTP/JSON/NDJSON, agent, OTLP) + AI search |
 | [SUPPORTED_LOG_SOURCES.md](SUPPORTED_LOG_SOURCES.md) | Vendor/format coverage across the 3,800+ parser families |
+| [EXNORM.md](EXNORM.md) | ExNorm, the normalized data model: which spellings mean which field, in ExQL, in rules and at ingest; the full model reference and how to extend it |
 | [DATABASE_LOGGING_GUIDE.md](DATABASE_LOGGING_GUIDE.md) | Ingesting database/application logs |
 | [SECURITY_LOGGING_INTEGRATION_GUIDE.md](SECURITY_LOGGING_INTEGRATION_GUIDE.md) | Emitting security events into ExSIEM from your own apps |
 | [ERROR_HANDLING_INTEGRATION_GUIDE.md](ERROR_HANDLING_INTEGRATION_GUIDE.md) | Exception/error logging integration |

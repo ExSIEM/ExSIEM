@@ -9,6 +9,8 @@
 // The two engines use different operator spellings, so they get separate lists;
 // the field lists and value suggestions are shared.
 
+import { EXNORM_FIELDS } from "@shared/exnorm";
+
 export interface FieldOption {
   value: string;
   label: string;
@@ -62,6 +64,13 @@ export const CORRELATION_FIELDS: FieldOption[] = [
   { value: "event_type",     label: "event_type",     description: "Event type (login, connection, ...)" },
   { value: "process_name",   label: "process_name",   description: "Process name" },
   { value: "parent_process", label: "parent_process", description: "Parent process name" },
+  // Every ExNorm short name (shared/exnorm.ts) the engine resolves — cmdline,
+  // dest_port, EventID's `event_id`, sha256, dns_query, … — after the columns
+  // above, which keep their place. Any alias of these resolves too; the short
+  // name is the one the picker offers.
+  ...EXNORM_FIELDS
+    .filter((x) => !["message", "source", "level", "category", "sourceIp", "destinationIp", "port", "protocol", "action", "user", "hostname", "threatScore", "event_type", "process_name", "parent_process"].includes(x.short))
+    .map((x) => ({ value: x.short, label: x.short, description: `${x.label} (${x.name})` })),
 ];
 
 // ── Operators ──────────────────────────────────────────────────────────────────

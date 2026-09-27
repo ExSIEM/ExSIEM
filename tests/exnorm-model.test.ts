@@ -1,0 +1,275 @@
+/**
+ * ExNorm — every spelling the model declares is a spelling the product honours.
+ *
+ * WHAT THIS REPRODUCES. Before shared/exnorm.ts, "normalized field" meant the
+ * ECS name the catalog listed, and nothing else: of 58 spellings an analyst
+ * might type into a `where` clause — `ip_src`, `SourceAddress`, `dest_port`,
+ * `cmdline`, `EventID`, `sha256` — 12 resolved and 46 were "unknown field",
+ * failing closed. The rule engine, the ExQL engine, the ingest normalizer and
+ * the client each kept their own alias table and none of them agreed. ExNorm is
+ * the one declaration; this gate is what makes a declaration mean something.
+ *
+ * GROUND TRUTH IS THE ENGINES, NOT THE MODEL. Every check below asks the real
+ * thing: ExQL's own resolver and validator, the correlation engine's own
+ * compiled matcher and group-key resolver, the real normalizer executed over a
+ * record that carries exactly one declared key. A model entry that no engine
+ * honours fails here, so the model cannot drift into a list of wishes.
+ *
+ *   1. The model is well-formed: unique names and short names, no two fields
+ *      claiming one folded spelling, no dotted alias (unreachable by design).
+ *   2. Every canonical name is a catalog field or a typed column, with the
+ *      catalog's own data type — ExNorm invents no second vocabulary.
+ *   3. ExQL: every short name and alias, in every case and separator
+ *      convention, validates and executes against the field's column or path;
+ *      the canonical dotted name keeps reading the ECS tree; the base segment
+ *      treats a model spelling as a field; junk and the deliberately refused
+ *      ambiguous spellings still fail closed.
+ *   4. The rule engine: every spelling resolves as a condition (compiled and
+ *      interpreted), as a groupBy key and as a uniqueField key, and a control
+ *      event without the value does not match.
+ *   5. Ingest: every declared ingest key, executed through normalizeLog, lands
+ *      at the canonical path (and in the typed column where there is one), and
+ *      a record with none of them fabricates no section.
+ *   6. The surfaces that show the model — README, docs/EXNORM.md, the rules
+ *      guide, the API reference, the Data Fields page, CI — state its counts and
+ *      name its gate, recomputed here from the model itself.
+ *
+ * Shown to fail before it shipped, three ways: an alias added to a second field
+ * (1 goes red), the ExNorm tier removed from normalizeField (3 goes red), an
+ * ingest list emptied in the normalizer (5 goes red).
+ *
+ * DB-free. Usage: npx tsx tests/exnorm-model.test.ts
+ *
+ * #StumpIndustriesLLC;)
+ */
+import { randomBytes } from "crypto";
+import { readFileSync } from "fs";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
+import { stripComments } from "./_strip-comments";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
+
+process.env.SESSION_SECRET ||= randomBytes(48).toString("hex");
+process.env.FIELD_ENCRYPTION_KEY ||= randomBytes(32).toString("hex");
+process.env.EXSIEM_OFFLINE ||= "true";
+process.env.DATABASE_URL ||= "postgresql://unused:unused@127.0.0.1:1/unused";
+
+let passed = 0, failed = 0;
+const fails: string[] = [];
+const ok = (cond: unknown, msg: string) => {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; fails.push(msg); console.log(`  ✗ FAIL: ${msg}`); }
+};
+/** One line per invariant, naming the first few offenders rather than one line per field. */
+const okAll = (offenders: string[], msg: string) =>
+  ok(offenders.length === 0, `${msg}${offenders.length ? `  [${offenders.slice(0, 6).join("; ")}${offenders.length > 6 ? ` +${offenders.length - 6} more` : ""}]` : ""}`);
+
+const TYPED_COLUMNS = new Set(["timestamp", "source", "level", "category", "message", "sourceIp", "destinationIp", "port", "protocol", "action", "user"]);
+const NON_SCALAR = new Set(["array", "object"]);
+const PROBE = "exnorm-probe-7f2a";
+const getByPath = (o: any, p: string): unknown => p.split(".").reduce((c: any, k) => (c == null ? undefined : c[k]), o);
+
+/** The conventions an analyst might use for one flat spelling. */
+function variants(s: string): string[] {
+  const out = new Set<string>([s, s.toLowerCase(), s.toUpperCase()]);
+  if (s.includes("_")) { out.add(s.replace(/_/g, "-")); out.add(s.replace(/_/g, "")); out.add(s.replace(/_([a-z])/g, (_, c) => c.toUpperCase())); }
+  return [...out];
+}
+/** Only spellings the `where` grammar can read: letters, digits, underscore, dot. */
+const whereable = (s: string) => /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(s);
+
+async function main(): Promise<void> {
+  const ex: any = await import("../shared/exnorm");
+  const cat: any = await import("../server/dataFieldCatalog");
+  const exql: any = await import("../server/exqlEngine");
+  const rtp: any = await import("../server/realtimePipeline");
+  const norm: any = await import("../server/logNormalizer");
+  const fields: any[] = ex.EXNORM_FIELDS;
+  const models: any[] = ex.EXNORM_MODELS;
+  const expectedTarget = (f: any) => f.column ?? `np.${f.name}`;
+
+  console.log("\n=== 1. the model is well-formed ===");
+  {
+    ok(models.length >= 10 && fields.length >= 100, `a real model: ${models.length} data models, ${fields.length} fields (floors 10 / 100)`);
+    const names = fields.map((f) => f.name);
+    okAll([...new Set(names.filter((n, i) => names.indexOf(n) !== i))], "canonical names are unique");
+    const shorts = fields.map((f) => f.short);
+    okAll([...new Set(shorts.filter((n, i) => shorts.indexOf(n) !== i))], "short names are unique");
+    const claimed = new Map<string, string>();
+    const collisions: string[] = [];
+    for (const f of fields) {
+      for (const s of ex.exnormSpellings(f)) {
+        if (s.includes(".")) continue;
+        const k = ex.foldFieldSpelling(s);
+        const prev = claimed.get(k);
+        if (prev && prev !== f.name) collisions.push(`${s} → ${prev} and ${f.name}`);
+        claimed.set(k, f.name);
+      }
+    }
+    okAll(collisions, "no two fields claim one folded spelling");
+    okAll(fields.flatMap((f) => f.aliases.filter((a: string) => a.includes(".")).map((a: string) => `${f.name}: ${a}`)),
+      "no alias carries a dot (a dotted spelling is matched only as a canonical name)");
+    okAll(fields.filter((f) => !f.label || !f.description || !f.models?.length).map((f) => f.name), "every field has a label, a description and a model");
+    const modelIds = new Set(models.map((m) => m.id));
+    okAll(fields.flatMap((f) => f.models.filter((m: string) => !modelIds.has(m)).map((m: string) => `${f.name}: ${m}`)), "every field's models exist");
+    okAll(models.filter((m) => ex.exnormFieldsOf(m.id).length === 0).map((m) => m.id), "every model has at least one field");
+    okAll(fields.filter((f) => f.column && !TYPED_COLUMNS.has(f.column)).map((f) => `${f.name}: ${f.column}`), "every column is a typed security_logs column");
+    // The resolver folds: the conventions of one spelling are one spelling.
+    ok(ex.resolveExNormField("IpSrc")?.name === "source.ip" && ex.resolveExNormField("IP-SRC")?.name === "source.ip" && ex.resolveExNormField("ipsrc")?.name === "source.ip",
+      "IpSrc, IP-SRC and ipsrc all resolve to source.ip");
+    ok(ex.resolveExNormField("source.address") === undefined, "a catalogued dotted path outside the model is not hijacked by an alias it folds onto (source.address)");
+    ok(ex.resolveExNormField("zz_not_a_field") === undefined, "a made-up spelling resolves to nothing");
+  }
+
+  console.log("\n=== 2. every canonical name is the catalog's, with the catalog's type ===");
+  {
+    const byName = new Map<string, any>(cat.BUILT_IN_DATA_FIELDS.map((c: any) => [c.fieldName, c]));
+    okAll(fields.filter((f) => !byName.has(f.name) && !TYPED_COLUMNS.has(f.name)).map((f) => f.name),
+      "every canonical name is a built-in catalog field or a typed column");
+    okAll(fields.filter((f) => byName.has(f.name) && byName.get(f.name).dataType !== f.type).map((f) => `${f.name}: model ${f.type}, catalog ${byName.get(f.name).dataType}`),
+      "every field's type is the catalog's dataType");
+  }
+
+  console.log("\n=== 3. ExQL: every spelling resolves to the field's column or path ===");
+  {
+    const wrong: string[] = [], unknown: string[] = [];
+    for (const f of fields) {
+      const want = expectedTarget(f);
+      for (const s of [f.short, ...f.aliases]) {
+        for (const v of variants(s)) {
+          const got = exql.resolveExQLField(v);
+          if (got !== want) wrong.push(`${v} → ${got} (want ${want})`);
+          if (whereable(v)) {
+            const r = exql.validateExQL(`logs last 1h | where ${v} = "x"`);
+            if (r.unknownFields.length) unknown.push(v);
+          }
+        }
+      }
+    }
+    okAll(wrong, "every short name and alias, in every convention, executes against the field's column or path");
+    okAll(unknown, "every whereable spelling passes validation (no 'unknown field')");
+    // The canonical dotted name keeps reading the ECS tree, as it always has.
+    okAll(fields.filter((f) => f.name.includes(".") && exql.resolveExQLField(f.name) !== `np.${f.name}`).map((f) => `${f.name} → ${exql.resolveExQLField(f.name)}`),
+      "every canonical dotted name still routes to np.<name> (the normalized document)");
+    // The base segment: a model spelling is a field, not free text.
+    const base = exql.parseExQLQuery("logs ip_src=203.0.113.9 last 1h");
+    ok(base.filters.some((x: any) => x.field === "sourceIp" && x.value === "203.0.113.9"),
+      "`logs ip_src=203.0.113.9` filters the sourceIp column rather than searching the message");
+    const np = exql.parseExQLQuery("logs cmdline=mimikatz last 1h");
+    ok(np.filters.some((x: any) => x.field === "np.process.command_line" && x.value === "mimikatz"),
+      "`logs cmdline=mimikatz` filters np.process.command_line");
+    const free = exql.parseExQLQuery("logs zz_not_a_field=abc last 1h");
+    ok(free.filters.some((x: any) => x.field === "message" && x.operator === "contains" && x.value === "zz_not_a_field=abc"),
+      "an unknown key=value in the base segment still searches the message text");
+    // Pinned refusals and legacy meanings.
+    for (const j of ["zz_not_a_field", "ip_src_zz", "sourceaddressx"]) {
+      ok(exql.validateExQL(`logs | where ${j} = "x"`).unknownFields.length === 1, `\`${j}\` is still unknown (fails closed)`);
+    }
+    for (const [amb, why] of [["hash", "an md5 typed into a sha256 filter would match nothing"], ["query", "DNS and database logs both use it"], ["s_ip", "IIS server ip versus a source ip"]]) {
+      ok(exql.validateExQL(`logs | where ${amb} = "x"`).unknownFields.length === 1, `\`${amb}\` stays refused — ${why}`);
+    }
+    ok(exql.resolveExQLField("src_port") === "np.source.port" && exql.resolveExQLField("srcport") === "np.source.port",
+      "`src_port` reads the SOURCE port (it used to read the destination-port column)");
+    ok(exql.resolveExQLField("dst_port") === "port" && exql.resolveExQLField("port") === "port", "`dst_port` and `port` keep the port column");
+    ok(exql.resolveExQLField("hostname") === "hostname" && exql.resolveExQLField("host") === "hostname", "`hostname` and `host` keep their long-standing ExQL meaning");
+    ok(exql.resolveExQLField("source.ip") === "np.source.ip" && exql.resolveExQLField("src_ip") === "sourceIp", "`source.ip` reads the document, `src_ip` the column");
+  }
+
+  console.log("\n=== 4. the rule engine: every spelling is a condition, a groupBy and a uniqueField ===");
+  {
+    const cond: string[] = [], group: string[] = [], control: string[] = [], groupCol: string[] = [];
+    for (const f of fields) {
+      if (NON_SCALAR.has(f.type) || f.name.startsWith("@")) continue;
+      const value = f.type === "ip" ? "203.0.113.77" : (f.type === "integer" || f.type === "float" || f.type === "duration") ? "4625" : PROBE;
+      const entry: any = { id: "p", tenantId: "t-gate", source: "gate", level: "info", category: "gate", message: "probe", normalizedPayload: {}, rawPayload: {} };
+      if (f.column) entry[f.column] = value;
+      else {
+        const segs = f.name.split("."); let node = entry.normalizedPayload;
+        for (let i = 0; i < segs.length - 1; i++) node = node[segs[i]] = {};
+        node[segs[segs.length - 1]] = value;
+      }
+      const blank: any = { ...entry, normalizedPayload: {}, rawPayload: {} };
+      if (f.column) delete blank[f.column];
+      for (const s of [f.short, ...f.aliases]) {
+        const rule: any = { id: "r", tenantId: "t-gate", conditions: [{ field: s, operator: "equals", value }] };
+        const compiled = rtp.compileRule(rule);
+        if (!compiled(entry, {})) cond.push(`${s} (compiled)`);
+        if (!rtp._evaluateRuleForTests(entry, rule)) cond.push(`${s} (interpreted)`);
+        if (compiled(blank, {}) || rtp._evaluateRuleForTests(blank, rule)) control.push(s);
+        if (rtp.resolveGroupKey(entry, s) !== value.toLowerCase()) group.push(`${s} → ${JSON.stringify(rtp.resolveGroupKey(entry, s))}`);
+        if (rtp.resolveGroupKey(blank, s) !== "") control.push(`${s} (group)`);
+        if (f.column && f.column !== "timestamp" && f.column !== "message" && rtp.normalizeGroupByField(s) !== f.column) groupCol.push(`${s} → ${rtp.normalizeGroupByField(s)}`);
+      }
+    }
+    okAll(cond, "an equals condition on every spelling matches the event carrying the value (compiled and interpreted matchers agree)");
+    okAll(control, "a control event without the value does not match and yields no group key (fails closed)");
+    okAll(group, "every spelling resolves as a groupBy / uniqueField key");
+    okAll(groupCol, "every column-backed spelling groups on its typed column (SQL narrowing)");
+    ok(rtp.resolveGroupKey({ normalizedPayload: { source: { ip: "203.0.113.5" } } }, "source.ip") === "203.0.113.5",
+      "the canonical dotted name still resolves from the normalized document");
+  }
+
+  console.log("\n=== 5. ingest: every declared key lands at the canonical path ===");
+  {
+    const miss: string[] = [], col: string[] = [];
+    let total = 0;
+    for (const f of fields) {
+      if (!f.ingest) continue;
+      for (const k of f.ingest) {
+        total++;
+        const value = f.type === "ip" ? "203.0.113.9" : (f.type === "integer" || f.type === "float" || f.type === "duration") ? "4625" : PROBE;
+        // winlog.* rides only on a real Windows signal — a record id alone must
+        // not fabricate a Windows section, so those two probes carry an event id.
+        const ctx = f.name === "winlog.record_id" || f.name === "winlog.activity_id" ? { EventID: "4624" } : {};
+        const r = norm.normalizeLog({ some_marker_zz: "m", ...ctx, [k]: value });
+        let got = getByPath(r.normalizedPayload, f.name);
+        if (Array.isArray(got)) got = got[0];
+        if (String(got) !== value) miss.push(`${f.name} via ${k} → ${JSON.stringify(got)}`);
+        if (f.column && f.column !== "timestamp" && String(r[f.column]) !== value) col.push(`${f.name} via ${k} → column ${JSON.stringify(r[f.column])}`);
+      }
+    }
+    ok(total >= 400, `the model declares ${total} ingest keys (floor 400)`);
+    okAll(miss, "every ingest key, executed through normalizeLog, lands at the canonical path");
+    okAll(col, "…and in the typed column where the field has one");
+    const nothing = norm.normalizeLog({ some_marker_zz: "m" }).normalizedPayload;
+    okAll(Object.keys(nothing).filter((k) => !["event", "winlog"].includes(k)), "a record with no known key fabricates no section");
+    ok(norm.normalizeLog({ outcome: "failure" }).normalizedPayload.event?.outcome === "failure", "an explicit outcome lands at event.outcome");
+    ok(norm.normalizeLog({ dst_hostname: "db01" }).normalizedPayload.destination?.domain === "db01", "a destination hostname lands at the catalogued destination.domain");
+  }
+
+  console.log("\n=== 6. the surfaces that show the model state its own counts ===");
+  {
+    const counts = ex.exnormCounts();
+    const readme = read("README.md").split("\n").filter((l) => !l.trimStart().startsWith(">")).join("\n");
+    ok(/ExNorm/.test(readme) && /docs\/EXNORM\.md/.test(readme), "README names ExNorm and links docs/EXNORM.md");
+    const claim = /\*\*(\d+) data models\*\*, \*\*(\d+) fields\*\* and \*\*(\d+) spellings\*\*/.exec(readme);
+    ok(claim !== null && Number(claim[1]) === counts.models && Number(claim[2]) === counts.fields && Number(claim[3]) === counts.spellings,
+      `README's ExNorm counts are the model's own (${counts.models} models, ${counts.fields} fields, ${counts.spellings} spellings)${claim ? ` [stated ${claim[1]}/${claim[2]}/${claim[3]}]` : " [no claim found]"}`);
+    ok(/tests\/exnorm-model\.test\.ts/.test(readme), "README names this gate");
+    const doc = read("docs/EXNORM.md");
+    const dclaim = /(\d+) data models[^\n]*?(\d+) fields[^\n]*?(\d+) spellings[^\n]*?(\d+) ingest keys/.exec(doc);
+    ok(dclaim !== null && Number(dclaim[1]) === counts.models && Number(dclaim[2]) === counts.fields && Number(dclaim[3]) === counts.spellings && Number(dclaim[4]) === counts.ingest,
+      `docs/EXNORM.md states the model's counts${dclaim ? ` [stated ${dclaim.slice(1).join("/")}]` : " [no claim found]"}`);
+    okAll(fields.filter((f) => !doc.includes(`\`${f.name}\``) || !doc.includes(`\`${f.short}\``)).map((f) => f.name),
+      "docs/EXNORM.md lists every field by canonical and short name");
+    okAll(models.filter((m) => !doc.includes(`(\`${m.id}\`)`)).map((m) => m.id), "docs/EXNORM.md has a section per model");
+    ok(/ExNorm/.test(read("docs/DETECTION_RULES_GUIDE.md")), "the rules guide tells authors any ExNorm spelling works");
+    const api = read("docs/API_DOCUMENTATION.md");
+    ok(api.includes("`/api/exnorm`") && api.includes("`/api/exnorm/resolve`"), "the API reference lists both ExNorm routes");
+    ok(/\/api\/exnorm\/resolve/.test(read("docs/API.md")), "docs/API.md describes the ExNorm endpoints");
+    ok(/tests\/exnorm-model\.test\.ts/.test(read(".github/workflows/ci.yml")), "CI runs this gate");
+    const page = stripComments(read("client/src/pages/data-fields.tsx"));
+    ok(/ExNormModelBrowser/.test(page) && /tab-exnorm-model/.test(page), "the Data Fields page has the ExNorm Model tab");
+    ok(/from "@shared\/exnorm"/.test(stripComments(read("client/src/components/ExNormModelBrowser.tsx"))), "the model browser reads the same module the engines do");
+    ok(/EXNORM_FIELDS/.test(stripComments(read("client/src/lib/ruleBuilderOptions.ts"))), "the rule builder's field picker offers the ExNorm short names");
+    ok(/registerExNormRoutes\(app\)/.test(stripComments(read("server/index.ts"))), "the ExNorm routes are registered at boot");
+  }
+
+  console.log(`\n${failed === 0 ? "✅" : "❌"} exnorm-model: ${passed} passed, ${failed} failed`);
+  if (failed) console.log("FAILURES:\n - " + fails.join("\n - "));
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

@@ -1,0 +1,474 @@
+# ExNorm — the ExSIEM normalized data model
+
+ExNorm is what Splunk's Common Information Model (CIM) and Elastic's ECS are to
+those products: the one place that says which spellings mean the same field.
+`ip_src`, `src_ip`, `srcip`, `SourceAddress`, `c_ip`, `client_ip`, `remote_addr`
+and `sourceIp` are one thing — the connection's source address, `source.ip`,
+stored in the `source_ip` column — and ExNorm is the declaration that makes the
+search engine, the correlation engine and the ingest normalizer agree on it.
+
+It is built on the ECS names the [field catalog](../README.md#data-field-catalog)
+already uses. It invents no second vocabulary: every canonical name in the model
+is a catalog field (or one of the typed columns of `security_logs`), with the
+catalog's own data type, and a CI gate holds it there.
+
+The model ships **15 data models**, **124 fields**, **788 spellings** and **522 ingest keys**.
+Those four numbers are recomputed from `shared/exnorm.ts`
+by `tests/exnorm-model.test.ts`, which also proves every spelling and every
+ingest key against the running engines — see [The gate](#the-gate).
+
+- [What a field carries](#what-a-field-carries)
+- [How a spelling is resolved](#how-a-spelling-is-resolved)
+- [Where it applies](#where-it-applies)
+- [What it deliberately does not do](#what-it-deliberately-does-not-do)
+- [The API](#the-api)
+- [The Data Fields page](#the-data-fields-page)
+- [Adding a field or a spelling](#adding-a-field-or-a-spelling)
+- [The gate](#the-gate)
+- [Model reference](#model-reference)
+
+## What a field carries
+
+Every entry in `EXNORM_FIELDS` (`shared/exnorm.ts`) declares:
+
+| Property | Meaning |
+|---|---|
+| `name` | The canonical ECS dotted name — `source.ip`, `process.command_line`. Always a catalog field or a typed column. |
+| `short` | The CIM-style flat name an analyst types — `src_ip`, `cmdline`, `dest_port`. Unique across the model. |
+| `column` | The typed `security_logs` column the value lives in, when it has one (`sourceIp`, `port`, `user`, …). The short name and every alias route to it; it is indexed and pushed down to the historical tier. |
+| `aliases` | Every other spelling that means this field. Matched after folding case and separators, so one listed spelling covers every convention of it. |
+| `ingest` | The exact raw-record keys `server/logNormalizer.ts` reads the field from, in priority order. The normalizer reads its key lists **from the model**; this is how a spelling added in one place is read at ingest too. |
+| `models` | The data models the field belongs to; the first is its home. A field can sit in several (`source.ip` is in Network Traffic, Authentication, Web and DNS). |
+| `cim` | The Splunk CIM field name, where CIM names one — for readers coming from Splunk. |
+| `type` | The catalog's data type: `string`, `integer`, `float`, `boolean`, `ip`, `datetime`, `duration`, `array`, `object`. |
+
+## How a spelling is resolved
+
+`resolveExNormField(spelling)` is the whole rule set:
+
+1. **A flat spelling** (no dot) is **folded** — lowercased, every non-alphanumeric
+   character dropped — and looked up. `ip_src`, `IpSrc`, `ip-src`, `IP_SRC` and
+   `ipsrc` are one key. The gate refuses a model where two fields fold onto the
+   same key.
+2. **A dotted spelling** is matched **only against a canonical name**, exactly
+   (case-insensitively). Dotted names are ECS paths and precise by construction;
+   folding one would let a catalogued path the model does not define
+   (`source.address`, `client.ip`) collapse onto an alias of a different field
+   (`SourceAddress`, `clientip`). A dotted name the model does not define is
+   answered "not known", and the engines route it to the normalized document by
+   its family exactly as before.
+3. The field's **target** is its typed column when it has one, else its path in
+   the normalized document (`np.<name>`).
+
+In ExQL the resolution sits **last**: the engine's long-standing alias map, the
+dotless catalogued non-scalars (`tags`, `labels`) and the dotted-family routing
+run first, so no spelling ExQL already gave a meaning changes meaning. Two
+consequences worth knowing:
+
+- For a column-backed field, the **short name and aliases read the column** and
+  the **canonical dotted name reads the normalized document** (`src_ip` →
+  `source_ip`; `source.ip` → `normalized_payload → source → ip`). For a parsed
+  event the two hold the same value; the client's field table shows both when
+  they differ, because a disagreement is evidence.
+- `hostname`, `host`, `fqdn`, `port`, `severity`, `ip`, `status` and the rest of
+  the legacy map keep their meanings. Where a model spelling would have collided
+  with one, the model leaves that spelling out rather than change it (`src_host`
+  is the log source column and is therefore not an alias of `source.domain`).
+
+## Where it applies
+
+**Search (ExQL).** Every `where` clause, every pipe that names a field
+(`count by`, `stats … by`, `table`, `dedup`, `sort`, `top`, `rex … from`) and
+the base segment's `key=value` form:
+
+```
+logs ip_src=203.0.113.9 last 1h
+logs last 24h | where SourceAddress = "203.0.113.9" and dest_port = 3389
+logs last 7d  | where cmdline contains "-enc" | top 10 process_name
+logs last 1h  | where EventID = 4625 | count by account_name
+auth last 24h | where outcome = failure | stats distinct(src_ip) by user
+```
+
+Validation (`validateExQL`, the editor's "unknown field" warning) accepts every
+model spelling, and the "did you mean" suggestion for a genuine typo draws on
+the model's short names too.
+
+**Correlation rules.** A condition `field`, a `groupBy` and a `uniqueField` may
+be any model spelling. A column-backed spelling groups on its column (so the
+SQL narrowing and the in-memory count agree, as they do for `sourceIp`); a
+document-backed spelling is resolved by the ExNorm tier of the engine's field
+resolver, which sits with the curated payload paths — above the raw-payload and
+vendor-label tiers, so a vendor cannot spoof it — and is therefore trusted for
+negated operators as well. The rule editor's field picker offers every short
+name. One limit: a **list-typed** field (`event.category`, `tags`) matches by
+member only under its canonical name.
+
+**Ingest.** `server/logNormalizer.ts` reads its key lists from `EXNORM_INGEST`.
+Each list begins with exactly the spellings, in exactly the order, the
+normalizer read before the model existed — so behaviour is unchanged by
+construction for any record that carries one of them — and the spellings after
+those are additions, appended so they never outrank an existing key. The
+normalizer also now writes a handful of paths it used to drop:
+`event.outcome` (an explicit outcome), `source.domain` / `destination.domain`
+(beside the `hostname` spellings it always wrote), `process.working_directory`,
+`process.parent.command_line`, `file.size`, `http.request.referrer`,
+`dns.question.type`, `dns.response_code`, `host.id`, `host.ip`,
+`cloud.instance.id`, `cloud.service.name`, `cloud.project.id`,
+`threat.technique.id`, `threat.tactic.id`, and `database.query` /
+`database.system` beside `statement` / `type`.
+
+**The catalog.** Four catalog entries were corrected to what the normalizer
+actually stores, and three added: `event.category`, `event.type`,
+`email.from.address` and `host.ip` are lists, `winlog.event_id` and
+`winlog.record_id` are numbers, and `winlog.logon_type`,
+`winlog.logon_type_name` and `network.interface.name` — the paths the
+`logontype:` shortcut and the normalizer have always used — are catalogued.
+
+## What it deliberately does not do
+
+- **It never guesses.** A spelling is listed only where it is unambiguous.
+  `hash` is not a SHA-256 alias, because it may be an MD5 and a filter that
+  silently matches nothing is worse than an unknown field. `query` is not a DNS
+  alias, because database logs use it for the statement. `s_ip` is refused:
+  IIS's `s-ip` is the *server* address while everyone else's `s_ip` is a source.
+  `user_id` is not an alias of `user.name` — an id is not a principal. These
+  refusals are pinned by the gate so that "make the sweep pass" can never become
+  the reason to accept one.
+- **It never changes a meaning ExQL already had.** The one exception is
+  documented and pinned: `src_port` and `srcport` used to route to the `port`
+  column, which holds the *destination* port (the column is `dst ?? src`), so a
+  source-port filter read the wrong end of the connection. They now read
+  `source.port`.
+- **It does not replace the catalog.** The catalog is the full ECS-aligned
+  dictionary (1,068 fields); ExNorm is the curated set analysts pivot on, with
+  their spellings. Any catalog field is still queryable by its dotted name, and
+  anything at all by `np.<path>` / `rp.<path>`.
+- **It is not a storage change.** Nothing moves; the model describes where each
+  value already lives.
+
+## The API
+
+| Method | Path | Returns |
+|---|---|---|
+| `GET` | `/api/exnorm` | The whole model: `{ name, version, counts, models: [{ id, name, description, cim, fields: [...] }], fields: [...] }`. Each field carries its `target` (`{ kind: "column", column }` or `{ kind: "np", path }`). Static; cached for an hour like `/api/exql/syntax`. |
+| `GET` | `/api/exnorm/resolve?field=<spelling>` | `{ input, resolved, knownToExQL, field, exql, example }`. `field` is the ExNorm field the spelling means (or `null`); `exql` is the column or JSONB path the ExQL engine will execute the spelling against — the engine's own answer, so it also covers legacy aliases and catalogued dotted paths the model does not define; `knownToExQL: false` means a positive filter on it matches nothing. |
+
+Both require a session or API key; neither reads tenant rows.
+
+## The Data Fields page
+
+The **Data Fields** page (admin) has two tabs. *Field Catalog* is the installed
+dictionary it always showed. *ExNorm Model* lists every data model, its fields
+and every spelling, filterable by any spelling, label or model, and has a
+resolver box: type a spelling and it shows the field it means, the exact column
+or path ExQL runs it against, and a ready-to-run example query. The tab reads
+the model from the same module the engines do, so it cannot list a spelling the
+engine does not know; the resolver asks the server, so what it shows is what a
+query will do.
+
+## Adding a field or a spelling
+
+1. **A new spelling of an existing field:** add it to that field's `aliases` in
+   `shared/exnorm.ts`. If raw records carry it under that key, add it to
+   `ingest` too — at the **end**, so it never outranks a key the normalizer
+   already read. That is the whole change: search, validation, the rule engine,
+   the field picker, the API and the page all read the model.
+2. **A new field:** add an `f(...)` entry under its model. `name` must be a
+   catalog field (add one to `server/dataFieldCatalog.ts` if the normalizer
+   stores a path the catalog lacks — that is a catalog fix, not a model
+   convention). Give it a `column` only if `security_logs` has one. If the
+   normalizer should read it, add `ingest` and make `doNormalize` pick from
+   `I["<name>"]` and write the path.
+3. Run the gate. It will tell you if the spelling folds onto another field's,
+   if ExQL's legacy map already means something else by it, if the rule engine
+   cannot resolve it, or if an ingest key does not land.
+4. Update the counts in this document and in README's ExNorm paragraph; the gate
+   recomputes both.
+
+## The gate
+
+`tests/exnorm-model.test.ts` (DB-free, in `ci.yml`) asks the real engines, not
+the model, six things:
+
+1. The model is well-formed — unique names and short names, no folded-spelling
+   collisions, no dotted alias, every model non-empty.
+2. Every canonical name is a catalog field or typed column, with the catalog's
+   own type.
+3. ExQL: every short name and alias, in every case and separator convention,
+   validates and executes against the field's column or path; every canonical
+   dotted name still reads the document; the base segment treats a model
+   spelling as a field; junk and the refused ambiguous spellings stay unknown;
+   the `src_port` correction and the untouched legacy meanings are pinned.
+4. The rule engine: every spelling matches as an `equals` condition through
+   both the compiled and the interpreted matcher, resolves as a group key and a
+   distinct-count key, and a control event without the value matches nothing.
+5. Ingest: every one of the declared ingest keys, executed through
+   `normalizeLog`, lands at the canonical path and in the typed column; a record
+   with none of them fabricates no section.
+6. The surfaces — README, this document, the rules guide, the API reference,
+   the Data Fields page, the rule builder, the route registration and CI —
+   state the model's counts and name its gate.
+
+It was shown to fail before it shipped: an alias added to a second field, the
+ExNorm tier removed from the ExQL resolver, and an ingest list emptied in the
+normalizer each turned it red.
+
+## Model reference
+
+Generated from `shared/exnorm.ts`. *Stored in* is what the short name and every
+alias resolve to; the canonical name in the first column always reads the
+normalized document. Aliases are matched regardless of case and separators.
+
+### Event (`event`)
+
+What every event carries: when it happened, what produced it, the action and its outcome, the message and the log level. Splunk CIM: *Base fields*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `@timestamp` | `timestamp` | column `timestamp` | `_time`, `time`, `ts`, `datetime`, `event_time`, `EventTime` |
+| `message` | `message` | column `message` | `msg`, `log_message` |
+| `log.level` | `level` | column `level` | `log_level`, `loglevel`, `severityText`, `severity_label`, `severity_name` |
+| `source` | `source` | column `source` | `log_source`, `app_name`, `appname`, `product`, `vendor` |
+| `category` | `category` | column `category` | `cat`, `log_category` |
+| `event.action` | `action` | column `action` | `act`, `event_action`, `eventAction`, `fw-action`, `fw_action`, `deviceAction` |
+| `event.outcome` | `outcome` | `np.event.outcome` | `event_outcome`, `eventOutcome` |
+| `event.category` | `event_category` | `np.event.category` | `eventCategory` |
+| `event.type` | `event_type` | `np.event.type` | `eventType` |
+| `event.code` | `event_code` | `np.event.code` | `EventCode`, `signature_id` |
+| `event.severity` | `event_severity` | `np.event.severity` | `severity_id` |
+| `event.dataset` | `dataset` | `np.event.dataset` | `event_dataset`, `eventDataset` |
+| `event.module` | `module` | `np.event.module` | `event_module`, `eventModule` |
+| `event.provider` | `provider` | `np.event.provider` | `event_provider`, `eventProvider` |
+| `event.duration` | `duration` | `np.event.duration` | `event_duration`, `elapsed` |
+| `log.syslog.facility.name` | `facility` | `np.log.syslog.facility.name` | `syslog_facility`, `facility_name` |
+| `log.syslog.severity.name` | `syslog_severity` | `np.log.syslog.severity.name` | `syslog_severity_name` |
+| `log.syslog.priority` | `syslog_priority` | `np.log.syslog.priority` | `pri`, `syslog_pri` |
+| `tags` | `tags` | `np.tags` | — |
+| `labels` | `labels` | `np.labels` | — |
+| `user.name` | `user` | column `user` | `username`, `user_name`, `userName`, `uname`, `account`, `account_name`, `accountName`, `AccountName`, `SubjectUserName`, `subject_user_name`, `suser`, `sourceUserName`, `src_user`, `usr`, `principal`, `upn`, `user_principal_name`, `userPrincipalName` |
+
+### Network Traffic (`network_traffic`)
+
+Connections between a source and a destination: addresses, ports, MACs, byte and packet counts, protocol and direction. Splunk CIM: *Network_Traffic*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `event.action` | `action` | column `action` | `act`, `event_action`, `eventAction`, `fw-action`, `fw_action`, `deviceAction` |
+| `source.ip` | `src_ip` | column `sourceIp` | `src`, `srcip`, `source_ip`, `sourceIp`, `ip_src`, `SourceAddress`, `source_address`, `sourceAddress`, `SourceIP`, `sourceIPAddress`, `c-ip`, `c_ip`, `client_ip`, `clientip`, `clientIp`, `ClientIP`, `remote_ip`, `remoteIp`, `remote_addr`, `remote_address`, `remoteAddress`, `caller_ip`, `callerIp`, `ip` |
+| `source.port` | `src_port` | `np.source.port` | `srcport`, `source_port`, `sourcePort`, `sport`, `spt`, `s_port`, `client_port`, `c-port`, `c_port`, `port_src` |
+| `source.mac` | `src_mac` | `np.source.mac` | `source_mac`, `sourceMac`, `smac`, `mac` |
+| `source.domain` | `src_hostname` | `np.source.domain` | `source_hostname`, `sourceHostName`, `shost`, `src_domain`, `source_domain`, `sourceDomain` |
+| `source.bytes` | `bytes_out` | `np.source.bytes` | `src_bytes`, `sent_bytes`, `sentbyte`, `bytes_sent`, `out-bytes`, `out_bytes`, `sourceBytes` |
+| `source.geo.country_iso_code` | `src_country` | `np.source.geo.country_iso_code` | `source_country`, `srccountry`, `src_country_code`, `sourceCountry` |
+| `destination.ip` | `dest_ip` | column `destinationIp` | `dst`, `dest`, `dst_ip`, `dstip`, `destip`, `destination_ip`, `destinationIp`, `destIp`, `dstIp`, `ip_dst`, `d_ip`, `DestinationAddress`, `destination_address`, `destinationAddress`, `DestinationIP`, `server_ip`, `serverIp`, `target_ip`, `targetIp` |
+| `destination.port` | `dest_port` | column `port` | `port`, `dst_port`, `dstport`, `dport`, `dpt`, `destination_port`, `destinationPort`, `DestinationPort`, `destport`, `d_port`, `server_port`, `port_dst`, `ipport` |
+| `destination.mac` | `dest_mac` | `np.destination.mac` | `dst_mac`, `destination_mac`, `destinationMac`, `dmac` |
+| `destination.domain` | `dest_host` | `np.destination.domain` | `dst_host`, `dst_hostname`, `dest_hostname`, `destination_hostname`, `destinationHostName`, `dhost`, `dst_domain`, `destination_domain`, `destinationDomain` |
+| `destination.bytes` | `bytes_in` | `np.destination.bytes` | `dst_bytes`, `dest_bytes`, `rcvd_bytes`, `rcvdbyte`, `bytes_received`, `in-bytes`, `in_bytes`, `destinationBytes` |
+| `destination.geo.country_iso_code` | `dest_country` | `np.destination.geo.country_iso_code` | `destination_country`, `dstcountry`, `dst_country`, `destinationCountry` |
+| `network.protocol` | `protocol` | column `protocol` | `proto`, `ip_proto`, `ipproto`, `network_protocol` |
+| `network.transport` | `transport` | `np.network.transport` | `l4_proto`, `network_transport` |
+| `network.direction` | `direction` | `np.network.direction` | `network_direction`, `flow_direction`, `dir` |
+| `network.bytes` | `bytes` | `np.network.bytes` | `total_bytes`, `network_bytes` |
+| `network.packets` | `packets` | `np.network.packets` | `total_packets`, `network_packets`, `pkts` |
+| `network.community_id` | `community_id` | `np.network.community_id` | `communityId` |
+| `network.vlan.id` | `vlan_id` | `np.network.vlan.id` | `vlan`, `vlanId` |
+| `network.interface.name` | `interface` | `np.network.interface.name` | `iface`, `ifname`, `interface_name` |
+
+### Authentication & Identity (`authentication`)
+
+Who acted and on whose behalf: the account, its domain and id, the target account, the logon type. Splunk CIM: *Authentication*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `event.action` | `action` | column `action` | `act`, `event_action`, `eventAction`, `fw-action`, `fw_action`, `deviceAction` |
+| `event.outcome` | `outcome` | `np.event.outcome` | `event_outcome`, `eventOutcome` |
+| `source.ip` | `src_ip` | column `sourceIp` | `src`, `srcip`, `source_ip`, `sourceIp`, `ip_src`, `SourceAddress`, `source_address`, `sourceAddress`, `SourceIP`, `sourceIPAddress`, `c-ip`, `c_ip`, `client_ip`, `clientip`, `clientIp`, `ClientIP`, `remote_ip`, `remoteIp`, `remote_addr`, `remote_address`, `remoteAddress`, `caller_ip`, `callerIp`, `ip` |
+| `user.name` | `user` | column `user` | `username`, `user_name`, `userName`, `uname`, `account`, `account_name`, `accountName`, `AccountName`, `SubjectUserName`, `subject_user_name`, `suser`, `sourceUserName`, `src_user`, `usr`, `principal`, `upn`, `user_principal_name`, `userPrincipalName` |
+| `user.domain` | `user_domain` | `np.user.domain` | `UserDomain`, `userDomain`, `account_domain`, `logon_domain` |
+| `user.id` | `user_sid` | `np.user.id` | `SubjectUserSid`, `userSid` |
+| `user.email` | `user_email` | `np.user.email` | `userEmail`, `UserEmail`, `actor_email` |
+| `user.target.name` | `target_user` | `np.user.target.name` | `TargetUserName`, `targetUser`, `target_user_name`, `dest_user`, `duser`, `destinationUserName`, `target_account` |
+| `user.target.domain` | `target_domain` | `np.user.target.domain` | `TargetDomainName`, `target_user_domain` |
+| `user.effective.name` | `effective_user` | `np.user.effective.name` | `subject_user`, `effective_user_name`, `effectiveUser` |
+| `winlog.logon_type` | `logon_type` | `np.winlog.logon_type` | `LogonType`, `logonType`, `logontype`, `logon_type_id` |
+| `winlog.logon_type_name` | `logon_type_name` | `np.winlog.logon_type_name` | `LogonTypeName`, `logonTypeName` |
+| `winlog.event_id` | `event_id` | `np.winlog.event_id` | `EventID`, `eventId`, `eventid`, `EventId`, `win_event_id`, `windows_event_id` |
+
+### Endpoint Process (`endpoint`)
+
+Process execution: name, path, pid, command line, the parent process and image hashes. Splunk CIM: *Endpoint.Processes*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `user.name` | `user` | column `user` | `username`, `user_name`, `userName`, `uname`, `account`, `account_name`, `accountName`, `AccountName`, `SubjectUserName`, `subject_user_name`, `suser`, `sourceUserName`, `src_user`, `usr`, `principal`, `upn`, `user_principal_name`, `userPrincipalName` |
+| `process.name` | `process_name` | `np.process.name` | `proc_name`, `processName`, `ProcessName`, `NewProcessName`, `image`, `Image`, `process` |
+| `process.executable` | `process_path` | `np.process.executable` | `exe`, `executable`, `process_exe`, `image_path`, `ImagePath`, `process_executable` |
+| `process.pid` | `pid` | `np.process.pid` | `process_id`, `ProcessId`, `processId`, `NewProcessId`, `process_pid` |
+| `process.command_line` | `cmdline` | `np.process.command_line` | `command_line`, `CommandLine`, `commandLine`, `ProcessCommandLine`, `cmd_line`, `process_command_line` |
+| `process.working_directory` | `cwd` | `np.process.working_directory` | `working_directory`, `CurrentDirectory`, `current_directory`, `workingDirectory` |
+| `process.parent.name` | `parent_process` | `np.process.parent.name` | `ParentProcessName`, `parentProcess`, `parent_process_name`, `ParentImage`, `parentImage`, `parent_image`, `parent_name` |
+| `process.parent.pid` | `ppid` | `np.process.parent.pid` | `parent_pid`, `ParentProcessId`, `parentProcessId`, `parent_process_id` |
+| `process.parent.command_line` | `parent_cmdline` | `np.process.parent.command_line` | `ParentCommandLine`, `parent_command_line`, `parentCommandLine` |
+| `process.hash.sha256` | `process_sha256` | `np.process.hash.sha256` | `process_hash_sha256`, `image_sha256`, `processHashSha256` |
+| `process.hash.md5` | `process_md5` | `np.process.hash.md5` | `process_hash_md5`, `image_md5` |
+| `process.hash.sha1` | `process_sha1` | `np.process.hash.sha1` | `process_hash_sha1`, `image_sha1` |
+| `file.hash.sha256` | `sha256` | `np.file.hash.sha256` | `sha256_hash`, `hash_sha256`, `file_hash`, `file_sha256`, `SHA256`, `sha256sum` |
+| `file.hash.md5` | `md5` | `np.file.hash.md5` | `md5_hash`, `hash_md5`, `file_md5`, `MD5` |
+| `file.hash.sha1` | `sha1` | `np.file.hash.sha1` | `sha1_hash`, `hash_sha1`, `file_sha1`, `SHA1` |
+| `host.name` | `computer_name` | `np.host.name` | `ComputerName`, `computerName`, `computer`, `machine_name`, `MachineName`, `machineName`, `dvchost`, `devname`, `device_name`, `deviceName`, `dvc`, `endpoint_name` |
+
+### File (`file`)
+
+Files and cloud objects: path, name, directory, extension, size and hashes. Splunk CIM: *Endpoint.Filesystem*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `user.name` | `user` | column `user` | `username`, `user_name`, `userName`, `uname`, `account`, `account_name`, `accountName`, `AccountName`, `SubjectUserName`, `subject_user_name`, `suser`, `sourceUserName`, `src_user`, `usr`, `principal`, `upn`, `user_principal_name`, `userPrincipalName` |
+| `file.path` | `file_path` | `np.file.path` | `filePath`, `FilePath`, `TargetFilename`, `target_filename`, `full_path`, `object_key`, `objectKey`, `object_name`, `objectName`, `blob_name`, `blobName`, `resource_name` |
+| `file.name` | `file_name` | `np.file.name` | `filename`, `fileName`, `FileName`, `basename` |
+| `file.directory` | `file_dir` | `np.file.directory` | `directory`, `file_directory`, `dirname` |
+| `file.extension` | `file_ext` | `np.file.extension` | `extension`, `file_extension`, `ext` |
+| `file.size` | `file_size` | `np.file.size` | `filesize`, `fileSize`, `size` |
+| `file.hash.sha256` | `sha256` | `np.file.hash.sha256` | `sha256_hash`, `hash_sha256`, `file_hash`, `file_sha256`, `SHA256`, `sha256sum` |
+| `file.hash.md5` | `md5` | `np.file.hash.md5` | `md5_hash`, `hash_md5`, `file_md5`, `MD5` |
+| `file.hash.sha1` | `sha1` | `np.file.hash.sha1` | `sha1_hash`, `hash_sha1`, `file_sha1`, `SHA1` |
+| `file.owner` | `file_owner` | `np.file.owner` | `FileOwner`, `fileOwner` |
+
+### Windows Registry (`registry`)
+
+Registry keys, value names and the data written to them. Splunk CIM: *Endpoint.Registry*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `registry.key` | `registry_key` | `np.registry.key` | `reg_key`, `regkey`, `TargetObject`, `registryKey`, `RegistryKey`, `key_path` |
+| `registry.path` | `registry_path` | `np.registry.path` | `reg_path`, `registryPath` |
+| `registry.hive` | `registry_hive` | `np.registry.hive` | `hive`, `reg_hive` |
+| `registry.value` | `registry_value` | `np.registry.value` | `reg_value_name`, `value_name`, `registryValueName`, `RegistryValueName` |
+| `registry.data.strings` | `registry_data` | `np.registry.data.strings` | `reg_data`, `Details`, `registry_value_data`, `registryData` |
+
+### Web & HTTP (`web`)
+
+HTTP requests and responses: method, status, referrer, the URL and its parts, the user agent. Splunk CIM: *Web*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `source.ip` | `src_ip` | column `sourceIp` | `src`, `srcip`, `source_ip`, `sourceIp`, `ip_src`, `SourceAddress`, `source_address`, `sourceAddress`, `SourceIP`, `sourceIPAddress`, `c-ip`, `c_ip`, `client_ip`, `clientip`, `clientIp`, `ClientIP`, `remote_ip`, `remoteIp`, `remote_addr`, `remote_address`, `remoteAddress`, `caller_ip`, `callerIp`, `ip` |
+| `destination.ip` | `dest_ip` | column `destinationIp` | `dst`, `dest`, `dst_ip`, `dstip`, `destip`, `destination_ip`, `destinationIp`, `destIp`, `dstIp`, `ip_dst`, `d_ip`, `DestinationAddress`, `destination_address`, `destinationAddress`, `DestinationIP`, `server_ip`, `serverIp`, `target_ip`, `targetIp` |
+| `destination.port` | `dest_port` | column `port` | `port`, `dst_port`, `dstport`, `dport`, `dpt`, `destination_port`, `destinationPort`, `DestinationPort`, `destport`, `d_port`, `server_port`, `port_dst`, `ipport` |
+| `destination.domain` | `dest_host` | `np.destination.domain` | `dst_host`, `dst_hostname`, `dest_hostname`, `destination_hostname`, `destinationHostName`, `dhost`, `dst_domain`, `destination_domain`, `destinationDomain` |
+| `network.protocol` | `protocol` | column `protocol` | `proto`, `ip_proto`, `ipproto`, `network_protocol` |
+| `http.request.method` | `http_method` | `np.http.request.method` | `method`, `request_method`, `requestMethod`, `httpMethod`, `cs-method`, `cs_method` |
+| `http.response.status_code` | `status_code` | `np.http.response.status_code` | `http_status`, `httpStatus`, `http_status_code`, `statusCode`, `response_code`, `response_status`, `sc-status`, `sc_status` |
+| `http.request.referrer` | `referrer` | `np.http.request.referrer` | `referer`, `http_referer`, `http_referrer`, `request_referrer`, `cs(Referer)`, `cs_referer` |
+| `url.original` | `url` | `np.url.original` | `uri`, `request_uri`, `request_url`, `requestUrl`, `url_original`, `cs-uri-stem`, `cs_uri_stem` |
+| `url.full` | `url_full` | `np.url.full` | `full_url`, `absolute_url` |
+| `url.domain` | `url_domain` | `np.url.domain` | `url_host`, `http_host`, `request_host`, `urlDomain` |
+| `url.path` | `url_path` | `np.url.path` | `uri_path`, `request_path`, `urlPath` |
+| `url.query` | `url_query` | `np.url.query` | `query_string`, `queryString`, `uri_query`, `cs-uri-query`, `cs_uri_query` |
+| `url.scheme` | `url_scheme` | `np.url.scheme` | `scheme` |
+| `url.port` | `url_port` | `np.url.port` | — |
+| `user_agent.original` | `user_agent` | `np.user_agent.original` | `useragent`, `userAgent`, `UserAgent`, `User-Agent`, `http_user_agent`, `cs(User-Agent)`, `cs_user_agent`, `ua` |
+
+### DNS (`dns`)
+
+DNS questions and answers: the name and type queried, the response code and the answers returned. Splunk CIM: *Network_Resolution*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `source.ip` | `src_ip` | column `sourceIp` | `src`, `srcip`, `source_ip`, `sourceIp`, `ip_src`, `SourceAddress`, `source_address`, `sourceAddress`, `SourceIP`, `sourceIPAddress`, `c-ip`, `c_ip`, `client_ip`, `clientip`, `clientIp`, `ClientIP`, `remote_ip`, `remoteIp`, `remote_addr`, `remote_address`, `remoteAddress`, `caller_ip`, `callerIp`, `ip` |
+| `destination.ip` | `dest_ip` | column `destinationIp` | `dst`, `dest`, `dst_ip`, `dstip`, `destip`, `destination_ip`, `destinationIp`, `destIp`, `dstIp`, `ip_dst`, `d_ip`, `DestinationAddress`, `destination_address`, `destinationAddress`, `DestinationIP`, `server_ip`, `serverIp`, `target_ip`, `targetIp` |
+| `network.protocol` | `protocol` | column `protocol` | `proto`, `ip_proto`, `ipproto`, `network_protocol` |
+| `dns.question.name` | `dns_query` | `np.dns.question.name` | `qname`, `query_name`, `queryName`, `dns_question_name`, `dns_name`, `rrname`, `dnsQuery` |
+| `dns.question.type` | `dns_query_type` | `np.dns.question.type` | `qtype`, `query_type`, `queryType`, `record_type`, `rrtype` |
+| `dns.response_code` | `dns_rcode` | `np.dns.response_code` | `rcode`, `dns_response_code`, `reply_code` |
+
+### Email (`email`)
+
+Mail flow: sender, recipients, subject, message id and attachments. Splunk CIM: *Email*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `email.from.address` | `email_from` | `np.email.from.address` | `from`, `sender`, `mail_from`, `from_address`, `sender_address`, `emailFrom` |
+| `email.to.address` | `email_to` | `np.email.to.address` | `to`, `recipient`, `recipients`, `rcpt`, `mail_to`, `to_address`, `emailTo` |
+| `email.subject` | `subject` | `np.email.subject` | `email_subject`, `mail_subject` |
+| `email.message_id` | `message_id` | `np.email.message_id` | `messageId`, `email_message_id` |
+| `email.attachments.file.name` | `attachment_name` | `np.email.attachments.file.name` | `attachment`, `attachments`, `attachment_file_name` |
+
+### Host (`host`)
+
+The machine an event is about: its name, id, operating system and addresses. Splunk CIM: *Endpoint / Inventory*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `host.name` | `computer_name` | `np.host.name` | `ComputerName`, `computerName`, `computer`, `machine_name`, `MachineName`, `machineName`, `dvchost`, `devname`, `device_name`, `deviceName`, `dvc`, `endpoint_name` |
+| `host.id` | `host_id` | `np.host.id` | `hostId`, `machine_id`, `machineId` |
+| `host.ip` | `host_ip` | `np.host.ip` | `hostIp`, `host_ip_address`, `asset_ip` |
+| `host.os.name` | `os_name` | `np.host.os.name` | `osName`, `OSName`, `operating_system`, `host_os` |
+
+### Windows Event Log (`windows`)
+
+The Windows event log envelope: event id, channel, provider, record id, activity id and the event data block. Splunk CIM: *Change / Authentication*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `event.code` | `event_code` | `np.event.code` | `EventCode`, `signature_id` |
+| `event.provider` | `provider` | `np.event.provider` | `event_provider`, `eventProvider` |
+| `winlog.logon_type` | `logon_type` | `np.winlog.logon_type` | `LogonType`, `logonType`, `logontype`, `logon_type_id` |
+| `winlog.logon_type_name` | `logon_type_name` | `np.winlog.logon_type_name` | `LogonTypeName`, `logonTypeName` |
+| `host.name` | `computer_name` | `np.host.name` | `ComputerName`, `computerName`, `computer`, `machine_name`, `MachineName`, `machineName`, `dvchost`, `devname`, `device_name`, `deviceName`, `dvc`, `endpoint_name` |
+| `winlog.event_id` | `event_id` | `np.winlog.event_id` | `EventID`, `eventId`, `eventid`, `EventId`, `win_event_id`, `windows_event_id` |
+| `winlog.channel` | `channel` | `np.winlog.channel` | `log_channel`, `Channel`, `winlog_channel`, `LogName`, `log_name` |
+| `winlog.provider_name` | `provider_name` | `np.winlog.provider_name` | `ProviderName`, `SourceName`, `winlog_provider` |
+| `winlog.record_id` | `record_id` | `np.winlog.record_id` | `RecordId`, `RecordNumber`, `record_number` |
+| `winlog.activity_id` | `activity_id` | `np.winlog.activity_id` | `ActivityId`, `ActivityID` |
+| `winlog.event_data` | `event_data` | `np.winlog.event_data` | `EventData`, `winlog_event_data` |
+
+### Cloud (`cloud`)
+
+Cloud provider context: provider, region, account, instance, service and project. Splunk CIM: *Cloud*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `cloud.provider` | `cloud_provider` | `np.cloud.provider` | `cloudProvider`, `csp` |
+| `cloud.region` | `region` | `np.cloud.region` | `awsRegion`, `aws_region`, `cloud_region`, `cloudRegion` |
+| `cloud.account.id` | `account_id` | `np.cloud.account.id` | `accountId`, `AccountId`, `aws_account_id`, `awsAccountId`, `recipientAccountId`, `subscription_id`, `subscriptionId`, `cloud_account_id` |
+| `cloud.instance.id` | `instance_id` | `np.cloud.instance.id` | `instanceId`, `InstanceId`, `vm_id`, `vmId` |
+| `cloud.service.name` | `cloud_service` | `np.cloud.service.name` | `eventSource`, `event_source`, `serviceName`, `cloudService` |
+| `cloud.project.id` | `project_id` | `np.cloud.project.id` | `projectId`, `gcp_project` |
+
+### Container (`container`)
+
+Container identity: id, name, image and runtime. Splunk CIM: *Endpoint*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `container.id` | `container_id` | `np.container.id` | `containerId`, `ContainerId`, `docker_id` |
+| `container.name` | `container_name` | `np.container.name` | `containerName` |
+| `container.image.name` | `image_name` | `np.container.image.name` | `container_image`, `imageName`, `containerImage` |
+| `container.runtime` | `container_runtime` | `np.container.runtime` | `runtime` |
+
+### Threat & Detection (`threat`)
+
+The detection that fired and the technique it maps to: rule id, name and category, MITRE ATT&CK technique and tactic, vulnerability id and score. Splunk CIM: *Intrusion_Detection / Vulnerabilities*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `rule.id` | `rule_id` | `np.rule.id` | `ruleId`, `RuleId`, `sig_id`, `alert_signature_id` |
+| `rule.name` | `rule_name` | `np.rule.name` | `ruleName`, `signature`, `signature_name`, `sig_name`, `sig_msg`, `alert_signature` |
+| `rule.category` | `rule_category` | `np.rule.category` | `alert_category`, `signature_category`, `ruleCategory` |
+| `threat.technique.id` | `mitre_technique` | `np.threat.technique.id` | `technique_id`, `techniqueId`, `mitre_technique_id`, `mitreTechniqueId`, `attack_technique`, `mitre_id` |
+| `threat.tactic.id` | `mitre_tactic` | `np.threat.tactic.id` | `tactic_id`, `tacticId`, `mitre_tactic_id`, `attack_tactic` |
+| `vulnerability.id` | `cve` | `np.vulnerability.id` | `cve_id`, `cveId`, `CVE`, `vuln_id`, `vulnerability_id`, `vulnerabilityId` |
+| `vulnerability.severity` | `vuln_severity` | `np.vulnerability.severity` | `vulnerability_severity`, `cvss_severity` |
+| `vulnerability.score.base` | `cvss_score` | `np.vulnerability.score.base` | `cvss`, `cvss_base`, `cvss_base_score`, `cvssScore`, `base_score` |
+
+### Database (`database`)
+
+Database activity: the database, the statement and the engine. Splunk CIM: *Database*.
+
+| Field | Short name | Stored in | Other spellings |
+|---|---|---|---|
+| `database.name` | `db_name` | `np.database.name` | `dbName`, `database_name`, `db` |
+| `database.query` | `db_query` | `np.database.query` | `sql`, `statement`, `db_statement`, `sql_statement`, `query_text`, `dbQuery` |
+| `database.system` | `db_type` | `np.database.system` | `db_system`, `database_type`, `dbType`, `db_engine` |

@@ -786,6 +786,18 @@
     "reason": "static reference data (no tenant rows)"
   },
   {
+    "route": "GET /api/exnorm",
+    "file": "server/routes/exnorm.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "static reference data (the ExNorm model, shared/exnorm.ts; no tenant rows)"
+  },
+  {
+    "route": "GET /api/exnorm/resolve",
+    "file": "server/routes/exnorm.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "static reference data (resolves a spelling against the shipped model; no tenant rows)"
+  },
+  {
     "route": "GET /api/parsers",
     "file": "server/routes/featureRoutes.ts",
     "scope": "no-tenant-isolation",

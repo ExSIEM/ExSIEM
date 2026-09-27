@@ -38,8 +38,11 @@ ingest throughput on the same host, at the cost of a bounded crash-loss window
 (1,265 out-of-box · 42 cloud · 31 AI/MCP), of which **1,323 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
-52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
-Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL · named
+52 SOAR playbooks with a visual builder · 1,068 built-in data fields aligned to
+Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL · **ExNorm**, the
+normalized data model — `ip_src`, `src_ip`, `SourceAddress` and `sourceIp` all mean
+`source.ip` to search, to the rule engine and at ingest, because one model says so
+(see [docs/EXNORM.md](docs/EXNORM.md)) · named
 **reference sets** (allow/deny/watch lists) that correlation rules test with
 `in_referenceset` / `not_in_referenceset`, ExQL queries with the same operators
 (`sourceIp in_referenceset "Known scanners"`), and a **Reference Sets** page
@@ -8338,13 +8341,13 @@ is honest — and the docs say so in the same words.
 
 **52 SOAR Playbooks** seeded out of the box (plus 10 starter templates in the builder), including incident response for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more.
 
-**1,065 Built-in Data Fields** aligned to Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL — see [Data Field Catalog](#data-field-catalog) below.
+**1,068 Built-in Data Fields** aligned to Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL, and **ExNorm**, the normalized data model that lets every spelling of a field find it — see [Data Field Catalog](#data-field-catalog) below.
 
 ---
 
 ## Data Field Catalog
 
-ExSIEM ships **1,065 built-in data fields** in `server/dataFieldCatalog.ts` — the normalized vocabulary analysts search, correlate, and build detections against. Field names follow **Elastic ECS** wherever ECS defines the concept, carry the **Splunk CIM** equivalent where CIM names one, and every definition has a data type, a description, and sample values where they help.
+ExSIEM ships **1,068 built-in data fields** in `server/dataFieldCatalog.ts` — the normalized vocabulary analysts search, correlate, and build detections against. Field names follow **Elastic ECS** wherever ECS defines the concept, carry the **Splunk CIM** equivalent where CIM names one, and every definition has a data type, a description, and sample values where they help.
 
 The catalog spans **23 categories**: timestamp, event/system metadata, network, geolocation, host, user/identity, authentication, process (including code signatures, PE/ELF/Mach-O headers, session lineage), file, Windows registry, DNS, HTTP/URL, TLS and X.509 certificates, email (including SPF/DKIM/DMARC results), cloud, container, Kubernetes/orchestrator, network observer, device/volume, threat intelligence, vulnerability, database activity, and AI/LLM telemetry (OTel GenAI and MCP conventions — the log sources the AI/MCP detection rules watch).
 
@@ -8363,9 +8366,24 @@ logs | where cloud.provider = "aws" and aws.cloudtrail.error_code = "AccessDenie
 
 The catalog is the curated vocabulary, **not a storage ceiling**: every event keeps its complete source attributes in the raw and normalized payloads, and anything — catalogued or not — can be queried directly with `np.<path>` (normalized) or `rp.<path>` (raw).
 
+### ExNorm — one field, every spelling
+
+A field is only normalized if you can find it without knowing how one parser happened to spell it. **ExNorm** (`shared/exnorm.ts`) is ExSIEM's normalized data model — what Splunk's CIM and Elastic's ECS are to those products — and it is one declaration per field: the canonical ECS name, a CIM-style short name, the typed column or normalized path the value lives in, and every other spelling that means the same thing. **15 data models**, **124 fields** and **788 spellings**, matched without regard to case or separators, so `ip_src`, `IpSrc`, `IP-SRC`, `src_ip`, `srcip`, `SourceAddress`, `c_ip`, `client_ip` and `remote_addr` are all `source.ip`:
+
+```
+logs ip_src=203.0.113.9 last 1h                          # the base segment knows it
+logs last 24h | where SourceAddress = "203.0.113.9"      # so does where …
+logs last 24h | where dest_port = 3389 | count by src_ip # … and every pipe
+logs last 7d  | where cmdline contains "-enc" | top 10 process_name
+```
+
+The same declaration drives the **rule engine** (a condition, `groupBy` or `uniqueField` written as `EventID`, `account_name` or `dest_port` resolves) and **ingest** (the normalizer reads its key lists from the model, so a spelling added there is read from raw records too). Measured before the model existed: of 58 spellings an analyst might type, 12 resolved; the rest were "unknown field". The **Data Fields** page has an *ExNorm Model* tab that lists every model, field and spelling, with a box that takes any spelling and shows exactly what ExQL will run it against, and `GET /api/exnorm` serves the model to tooling.
+
+Three things it deliberately does not do. It never guesses: `hash` is not a SHA-256 filter (it might be an MD5), `query` is not a DNS filter (databases use it too), and `s_ip` is refused (IIS's server address against everyone else's source). It never changes a spelling ExQL already gave a meaning — `hostname`, `host`, `port` and `severity` keep theirs. And a dotted name is matched only as a canonical ECS path, never by fold, so `source.address` cannot be captured by `SourceAddress`. The one legacy meaning it does correct: `src_port` now reads the source port; it used to read the destination-port column. The full model, the resolution rules and how to add a spelling are in [docs/EXNORM.md](docs/EXNORM.md).
+
 ### What a field's type lets it do
 
-Not every field can do every job, and the difference is enforced rather than left to be discovered. Of the 1,065 fields, **1,014 are scalars**, **42 are lists** and **9 are structured objects**:
+Not every field can do every job, and the difference is enforced rather than left to be discovered. Of the 1,068 fields, **1,013 are scalars**, **46 are lists** and **9 are structured objects**:
 
 | Type | Search | Rule condition | `groupBy` / `uniqueField` |
 |---|---|---|---|
@@ -8381,7 +8399,7 @@ Non-scalars are refused as grouping and distinct-count keys because collapsing o
 
 The **Data Fields** page (admin) is where the catalog lives at runtime:
 
-The catalog installs itself. On boot ExSIEM tops the global field catalog up to whatever the running build ships, additively and under an advisory lock, so a fresh install has all 1,065 fields before anyone logs in and an upgrade picks up newly shipped ones on restart. This used to be manual, and the consequence was not subtle: the catalog grew 82 → 594 → 1,065 while an install that had pressed the button once stayed at the number it was seeded with, and nothing in the product compared the two. If you are upgrading from a build before this, the first restart installs whatever you were missing.
+The catalog installs itself. On boot ExSIEM tops the global field catalog up to whatever the running build ships, additively and under an advisory lock, so a fresh install has all 1,068 fields before anyone logs in and an upgrade picks up newly shipped ones on restart. This used to be manual, and the consequence was not subtle: the catalog grew 82 → 594 → 1,065 → 1,068 while an install that had pressed the button once stayed at the number it was seeded with, and nothing in the product compared the two. If you are upgrading from a build before this, the first restart installs whatever you were missing.
 
 - **Install Missing Standard Fields** — the same top-up on demand, for a single tenant or after a partial run. The button names how many are missing, and the Built-in Fields tile reads *installed / shipped*, so "82" can never again look like a complete catalog.
 - **Discover From Logs** — samples your recent events and registers normalized-payload paths the catalog doesn't cover as tenant-local *discovered* fields, with inferred type, sample values, and source provenance. Discovery is governed: it never runs on the ingest hot path, registrations are capped per tenant and ranked by how often the path was seen, and every registered field is guaranteed queryable.
@@ -8389,7 +8407,7 @@ The catalog installs itself. On boot ExSIEM tops the global field catalog up to 
 
 Creating, editing, deleting, seeding, or discovering fields refreshes the page's Total/Built-in/AI-detected tiles immediately — not just the table below them.
 
-Four CI gates keep this honest: `tests/data-fields-catalog.test.ts` (the counts above are recomputed from the catalog source), `tests/data-field-catalog-installed.test.ts` (the catalog actually reaches an install — seeded on startup, global scope, topped up rather than rewritten, and installed once when several nodes boot together), `tests/field-discovery.test.ts` (discovery registers only queryable, typed, capped fields), and `tests/rule-fields-resolve.test.ts` (every shipped detection rule's fields resolve against the engine — a rule that names a field nothing serves cannot ship as silent coverage).
+Five CI gates keep this honest: `tests/exnorm-model.test.ts` (every ExNorm spelling is resolved through the real ExQL engine and rule engine, every ingest key is executed through the real normalizer, and the counts above are recomputed from the model), `tests/data-fields-catalog.test.ts` (the catalog counts above are recomputed from the catalog source), `tests/data-field-catalog-installed.test.ts` (the catalog actually reaches an install — seeded on startup, global scope, topped up rather than rewritten, and installed once when several nodes boot together), `tests/field-discovery.test.ts` (discovery registers only queryable, typed, capped fields), and `tests/rule-fields-resolve.test.ts` (every shipped detection rule's fields resolve against the engine — a rule that names a field nothing serves cannot ship as silent coverage).
 
 ---
 
@@ -10362,6 +10380,7 @@ index in **[docs/README.md](docs/README.md)**. Quick links:
 | Theming & accent color (recolor from one place) | [§ Theming & Accent Color](#theming--accent-color) |
 | REST API + SDK | [docs/API.md](docs/API.md) · [docs/SDK_CODE_EXAMPLES.md](docs/SDK_CODE_EXAMPLES.md) · [docs/openapi-spec.yaml](docs/openapi-spec.yaml) |
 | Log ingestion & sources | [docs/LOG_INGESTION_GUIDE.md](docs/LOG_INGESTION_GUIDE.md) · [docs/SUPPORTED_LOG_SOURCES.md](docs/SUPPORTED_LOG_SOURCES.md) |
+| Normalized data model (ExNorm: which spellings mean which field, in search, rules and ingest) | [docs/EXNORM.md](docs/EXNORM.md) |
 | AI models (BYO / GPU) | [docs/AI_MODEL_GUIDE.md](docs/AI_MODEL_GUIDE.md) |
 | Auth, RBAC & tenancy | [docs/AUTHENTICATION_GUIDE.md](docs/AUTHENTICATION_GUIDE.md) · [docs/USER_MANAGEMENT_GUIDE.md](docs/USER_MANAGEMENT_GUIDE.md) |
 | Endpoint agent (XDR) | [docs/AGENT_SPECS.md](docs/AGENT_SPECS.md) · [agent/README.md](agent/README.md) |

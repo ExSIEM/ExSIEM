@@ -57,6 +57,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageHeader } from "@/components/layout/PageHeader";
+import { ExNormModelBrowser } from "@/components/ExNormModelBrowser";
 
 interface DataField {
   id: string;
@@ -509,6 +510,20 @@ export default function DataFields() {
           </>}
         />
 
+        {/* Two views of the vocabulary. The catalog is the installed field
+            dictionary (rows in data_fields); ExNorm is the shipped model that
+            says which spellings mean which field — the thing search and the
+            rule engine actually resolve against (shared/exnorm.ts). */}
+        <Tabs defaultValue="catalog" className="w-full">
+          <TabsList className="mb-6">
+            <TabsTrigger value="catalog" data-testid="tab-field-catalog">Field Catalog</TabsTrigger>
+            <TabsTrigger value="exnorm" data-testid="tab-exnorm-model">ExNorm Model</TabsTrigger>
+          </TabsList>
+          <TabsContent value="exnorm">
+            <ExNormModelBrowser />
+          </TabsContent>
+          <TabsContent value="catalog">
+
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
           <Card className="bg-card border-border">
             <CardContent className="p-4">
@@ -754,6 +769,8 @@ export default function DataFields() {
             ))}
           </div>
         )}
+          </TabsContent>
+        </Tabs>
       </PageContainer>
 
       <Dialog open={isCreateDialogOpen || !!editingField} onOpenChange={(open) => {

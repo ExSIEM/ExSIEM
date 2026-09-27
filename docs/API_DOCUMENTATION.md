@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1351.0 · 1169 endpoints · generated from the live route table.
+> Version 2.1351.0 · 1171 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -77,6 +77,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [entity-profiling](#entity-profiling) (3)
 - [entity-profiling-configs](#entity-profiling-configs) (4)
 - [executive](#executive) (2)
+- [exnorm](#exnorm) (2)
 - [exports](#exports) (1)
 - [exql](#exql) (5)
 - [federated](#federated) (7)
@@ -957,6 +958,13 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `GET` | `/api/executive/report` | List reports |
 | `GET` | `/api/executive/risk-summary` | List risk summarys |
+
+## exnorm
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/exnorm` | List exnorms |
+| `GET` | `/api/exnorm/resolve` | List resolves |
 
 ## exports
 

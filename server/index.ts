@@ -127,6 +127,7 @@ import { initAILoadBalancer, registerAIPoolRoutes } from "./aiEndpointPool";
 import { startHeartbeatCycle, getForwardBufferDropped } from "./ingestForwarder";
 import { startFleetMonitor } from "./fleetMonitor";
 import { registerFleetRoutes } from "./fleetRoutes";
+import { registerExNormRoutes } from "./routes/exnorm";
 import { startCloudApiPoller, stopCloudApiPoller } from "./cloudApiPoller";
 import { registerUpdateRoutes, initUpdateChecker } from "./updateService";
 import { initWebPush } from "./webPushService";
@@ -905,6 +906,10 @@ async function startServer(): Promise<void> {
   registerZeroTrustRoutes(app);
   registerAIPoolRoutes(app);
   registerFleetRoutes(app);
+  // ExNorm — the normalized data model and its spelling resolver (static
+  // product vocabulary, shared/exnorm.ts). Registered here rather than inside
+  // registerRoutes so the route layer's largest module does not grow for it.
+  registerExNormRoutes(app);
 
   // ── API 404 guard — must be registered after all /api/* routes ──────────────
   // Prevents the SPA catch-all from returning index.html for undefined API paths.

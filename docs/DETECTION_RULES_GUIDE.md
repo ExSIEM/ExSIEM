@@ -146,6 +146,19 @@ For `groupBy`/`uniqueField` the engine normalizes common aliases to canonical
 names (e.g. `src_ip`, `source_ip`, `srcip`, `src` → `sourceIp`), so you can use
 whichever spelling your team is used to.
 
+**Any ExNorm spelling works, in conditions and as a `groupBy`/`uniqueField`.**
+ExNorm ([docs/EXNORM.md](EXNORM.md)) is the normalized data model: one
+declaration per field naming its canonical ECS path, a short name and every
+spelling that means it, matched regardless of case or separators. So a
+condition on `EventID`, `cmdline`, `dest_port`, `account_name`, `sha256` or
+`dns_query` resolves to the value the normalizer stored (`winlog.event_id`,
+`process.command_line`, the `port` column, the `user` column, …), and
+`groupBy: "ip_src"` groups on the source-IP column exactly as `sourceIp` does.
+The model is also what the rule editor's field picker offers. Two limits:
+a *list-typed* field (`event.category`, `tags`) matches by member only under
+its canonical name, and a spelling the model deliberately refuses as ambiguous
+(`hash`, `query`, `s_ip`) is unknown here just as it is in ExQL.
+
 ---
 
 ## Reference sets

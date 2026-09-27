@@ -92,6 +92,7 @@ import { isSafeRegex } from "./customParserEngine";
 import { clickhouse, CH_RAW_TTL_DAYS } from "./clickhouseClient";
 import { canonicalIpVariants } from "./threatIntelHub";
 import { ECS_DOTTED_FIELD_FAMILIES, DOTLESS_NON_SCALAR_CATALOG_FIELDS } from "./dataFieldCatalog";
+import { EXNORM_FIELDS, resolveExNormField, isExNormCanonical } from "@shared/exnorm";
 
 const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
 
@@ -1881,6 +1882,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // Helper to extract kv value from regex groups (double-quoted, single-quoted, unquoted)
   const kvVal = (m: RegExpMatchArray, offset: number) => m[offset] ?? m[offset + 1] ?? m[offset + 2] ?? "";
+  // A spelling ExNorm knows is a real field here too, so `ip_src=10.0.0.5` or
+  // `dest_port=3389` filter the column rather than searching the message text.
+  const kvKnown = (field: string): boolean => KV_ALLOWED_FIELDS.has(field) || resolveExNormField(field) !== undefined;
 
   // If the base segment contains top-level OR, process each OR branch and collect OR filters for same field.
   // e.g. "level = error OR level = warn" → {field:"level", operator:"in", value:"error,warn"}
@@ -1890,7 +1894,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     const kvRx = /^(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))$/;
     for (const part of orParts) {
       const pm = part.trim().match(kvRx);
-      if (pm && KV_ALLOWED_FIELDS.has(pm[1].toLowerCase())) {
+      if (pm && kvKnown(pm[1].toLowerCase())) {
         const nf = normalizeField(pm[1]);
         if (!orKvMap.has(nf)) orKvMap.set(nf, []);
         orKvMap.get(nf)!.push(pm[3] ?? pm[4] ?? pm[5] ?? "");
@@ -1908,7 +1912,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     : ([] as RegExpMatchArray[]).values() as ReturnType<typeof baseSegment.matchAll>;
   for (const m of kvMatches) {
     const field = m[1].toLowerCase();
-    if (KV_ALLOWED_FIELDS.has(field)) {
+    if (kvKnown(field)) {
       const value = m[3] ?? m[4] ?? m[5] ?? "";
       // v12 QA Bug #7: 'source=logs' is the default placeholder shown in the
       // ExQL UI, meant as "data-source selector → security_logs table". We
@@ -1940,7 +1944,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const kvTextMatches = baseSegment.matchAll(/(\w+)\s+(in_referenceset|not_in_referenceset|contains|not_contains|starts_with|startswith|ends_with|endswith|not_regex|regex|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
   for (const m of kvTextMatches) {
     const field = m[1].toLowerCase();
-    if (KV_ALLOWED_FIELDS.has(field)) {
+    if (kvKnown(field)) {
       const value = m[3] ?? m[4] ?? m[5] ?? "";
       filters.push({ field: normalizeField(m[1]), operator: m[2].toLowerCase().replace(/\s+/g, "_") as any, value });
     }
@@ -1953,7 +1957,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     const unkKvRx = /\b([A-Za-z]\w+)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g;
     for (const m of baseSegment.matchAll(unkKvRx)) {
       const field = m[1].toLowerCase();
-      if (!KV_ALLOWED_FIELDS.has(field)) {
+      if (!kvKnown(field)) {
         const val = m[2] ?? m[3] ?? m[4] ?? "";
         // Reconstruct the raw token (e.g. "EventID=4625") for message keyword search
         filters.push({ field: "message", operator: "contains", value: `${m[1]}=${val}` });
@@ -3210,37 +3214,13 @@ function normalizeField(field: string): string {
     source_ip: "sourceIp",
     destination_ip: "destinationIp",
     dest_ip: "destinationIp",
-    // Syslog / CEF port aliases → port DB column
-    src_port: "port", srcport: "port",
+    // Syslog / CEF destination-port aliases → port DB column. `src_port` and
+    // `srcport` used to land here too, so a source-port filter read the
+    // DESTINATION port (the column is dst ?? src); ExNorm routes them to
+    // np.source.port, the value they name.
     dst_port: "port", dstport: "port", ipport: "port",
     // Syslog source field aliases
     appname: "source", proc: "source", vendor: "source", product: "source",
-    // ECS shorthand aliases → normalized_payload JSONB paths
-    "process.name":           "np.process.name",
-    "process.pid":            "np.process.pid",
-    "process.command_line":   "np.process.command_line",
-    "process.executable":     "np.process.executable",
-    "process.hash.sha256":    "np.process.hash.sha256",
-    "process.hash.sha1":      "np.process.hash.sha1",
-    "process.hash.md5":       "np.process.hash.md5",
-    "process.parent.name":    "np.process.parent.name",
-    "winlog.event_id":        "np.winlog.event_id",
-    "winlog.channel":         "np.winlog.channel",
-    "winlog.logon_type":      "np.winlog.logon_type",
-    "winlog.logon_type_name": "np.winlog.logon_type_name",
-    "file.path":              "np.file.path",
-    "file.name":              "np.file.name",
-    "file.hash.sha256":       "np.file.hash.sha256",
-    "registry.key":           "np.registry.key",
-    "registry.path":          "np.registry.path",
-    "registry.data":          "np.registry.data",
-    "dns.question.name":      "np.dns.question.name",
-    "http.request.method":    "np.http.request.method",
-    "http.response.status":   "np.http.response.status",
-    "network.protocol":       "np.network.protocol",
-    "event.action":           "np.event.action",
-    "event.outcome":          "np.event.outcome",
-    "event.category":         "np.event.category",
   };
   const lower = field.toLowerCase();
   if (map[lower]) return map[lower];
@@ -3259,6 +3239,13 @@ function normalizeField(field: string): string {
     const family = lower.slice(0, lower.indexOf("."));
     if (ECS_DOTTED_FIELD_FAMILIES.has(family)) return "np." + lower;
   }
+  // ExNorm (shared/exnorm.ts): any spelling the model knows — `ip_src`,
+  // `SourceAddress`, `dest_port`, `cmdline`, `EventID` — resolves to the field's
+  // typed column when it has one, else to its path in the normalized document.
+  // Consulted last, so every spelling the map above already defines keeps its
+  // meaning; tests/exnorm-model.test.ts proves the two agree.
+  const en = resolveExNormField(field);
+  if (en && !isExNormCanonical(en, field)) return en.column ?? "np." + en.name;
   return field;
 }
 
@@ -9542,6 +9529,14 @@ function _levenshtein(a: string, b: string): number {
 }
 
 /** Closest candidate within an edit distance of 2 (for "did you mean"). */
+/** What "did you mean" may offer: the engine's own fields plus ExNorm's short names. */
+const FIELD_SUGGESTION_POOL: ReadonlySet<string> = new Set([...ALLOWED_EXQL_FIELDS, ...EXNORM_FIELDS.map((x) => x.short)]);
+
+/** The column or JSONB path a field spelling is executed against — the engine's own resolution, for the ExNorm API and gate. */
+export function resolveExQLField(field: string): string {
+  return normalizeField(field);
+}
+
 function _closest(word: string, candidates: Iterable<string>): string | null {
   let best: string | null = null, bestD = 3;
   for (const c of candidates) {
@@ -9669,7 +9664,7 @@ export function validateExQL(query: string): ExQLValidation {
         const normIsComputed = (norm.startsWith("rp.") || norm.startsWith("np.")) && JSONB_PATH_RE.test(norm.slice(3));
         if (!isComputedPath && !normIsComputed && !ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
           unknownFields.push(raw);
-          const sug = _closest(raw, ALLOWED_EXQL_FIELDS);
+          const sug = _closest(raw, FIELD_SUGGESTION_POOL);
           // A genuinely unknown field maps to no column, so the engine's in-memory
           // filter FAILS CLOSED for positive comparisons (=, contains, starts_with, …)
           // — it matches nothing rather than returning unfiltered results. Say so

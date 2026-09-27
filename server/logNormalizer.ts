@@ -1,7 +1,11 @@
-// IMPORT-FREE ON PURPOSE (like logParsers.ts): this module is loaded inside the
-// syslog Piscina worker threads, whose ESM loader resolves only explicit-extension
-// relative imports — an extensionless local import (e.g. "./logger") crashes every
-// worker batch at module-link time. The one warn call uses console directly.
+// NO SERVER IMPORTS ON PURPOSE (like logParsers.ts): this module is loaded inside
+// the syslog Piscina worker threads, so it must not pull the logger or the storage
+// layer in. The one warn call uses console directly. The single import below is
+// the dependency-free ExNorm model (shared/exnorm.ts) — the same one logParsers.ts
+// already loads @shared/logCategory through — which is where this file's key
+// lists now live, so a spelling added to the model is read at ingest too.
+import { EXNORM_INGEST as I } from "@shared/exnorm";
+
 const normLog = { warn: (msg: string, meta?: unknown) => console.warn(`[logNormalizer] ${msg}`, meta ?? "") };
 
 export interface NormalizedPayload {
@@ -221,9 +225,13 @@ export interface NormalizedPayload {
   database?: {
     name?: string;
     statement?: string;
+    /** The same statement under the catalogued name (database.query). */
+    query?: string;
     user?: { name?: string };
     instance?: string;
     type?: string;
+    /** The same engine under the catalogued name (database.system). */
+    system?: string;
     rows_affected?: number;
   };
   // ECS labels: residual structured pairs a vendor parser matched but did not
@@ -247,7 +255,10 @@ export interface NormalizedLogResult {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function pick(obj: Record<string, unknown>, keys: string[]): unknown {
+function pick(obj: Record<string, unknown>, keys: readonly string[] | undefined): unknown {
+  // A model name with no ingest list must read as "nothing found", never throw
+  // on the ingest hot path; tests/exnorm-model.test.ts proves every list used here exists.
+  if (!keys) return undefined;
   for (const k of keys) {
     const val = getNestedValue(obj, k);
     if (val !== undefined && val !== null && val !== "") return val;
@@ -318,9 +329,9 @@ function extractHashFromHashes(raw: unknown): { sha256?: string; md5?: string; s
 
 function resolveHash(raw: Record<string, unknown>): { sha256?: string; md5?: string; sha1?: string } {
   const fromHashes = extractHashFromHashes(pick(raw, ["Hashes"]));
-  const sha256 = str(pick(raw, ["sha256", "sha256_hash", "hash_sha256", "process.hash.sha256", "file.hash.sha256"])) ?? fromHashes.sha256;
-  const md5 = str(pick(raw, ["md5", "md5_hash"])) ?? fromHashes.md5;
-  const sha1 = str(pick(raw, ["sha1"])) ?? fromHashes.sha1;
+  const sha256 = str(pick(raw, I["file.hash.sha256"])) ?? fromHashes.sha256;
+  const md5 = str(pick(raw, I["file.hash.md5"])) ?? fromHashes.md5;
+  const sha1 = str(pick(raw, I["file.hash.sha1"])) ?? fromHashes.sha1;
   const result: { sha256?: string; md5?: string; sha1?: string } = {};
   if (sha256) result.sha256 = sha256.toLowerCase();
   if (md5) result.md5 = md5.toLowerCase();
@@ -403,9 +414,8 @@ function resolveFilePath(raw: Record<string, unknown>): { path?: string; name?: 
   // exfil signal) resolved every candidate to "" — a distinct count of zero, and
   // a rule that cannot fire however many objects are pulled. Appended, not
   // reordered: the existing keys keep priority, so no record changes meaning.
-  const fp = str(pick(raw, ["file", "filename", "TargetFilename", "file_path", "ObjectName", "file.path",
-    "object_key", "objectKey", "object_name", "objectName",
-    "blob_name", "blobName", "resource_name", "resourceName"]));
+  // The list lives in ExNorm (shared/exnorm.ts, file.path → ingest), in this order.
+  const fp = str(pick(raw, I["file.path"]));
   if (!fp) return {};
   const lastSlash = Math.max(fp.lastIndexOf("/"), fp.lastIndexOf("\\"));
   const name = lastSlash >= 0 ? fp.slice(lastSlash + 1) : fp;
@@ -416,7 +426,7 @@ function resolveFilePath(raw: Record<string, unknown>): { path?: string; name?: 
 }
 
 function resolveUrl(raw: Record<string, unknown>): NormalizedPayload["url"] {
-  const original = str(pick(raw, ["url", "cs-uri-stem", "request_uri", "uri", "path", "http.request.referrer"]));
+  const original = str(pick(raw, I["url.original"]));
   if (!original) return undefined;
   if (original.length > 8000) return { original: original.slice(0, 8000) };
   try {
@@ -702,15 +712,23 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   // mappers. The asymmetry is HERE, in the normalizer every ingest path shares —
   // syslog, OTLP, HEC, agent and the two webhook paths — so fixing it at two
   // call sites left the rest of them losing the same field.
-  // tests/normalizer-alias-symmetry.test.ts holds the two lists in step.
-  const sourceIp = str(pick(raw, ["src", "src_ip", "srcip", "source_ip", "sourceIp", "host.ip", "c-ip", "remote_addr"]));
-  const destinationIp = str(pick(raw, ["dst", "dst_ip", "dstip", "destination_ip", "destinationIp", "dest_ip", "destIp"]));
-  const srcPort = toInt(pick(raw, ["spt", "src_port", "source_port", "sourcePort", "c-port"]));
-  const dstPort = toInt(pick(raw, ["dpt", "dst_port", "destination_port", "destinationPort", "s-port"]));
+  //
+  // EVERY KEY LIST BELOW COMES FROM EXNORM (shared/exnorm.ts, each field's
+  // `ingest`), in the order it declares — the first present key wins. The model
+  // is the one place a spelling is added; tests/exnorm-model.test.ts executes
+  // each declared key through this function and proves it lands.
+  const sourceIp = str(pick(raw, I["source.ip"]));
+  const destinationIp = str(pick(raw, I["destination.ip"]));
+  const srcPort = toInt(pick(raw, I["source.port"]));
+  const dstPort = toInt(pick(raw, I["destination.port"]));
   const port = dstPort ?? srcPort;
-  const protocol = str(pick(raw, ["proto", "protocol", "transport"]));
+  const protocol = str(pick(raw, I["network.protocol"]));
 
-  const actionRaw = str(pick(raw, ["action", "act", "fw-action", "event_action", "event.action", "outcome", "status", "result", "disposition"]));
+  const actionRaw = str(pick(raw, I["event.action"]));
+  // An explicit outcome, when the source states one. `outcome` also feeds the
+  // action above (it always has); this is the same value under the ECS name
+  // an analyst searching `outcome = failure` reads.
+  const outcomeRaw = str(pick(raw, I["event.outcome"]));
   // THE ACTOR FAMILY. Google Workspace, Okta and Dropbox all name the person in
   // an `actor` object and nowhere else — `actor.email`, `actor.alternateId`,
   // `actor.user.email` — so a record POSTed to the ingest API resolved `user`
@@ -719,8 +737,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   // `file_id` resolved through the raw-payload tier and the person who shared
   // the document did not. Last in the list, so a record carrying both an
   // explicit `user` and an `actor` still prefers the explicit one.
-  const userRaw = str(pick(raw, ["user", "username", "userName", "user_name", "SubjectUserName", "TargetUserName", "account", "auth_user", "cs-username", "uid",
-    "actor.email", "actor.alternateId", "actor.user.email"]));
+  const userRaw = str(pick(raw, I["user.name"]));
 
   const threatScoreRaw = pick(raw, ["threat_score", "risk_score", "severity_score", "priority"]);
   const threatScore = clampThreatScore(threatScoreRaw);
@@ -730,33 +747,38 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   // would be pure duplicate work for them.
   const iocs = opts?.skipIocScan ? [] : scanIocs(raw);
 
-  const eventIdRaw = toInt(pick(raw, ["EventID", "event_id", "EventCode", "event_code", "event.code", "winlog.event_id"]));
-  const channel = str(pick(raw, ["Channel", "channel", "winlog.channel"]));
-  const logonTypeRaw = toInt(pick(raw, ["LogonType", "logon_type"]));
+  const eventIdRaw = toInt(pick(raw, I["winlog.event_id"]));
+  const channel = str(pick(raw, I["winlog.channel"]));
+  const logonTypeRaw = toInt(pick(raw, I["winlog.logon_type"]));
   const logonTypeName = logonTypeRaw !== undefined ? LOGON_TYPE_NAMES[logonTypeRaw] : undefined;
 
   const inference = eventIdRaw !== undefined ? inferFromEventId(eventIdRaw, channel) : undefined;
 
-  const processName = str(pick(raw, ["process", "proc", "proc_name", "process_name", "ProcessName", "NewProcessName", "Image", "image"]));
-  const processPid = toInt(pick(raw, ["pid", "ProcessId", "process_id"]));
-  const processParentPid = toInt(pick(raw, ["ppid"]));
-  const processCommandLineRaw = pick(raw, ["CommandLine", "ProcessCommandLine", "cmdline", "command_line", "args"]);
+  const processName = str(pick(raw, I["process.name"]));
+  const processPid = toInt(pick(raw, I["process.pid"]));
+  const processParentPid = toInt(pick(raw, I["process.parent.pid"]));
+  const processCommandLineRaw = pick(raw, I["process.command_line"]);
   const processCommandLine = str(processCommandLineRaw);
   const processArgs = Array.isArray(processCommandLineRaw)
     ? (processCommandLineRaw as unknown[]).map((a) => String(a))
     : processCommandLine ? [processCommandLine] : undefined;
-  const processParentName = str(pick(raw, ["ParentProcessName", "ParentImage", "parent_process"]));
+  const processParentName = str(pick(raw, I["process.parent.name"]));
   const processParentExe = str(pick(raw, ["ParentImage", "parent_process"]));
+  const processParentCmd = str(pick(raw, I["process.parent.command_line"]));
+  const processCwd = str(pick(raw, I["process.working_directory"]));
   const hashes = resolveHash(raw);
 
   const fileParts = resolveFilePath(raw);
   const fileHash = Object.keys(hashes).length > 0 ? hashes : undefined;
+  const fileSize = num(pick(raw, I["file.size"]));
 
-  const regKey = str(pick(raw, ["TargetObject", "registry.key", "reg_key"]));
-  const regValue = str(pick(raw, ["Details", "registry.data", "reg_value"]));
-  const regValueName = str(pick(raw, ["EventType", "registry.value"]));
+  const regKey = str(pick(raw, I["registry.key"]));
+  const regValue = str(pick(raw, I["registry.data.strings"]));
+  const regValueName = str(pick(raw, I["registry.value"]));
 
-  const dnsQueryName = str(pick(raw, ["dns.question.name", "query", "qname", "dns_query"]));
+  const dnsQueryName = str(pick(raw, I["dns.question.name"]));
+  const dnsQueryType = str(pick(raw, I["dns.question.type"]));
+  const dnsRcode = str(pick(raw, I["dns.response_code"]));
   const dnsAnswersRaw = pick(raw, ["dns.answers", "answer", "rdata"]);
   const dnsAnswers = Array.isArray(dnsAnswersRaw)
     ? (dnsAnswersRaw as unknown[]).map((a) => {
@@ -765,9 +787,10 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
       })
     : dnsAnswersRaw ? [{ data: str(dnsAnswersRaw) }] : undefined;
 
-  const httpMethod = str(pick(raw, ["cs-method", "request_method", "http.request.method", "method"]));
-  const httpStatusCode = toInt(pick(raw, ["sc-status", "status_code", "response_code", "http.response.status_code"]));
-  const httpUserAgent = str(pick(raw, ["cs(User-Agent)", "user_agent", "http_user_agent", "useragent"]));
+  const httpMethod = str(pick(raw, I["http.request.method"]));
+  const httpStatusCode = toInt(pick(raw, I["http.response.status_code"]));
+  const httpUserAgent = str(pick(raw, I["user_agent.original"]));
+  const httpReferrer = str(pick(raw, I["http.request.referrer"]));
   const urlParsed = resolveUrl(raw);
 
   // `awsRegion` is a REGION, not a provider — leaving it in the provider
@@ -776,73 +799,80 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   // dashboard keyed on `cloud.provider = 'aws'` missed it and the provider facet
   // showed region strings. Resolve provider from real provider keys, and infer
   // "aws" when only an AWS region is present.
-  const cloudRegion = str(pick(raw, ["awsRegion", "cloud.region", "region"]));
-  const cloudProvider = str(pick(raw, ["cloud.provider", "cloud_provider"])) ?? (raw.awsRegion != null ? "aws" : undefined);
-  const cloudAccountId = str(pick(raw, ["userIdentity.accountId", "cloud.account.id", "account_id"]));
+  const cloudRegion = str(pick(raw, I["cloud.region"]));
+  const cloudProvider = str(pick(raw, I["cloud.provider"])) ?? (raw.awsRegion != null ? "aws" : undefined);
+  const cloudAccountId = str(pick(raw, I["cloud.account.id"]));
+  const cloudInstanceId = str(pick(raw, I["cloud.instance.id"]));
+  const cloudServiceName = str(pick(raw, I["cloud.service.name"]));
+  const cloudProjectId = str(pick(raw, I["cloud.project.id"]));
   const cloudResourceId = str(pick(raw, ["resource_id", "cloud.resource.id"]));
   const cloudResourceType = str(pick(raw, ["resourceType", "cloud.resource.type"]));
 
-  const ruleId = str(pick(raw, ["rule_id", "rule.id", "sig_id", "gid", "alert.signature_id"]));
-  const ruleName = str(pick(raw, ["rule_name", "rule.name", "alert.signature", "sig_msg"]));
-  const ruleCategory = str(pick(raw, ["category", "rule_category", "alert.category"]));
+  const ruleId = str(pick(raw, I["rule.id"]));
+  const ruleName = str(pick(raw, I["rule.name"]));
+  const ruleCategory = str(pick(raw, I["rule.category"]));
+  const mitreTechnique = str(pick(raw, I["threat.technique.id"]));
+  const mitreTactic = str(pick(raw, I["threat.tactic.id"]));
 
-  const providerName = str(pick(raw, ["ProviderName", "provider_name", "winlog.provider_name"]));
+  const providerName = str(pick(raw, I["event.provider"]));
   const computerName = str(pick(raw, ["ComputerName", "computer_name", "winlog.computer_name", "hostname", "host"]));
-  const recordId = toInt(pick(raw, ["RecordId", "record_id", "winlog.record_id"]));
-  const activityId = str(pick(raw, ["ActivityId", "activity_id"]));
+  const recordId = toInt(pick(raw, I["winlog.record_id"]));
+  const activityId = str(pick(raw, I["winlog.activity_id"]));
 
-  const targetUserName = str(pick(raw, ["TargetUserName"]));
-  const targetUserDomain = str(pick(raw, ["TargetDomainName"]));
+  const targetUserName = str(pick(raw, I["user.target.name"]));
+  const targetUserDomain = str(pick(raw, I["user.target.domain"]));
   const subjectUserName = str(pick(raw, ["SubjectUserName"]));
   const subjectUserDomain = str(pick(raw, ["SubjectDomainName"]));
-  const subjectUserSid = str(pick(raw, ["SubjectUserSid"]));
+  const subjectUserSid = str(pick(raw, I["user.id"]));
   const targetUserSid = str(pick(raw, ["TargetUserSid"]));
-  const userDomain = str(pick(raw, ["domain", "UserDomain", "user_domain"]));
+  const userDomain = str(pick(raw, I["user.domain"]));
 
-  const srcMac = str(pick(raw, ["src_mac", "source_mac", "mac"]));
-  const dstMac = str(pick(raw, ["dst_mac", "destination_mac"]));
-  const srcHostname = str(pick(raw, ["src_hostname", "source_hostname"]));
-  const dstHostname = str(pick(raw, ["dst_hostname", "destination_hostname"]));
-  const srcBytes = num(pick(raw, ["sent_bytes", "src_bytes", "bytes_out", "out-bytes"]));
-  const dstBytes = num(pick(raw, ["rcvd_bytes", "dst_bytes", "bytes_in", "in-bytes"]));
-  const networkBytes = num(pick(raw, ["bytes", "network.bytes"]));
-  const networkPackets = num(pick(raw, ["packets", "network.packets"]));
-  const networkDirection = str(pick(raw, ["direction", "network.direction"]));
-  const communityId = str(pick(raw, ["community_id", "network.community_id"]));
-  const vlanId = str(pick(raw, ["vlan_id", "vlan.id"]));
-  const networkInterface = str(pick(raw, ["interface", "iface", "network.interface.name"]));
+  const srcMac = str(pick(raw, I["source.mac"]));
+  const dstMac = str(pick(raw, I["destination.mac"]));
+  const srcHostname = str(pick(raw, I["source.domain"]));
+  const dstHostname = str(pick(raw, I["destination.domain"]));
+  const srcBytes = num(pick(raw, I["source.bytes"]));
+  const dstBytes = num(pick(raw, I["destination.bytes"]));
+  const networkBytes = num(pick(raw, I["network.bytes"]));
+  const networkPackets = num(pick(raw, I["network.packets"]));
+  const networkDirection = str(pick(raw, I["network.direction"]));
+  const communityId = str(pick(raw, I["network.community_id"]));
+  const vlanId = str(pick(raw, I["network.vlan.id"]));
+  const networkInterface = str(pick(raw, I["network.interface.name"]));
 
-  const containerId = str(pick(raw, ["container_id", "container.id"]));
-  const containerName = str(pick(raw, ["container_name", "container.name"]));
-  const containerImage = str(pick(raw, ["image_name", "container.image.name"]));
-  const containerRuntime = str(pick(raw, ["container_runtime", "container.runtime"]));
+  const containerId = str(pick(raw, I["container.id"]));
+  const containerName = str(pick(raw, I["container.name"]));
+  const containerImage = str(pick(raw, I["container.image.name"]));
+  const containerRuntime = str(pick(raw, I["container.runtime"]));
 
-  const hostName = str(pick(raw, ["host.name", "hostname", "host", "ComputerName"]));
-  const hostOs = str(pick(raw, ["host.os.name", "os_name"]));
+  const hostName = str(pick(raw, I["host.name"]));
+  const hostId = str(pick(raw, I["host.id"]));
+  const hostIp = str(pick(raw, I["host.ip"]));
+  const hostOs = str(pick(raw, I["host.os.name"]));
 
-  const vulnId = str(pick(raw, ["cve", "vulnerability_id", "vuln_id"]));
-  const vulnSeverity = str(pick(raw, ["vulnerability.severity", "vuln_severity"]));
-  const vulnScore = num(pick(raw, ["vulnerability.score.base", "cvss_score"]));
+  const vulnId = str(pick(raw, I["vulnerability.id"]));
+  const vulnSeverity = str(pick(raw, I["vulnerability.severity"]));
+  const vulnScore = num(pick(raw, I["vulnerability.score.base"]));
 
-  const eventSeverity = num(pick(raw, ["severity", "event.severity"]));
+  const eventSeverity = num(pick(raw, I["event.severity"]));
   const eventCreated = str(pick(raw, ["timestamp", "event.created", "@timestamp", "time", "EventTime"]));
   const eventRiskScore = num(pick(raw, ["risk_score", "event.risk_score"]));
-  const eventDuration = num(pick(raw, ["duration", "event.duration"]));
+  const eventDuration = num(pick(raw, I["event.duration"]));
   const eventId = str(eventIdRaw);
-  const eventCode = str(pick(raw, ["EventCode", "event_code", "event.code"]));
+  const eventCode = str(pick(raw, I["event.code"]));
 
-  const emailFrom = str(pick(raw, ["email.from", "from", "sender"]));
-  const emailTo = str(pick(raw, ["email.to", "to", "recipient"]));
-  const emailSubject = str(pick(raw, ["email.subject", "subject"]));
-  const emailMsgId = str(pick(raw, ["email.message_id", "message_id"]));
+  const emailFrom = str(pick(raw, I["email.from.address"]));
+  const emailTo = str(pick(raw, I["email.to.address"]));
+  const emailSubject = str(pick(raw, I["email.subject"]));
+  const emailMsgId = str(pick(raw, I["email.message_id"]));
 
-  const dbName = str(pick(raw, ["database", "db_name", "database.name"]));
-  const dbStatement = str(pick(raw, ["query", "sql", "statement", "database.statement"]));
-  const dbType = str(pick(raw, ["db_type", "database.type"]));
+  const dbName = str(pick(raw, I["database.name"]));
+  const dbStatement = str(pick(raw, I["database.query"]));
+  const dbType = str(pick(raw, I["database.system"]));
 
-  const syslogFacility = str(pick(raw, ["syslog.facility.name", "facility"]));
-  const syslogSeverity = str(pick(raw, ["syslog.severity.name", "syslog_severity"]));
-  const syslogPriority = toInt(pick(raw, ["syslog.priority", "priority"]));
+  const syslogFacility = str(pick(raw, I["log.syslog.facility.name"]));
+  const syslogSeverity = str(pick(raw, I["log.syslog.severity.name"]));
+  const syslogPriority = toInt(pick(raw, I["log.syslog.priority"]));
 
   const eventData: Record<string, string> = {};
   for (const [k, v] of Object.entries(raw)) {
@@ -857,7 +887,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   if (eventId) eventSection.id = eventId;
   if (eventCode) eventSection.code = eventCode;
   if (inference?.action ?? actionRaw) eventSection.action = inference?.action ?? actionRaw;
-  if (inference?.outcome) eventSection.outcome = inference.outcome;
+  if (inference?.outcome ?? outcomeRaw) eventSection.outcome = inference?.outcome ?? outcomeRaw;
   if (inference?.category) eventSection.category = inference.category;
   if (inference?.type) eventSection.type = inference.type;
   if (eventSeverity !== undefined) eventSection.severity = eventSeverity;
@@ -895,6 +925,9 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
       port: srcPort,
       mac: srcMac,
       hostname: srcHostname,
+      // The catalogued (ECS) name for the same value; `hostname` stays for
+      // everything that already reads it.
+      domain: srcHostname,
       bytes: srcBytes,
     };
   }
@@ -905,6 +938,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
       port: dstPort,
       mac: dstMac,
       hostname: dstHostname,
+      domain: dstHostname,
       bytes: dstBytes,
     };
   }
@@ -922,7 +956,8 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     };
   }
 
-  if (processName || processPid || processCommandLine || hashes.sha256) {
+  if (processName || processPid || processCommandLine || hashes.sha256
+      || processParentName || processParentExe || processParentPid || processParentCmd || processCwd) {
     np.process = {
       name: processName,
       pid: processPid,
@@ -931,16 +966,18 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
       command_line: processCommandLine,
       args: processArgs,
       args_count: processArgs?.length,
+      working_directory: processCwd,
       hash: fileHash,
-      parent: (processParentName || processParentExe || processParentPid)
-        ? { name: processParentName, executable: processParentExe, pid: processParentPid }
+      parent: (processParentName || processParentExe || processParentPid || processParentCmd)
+        ? { name: processParentName, executable: processParentExe, pid: processParentPid, command_line: processParentCmd }
         : undefined,
     };
   }
 
-  if (fileParts.path || fileHash) {
+  if (fileParts.path || fileHash || fileSize !== undefined) {
     np.file = {
       ...fileParts,
+      size: fileSize,
       hash: fileHash,
     };
   }
@@ -956,16 +993,17 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     };
   }
 
-  if (dnsQueryName || dnsAnswers) {
+  if (dnsQueryName || dnsAnswers || dnsQueryType || dnsRcode) {
     np.dns = {
-      question: dnsQueryName ? { name: dnsQueryName } : undefined,
+      question: (dnsQueryName || dnsQueryType) ? { name: dnsQueryName, type: dnsQueryType } : undefined,
       answers: dnsAnswers as NonNullable<NormalizedPayload["dns"]>["answers"],
+      response_code: dnsRcode,
     };
   }
 
-  if (httpMethod || httpStatusCode || httpUserAgent) {
+  if (httpMethod || httpStatusCode || httpUserAgent || httpReferrer) {
     np.http = {
-      request: httpMethod ? { method: httpMethod } : undefined,
+      request: (httpMethod || httpReferrer) ? { method: httpMethod, referrer: httpReferrer } : undefined,
       response: httpStatusCode ? { status_code: httpStatusCode } : undefined,
     };
   }
@@ -980,6 +1018,16 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
 
   if (ruleId || ruleName || ruleCategory) {
     np.rule = { id: ruleId, name: ruleName, category: ruleCategory };
+  }
+
+  // The ATT&CK mapping a source states on the record itself (an EDR's
+  // technique id, a Sigma-tagged alert). Absent otherwise — nothing is inferred.
+  if (mitreTechnique || mitreTactic) {
+    np.threat = {
+      framework: "MITRE ATT&CK",
+      technique: mitreTechnique ? { id: mitreTechnique } : undefined,
+      tactic: mitreTactic ? { id: mitreTactic } : undefined,
+    };
   }
 
   // Requires a REAL Windows signal (event id / channel / logon type) — a bare
@@ -1000,18 +1048,21 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     };
   }
 
-  if (cloudProvider || cloudRegion || cloudAccountId || cloudResourceId) {
+  if (cloudProvider || cloudRegion || cloudAccountId || cloudResourceId || cloudInstanceId || cloudServiceName || cloudProjectId) {
     np.cloud = {
       provider: cloudProvider,
       region: cloudRegion,
       account: cloudAccountId ? { id: cloudAccountId } : undefined,
+      instance: cloudInstanceId ? { id: cloudInstanceId } : undefined,
+      service: cloudServiceName ? { name: cloudServiceName } : undefined,
+      project: cloudProjectId ? { id: cloudProjectId } : undefined,
       resource: (cloudResourceId || cloudResourceType)
         ? { id: cloudResourceId, type: cloudResourceType }
         : undefined,
     };
   }
 
-  if (containerId || containerName || containerImage) {
+  if (containerId || containerName || containerImage || containerRuntime) {
     np.container = {
       id: containerId,
       name: containerName,
@@ -1020,10 +1071,12 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     };
   }
 
-  if (hostName || hostOs) {
+  if (hostName || hostOs || hostId || hostIp) {
     np.host = {
       name: hostName,
       hostname: hostName,
+      id: hostId,
+      ip: hostIp ? [hostIp] : undefined,
       os: hostOs ? { name: hostOs } : undefined,
     };
   }
@@ -1049,7 +1102,9 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     np.database = {
       name: dbName,
       statement: dbStatement,
+      query: dbStatement,
       type: dbType,
+      system: dbType,
     };
   }
 

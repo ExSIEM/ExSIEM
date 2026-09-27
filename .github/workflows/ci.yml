@@ -394,6 +394,12 @@ jobs:
       # client page's category rendering, and ExQL's dotted-path routing.
       - name: Data-field catalog (well-formed, seeded from source, renderable, ExQL-queryable, README count)
         run: npx tsx tests/data-fields-catalog.test.ts
+      # ExNorm (shared/exnorm.ts) is the one place a field spelling is declared.
+      # This resolves every spelling through the real ExQL engine and the real
+      # rule engine, executes every ingest key through the real normalizer, and
+      # recomputes the counts README and docs/EXNORM.md state.
+      - name: ExNorm data model (every spelling resolves in search and rules, every ingest key lands, docs recomputed)
+        run: npx tsx tests/exnorm-model.test.ts
       # Source-aware discovery registers only ExQL-queryable, typed, capped
       # fields; the extraction/inference machinery is pure and pinned here.
       - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)

@@ -154,6 +154,8 @@ tags:
   -
     name: executive
   -
+    name: exnorm
+  -
     name: exports
   -
     name: exql
@@ -12766,6 +12768,54 @@ paths:
         - executive
       summary: List risk summarys
       operationId: get_api_executive_risk_summary
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/exnorm:
+    get:
+      tags:
+        - exnorm
+      summary: List exnorms
+      operationId: get_api_exnorm
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/exnorm/resolve:
+    get:
+      tags:
+        - exnorm
+      summary: List resolves
+      operationId: get_api_exnorm_resolve
       responses:
         200:
           description: Success

@@ -75,9 +75,9 @@ export const BUILT_IN_DATA_FIELDS: BuiltInDataField[] = [
 
   // ── Event metadata ─────────────────────────────────────────────────────────
   e("event.action", "Event Action", "authentication", "string", "Action captured by the event (login, file-create, process-start).", { cimFieldName: "action", sampleValues: ["login", "logout", "password_change"] }),
-  e("event.category", "Event Category", "authentication", "string", "ECS category of the event.", { sampleValues: ["authentication", "network", "process", "file"] }),
+  e("event.category", "Event Category", "authentication", "array", "ECS category list of the event (the normalizer stores a list).", { sampleValues: ["authentication", "network", "process", "file"] }),
   e("event.outcome", "Event Outcome", "authentication", "string", "Outcome of the event.", { sampleValues: ["success", "failure", "unknown"] }),
-  e("event.type", "Event Type", "authentication", "string", "ECS sub-categorization of the event.", { sampleValues: ["start", "end", "creation", "denied"] }),
+  e("event.type", "Event Type", "authentication", "array", "ECS sub-categorization list of the event (the normalizer stores a list).", { sampleValues: ["start", "end", "creation", "denied"] }),
   e("event.agent_id_status", "Agent ID Status", "system", "string", "Validation status of the agent identity on the event.", { sampleValues: ["verified", "mismatch", "missing"] }),
   e("event.code", "Event Code", "system", "string", "Identification code for the event (e.g. Windows event ID, Sysmon ID).", { cimFieldName: "signature_id" }),
   e("event.dataset", "Event Dataset", "system", "string", "Name of the dataset the event belongs to.", { sampleValues: ["windows.security", "aws.cloudtrail"] }),
@@ -228,6 +228,9 @@ export const BUILT_IN_DATA_FIELDS: BuiltInDataField[] = [
   e("network.transport", "Network Transport", "network", "string", "Transport-layer protocol of the flow.", { cimFieldName: "transport", sampleValues: ["tcp", "udp", "icmp"] }),
   e("network.type", "Network Type", "network", "string", "Layer-3 type of the flow.", { sampleValues: ["ipv4", "ipv6"] }),
   e("network.vlan.id", "VLAN ID", "network", "string", "VLAN identifier the traffic was observed on.", { cimFieldName: "vlan" }),
+  // Not an ECS field (ECS puts interfaces under observer.*); it is where the
+  // normalizer stores a firewall's `interface=`/`iface=` and where ExNorm reads it.
+  x("network.interface.name", "Network Interface", "network", "string", "Interface the traffic was observed on, as the device named it.", { sampleValues: ["eth0", "port1", "ge-0/0/0"] }),
   e("network.vlan.name", "VLAN Name", "network", "string", "Name of the VLAN the traffic was observed on."),
 
   // ── Observer (firewalls, sensors, network devices) ─────────────────────────
@@ -254,7 +257,7 @@ export const BUILT_IN_DATA_FIELDS: BuiltInDataField[] = [
   e("host.domain", "Host Domain", "host", "string", "Directory domain the host is joined to."),
   e("host.hostname", "Hostname", "host", "string", "Hostname reported by the host itself.", { cimFieldName: "dvc_name" }),
   e("host.id", "Host ID", "host", "string", "Unique host identifier (machine ID, cloud instance ID)."),
-  e("host.ip", "Host IP", "host", "ip", "IP addresses of the host.", { format: "ip", cimFieldName: "dvc_ip" }),
+  e("host.ip", "Host IP", "host", "array", "IP addresses of the host (a list).", { format: "ip", cimFieldName: "dvc_ip" }),
   e("host.mac", "Host MAC", "host", "string", "MAC addresses of the host.", { format: "mac" }),
   e("host.name", "Host Name", "host", "string", "Canonical name of the host in the SIEM.", { cimFieldName: "host" }),
   e("host.network.egress.bytes", "Host Egress Bytes", "host", "integer", "Bytes sent by the host in the reporting window."),
@@ -522,7 +525,7 @@ export const BUILT_IN_DATA_FIELDS: BuiltInDataField[] = [
   e("email.content_type", "Email Content Type", "email", "string", "MIME content type of the message body."),
   e("email.delivery_timestamp", "Email Delivered", "email", "datetime", "Time the message was delivered to the recipient."),
   e("email.direction", "Email Direction", "email", "string", "Direction of the message relative to the organization.", { sampleValues: ["inbound", "outbound", "internal"] }),
-  e("email.from.address", "Email From", "email", "string", "Sender address from the From header.", { format: "email", cimFieldName: "src_user" }),
+  e("email.from.address", "Email From", "email", "array", "Sender address from the From header (stored as a list, like To).", { format: "email", cimFieldName: "src_user" }),
   e("email.local_id", "Email Local ID", "email", "string", "Identifier assigned to the message by the mail system."),
   e("email.message_id", "Email Message ID", "email", "string", "Message-ID header of the email.", { cimFieldName: "message_id" }),
   e("email.origination_timestamp", "Email Sent", "email", "datetime", "Date header — when the message was composed/sent."),
@@ -702,16 +705,20 @@ export const BUILT_IN_DATA_FIELDS: BuiltInDataField[] = [
   x("winlog.channel", "Windows Channel", "system", "string", "Windows event log channel.", { sampleValues: ["Security", "System", "Microsoft-Windows-Sysmon/Operational"] }),
   x("winlog.computer_name", "Windows Computer Name", "system", "string", "Computer that logged the Windows event.", { cimFieldName: "dvc_name" }),
   x("winlog.event_data", "Windows Event Data", "system", "object", "EventData payload of the Windows event."),
-  x("winlog.event_id", "Windows Event ID", "system", "string", "Windows event identifier.", { cimFieldName: "signature_id", sampleValues: ["4624", "4625", "4688"] }),
+  x("winlog.event_id", "Windows Event ID", "system", "integer", "Windows event identifier (stored as a number).", { cimFieldName: "signature_id", sampleValues: ["4624", "4625", "4688"] }),
   x("winlog.keywords", "Windows Keywords", "system", "array", "Keywords of the Windows event.", { sampleValues: [["Audit Success"], ["Audit Failure"]] }),
   x("winlog.logon.id", "Windows Logon ID", "system", "string", "Logon session identifier of the Windows event."),
   x("winlog.logon.type", "Windows Logon Type", "system", "integer", "Numeric logon type of the Windows logon event.", { sampleValues: [2, 3, 10] }),
+  // What server/logNormalizer.ts stores for a logon type — the flat winlogbeat-era
+  // spellings the `logontype:` shortcut, PAYLOAD_FIELD_PATHS and ExNorm all read.
+  x("winlog.logon_type", "Logon Type (stored)", "authentication", "integer", "Numeric Windows logon type as stored in the normalized document: 2 interactive, 3 network, 10 remote interactive.", { sampleValues: [2, 3, 10] }),
+  x("winlog.logon_type_name", "Logon Type Name", "authentication", "string", "The Windows logon type spelled out, derived from the number.", { sampleValues: ["Interactive", "Network", "RemoteInteractive"] }),
   x("winlog.opcode", "Windows Opcode", "system", "string", "Opcode of the Windows event."),
   x("winlog.process.pid", "Windows Logging Process ID", "system", "integer", "PID of the process that logged the Windows event."),
   x("winlog.process.thread.id", "Windows Logging Thread ID", "system", "integer", "Thread ID of the process that logged the Windows event."),
   x("winlog.provider_guid", "Windows Provider GUID", "system", "string", "GUID of the Windows event provider."),
   x("winlog.provider_name", "Windows Provider Name", "system", "string", "Name of the Windows event provider.", { sampleValues: ["Microsoft-Windows-Security-Auditing"] }),
-  x("winlog.record_id", "Windows Record ID", "system", "string", "Record number of the event in the Windows log."),
+  x("winlog.record_id", "Windows Record ID", "system", "integer", "Record number of the event in the Windows log (stored as a number)."),
   x("winlog.task", "Windows Task", "system", "string", "Task category of the Windows event."),
   x("winlog.user.identifier", "Windows User SID", "system", "string", "Security identifier (SID) on the Windows event."),
   x("winlog.user.name", "Windows User Name", "system", "string", "Account name on the Windows event."),

@@ -24,6 +24,7 @@
 
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
 import { ECS_DOTTED_FIELD_FAMILIES, NON_SCALAR_CATALOG_FIELDS } from "./dataFieldCatalog";
+import { resolveExNormField, isExNormCanonical } from "@shared/exnorm";
 import { aiAnalysisSampler } from "./aiAnalysisSampler";
 import { callAIForAnalysis, performRuleBasedAnalysis, type AIModelConfig } from "./aiService";
 import { isOverBudget, recordUsage } from "./aiTokenBudget";
@@ -1234,7 +1235,16 @@ export function normalizeGroupByField(gb: string | null | undefined): string | n
   if (!gb) return null;
   // The alias keys are lowercase; also match a camelCase spelling (e.g. a rule
   // authored with groupBy:"userId" must still resolve to the `user` column).
-  return ownGet(GROUPBY_FIELD_ALIASES, gb) ?? ownGet(GROUPBY_FIELD_ALIASES, gb.toLowerCase()) ?? gb;
+  const legacy = ownGet(GROUPBY_FIELD_ALIASES, gb) ?? ownGet(GROUPBY_FIELD_ALIASES, gb.toLowerCase());
+  if (legacy) return legacy;
+  // ExNorm (shared/exnorm.ts): a short name or alias the model maps to a typed
+  // column — `ip_src`, `dest_port`, `act`, `account_name` — groups on that
+  // column. The canonical dotted name (`source.ip`) is left as written and
+  // keeps reading the normalized document through the catalogued tier, exactly
+  // as ExQL routes it; a spelling that maps to a document path is resolved by
+  // the ExNorm tier in resolveEntryField below.
+  const en = resolveExNormField(gb);
+  return en?.column && !isExNormCanonical(en, gb) ? en.column : gb;
 }
 
 // Whitelist: normalized field name → real security_logs column (SQL-safe literal).
@@ -2068,7 +2078,19 @@ function resolveFromLabels(np: any, field: string, mapped: string): string {
 // in-memory resolution, which only needs the value. Kept explicit rather than
 // reading arbitrary entry keys: a pivot must name a parsed column, never a
 // vendor-controlled surface that happens to share a name.
-const ENTRY_SCALAR_FIELDS = new Set(["port", "protocol", "action"]);
+const ENTRY_SCALAR_FIELDS = new Set(["port", "protocol", "action", "message", "timestamp"]);
+
+/**
+ * The ExNorm tier: a spelling the model maps to a normalized-document path
+ * (`cmdline` → process.command_line, `EventID` → winlog.event_id) reads that
+ * path. Column-backed spellings never reach here — normalizeGroupByField has
+ * already turned them into the column the tiers above read. Curated model
+ * paths are as trusted as PAYLOAD_FIELD_PATHS, so negations may use it too.
+ */
+function resolveViaExNorm(np: any, field: string): string {
+  const en = resolveExNormField(field);
+  return en && !en.column ? scalarKey(getByPath(np, en.name)) : "";
+}
 
 function resolveEntryField(entry: any, field: string): string {
   if (!entry || !field) return "";
@@ -2111,6 +2133,7 @@ function resolveEntryField(entry: any, field: string): string {
     const s = scalarKey(getByPath(np, path));
     if (s !== "") return s;
   }
+  { const s = resolveViaExNorm(np, field); if (s !== "") return s; }
   // Literal catalogued dotted path (V86-001). The built-in catalog advertises
   // ~1,000 dotted names (cloud.account.id, registry.path, email.from.address,
   // aws.cloudtrail.event_version, …) and ExQL routes them to normalized_payload
@@ -2304,6 +2327,13 @@ function resolveTrustedEntryField(entry: any, field: string): string {
     const v = entry[mapped];
     return v != null && v !== "" ? String(v) : "";
   }
+  // The other real columns (port, protocol, action, message, timestamp) are as
+  // trusted as the mapped ones: a negation on `dest_port` must read the port
+  // column, not fall through to "" and match every event.
+  if (ENTRY_SCALAR_FIELDS.has(mapped)) {
+    const v = entry[mapped];
+    if (v != null && v !== "") return String(v);
+  }
   const np = entry.normalizedPayload;
   const snakeField = field.replace(/([A-Z])/g, "_$1").toLowerCase();
   for (const path of (ownGet(PAYLOAD_FIELD_PATHS, field) ?? ownGet(PAYLOAD_FIELD_PATHS, mapped)
@@ -2311,6 +2341,7 @@ function resolveTrustedEntryField(entry: any, field: string): string {
     const s = scalarKey(getByPath(np, path));
     if (s !== "") return s;
   }
+  { const s = resolveViaExNorm(np, field); if (s !== "") return s; }
   if (np && field.indexOf(".") > 0) {
     const family = field.slice(0, field.indexOf(".")).toLowerCase();
     if (ECS_DOTTED_FIELD_FAMILIES.has(family)) {
