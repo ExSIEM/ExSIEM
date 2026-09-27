@@ -449,7 +449,7 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
     if (!(isSuperAdmin && viewAllTenants)) {
       conditions.push(eq(logIngestionSources.tenantId, tenantId!));
     }
-    if (search) conditions.push(ilike(logIngestionSources.name, `%${escapeLike(String(search))}%`));
+    if (search) conditions.push(or(ilike(logIngestionSources.name, `%${escapeLike(String(search))}%`), ilike(logIngestionSources.description, `%${escapeLike(String(search))}%`))!); // name OR description, as the page's search box promises
     if (sourceType) conditions.push(eq(logIngestionSources.sourceType as any, sourceType));
     if (status) conditions.push(eq(logIngestionSources.status as any, status));
 

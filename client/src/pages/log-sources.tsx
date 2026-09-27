@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -651,8 +651,19 @@ export default function LogSources() {
     enabled: isSuperAdmin,
   });
 
+  // The search goes to the server: /api/siem/log-sources takes ?search (name
+  // and description) and answers its newest 500, so a browser-side filter
+  // over that page could not find an older source. The term is debounced; the
+  // previous rows stay while the next search loads.
+  const [debouncedSourceSearch, setDebouncedSourceSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSourceSearch(searchQuery.trim()), 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
   const { data: sources = [], isLoading, isError: sourcesError } = useQuery<LogSource[]>({
-    queryKey: ['/api/siem/log-sources'],
+    queryKey: ['/api/siem/log-sources', debouncedSourceSearch],
+    queryFn: () => apiJson<LogSource[]>(`/api/siem/log-sources${debouncedSourceSearch ? `?search=${encodeURIComponent(debouncedSourceSearch)}` : ""}`),
+    placeholderData: (prev) => prev,
   });
 
   // These tiles are estate-wide and must NOT be folded over `sources` — that
@@ -990,10 +1001,8 @@ export default function LogSources() {
     });
   };
 
-  const filteredSources = useMemo(() => sources.filter((source: LogSource) => {
-    return source.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-           source.description?.toLowerCase().includes(searchQuery.toLowerCase());
-  }), [sources, searchQuery]);
+  // The server did the searching (name and description); these are its rows.
+  const filteredSources = sources;
 
   // Counted server-side (see sourceStats above); deliberately not recomputed
   // from the capped `sources` array.

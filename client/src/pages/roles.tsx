@@ -117,9 +117,24 @@ export default function RolesPage() {
     queryKey: ["/api/roles"],
   });
 
-  // Users data
-  const { data: users = [], isLoading: usersLoading, isError: usersError } = useQuery<User[]>({
+  // Users data — the unsearched directory, for name lookups elsewhere on the page.
+  const { data: users = [] } = useQuery<User[]>({
     queryKey: ["/api/users"],
+  });
+  // The User Management tab's search goes to the server: /api/users takes
+  // ?search (email, first name, last name, role) and defaults to its first
+  // 1,000 rows, so a browser-side filter over that page could not find the
+  // 1,001st user. The term is debounced; the previous rows stay while the
+  // next search loads.
+  const [debouncedUserSearch, setDebouncedUserSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedUserSearch(searchTerm.trim()), 300);
+    return () => clearTimeout(t);
+  }, [searchTerm]);
+  const { data: searchedUsers = [], isLoading: searchedUsersLoading, isError: searchedUsersError } = useQuery<User[]>({
+    queryKey: ["/api/users", "search", debouncedUserSearch],
+    queryFn: () => apiJson<User[]>(`/api/users${debouncedUserSearch ? `?search=${encodeURIComponent(debouncedUserSearch)}` : ""}`),
+    placeholderData: (prev) => prev,
   });
 
   // Security logs for audit tab
@@ -397,15 +412,8 @@ export default function RolesPage() {
     return perm ? perm.label : permission;
   };
 
-  const filteredUsers = users.filter((user: User) => {
-    if (!searchTerm) return true;
-    const searchLower = searchTerm.toLowerCase();
-    return (
-      user.email?.toLowerCase().includes(searchLower) ||
-      user.firstName?.toLowerCase().includes(searchLower) ||
-      user.lastName?.toLowerCase().includes(searchLower)
-    );
-  });
+  // The server did the searching; these are its rows.
+  const filteredUsers = searchedUsers;
 
   // Check admin access (superadmin is a superset of admin)
   if (currentUser && !['admin', 'superadmin'].includes((currentUser as any).role)) {
@@ -755,7 +763,7 @@ export default function RolesPage() {
               </div>
             </div>
 
-            {usersLoading ? (
+            {searchedUsersLoading ? (
               <Card className="animate-pulse">
                 <CardContent className="h-64 bg-muted"></CardContent>
               </Card>
@@ -811,8 +819,8 @@ export default function RolesPage() {
                       ))}
                       {filteredUsers.length === 0 && (
                         <TableRow>
-                          <TableCell colSpan={5} className={`text-center py-8 ${usersError ? "text-red-500" : "text-muted-foreground"}`}>
-                            {usersError ? "Couldn't load users — this is a load error, not an empty directory." : "No users found"}
+                          <TableCell colSpan={5} className={`text-center py-8 ${searchedUsersError ? "text-red-500" : "text-muted-foreground"}`}>
+                            {searchedUsersError ? "Couldn't load users — this is a load error, not an empty directory." : "No users found"}
                           </TableCell>
                         </TableRow>
                       )}
