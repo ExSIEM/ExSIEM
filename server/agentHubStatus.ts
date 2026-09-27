@@ -16,8 +16,11 @@
  *   - findings are joined on hostname, the key the scanner writes; findings
  *     whose hostname has no enrolled agent are not dropped silently, they are
  *     counted and listed as unmatched hosts.
- *   - the agent list is capped; when the tenant has more agents than the cap,
- *     `truncated` says so and the fleet totals still come from the full count.
+ *   - the fleet totals are always folded over EVERY agent passed in, never a
+ *     display-capped slice of it — the caller's job is to hand this every
+ *     enrolled agent, not a page of them. Only the per-agent ROW LIST
+ *     returned for display is capped (worst posture first, after the fold);
+ *     `truncated` says so, or says so when the caller itself under-fetched.
  *
  * #StumpIndustriesLLC;)
  */
@@ -163,9 +166,14 @@ export function assembleAgentVulnerabilityStatus(input: {
   now: Date;
   staleAfterSecs: number;
   totalAgents: number;
+  /** Cap on the per-agent ROWS returned for display. The fleet totals below
+   *  are always folded over every agent in `input.agents`, never just the
+   *  rows this leaves in the response. Defaults to 1000. */
+  displayLimit?: number;
 }): AgentVulnerabilityStatus {
   const nowMs = input.now.getTime();
   const staleAfterSecs = input.staleAfterSecs > 0 ? input.staleAfterSecs : 300;
+  const displayLimit = input.displayLimit != null && input.displayLimit > 0 ? input.displayLimit : 1000;
 
   // Hostname is the join key the scanner writes. Exact first, then
   // case-insensitive — an agent that re-registered as "WEB-01" after reporting
@@ -281,12 +289,18 @@ export function assembleAgentVulnerabilityStatus(input: {
 
   fleet.lastScanAt = fleetLastScanMs == null ? null : new Date(fleetLastScanMs).toISOString();
 
+  // truncated is true when the ROW LIST is capped for display (the fleet
+  // above already covers all of input.agents regardless), or when the caller
+  // itself handed in fewer agents than the tenant actually has.
+  const rowsCapped = rows.length > displayLimit;
+  const inputIncomplete = input.totalAgents > input.agents.length;
+
   return {
     generatedAt: input.now.toISOString(),
     staleAfterSecs,
-    truncated: input.totalAgents > input.agents.length,
+    truncated: rowsCapped || inputIncomplete,
     fleet,
-    agents: rows,
+    agents: rows.slice(0, displayLimit),
     unmatchedHosts: unmatched.slice(0, 50).map((f) => ({ hostname: f.hostname, total: n(f.total), critical: n(f.critical), high: n(f.high) })),
     unmatchedFindings,
   };

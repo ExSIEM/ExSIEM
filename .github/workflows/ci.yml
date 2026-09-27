@@ -3074,6 +3074,10 @@ jobs:
       # ExQL Explorer's export serialised only the loaded page, not every matched row.
       - name: The ExQL Explorer export reaches every row
         run: npx tsx tests/exql-explorer-export-reaches-every-row.test.ts
+      # Agent Hub's fleet tiles folded over a 1,000-row display page, undercounting
+      # every tile but the total on a tenant with more agents than that.
+      - name: Agent Hub's fleet tiles count every agent
+        run: npx tsx tests/agent-hub-fleet-counts-every-agent.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

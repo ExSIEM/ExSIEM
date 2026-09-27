@@ -232,6 +232,7 @@ import { registerPlaybookRoutes } from './routes/playbooks';
 import { registerRetentionPolicyRoutes } from './routes/retentionPolicies';
 import { soarPlaybookListHandler, withPlaybookNames } from "./soarPlaybookList";
 import { calculatedRoiMetricsHandler } from "./routes/roiMetrics";
+import { getAllAgentsForTenant } from "./agentFleetQuery";
 import { registerCredentialMonitoringRoutes } from './routes/credentialMonitoring';
 import { registerPerformanceRoutes } from './routes/performance';
 import { registerThreatIntelRoutes } from './routes/threatIntel';
@@ -4891,8 +4892,12 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         staleAfterSecs = Number.isFinite(p) && p > 0 ? p : 300;
       } catch { staleAfterSecs = 300; }
     }
+    // getAllAgentsForTenant (server/agentFleetQuery.ts), not
+    // getAgents({ limit: 1000 }): the fleet tiles below fold over every row
+    // this returns, so a display-page cap here silently undercounted every
+    // tile but the total past 1000 agents.
     const [agentRows, totalAgents] = await Promise.all([
-      storage.getAgents(tenantId, { limit: 1000 }),
+      getAllAgentsForTenant(tenantId),
       storage.getAgentCount(tenantId),
     ]);
     const list = Array.isArray(agentRows) ? (agentRows as any[]) : [];
