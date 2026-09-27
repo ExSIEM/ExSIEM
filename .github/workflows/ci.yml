@@ -3071,6 +3071,9 @@ jobs:
       # The Billing period selector changed nothing but the CSV filename.
       - name: The Billing period selector drives the usage figures
         run: npx tsx tests/billing-period-selector-drives-usage.test.ts
+      # ExQL Explorer's export serialised only the loaded page, not every matched row.
+      - name: The ExQL Explorer export reaches every row
+        run: npx tsx tests/exql-explorer-export-reaches-every-row.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

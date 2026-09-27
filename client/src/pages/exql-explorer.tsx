@@ -141,24 +141,31 @@ function formatCellValue(col: string, val: any): { display: string; isBadge: boo
   return { display, isBadge: false, badgeClass: "" };
 }
 
-// ── CSV export ──────────────────────────────────────────────────────────────
+// ── Export: every row the query matched, not the one loaded page ───────────
+//
+// The results table DISPLAYS PAGE_SIZE (200) rows at a time — "Showing
+// 1-200 of 5,000 results" — but a single /api/exql/execute response can hold
+// far more than that: a plain query with no explicit head/limit/tail pipe
+// falls back to parseExQL's `limit: 1000` default in server/exqlEngine.ts,
+// so the server itself caps at 1,000 rows per call, not 200. The CSV/JSON
+// export used to serialise only result.rows — whatever that single
+// already-loaded response held (up to that server cap) — so a query
+// matching thousands of rows silently wrote a truncated file with no
+// warning. exportAll (below, inside the component) pages through
+// /api/exql/execute the same way the Next button already does — a response
+// at least PAGE_SIZE long means ask for another, starting from what is
+// already loaded — up to EXPORT_MAX_ROWS, and reports the real count. This
+// stays correct however large the server's real per-call cap is: every pipe
+// shape's cap floor sits at or above PAGE_SIZE once a plain query falls back
+// to the 1,000 default, so a response short of PAGE_SIZE is only ever the
+// true last page.
+const EXPORT_MAX_ROWS = 10_000;
 
-function exportCSV(result: ExQLResult) {
-  if (!result.rows.length) return;
-  // csvCell defangs formula prefixes and quotes \r — these are raw log fields.
-  const csv = toCsv(result.columns, result.rows.map(row => result.columns.map(col => row[col])));
-  const blob = new Blob([csv], { type: "text/csv" });
+function downloadBlob(content: string, filename: string, mime: string): void {
+  const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url; a.download = "exql-results.csv"; a.click();
-  URL.revokeObjectURL(url);
-}
-
-function exportJSON(result: ExQLResult) {
-  const blob = new Blob([JSON.stringify(result.rows, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = "exql-results.json"; a.click();
+  a.href = url; a.download = filename; a.click();
   URL.revokeObjectURL(url);
 }
 
@@ -406,6 +413,53 @@ export default function ExQLExplorer() {
     executeMutation.mutate({ q, off: newOffset });
   }, [result, offset, executeMutation.mutate]);
 
+  const [isExporting, setIsExporting] = useState(false);
+  // Accumulate every row the query matched, starting from the page already
+  // loaded, so a re-run of the query for export is never needed. Stops when a
+  // page comes back short of a full PAGE_SIZE (the same "no more data" signal
+  // the pager's own Next button relies on), when a page is empty, or at the
+  // cap — matching the honest-partial-export pattern used for IOC/log exports
+  // elsewhere in this app.
+  const exportAll = useCallback(async (format: "csv" | "json") => {
+    if (!result?.success || isExporting) return;
+    setIsExporting(true);
+    try {
+      let rows = [...result.rows];
+      let columns = result.columns;
+      let off = offset + result.rows.length;
+      let truncated = false;
+      const wholeInOnePage = !!(result.aggregation || result.timechart);
+      if (!wholeInOnePage && result.rows.length >= PAGE_SIZE) {
+        while (rows.length < EXPORT_MAX_ROWS) {
+          const page = await apiJson<ExQLResult>("/api/exql/execute", "POST", { query: queryRef.current.trim(), offset: off });
+          if (!page?.success || page.rows.length === 0) break;
+          rows.push(...page.rows);
+          columns = page.columns;
+          if (page.rows.length < PAGE_SIZE) break;
+          off += page.rows.length;
+        }
+        if (rows.length >= EXPORT_MAX_ROWS) { rows = rows.slice(0, EXPORT_MAX_ROWS); truncated = true; }
+      }
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+      if (format === "csv") {
+        downloadBlob(toCsv(columns, rows.map(row => columns.map(col => row[col]))), `exql-results-${stamp}.csv`, "text/csv");
+      } else {
+        downloadBlob(JSON.stringify(rows, null, 2), `exql-results-${stamp}.json`, "application/json");
+      }
+      toast({
+        title: truncated ? "Export Truncated" : "Export Complete",
+        description: truncated
+          ? `Exported the first ${rows.length.toLocaleString()} matching rows — the export ceiling. Narrow the query to export the rest.`
+          : `Exported ${rows.length.toLocaleString()} row${rows.length === 1 ? "" : "s"} to ${format.toUpperCase()}.`,
+        variant: truncated ? "destructive" : undefined,
+      });
+    } catch (e: any) {
+      toast({ title: "Export Failed", description: e?.message ?? String(e), variant: "destructive" });
+    } finally {
+      setIsExporting(false);
+    }
+  }, [result, offset, isExporting, toast]);
+
   const handlePrevPage = useCallback(() => {
     const q = queryRef.current.trim();
     if (!q || offset === 0) return;
@@ -506,13 +560,13 @@ export default function ExQLExplorer() {
                   <div className="flex items-center gap-2">
                     {result?.success && (
                       <>
-                        <Button size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground hover:text-cyan-400"
-                          onClick={() => exportCSV(result)}>
-                          <Download className="h-3.5 w-3.5 mr-1" /> CSV
+                        <Button size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground hover:text-cyan-400" disabled={isExporting}
+                          onClick={() => void exportAll("csv")} data-testid="button-export-exql-csv">
+                          {isExporting ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Download className="h-3.5 w-3.5 mr-1" />} CSV
                         </Button>
-                        <Button size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground hover:text-cyan-400"
-                          onClick={() => exportJSON(result)}>
-                          <Download className="h-3.5 w-3.5 mr-1" /> JSON
+                        <Button size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground hover:text-cyan-400" disabled={isExporting}
+                          onClick={() => void exportAll("json")} data-testid="button-export-exql-json">
+                          {isExporting ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Download className="h-3.5 w-3.5 mr-1" />} JSON
                         </Button>
                       </>
                     )}
