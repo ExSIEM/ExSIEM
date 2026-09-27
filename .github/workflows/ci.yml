@@ -3042,6 +3042,12 @@ jobs:
       # "on this page", and bulk Close — terminal — fired on one click.
       - name: The offense bulk selection is page-scoped and bulk Close asks first
         run: npx tsx tests/offense-bulk-selection-is-page-scoped.test.ts
+      # Editing a trap or deleting a token refreshed only its own list, so Total/Active Traps lagged.
+      - name: The deception cards follow the action
+        run: npx tsx tests/deception-cards-follow-the-action.test.ts
+      # Live Logs' Export serialised the whole buffer, ignoring the filters on screen.
+      - name: The Live Logs export is what is on screen
+        run: npx tsx tests/live-logs-export-is-what-you-see.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

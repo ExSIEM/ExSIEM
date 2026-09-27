@@ -180,7 +180,7 @@ async function main() {
     "an unrouted type says exactly that, rather than passing as delivered");
   ok(traceFor("sms-oncall").some((l) => /Twilio requires accountSid, authToken, fromNumber and toNumber/.test(l)),
     "an SMS channel with only a phone number reports its missing credentials");
-  ok(traceFor("sms-fully-config").some((l) => /Twilio API error|fetch|ENOTFOUND|timeout|blocked/i.test(l)),
+  ok(traceFor("sms-fully-config").some((l) => /Twilio API error|fetch|ENOTFOUND|timeout|blocked|refused|proxy/i.test(l)),
     "a fully-configured SMS channel reaches the Twilio sender — the request is actually attempted");
   ok(traceFor("push-oncall").some((l) => /web push not initialised|no device has subscribed/.test(l)),
     "a push channel reaching no device says which of the two reasons applies");
@@ -188,7 +188,9 @@ async function main() {
     "an email channel with no recipient is reported");
   ok(traceFor("webhook-no-url").some((l) => /no URL configured/i.test(l)),
     "a webhook channel with no URL is reported");
-  ok(traceFor("slack-real").some((l) => /Slack API error/.test(l)),
+  // With no egress (a sandbox proxy refusing CONNECT) the send still reaches the
+  // sender and reports the refusal; either wording proves the attempt was made.
+  ok(traceFor("slack-real").some((l) => /Slack API error|refused|proxy|ENOTFOUND|timeout/i.test(l)),
     "the pre-existing Slack failure reporting is unchanged");
 
   // A disabled channel must still be skipped entirely — the fix must not turn

@@ -44,6 +44,9 @@ const SITES: Array<[string, string, string]> = [
   ["federated-search", "onDelete(instance.id)", "search instance"],
   ["federated-search", "deleteMutation.mutate(inst.id)", "search instance"],
   ["ai-task-assignments", "deleteMutation.mutate(assignment.id)", "task assignment"],
+  ["data-export", "deleteMutation.mutate(wh.id)", "webhook"],
+  ["data-export", "deleteMutation.mutate(d.id)", "OTLP drain"],
+  ["notifications", "deleteChannelMutation.mutate(channel.id)", "notification channel"],
 ];
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -69,8 +72,21 @@ console.log("\n=== a bulk purge asks too ===");
   ok(!/onClick=\{\(\) => deleteMutation\.mutate\(30\)\}/.test(src), "…and the one-click form is gone");
 }
 
+console.log("\n=== the other one-click irreversibles ask first too ===");
+{
+  // Revoking a single agent's key: the bulk path had a dialog, the row button did not.
+  const ag = read("client/src/pages/agents.tsx");
+  ok(/onClick=\{\(\) => \{ if \(confirm\(`Revoke access for agent "\$\{agent\.hostname \?\? agent\.id\}"\? Its API key is revoked and it can no longer send logs\. This cannot be undone\.`\)\) onRevoke\(agent\.id\); \}\}/.test(ag), "agents: the row's Revoke Access asks first, naming the host");
+  ok(!/onClick=\{\(\) => onRevoke\(agent\.id\)\}/.test(ag), "…and the one-click form is gone");
+  // "Clear all" learned searches is tenant-wide: every analyst's, in one click.
+  const ls = read("client/src/pages/log-search.tsx");
+  ok(/onClick=\{\(\) => \{ if \(confirm\(`Clear all \$\{learnedSearches\.length\} learned searches for this tenant\? This cannot be undone\.`\)\) clearLearnedMutation\.mutate\(\); \}\}/.test(ls), "log-search: Clear all learned searches asks first, with the count");
+  ok(!/onClick=\{\(\) => clearLearnedMutation\.mutate\(\)\}/.test(ls), "…and the one-click form is gone");
+}
+
 console.log("\n=== README ===");
 ok(/Deleting a rule, feed, decoy, access rule, data field, monitored domain, search instance or task assignment asks first/.test(read("README.md")), "README says so");
+ok(/Revoke Access on a single agent asks first/.test(read("README.md")) && /Clear all\*\* learned searches asks first/.test(read("README.md")) && /Deleting a webhook or a drain asks first/.test(read("README.md")) && /Deleting a notification channel asks first/.test(read("README.md")), "…and for the agent key, learned searches, webhooks/drains and notification channels");
 
 console.log(`\n${"═".repeat(60)}\n  deletes-ask-first: ${passed} passed, ${failed} failed\n${"═".repeat(60)}`);
 if (failed) { for (const f of failures) console.log(`  ✗ ${f}`); process.exitCode = 1; }

@@ -367,7 +367,7 @@ export default function Notifications() {
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => deleteChannelMutation.mutate(channel.id)}
+                        onClick={() => { if (confirm(`Delete notification channel "${channel.name}"? This cannot be undone.`)) deleteChannelMutation.mutate(channel.id); }}
                         disabled={deleteChannelMutation.isPending || !isAdmin}
                         title={adminOnly}
                         className="text-red-600 hover:text-red-700"

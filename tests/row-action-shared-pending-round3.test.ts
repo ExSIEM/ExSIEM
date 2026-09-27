@@ -127,9 +127,10 @@ console.log("\n=== 4. assets.tsx — per-asset and per-segment Delete ===");
 console.log("\n=== 5. data-export.tsx — per-webhook and per-drain Delete ===");
 {
   const src = read("client/src/pages/data-export.tsx");
-  ok(/onClick=\{\(\) => deleteMutation\.mutate\(wh\.id\)\}\s*disabled=\{deleteMutation\.isPending && deleteMutation\.variables === wh\.id\}/.test(src),
+  // The click now asks first (deletes-ask-first); the scoping is the same.
+  ok(/onClick=\{\(\) => \{ if \(confirm\(`Delete webhook "\$\{wh\.name\}"\? This cannot be undone\.`\)\) deleteMutation\.mutate\(wh\.id\); \}\}\s*disabled=\{deleteMutation\.isPending && deleteMutation\.variables === wh\.id\}/.test(src),
     "webhook Delete is scoped to its own webhook");
-  ok(/onClick=\{\(\) => deleteMutation\.mutate\(d\.id\)\} disabled=\{deleteMutation\.isPending && deleteMutation\.variables === d\.id\}/.test(src),
+  ok(/onClick=\{\(\) => \{ if \(confirm\(`Delete OTLP drain "\$\{d\.name\}"\? This cannot be undone\.`\)\) deleteMutation\.mutate\(d\.id\); \}\} disabled=\{deleteMutation\.isPending && deleteMutation\.variables === d\.id\}/.test(src),
     "OTLP drain Delete is scoped to its own drain");
   ok(!/mutate\((wh|d)\.id\)\}\s*disabled=\{deleteMutation\.isPending\}/.test(src), "…the bare row flags are gone (the HEC panel's single Delete correctly stays)");
 }

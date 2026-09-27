@@ -1488,7 +1488,7 @@ export default function LogSearchPage() {
                     variant="ghost"
                     size="sm"
                     className="text-red-600 hover:text-red-700"
-                    onClick={() => clearLearnedMutation.mutate()}
+                    onClick={() => { if (confirm(`Clear all ${learnedSearches.length} learned searches for this tenant? This cannot be undone.`)) clearLearnedMutation.mutate(); }}
                     disabled={clearLearnedMutation.isPending}
                     data-testid="clear-learned"
                   >
