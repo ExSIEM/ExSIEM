@@ -18,6 +18,7 @@ import { storage } from "../storage";
 import { parseCsvTable } from "@shared/csvRecords";
 import { insertNetworkAssetSchema, patchNetworkAssetSchema } from "@shared/schema";
 import { sql } from "drizzle-orm";
+import type { NetworkAssetFilter } from "../networkAssetFilter";
 import { createChildLogger } from "../logger";
 
 const routeLog = createChildLogger("routes:network-assets");
@@ -28,7 +29,21 @@ export function registerNetworkAssetRoutes(app: Express): void {
 async function handleGetNetworkAssets(req: any, res: any) {
   try {
     const tenantId = (req as any).tenantId;
-    const assets = await storage.getNetworkAssets(tenantId ?? undefined);
+    // ?search (name/hostname/IP/MAC/owner), ?segmentId, ?limit (1..1000, default
+    // 1000) and ?offset, with X-Total-Count for the filtered population. The
+    // page used to receive the newest 1,000 as a bare array and render them all.
+    const q = req.query ?? {};
+    const filter: NetworkAssetFilter = {
+      search: typeof q.search === "string" ? q.search.trim() : "",
+      segmentId: typeof q.segmentId === "string" && q.segmentId !== "all" ? q.segmentId : undefined,
+      limit: Math.min(Math.max(parseInt(q.limit as string, 10) || 1000, 1), 1000),
+      offset: Math.max(parseInt(q.offset as string, 10) || 0, 0),
+    };
+    const [assets, total] = await Promise.all([
+      storage.getNetworkAssets(tenantId ?? undefined, filter),
+      storage.countNetworkAssets(tenantId ?? undefined, filter),
+    ]);
+    res.setHeader("X-Total-Count", String(total));
 
     // Join the latest risk score per asset so the UI can render the
     // riskScore / riskCategory badge without a second request. The

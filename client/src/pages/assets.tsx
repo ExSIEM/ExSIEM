@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useRole } from "@/hooks/useRole";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
@@ -17,7 +17,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { importOutcome } from "@/lib/importOutcome";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import { insertNetworkAssetSchema, insertNetworkSegmentSchema, type NetworkAsset, type InsertNetworkAsset, type NetworkSegment, type InsertNetworkSegment } from "@shared/schema";
 import { 
   Server, 
@@ -155,9 +155,42 @@ export default function AssetsPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: assets = [], isLoading: assetsLoading, isError: assetsError } = useQuery<NetworkAsset[]>({
-    queryKey: ["/api/network-assets"],
+  // The search box and the segment filter go to the server. The page used to
+  // receive the newest 1,000 assets and render every one of them, filtering by
+  // segment in the browser: on a larger estate the rest were silently gone and
+  // nothing could be found by name or IP. The term is debounced; the list
+  // pages by offset and reads X-Total-Count.
+  const [assetSearch, setAssetSearch] = useState("");
+  const [assetTerm, setAssetTerm] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setAssetTerm(assetSearch.trim()), 300);
+    return () => clearTimeout(t);
+  }, [assetSearch]);
+  const ASSET_PAGE = 50;
+  const {
+    data: assetPages, isLoading: assetsLoading, isError: assetsError,
+    fetchNextPage: fetchMoreAssets, hasNextPage: hasMoreAssets, isFetchingNextPage: isFetchingMoreAssets,
+  } = useInfiniteQuery<{ items: NetworkAsset[]; total: number }>({
+    // Prefix-matches the ["/api/network-assets"] invalidations the mutations fire.
+    queryKey: ["/api/network-assets", "paged", selectedSegment, assetTerm],
+    queryFn: async ({ pageParam }) => {
+      const params = new URLSearchParams({ limit: String(ASSET_PAGE), offset: String(pageParam) });
+      if (selectedSegment !== "all") params.set("segmentId", selectedSegment);
+      if (assetTerm) params.set("search", assetTerm);
+      const r = await apiRequest(`/api/network-assets?${params}`, "GET");
+      if (!r.ok) throw new Error(`Failed to fetch assets: ${r.status}`);
+      const items = await r.json();
+      const total = parseInt(r.headers.get("X-Total-Count") || "0", 10);
+      return { items: Array.isArray(items) ? items : [], total: Number.isFinite(total) ? total : 0 };
+    },
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, p) => n + p.items.length, 0);
+      return last.items.length === ASSET_PAGE && loaded < last.total ? loaded : undefined;
+    },
   });
+  const assets = useMemo(() => assetPages?.pages.flatMap((p) => p.items) ?? [], [assetPages]);
+  const assetsTotal = assetPages?.pages[0]?.total ?? assets.length;
 
   const { data: segments = [], isLoading: segmentsLoading, isError: segmentsError } = useQuery<NetworkSegment[]>({
     queryKey: ["/api/network-segments"],
@@ -350,9 +383,8 @@ export default function AssetsPage() {
   const isEndpointAsset = (asset: NetworkAsset) =>
     asset.assetType === "server" || asset.assetType === "workstation";
 
-  const filteredAssets = selectedSegment === "all"
-    ? assets 
-    : assets.filter(asset => asset.segmentId === selectedSegment);
+  // The server did the segment filtering and the searching; these are its rows.
+  const filteredAssets = assets;
 
   const getAssetIcon = (assetType: string) => {
     const Icon = ASSET_TYPE_ICONS[assetType as keyof typeof ASSET_TYPE_ICONS] || HardDrive;
@@ -1005,6 +1037,18 @@ export default function AssetsPage() {
                   ))}
                 </SelectContent>
               </Select>
+              <Input
+                placeholder="Search name, hostname, IP, MAC or owner…"
+                value={assetSearch}
+                onChange={(e) => setAssetSearch(e.target.value)}
+                className="max-w-sm"
+                data-testid="input-asset-search"
+              />
+              {assetsTotal > filteredAssets.length && (
+                <span className="text-xs text-muted-foreground" data-testid="assets-shown-of-total">
+                  Showing {filteredAssets.length} of {assetsTotal} assets
+                </span>
+              )}
             </div>
 
             <div className="grid gap-4">
@@ -1117,16 +1161,25 @@ export default function AssetsPage() {
                   </CardContent>
                 </Card>
               ))}
+              {hasMoreAssets && (
+                <div className="flex justify-center pt-2">
+                  <Button variant="outline" size="sm" onClick={() => void fetchMoreAssets()} disabled={isFetchingMoreAssets} data-testid="button-load-more-assets">
+                    {isFetchingMoreAssets ? "Loading…" : `Load ${Math.min(ASSET_PAGE, assetsTotal - filteredAssets.length)} more (${assetsTotal - filteredAssets.length} on the server)`}
+                  </Button>
+                </div>
+              )}
 
-              {filteredAssets.length === 0 && (
+              {filteredAssets.length === 0 && !assetsLoading && (
                 <Card>
                   <CardContent className="flex flex-col items-center justify-center py-16">
                     <HardDrive className="h-12 w-12 text-muted-foreground mb-4" />
                     <h3 className="text-lg font-semibold mb-2">No Assets Found</h3>
                     <p className="text-muted-foreground text-center mb-4">
-                      {selectedSegment === "all" 
-                        ? "Start building your asset inventory by adding your first network asset."
-                        : "No assets found in the selected segment."
+                      {assetTerm
+                        ? "No assets match that search."
+                        : selectedSegment === "all"
+                          ? "Start building your asset inventory by adding your first network asset."
+                          : "No assets found in the selected segment."
                       }
                     </p>
                     <Button onClick={() => setAssetDialogOpen(true)}>

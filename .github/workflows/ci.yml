@@ -3014,6 +3014,10 @@ jobs:
       # browser; on a larger tenant the rest could not be found. The route now takes ?search.
       - name: The UEBA user search reaches every profile
         run: npx tsx tests/ueba-user-search-reaches-every-row.test.ts
+      # /api/network-assets answered the newest 1,000 as a bare array and the Assets page
+      # rendered them all with only a segment filter; a larger estate silently lost the rest.
+      - name: The asset list searches and pages on the server
+        run: npx tsx tests/asset-list-reaches-every-row.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

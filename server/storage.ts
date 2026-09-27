@@ -1,5 +1,6 @@
 import { createChildLogger } from "./logger";
 import { uebaProfileWhere } from "./uebaProfileFilter";
+import { networkAssetWhere, type NetworkAssetFilter } from "./networkAssetFilter";
 import { rmSync } from "fs";
 import { invalidateIngestAuthCache } from "./ingestAuthCache";
 import type { VulnerabilityOverview } from "@shared/vulnerabilityOverview";
@@ -436,7 +437,8 @@ export interface IStorage {
 
   // Network asset operations
   createNetworkAsset(asset: InsertNetworkAsset): Promise<NetworkAsset>;
-  getNetworkAssets(tenantId?: string): Promise<NetworkAsset[]>;
+  getNetworkAssets(tenantId?: string, filter?: NetworkAssetFilter): Promise<NetworkAsset[]>;
+  countNetworkAssets(tenantId?: string, filter?: NetworkAssetFilter): Promise<number>;
   getNetworkAsset(id: string): Promise<NetworkAsset | undefined>;
   getNetworkAssetByHostname(tenantId: string, hostname: string): Promise<NetworkAsset | undefined>;
   updateNetworkAsset(id: string, asset: Partial<NetworkAsset>): Promise<NetworkAsset>;
@@ -2929,14 +2931,12 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Network Assets operations
-  async getNetworkAssets(tenantId?: string): Promise<NetworkAsset[]> {
-    if (tenantId) {
-      return await db.select().from(networkAssets)
-        .where(eq(networkAssets.tenantId, tenantId))
-        .orderBy(desc(networkAssets.createdAt))
-        .limit(1000);
-    }
-    return await db.select().from(networkAssets).orderBy(desc(networkAssets.createdAt)).limit(1000);
+  async getNetworkAssets(tenantId?: string, f?: NetworkAssetFilter): Promise<NetworkAsset[]> {
+    return await db.select().from(networkAssets).where(networkAssetWhere(tenantId, f)).orderBy(desc(networkAssets.createdAt), desc(networkAssets.id)).limit(f?.limit ?? 1000).offset(f?.offset ?? 0);
+  }
+  async countNetworkAssets(tenantId?: string, f?: NetworkAssetFilter): Promise<number> {
+    const [r] = await db.select({ n: count() }).from(networkAssets).where(networkAssetWhere(tenantId, f));
+    return Number(r?.n ?? 0);
   }
 
   async createNetworkAsset(asset: InsertNetworkAsset): Promise<NetworkAsset> {
@@ -8987,6 +8987,7 @@ export class MemStorage implements IStorage {
   async deleteDashboardWidgets(_dashboardId: string): Promise<void> {}
   async createNetworkAsset(_a: any): Promise<any> { throw new Error("Not implemented"); }
   async getNetworkAssets(_tenantId: string, _filter?: any): Promise<any[]> { return []; }
+  async countNetworkAssets(_tenantId?: string, _filter?: any): Promise<number> { return 0; }
   async getNetworkAsset(_id: string): Promise<any> { return undefined; }
   async getNetworkAssetByHostname(_tenantId: string, _hostname: string): Promise<any> { return undefined; }
   async updateNetworkAsset(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
