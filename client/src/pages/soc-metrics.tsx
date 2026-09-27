@@ -299,7 +299,7 @@ function LeaderboardTab({
   // The route falls back to the All Time board when the requested period has
   // no standings yet, and says which it answered in X-Leaderboard-Period. Read
   // it, so "This Month" never shows all-time standings without saying so.
-  const { data: board, isLoading } = useQuery<{ entries: LeaderboardEntry[]; answeredPeriod: string }>({
+  const { data: board, isLoading, isError: boardError } = useQuery<{ entries: LeaderboardEntry[]; answeredPeriod: string }>({
     queryKey: ["/api/soc-metrics/leaderboard", period],
     queryFn: async () => {
       const r = await apiRequest(`/api/soc-metrics/leaderboard?period=${period}`, "GET");
@@ -346,6 +346,12 @@ function LeaderboardTab({
         <div className="flex items-center justify-center h-40 text-muted-foreground">
           <Loader2 className="w-5 h-5 animate-spin mr-2" />
           Loading leaderboard...
+        </div>
+      ) : boardError ? (
+        // A failed fetch is not an empty board: "No analyst activity yet" on a
+        // 500 reads as an all-clear.
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-6 text-center text-sm text-destructive" data-testid="leaderboard-error">
+          Could not load the leaderboard. Retry, or check the server log.
         </div>
       ) : (leaderboard as LeaderboardEntry[]).length === 0 ? (
         // An empty board is the correct state for a tenant whose analysts have
@@ -846,7 +852,7 @@ export default function SOCMetrics() {
     retry: false,
   });
 
-  const { data: teamSummary, isLoading: teamLoading } = useQuery<TeamSummary>({
+  const { data: teamSummary, isLoading: teamLoading, isError: teamError } = useQuery<TeamSummary>({
     queryKey: ["/api/soc-metrics/team-summary"],
     queryFn: () => apiJson("/api/soc-metrics/team-summary"),
     retry: false,
@@ -987,6 +993,10 @@ export default function SOCMetrics() {
                     <div className="flex items-center justify-center h-40 text-muted-foreground">
                       <Loader2 className="w-5 h-5 animate-spin mr-2" />
                       Loading team data...
+                    </div>
+                  ) : teamError ? (
+                    <div className="text-center py-12 text-destructive" data-testid="team-summary-error">
+                      <p className="text-sm">Could not load team data. Retry, or check the server log.</p>
                     </div>
                   ) : teamSummary ? (
                     <TeamPerformanceTab teamSummary={teamSummary} />

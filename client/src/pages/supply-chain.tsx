@@ -248,7 +248,7 @@ export default function SupplyChainPage() {
     queryKey: ["/api/supply-chain/allowlist"],
   });
 
-  const { data: scanHistory = [] } = useQuery<ScanHistory[]>({
+  const { data: scanHistory = [], isError: scanHistoryError } = useQuery<ScanHistory[]>({
     queryKey: ["/api/supply-chain/scan-history"],
     refetchInterval: 120_000,
   });
@@ -518,7 +518,11 @@ export default function SupplyChainPage() {
                   <CardTitle className="text-sm font-semibold">Scan History</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {scanHistory.length === 0 ? (
+                  {scanHistoryError ? (
+                    <div className="h-48 flex items-center justify-center text-destructive text-sm" data-testid="scan-history-error">
+                      Could not load scan history. Retry, or check the server log.
+                    </div>
+                  ) : scanHistory.length === 0 ? (
                     <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">
                       No scans recorded yet. Click "Scan Now" to run the first scan.
                     </div>

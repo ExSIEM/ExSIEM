@@ -450,7 +450,7 @@ export default function CommunityIntel() {
     enabled: activeTab === "trending",
   });
 
-  const { data: contribData, isLoading: contribLoading } = useQuery<ContributionsResponse>({
+  const { data: contribData, isLoading: contribLoading, isError: contribError } = useQuery<ContributionsResponse>({
     queryKey: ["/api/community/contributions", contribPage],
     queryFn: () => apiJson(`/api/community/contributions?page=${contribPage}&limit=25`),
     enabled: activeTab === "contributions",
@@ -1028,6 +1028,10 @@ export default function CommunityIntel() {
                       {contribLoading ? (
                         <div className="flex items-center justify-center py-12">
                           <RefreshCw className="h-5 w-5 animate-spin text-muted-foreground" />
+                        </div>
+                      ) : contribError ? (
+                        <div className="flex flex-col items-center py-12 text-destructive gap-2" data-testid="contributions-error">
+                          <p className="text-sm">Could not load contributions. Retry, or check the server log.</p>
                         </div>
                       ) : !contribData?.data?.length ? (
                         <div className="flex flex-col items-center py-12 text-muted-foreground gap-2">

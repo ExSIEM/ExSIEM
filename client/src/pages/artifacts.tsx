@@ -169,7 +169,7 @@ export default function ArtifactsPage() {
   const CLOSED_FETCH = 200;
   const closedStatusParam = offenseStatusFilter === "all" ? "resolved,closed,false_positive" : offenseStatusFilter;
   const {
-    data: closedPages, fetchNextPage: fetchMoreClosed, hasNextPage: hasMoreClosed, isFetchingNextPage: isFetchingMoreClosed,
+    data: closedPages, isError: closedError, fetchNextPage: fetchMoreClosed, hasNextPage: hasMoreClosed, isFetchingNextPage: isFetchingMoreClosed,
   } = useInfiniteQuery<{ items: Offense[]; total: number }>({
     queryKey: ["/api/offenses", "closed-for-artifacts", closedStatusParam, closedSearch],
     queryFn: async ({ pageParam }) => {
@@ -696,7 +696,11 @@ export default function ArtifactsPage() {
                 </CardHeader>
                 <CardContent>
                   <div className="space-y-4">
-                    {filteredClosedOffenses.length === 0 ? (
+                    {closedError ? (
+                      <div className="text-center py-12 text-destructive" data-testid="closed-offenses-error">
+                        <p className="text-sm">Could not load closed offenses. Retry, or check the server log.</p>
+                      </div>
+                    ) : filteredClosedOffenses.length === 0 ? (
                       <div className="text-center py-12">
                         <Archive className="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400 mb-4" />
                         <p className="text-lg font-medium text-muted-foreground">No closed offenses found</p>
