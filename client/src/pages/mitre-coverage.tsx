@@ -415,7 +415,16 @@ function StrongTechRows({ techs }: { techs: (TechniqueData & { tacticName: strin
   );
 }
 
-function StrongCoverageTable({ tactics }: { tactics: TacticData[] }) {
+function StrongCoverageTable({ tactics, failed }: { tactics: TacticData[]; failed?: boolean }) {
+  // Outside the rules view the page renders this table with `tactics ?? []`
+  // when the coverage fetch fails, so a 500 read as "No alert data yet".
+  if (failed) {
+    return (
+      <div className="text-center py-12 text-destructive" data-testid="strong-coverage-error">
+        <p className="text-sm">Could not load coverage data. Retry, or check the server log.</p>
+      </div>
+    );
+  }
   const strongTechs = tactics
     .flatMap((tactic) =>
       tactic.techniques
@@ -1283,7 +1292,7 @@ export default function MitreCoverage() {
                   </p>
                 </CardHeader>
                 <CardContent>
-                  <StrongCoverageTable tactics={coverage?.tactics ?? []} />
+                  <StrongCoverageTable tactics={coverage?.tactics ?? []} failed={!!error} />
                 </CardContent>
               </Card>
             </TabsContent>
