@@ -51,7 +51,9 @@ ok(pack.length > 100_000, `the shipped pack is substantial (${pack.length} bytes
 // ── 2. The Playbooks tab no longer filters out template-flagged playbooks ────
 ok(!/playbooks\.filter\(\(p\)\s*=>\s*!p\.isTemplate\)/.test(page),
   "the Playbooks tab no longer renders `playbooks.filter((p) => !p.isTemplate)` (the defect)");
-ok(/const\s+visiblePlaybooks\s*=\s*playbooks\.filter/.test(page),
+// The search, category and state filters moved to the route (tests/soar-playbook-
+// list-reaches-every-row pins them), so the loaded page IS the visible list.
+ok(/const\s+visiblePlaybooks\s*=\s*playbooks;/.test(page),
   "a visiblePlaybooks list is derived for the Playbooks tab");
 ok(!/visiblePlaybooks[\s\S]{0,400}?!p\.isTemplate/.test(page),
   "visiblePlaybooks does not exclude template-flagged playbooks");
@@ -61,7 +63,7 @@ ok(/\{visiblePlaybooks\.map\(\(playbook\)/.test(page),
 // ── 3. The blank-panel hole is closed ───────────────────────────────────────
 ok(/visiblePlaybooks\.length\s*===\s*0/.test(page),
   "an empty state is keyed on the list actually rendered, not only on the raw list");
-ok(/Showing \{visiblePlaybooks\.length\} of \{playbooks\.length\}/.test(page),
+ok(/Showing \{visiblePlaybooks\.length\} of \{playbooksTotal\}/.test(page),
   "the tab states how many of the total playbooks are being shown, so a filter can never look like 'nothing exists'");
 
 // ── 4. Filters exist, because the shipped pack is ~50 playbooks per tenant ───
@@ -70,7 +72,8 @@ ok(/setPlaybookCategoryFilter/.test(page), "the Playbooks tab has a category fil
 ok(/setPlaybookStatusFilter/.test(page), "the Playbooks tab has an enabled/disabled filter");
 
 // ── 5. Templates tab is database-backed, not six invented names ─────────────
-ok(/const\s+templatePlaybooks\s*=\s*playbooks\.filter\(\(p\)\s*=>\s*p\.isTemplate\)/.test(page),
+ok(/const\s+templatePlaybooks\s*=\s*templateRows\.filter\(\(p\)\s*=>\s*p\.isTemplate\)/.test(page) &&
+   /queryFn: \(\) => apiJson<Playbook\[\]>\("\/api\/soar\/playbooks\?template=true&limit=500"\)/.test(page),
   "the template library is derived from the tenant's real template-flagged playbooks");
 ok(/\{templatePlaybooks\.map\(\(template\)/.test(page),
   "the Templates tab renders those real templates");
@@ -94,7 +97,9 @@ ok(!/\{playbookCategories\.find\(\(c\)\s*=>\s*c\.value === playbook\.category\)\
   "the card no longer renders a bare `?.label` lookup that yields an empty badge for unmapped categories");
 ok(/const\s+categoryLabel\s*=/.test(page) && /humanizeEnum/.test(page),
   "an explicit categoryLabel with a humanising fallback exists");
-ok(/const\s+categoryOptions\s*=\s*Array\.from\(new Set\(playbooks\.map/.test(page),
+// Estate-wide from /api/soar/playbooks/stats (the list is a filtered page now),
+// plus whatever the loaded page carries.
+ok(/const\s+categoryOptions\s*=\s*Array\.from\(new Set\(\[\.\.\.\(pbStats\?\.categories \?\? \[\]\), \.\.\.playbooks\.map/.test(page),
   "the category filter is populated from the categories that actually occur, so every playbook is reachable");
 
 // ── 7. Every category badge tone has a dark-mode variant ────────────────────

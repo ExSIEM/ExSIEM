@@ -229,6 +229,7 @@ import { isAllowedFetchUrl, upload } from './routes/shared';
 import { registerOriRoutes } from './routes/ori';
 import { registerPlaybookRoutes } from './routes/playbooks';
 import { registerRetentionPolicyRoutes } from './routes/retentionPolicies';
+import { soarPlaybookListHandler, withPlaybookNames } from "./soarPlaybookList";
 import { registerCredentialMonitoringRoutes } from './routes/credentialMonitoring';
 import { registerPerformanceRoutes } from './routes/performance';
 import { registerThreatIntelRoutes } from './routes/threatIntel';
@@ -17979,16 +17980,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // SOAR PLAYBOOKS API
   // ==========================================
 
-  app.get("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const playbooks = await storage.getSoarPlaybooks(tenantId);
-      res.json(playbooks);
-    } catch (error: any) {
-      routeLog.error(`Error fetching playbooks: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch playbooks" });
-    }
-  });
+  app.get("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, soarPlaybookListHandler);
 
   // Registered BEFORE /:id so "stats" is not matched as a playbook id.
   //
@@ -18008,7 +18000,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           COUNT(*) FILTER (WHERE COALESCE(execution_count,0) = 0)::int AS never_run,
           COALESCE(SUM(execution_count), 0)::int                     AS total_executions,
           COALESCE(SUM(success_count), 0)::int                       AS total_successes,
-          COALESCE(SUM(failure_count), 0)::int                       AS total_failures
+          COALESCE(SUM(failure_count), 0)::int                       AS total_failures,
+          ARRAY(SELECT DISTINCT category FROM soar_playbooks WHERE tenant_id = ${tenantId} AND category <> '' ORDER BY 1) AS categories
         FROM soar_playbooks
         WHERE tenant_id = ${tenantId}
       `);
@@ -18026,6 +18019,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         totalExecutions,
         totalSuccesses,
         totalFailures: Number(r.total_failures) || 0,
+        categories: Array.isArray(r.categories) ? r.categories.map(String) : [],
         successRate: totalExecutions > 0 ? Math.round((totalSuccesses / totalExecutions) * 100) : 0,
       });
     } catch (error: any) {
@@ -18867,10 +18861,10 @@ Be specific, actionable, and concise. Use security terminology.`;
           .where(and(...conds))
           .orderBy(desc(soarPlaybookExecutions.createdAt))
           .limit(status && !caseId && !entityId ? 1000 : 100);
-        return res.json(rows);
+        return res.json(await withPlaybookNames(rows));
       }
       const executions = await storage.getSoarPlaybookExecutions(playbookId, tenantId);
-      res.json(executions);
+      res.json(await withPlaybookNames(executions));
     } catch (error: any) {
       routeLog.error(`Error fetching executions: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch executions" });

@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiJson, queryClient } from "@/lib/queryClient";
+import { DETECTION_EVENT, UNWIRED_EVENTS, webhookIsWired } from "@shared/dataExportEvents";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -79,6 +80,10 @@ const AVAILABLE_EVENTS = [
   { id: "log.critical",    label: "Log — Critical" },
   { id: "log.warning",     label: "Log — Warning" },
 ];
+// Only the detection tap has a live publisher (shared/dataExportEvents.ts is the
+// one truth for the server and this page). A webhook subscribed only to the
+// others is skipped by the server; the picker says so, and so does the row.
+const PUBLISHED_LABEL = AVAILABLE_EVENTS.find((e) => e.id === DETECTION_EVENT)?.label ?? DETECTION_EVENT;
 
 const FORMAT_OPTIONS: Array<{ value: "json" | "cef" | "leef"; label: string }> = [
   { value: "json",  label: "JSON" },
@@ -195,7 +200,7 @@ function AddWebhookDialog({ open, onClose }: AddWebhookDialogProps) {
           </div>
           <div className="space-y-2">
             <Label className="text-foreground/80">Events</Label>
-            <p className="text-xs text-muted-foreground">Leave all unchecked to receive every event.</p>
+            <p className="text-xs text-muted-foreground">Leave all unchecked to receive every published event.</p>
             <div className="grid grid-cols-2 gap-2">
               {AVAILABLE_EVENTS.map((ev) => (
                 <div key={ev.id} className="flex items-center gap-2">
@@ -207,10 +212,16 @@ function AddWebhookDialog({ open, onClose }: AddWebhookDialogProps) {
                   />
                   <Label htmlFor={`ev-${ev.id}`} className="text-foreground/80 font-normal cursor-pointer">
                     {ev.label}
+                    {UNWIRED_EVENTS.has(ev.id) && <span className="ml-1 text-xs text-muted-foreground">(not published yet)</span>}
                   </Label>
                 </div>
               ))}
             </div>
+            {events.length > 0 && !webhookIsWired(events) && (
+              <p className="text-xs text-amber-600 dark:text-amber-400" data-testid="webhook-events-unwired">
+                This webhook would receive nothing: only {PUBLISHED_LABEL} is published today. Tick it too, or leave every event unchecked.
+              </p>
+            )}
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button
@@ -375,6 +386,11 @@ function WebhooksTab() {
                               {ev}
                             </Badge>
                           ))
+                        )}
+                        {!webhookIsWired(Array.isArray(wh.events) ? wh.events : []) && (
+                          <Badge variant="destructive" className="text-xs" title={`Only ${PUBLISHED_LABEL} is published today, and this webhook is not subscribed to it.`} data-testid="webhook-receives-nothing">
+                            receives nothing
+                          </Badge>
                         )}
                       </div>
                     </TableCell>

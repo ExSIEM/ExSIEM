@@ -1,5 +1,5 @@
-import { useState, useCallback, useEffect, useRef } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,7 +18,7 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { useRole } from "@/hooks/useRole";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import { relativeTime } from "@/lib/relativeTime";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -108,6 +108,8 @@ interface PlaybookStats {
   totalSuccesses: number;
   totalFailures: number;
   successRate: number;
+  /** Every category in the estate, for the filter — not just those on the loaded page. */
+  categories?: string[];
 }
 
 interface PlaybookStep {
@@ -135,9 +137,14 @@ interface Execution {
   totalSteps: number;
   stepsFailed: number;
   errorMessage: string;
+  /** From the server, so a run names its playbook whatever the page has loaded. */
+  playbookName?: string | null;
 }
 
 // ─── Static data ──────────────────────────────────────────────────────────────
+
+/** Playbooks tab page size. */
+const PLAYBOOK_PAGE = 50;
 
 const actionTypes = [
   { value: "block_ip", label: "Block IP Address", icon: Shield },
@@ -1295,10 +1302,46 @@ export default function SoarPlaybooksPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: playbooksData = [], isLoading, isError: playbooksError } = useQuery<Playbook[]>({
-    queryKey: ["/api/soar/playbooks"],
+  // The list is searched, filtered and paged on the server. The bare route
+  // answers the newest 200 per tenant, and this tab used to run its search
+  // box and filters over that page in the browser — so a playbook beyond the
+  // 200 was armed (the engine never consults the list) but nothing here could
+  // find, toggle or disable it. The term is debounced; the previous rows stay
+  // while the next search loads.
+  const [debouncedPlaybookSearch, setDebouncedPlaybookSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedPlaybookSearch(playbookSearch.trim()), 300);
+    return () => clearTimeout(t);
+  }, [playbookSearch]);
+  const {
+    data: playbookPages, isLoading, isError: playbooksError, fetchNextPage, hasNextPage, isFetchingNextPage,
+  } = useInfiniteQuery<{ items: Playbook[]; total: number }>({
+    queryKey: ["/api/soar/playbooks", "paged", debouncedPlaybookSearch, playbookCategoryFilter, playbookStatusFilter],
+    queryFn: async ({ pageParam }) => {
+      const params = new URLSearchParams({ limit: String(PLAYBOOK_PAGE), offset: String(pageParam) });
+      if (debouncedPlaybookSearch) params.set("search", debouncedPlaybookSearch);
+      if (playbookCategoryFilter !== "all") params.set("category", playbookCategoryFilter);
+      if (playbookStatusFilter !== "all") params.set("enabled", String(playbookStatusFilter === "enabled"));
+      const res = await apiRequest(`/api/soar/playbooks?${params}`, "GET");
+      const data = await res.json();
+      const total = parseInt(res.headers.get("X-Total-Count") || "0", 10);
+      return { items: Array.isArray(data) ? data : [], total: Number.isFinite(total) ? total : 0 };
+    },
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, p) => n + p.items.length, 0);
+      return last.items.length === PLAYBOOK_PAGE && loaded < last.total ? loaded : undefined;
+    },
+    placeholderData: (prev) => prev,
   });
-  const playbooks = Array.isArray(playbooksData) ? playbooksData : [];
+  const playbooks = useMemo(() => playbookPages?.pages.flatMap((p) => p.items) ?? [], [playbookPages]);
+  const playbooksTotal = playbookPages?.pages[0]?.total ?? playbooks.length;
+  const playbookFiltersActive = debouncedPlaybookSearch !== "" || playbookCategoryFilter !== "all" || playbookStatusFilter !== "all";
+  // The template library is estate-wide, not a page of the filtered list.
+  const { data: templateRows = [] } = useQuery<Playbook[]>({
+    queryKey: ["/api/soar/playbooks", "templates"],
+    queryFn: () => apiJson<Playbook[]>("/api/soar/playbooks?template=true&limit=500"),
+  });
 
   // The health strip is estate-wide and must NOT be folded over `playbooks` —
   // that list caps at 200 per tenant (createdAt DESC), so the counts topped out
@@ -1571,11 +1614,9 @@ export default function SoarPlaybooksPage() {
   useEffect(() => {
     try { localStorage.setItem("soar-density", density); } catch { /* storage unavailable */ }
   }, [density]);
-  // activePlaybooks stays a local filter — it drives the visible LIST, where
-  // showing the loaded page is correct. Every number in the health strip comes
-  // from the SQL-counted stats above; deliberately not recomputed here so the
-  // capped fold cannot creep back in.
-  const activePlaybooks = playbooks.filter((p) => p.isEnabled);
+  // Every number in the health strip comes from the SQL-counted stats above;
+  // deliberately not recomputed from the loaded page so the capped fold cannot
+  // creep back in.
   const totalExecutions = pbStats?.totalExecutions;
   // A plain number, not number|undefined: the tone/icon expressions below are
   // pinned verbatim by tests/soar-console-ui.test.ts, which guards a real defect
@@ -1593,22 +1634,13 @@ export default function SoarPlaybooksPage() {
   // does not consult isTemplate before running a playbook, so hiding template-
   // flagged rows from this tab left armed automation (isolate_host, block_ip,
   // disable_user) running with no way for an operator to see or disable it.
-  const visiblePlaybooks = playbooks.filter((p) => {
-    if (playbookCategoryFilter !== "all" && p.category !== playbookCategoryFilter) return false;
-    if (playbookStatusFilter === "enabled" && !p.isEnabled) return false;
-    if (playbookStatusFilter === "disabled" && p.isEnabled) return false;
-    const q = playbookSearch.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      p.name.toLowerCase().includes(q) ||
-      (p.description || "").toLowerCase().includes(q) ||
-      p.category.toLowerCase().includes(q)
-    );
-  });
-  const templatePlaybooks = playbooks.filter((p) => p.isTemplate);
+  // The search, category and state filters are applied by the route (see the
+  // paged query above), so what is loaded is what is shown.
+  const visiblePlaybooks = playbooks;
+  const templatePlaybooks = templateRows.filter((p) => p.isTemplate);
   // Offer the categories that actually occur, not just the five authoring
   // choices — otherwise most of the shipped pack is unfilterable.
-  const categoryOptions = Array.from(new Set(playbooks.map((p) => p.category).filter(Boolean)))
+  const categoryOptions = Array.from(new Set([...(pbStats?.categories ?? []), ...playbooks.map((p) => p.category)].filter(Boolean)))
     .sort((a, b) => categoryLabel(a).localeCompare(categoryLabel(b)));
 
   const openVisualBuilder = (playbook: Playbook) => {
@@ -1960,7 +1992,7 @@ export default function SoarPlaybooksPage() {
                   <p>Failed to load playbooks. Please refresh the page.</p>
                 </CardContent>
               </Card>
-            ) : playbooks.length === 0 ? (
+            ) : playbooksTotal === 0 && !playbookFiltersActive ? (
               <Card>
                 <CardContent className="p-12 text-center">
                   <Zap className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
@@ -2009,7 +2041,7 @@ export default function SoarPlaybooksPage() {
                     control next to the list it reflows. */}
                 <div className="flex items-center justify-between gap-3">
                   <p className="text-sm text-muted-foreground" data-testid="playbook-visible-count">
-                    Showing {visiblePlaybooks.length} of {playbooks.length} playbook{playbooks.length === 1 ? "" : "s"}
+                    Showing {visiblePlaybooks.length} of {playbooksTotal} playbook{playbooksTotal === 1 ? "" : "s"}
                   </p>
                   <div className="flex items-center rounded-lg border border-border p-0.5" role="group" aria-label="Row density">
                     {([["comfortable", Rows3, "Comfortable"], ["compact", AlignJustify, "Compact"]] as const).map(([mode, Icon, label]) => (
@@ -2039,7 +2071,7 @@ export default function SoarPlaybooksPage() {
                       <Search className="h-10 w-10 mx-auto text-muted-foreground mb-4" />
                       <h3 className="text-lg font-medium mb-2">No playbooks match these filters</h3>
                       <p className="text-muted-foreground mb-4">
-                        {playbooks.length} playbook{playbooks.length === 1 ? " exists" : "s exist"} — clear the search or filters to see them.
+                        {pbStats?.total ?? 0} playbook{(pbStats?.total ?? 0) === 1 ? " exists" : "s exist"} — clear the search or filters to see them.
                       </p>
                       <Button
                         variant="outline"
@@ -2241,6 +2273,13 @@ export default function SoarPlaybooksPage() {
                 })}
               </div>
                 )}
+                {hasNextPage && (
+                  <div className="flex justify-center">
+                    <Button variant="outline" size="sm" onClick={() => void fetchNextPage()} disabled={isFetchingNextPage} data-testid="button-load-more-playbooks">
+                      {isFetchingNextPage ? "Loading…" : `Load more (${visiblePlaybooks.length} of ${playbooksTotal})`}
+                    </Button>
+                  </div>
+                )}
               </>
             )}
           </TabsContent>
@@ -2289,7 +2328,7 @@ export default function SoarPlaybooksPage() {
                             {execution.status === "waiting_approval" && <Clock className="h-4 w-4 text-amber-500" />}
                           </span>
                           <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-medium">{playbook?.name || "Unknown Playbook"}</p>
+                            <p className="truncate text-sm font-medium">{execution.playbookName || playbook?.name || "Unknown Playbook"}</p>
                             <p className="truncate text-xs text-muted-foreground">
                               {execution.triggerSource} trigger
                               {started && <> · <span title={started.toLocaleString()}>{relativeTime(started)}</span></>}

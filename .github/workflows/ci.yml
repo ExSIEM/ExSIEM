@@ -3055,6 +3055,13 @@ jobs:
       # Log Sources searched its newest 500 in the browser though the route takes ?search.
       - name: The log-source search reaches every row
         run: npx tsx tests/log-sources-search-reaches-every-row.test.ts
+      # The SOAR Playbooks tab searched the newest 200 in the browser; a run of an older
+      # playbook read "Unknown Playbook".
+      - name: The SOAR playbook list reaches every row, and a run names its playbook
+        run: npx tsx tests/soar-playbook-list-reaches-every-row.test.ts
+      # Data Export offered three webhook events nothing publishes, without saying so.
+      - name: The webhook event picker says which events are published
+        run: npx tsx tests/webhook-picker-says-what-is-published.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

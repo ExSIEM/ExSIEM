@@ -18,6 +18,7 @@ import { requireAdmin } from "./rbac";
 import { isAllowedWebhookUrl } from "./integrationService";
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { encryptField, decryptField, isEncrypted } from "./security";
+import { DETECTION_EVENT, webhookIsWired } from "@shared/dataExportEvents";
 import { setAllOtlpDestinations, markDrainKindsLoaded, isValidExportEndpoint, severityNumber, alertsToOtlpLogs, alertsToWebhookPayload, type OtlpDestination, type WebhookFormat, type ExportKind, type ExportableAlert } from "./otlpExporter";
 
 /**
@@ -120,11 +121,10 @@ async function ensureTables(): Promise<void> {
   `);
 }
 
-// The live detection tap publishes `alert.created`. A webhook drain that selected
-// ONLY other event types isn't served by this tap — say so out loud rather than
-// leaving the operator to wonder why nothing arrives.
-const DETECTION_EVENT = "alert.created";
-const UNWIRED_EVENTS = new Set(["offense.created", "log.critical", "log.warning"]);
+// The live detection tap publishes DETECTION_EVENT (shared/dataExportEvents.ts —
+// the Data Export page reads the same module, so its picker and this tap agree).
+// A webhook drain that selected ONLY other event types isn't served by this tap —
+// say so out loud rather than leaving the operator to wonder why nothing arrives.
 // Warn once per drain id, not on every 60s refresh.
 const warnedUnwiredDrains = new Set<string>();
 
@@ -198,8 +198,7 @@ async function doRefreshExportDrains(): Promise<void> {
       // must include the detection event or the drain isn't for us. The REST API
       // historically accepted broader names ("all", "alert") — honor them as
       // detection-wired rather than silently dead-lettering API-created drains.
-      const wired = events.length === 0 ||
-        events.includes(DETECTION_EVENT) || events.includes("all") || events.includes("alert");
+      const wired = webhookIsWired(events);
       if (!wired) {
         if (!warnedUnwiredDrains.has(String(r.id))) {
           warnedUnwiredDrains.add(String(r.id)); // once per drain, not every refresh
