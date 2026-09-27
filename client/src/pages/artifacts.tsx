@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Slider } from "@/components/ui/slider";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import { 
   Target, 
   Search, 
@@ -155,11 +155,40 @@ export default function ArtifactsPage() {
   // The Closed Offenses tab needs closed rows specifically. /api/offenses with no
   // filter returns the newest 500 of ANY status, so on a tenant with hundreds of
   // open offenses, filtering that page client-side made closed ones vanish from
-  // this tab entirely. Ask the server for the closed statuses directly.
-  const { data: closedOffensesData = [] } = useQuery<Offense[]>({
-    queryKey: ["/api/offenses", "closed-for-artifacts"],
-    queryFn: () => apiJson("/api/offenses?status=resolved,closed,false_positive&limit=200"),
+  // this tab entirely. Ask the server for the closed statuses directly — and
+  // for the SEARCH and the status filter too: the tab used to fetch the newest
+  // 200 closed offenses and search them in the browser, so "Closed Offenses
+  // (200)" was the cap, not the count, and an older closed offense could not
+  // be found. The term is debounced; the list pages by offset and reads
+  // X-Total-Count.
+  const [closedSearch, setClosedSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setClosedSearch(searchQuery.trim()), 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+  const CLOSED_FETCH = 200;
+  const closedStatusParam = offenseStatusFilter === "all" ? "resolved,closed,false_positive" : offenseStatusFilter;
+  const {
+    data: closedPages, fetchNextPage: fetchMoreClosed, hasNextPage: hasMoreClosed, isFetchingNextPage: isFetchingMoreClosed,
+  } = useInfiniteQuery<{ items: Offense[]; total: number }>({
+    queryKey: ["/api/offenses", "closed-for-artifacts", closedStatusParam, closedSearch],
+    queryFn: async ({ pageParam }) => {
+      const params = new URLSearchParams({ status: closedStatusParam, limit: String(CLOSED_FETCH), offset: String(pageParam) });
+      if (closedSearch) params.set("search", closedSearch);
+      const r = await apiRequest(`/api/offenses?${params}`, "GET");
+      if (!r.ok) throw new Error(`Failed to fetch closed offenses: ${r.status}`);
+      const items = await r.json();
+      const total = parseInt(r.headers.get("X-Total-Count") || "0", 10);
+      return { items: Array.isArray(items) ? items : [], total: Number.isFinite(total) ? total : 0 };
+    },
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, p) => n + p.items.length, 0);
+      return last.items.length === CLOSED_FETCH && loaded < last.total ? loaded : undefined;
+    },
   });
+  const closedOffensesData = useMemo(() => closedPages?.pages.flatMap((p) => p.items) ?? [], [closedPages]);
+  const closedTotal = closedPages?.pages[0]?.total ?? closedOffensesData.length;
 
   const updateArtifactMutation = useMutation({
     mutationFn: async ({ id, data }: { id: string; data: Partial<OffenseArtifact> }) => {
@@ -251,15 +280,8 @@ export default function ArtifactsPage() {
   const MAX_RENDERED_ARTIFACTS = 100;
   const visibleArtifacts = filteredArtifacts.slice(0, MAX_RENDERED_ARTIFACTS);
 
-  const filteredClosedOffenses = closedOffenses.filter((offense: Offense) => {
-    const matchesSearch = 
-      (offense.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      offense.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      offense.category?.toLowerCase().includes(searchQuery.toLowerCase());
-    
-    const matchesStatus = offenseStatusFilter === "all" || offense.status === offenseStatusFilter;
-    return matchesSearch && matchesStatus;
-  });
+  // The server did the searching and the status filtering; these are its rows.
+  const filteredClosedOffenses = closedOffenses;
 
   const getSeverityColor = (severity: string) => {
     switch (severity?.toLowerCase()) {
@@ -442,7 +464,7 @@ export default function ArtifactsPage() {
               </TabsTrigger>
               <TabsTrigger value="offenses" className="flex items-center gap-2" data-testid="tab-closed-offenses">
                 <Archive className="h-4 w-4" />
-                Closed Offenses ({closedOffenses.length})
+                Closed Offenses ({closedTotal > closedOffenses.length ? `${closedOffenses.length} of ${closedTotal}` : closedOffenses.length})
               </TabsTrigger>
             </TabsList>
 
@@ -669,7 +691,7 @@ export default function ArtifactsPage() {
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
                     <Archive className="h-5 w-5" />
-                    Closed Offenses ({filteredClosedOffenses.length})
+                    Closed Offenses ({closedTotal > filteredClosedOffenses.length ? `${filteredClosedOffenses.length} of ${closedTotal}` : filteredClosedOffenses.length})
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
@@ -745,6 +767,13 @@ export default function ArtifactsPage() {
                           </div>
                         </div>
                       ))
+                    )}
+                    {hasMoreClosed && (
+                      <div className="flex justify-center pt-2">
+                        <Button variant="outline" size="sm" onClick={() => void fetchMoreClosed()} disabled={isFetchingMoreClosed} data-testid="button-load-more-closed-offenses">
+                          {isFetchingMoreClosed ? "Loading…" : `Load ${Math.min(CLOSED_FETCH, closedTotal - closedOffenses.length)} more (${closedTotal - closedOffenses.length} on the server)`}
+                        </Button>
+                      </div>
                     )}
                   </div>
                 </CardContent>

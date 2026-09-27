@@ -3002,6 +3002,10 @@ jobs:
       # interval, refuses while busy) and toasted "Poll Complete — 0 feeds polled".
       - name: Poll All Feeds polls, and says what it skipped or why it did not run
         run: npx tsx tests/poll-all-feeds-tells-the-truth.test.ts
+      # Artifacts' Closed Offenses tab fetched the newest 200 closed offenses and searched
+      # them in the browser: "(200)" was the cap, not the count, and older ones were unfindable.
+      - name: The Closed Offenses tab searches and pages on the server
+        run: npx tsx tests/closed-offenses-tab-reaches-every-row.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

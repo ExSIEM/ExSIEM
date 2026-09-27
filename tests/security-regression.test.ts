@@ -11309,7 +11309,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // Filtering the default newest-500-of-any-status page client-side made closed
   // offenses vanish once a tenant carried enough open ones.
   const art = stripComments(read("client/src/pages/artifacts.tsx"));
-  ok(/status=resolved,closed,false_positive/.test(art) &&
+  // (Since the tab pages and searches server-side too, the statuses ride a
+  // URLSearchParams `status` entry rather than a literal query string.)
+  ok(/closedStatusParam = offenseStatusFilter === "all" \? "resolved,closed,false_positive"/.test(art) &&
+     /status: closedStatusParam/.test(art) &&
      !/offenses\.filter\(\(o: Offense\) => closedStatuses\.includes/.test(art),
     "artifacts.tsx: the closed tab queries closed statuses server-side");
 
