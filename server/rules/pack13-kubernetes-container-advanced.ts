@@ -215,10 +215,33 @@ export const RULES_PACK13: SeedRule[] = [
   },
   {
     name: "Exposed Internal Service on Internet",
-    description: "Detects internal services inadvertently exposed to the internet through misconfiguration.",
+    description:
+      "An internal service was given a public front door. In a Kubernetes estate that is one API call — a Service changed from ClusterIP to LoadBalancer or NodePort — and the port says whether it matters: 443 is a website, 6379 is the cache with the session tokens in it. `kubectl proxy --address=0.0.0.0` does the same thing to the whole API, unauthenticated, in one command.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(internal.*service.*exposed.*internet|management.*port.*internet.*facing|admin.*interface.*public.*internet|internal.*API.*exposed.*public|firewall.*rule.*allow.*internal.*internet.*expose|cloud.*security.*group.*internal.*public.*expose)" },
+      // WHAT THIS REPLACED: six prose chains — `internal.*service.*exposed.*internet`,
+      // `admin.*interface.*public.*internet` — waiting for a cluster to editorialise
+      // about its own exposure. Kubernetes writes an audit record, not an opinion.
+      //
+      // MEASURED against the whole library, and the parser had to be fixed first:
+      // `requestObject.spec` was discarded, so a Service becoming a LoadBalancer
+      // composed as `K8s Audit update services/redis ns=prod user=jdoe code=200` —
+      // identical, to the character, to the update that changes it back, and with no
+      // port either. Nothing in the library could tell the exposure from the
+      // remediation because the only difference never reached a rule.
+      //
+      // THE PORT IS THE DISCRIMINATOR, and it has to be: `type=LoadBalancer` on 443
+      // is how every website on Kubernetes is served, and alerting on it would make
+      // this rule noise. On 6379, 5432, 3306, 27017, 9200, 2379 or a kubelet port it
+      // is a data store answering the internet. A NodePort is the same exposure by a
+      // different mechanism.
+      { field: "message", operator: "regex", value: "(?i)(type=(?:LoadBalancer|NodePort)[^\\n]{0,60}ports=[^\\n]{0,40}\\b(?:6379|5432|3306|1433|27017|9200|9300|11211|2379|5601|10250|10255|23|445|3389|5984|8086|9042)\\b|ports=[^\\n]{0,40}\\b(?:6379|5432|3306|1433|27017|9200|11211|2379|10250|10255)\\b[^\\n]{0,60}type=(?:LoadBalancer|NodePort)|kubectl[\\s_-]?proxy[^\\n]{0,60}--address[=\\s]{1,3}0\\.0\\.0\\.0|--accept-hosts[=\\s]{1,3}[^\\n]{0,10}\\.\\*|anonymous-auth[=\\s]{1,3}true|insecure-port[=\\s]{1,3}(?!0\\b)\\d)" },
+      // THERE IS NO `type=ClusterIP` NEGATION, though the remediation is the same
+      // audit verb on the same object. One was written and removing it again left
+      // the whole suite green: the positive requires `type=LoadBalancer` or
+      // `type=NodePort`, and the parser emits the request object's type once, so a
+      // record that says ClusterIP cannot reach it. A condition that cannot be shown
+      // to change an outcome is decoration. The remediation decoy stays in the gate.
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

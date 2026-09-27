@@ -2060,12 +2060,42 @@ export function parseKubeAuditJson(obj: any): NormalizedLog | null {
   const code = obj.responseStatus?.code ?? obj.statusCode ?? 0;
   const srcIp = Array.isArray(obj.sourceIPs) ? obj.sourceIPs[0] : (obj.sourceIPs ?? "");
   const lvl: "error" | "warn" | "info" = (Number(code) >= 400) || /delete|exec|escalat/i.test(verb) ? "warn" : "info";
+  // THE REQUEST OBJECT IS WHERE THE SECURITY CONTENT OF A K8S AUDIT EVENT LIVES,
+  // and it was thrown away. A Service being changed from ClusterIP to LoadBalancer
+  // — the single action that puts an internal service on the internet — composed
+  // as:
+  //
+  //   K8s Audit update services/redis ns=prod user=jdoe src= code=200
+  //
+  // identical, to the character, to the update that changes it BACK. Measured: no
+  // rule in the library could tell the two apart, because the only difference was
+  // `requestObject.spec.type`, which never reached the message. The same held for
+  // the port, so `redis` on 6379 and `web` on 443 were also indistinguishable.
+  //
+  // Only the few fields that decide whether an event is a finding are read —
+  // service type, the ports, privileged containers, hostNetwork and hostPID — and
+  // each is named the way the manifest names it, so a rule reads what an operator
+  // would type.
+  const spec = obj.requestObject?.spec;
+  const svcType = typeof spec?.type === "string" ? spec.type : "";
+  const ports = Array.isArray(spec?.ports)
+    ? spec.ports.map((x: any) => x?.port ?? x?.containerPort).filter((x: any) => x != null).slice(0, 6).join(",")
+    : "";
+  const containers = Array.isArray(spec?.containers) ? spec.containers : [];
+  const privileged = containers.some((c: any) => c?.securityContext?.privileged === true);
+  const specBits = [
+    svcType ? `type=${svcType}` : "",
+    ports ? `ports=${ports}` : "",
+    privileged ? "privileged=true" : "",
+    spec?.hostNetwork === true ? "hostNetwork=true" : "",
+    spec?.hostPID === true ? "hostPID=true" : "",
+  ].filter(Boolean).join(" ");
   return {
     timestamp: obj.requestReceivedTimestamp ? vendorTime(obj.requestReceivedTimestamp) : obj.stageTimestamp ? vendorTime(obj.stageTimestamp) : new Date(),
     source: "kube-apiserver",
     level: lvl,
     category: "security",
-    message: `K8s Audit ${verb} ${resource}/${name} ns=${namespace} user=${user} src=${srcIp} code=${code}`,
+    message: `K8s Audit ${verb} ${resource}/${name} ns=${namespace} user=${user} src=${srcIp} code=${code}${specBits ? ` ${specBits}` : ""}`,
     user: safeUser(user),
     sourceIp: safeIp(String(srcIp)),
     // A 403 Forbidden on `create pods` in a production namespace is a

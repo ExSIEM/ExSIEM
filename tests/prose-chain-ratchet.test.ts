@@ -23,7 +23,12 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch. Two left the class — the data-store rule, rewritten
+// The count as of this batch. Two left the class — the exposed-internal-service
+// rule, rewritten from `internal.*service.*exposed.*internet` onto the Kubernetes
+// audit record (once the parser stopped discarding the request spec), and the
+// personal-accounts rule, rewritten onto the app-instance tag both proxies write.
+//
+// Before that, in 2.1349.0: two left the class — the data-store rule, rewritten
 // from `cassandra.*no.*auth` onto the audit record that GRANTS anonymous access,
 // and the database rule, rewritten from `database.*connection.*non-whitelisted`
 // onto the peer address every server names when it accepts a connection.
@@ -51,7 +56,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 322;
+const BASELINE = 320;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

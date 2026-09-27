@@ -3,6 +3,108 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1351.0] - 2026-09-27
+
+### Fixed
+
+- **The audit record for exposing a service was identical to the record for
+  un-exposing it.** A Kubernetes Service changed from `ClusterIP` to `LoadBalancer` is
+  the one API call that gives an internal service a public front door. The parser
+  discarded `requestObject.spec`, so both the exposure and the remediation composed as:
+
+  ```
+  K8s Audit update services/redis ns=prod user=jdoe src= code=200
+  ```
+
+  — no type, no port, character-for-character the same string. Measured: nothing in the
+  library could tell them apart, because the only difference never reached a rule.
+
+  The parser now reads the few fields that decide whether an event is a finding —
+  `type=`, `ports=`, and a pod's `privileged`, `hostNetwork` and `hostPID` — each named
+  the way a manifest names it, so a rule reads what an operator would type. Not the
+  whole request object: only what a rule has to test.
+
+- **`Exposed Internal Service on Internet` reads them, and the port is the
+  discriminator.** Its six prose chains (`internal.*service.*exposed.*internet`,
+  `admin.*interface.*public.*internet`) waited for a cluster to editorialise about its
+  own exposure; Kubernetes writes an audit record, not an opinion. `type=LoadBalancer`
+  on 443 is how every website on Kubernetes is served and would make this rule noise;
+  on 6379, 5432, 27017, 9200, 2379 or a kubelet port it is a data store answering the
+  internet. A `NodePort` is the same exposure by another mechanism, `kubectl proxy
+  --address=0.0.0.0` (or `--accept-hosts=.*`) is it applied to the whole API in one
+  command, and `anonymous-auth=true` is it applied to the node.
+
+- **The company's files going to somebody's own mailbox raised nothing.** `Employee
+  Transferring Files to Personal Accounts` wanted `work.*data.*gmail.*personal` — a
+  proxy to know the account is the employee's own *and* to say so in that word order.
+  What a proxy says instead is which **tenant** the app was used against, and that is a
+  field both Netskope and Zscaler write.
+
+  Measured: a 2 MB customer spreadsheet uploaded to `app="Gmail" instance_id=personal`
+  raised nothing, and neither did the Zscaler record naming the destination identity
+  outright (`login=jdoe@gmail.com`). The only record that raised anything at all was an
+  8 MB attachment mailed to the employee's own address — and what it raised was a
+  branch of `High-Volume Email Sending`, a threshold rule counting a hundred messages,
+  which is a different finding entirely.
+
+  Same app, the company's instance or somebody's own, is the whole point of that tag.
+  `instance_id=corp.example` stays quiet, a personal mailbox merely **read** stays quiet
+  (data coming in is not data going out), and the mail branch requires a corporate
+  sender, a consumer recipient and a payload — so a four-kilobyte note to the same
+  address is not an exfiltration and an ordinary message to a supplier is untouched.
+
+### A new lead, found because this batch added mail records to the corpus
+
+`npm run rules:pivots` went from 3 leads to 4, and the new one is a pre-existing defect
+these fixtures exposed rather than anything this batch changed. **`High-Volume Email
+Sending` counts a hundred messages per `user`, and `user` resolves on none of the
+postfix records.** Diagnosed by hand rather than guessed:
+
+- postfix's `smtp` delivery line names the **recipient** (`to=<…>`), not the sender, so
+  there is no sender in it to resolve;
+- postfix's `qmgr` line **does** carry `from=<jdoe@corp.example>` — and the parser does
+  not read it into `user`, so that is a second gap, in the parser;
+- an Exchange Online `Send` record resolves the sender fine.
+
+So the rule works for a Microsoft 365 customer and buckets every outbound message of a
+postfix customer's estate into one empty bucket. That is two fixes in two files and it
+is left for a focused batch rather than folded into this one; recording it is the point
+of the audit.
+
+### Verification
+
+Gate 918, and six mutations shown red and restored: ignoring the port and taking any
+LoadBalancer, forgetting the `kubectl proxy` bind, dropping the mail branch's size
+floor, dropping the personal-mailbox download negation, forgetting the app-instance tag
+altogether, and making the parser discard the request spec again.
+
+**One condition was deleted rather than shipped.** A `type=ClusterIP` negation looked
+like it protected the remediation, but removing it left the suite green: the positive
+requires `LoadBalancer` or `NodePort` and the parser emits the type once, so a ClusterIP
+record cannot reach it. The remediation decoy stays in the gate to prove the positive
+alone is enough.
+
+**And three assertions were rewritten after the mutations showed them passing on a
+neighbour's evidence.** `--address=0.0.0.0` and `--accept-hosts=.*` are separate
+branches that the full `kubectl proxy` command line satisfies together, so removing
+either left the suite green; each now has a record only it can carry. That is the third
+batch in a row where a mutation exposed a weak assertion rather than a weak rule, which
+is the pass earning its keep.
+
+Measured on this build: efficacy **1397/1397**; false positives **0.00%** over 92,100
+clean events from a reseeded run, with six new decoys; threshold-bench false positives
+**0** with its positive control firing; multiplicity **1.38** at coverage **1266**;
+PROVEN **758 → 761**, UNTESTED **564 → 561**; prose chains **322 → 320**. `rules:verify`,
+`rules:collide`, `rules:deadbranch` and `rules:healthy` are clean, `parsers:claims`
+reports no parser mis-claim causing a rule to fire, and `tests/parser-universe.test.ts`
+passes 1,695 assertions against the changed Kubernetes parser. The security-regression
+gate is at 12,318 assertions.
+
+Not exercised here: Docker, a live ClickHouse and any real provider key. No live
+Kubernetes cluster, Netskope or Zscaler tenant was available; the records above are the
+documented shapes of those products' own events, run through this product's parsers and
+engine.
+
 ## [2.1350.0] - 2026-09-26
 
 ### Fixed

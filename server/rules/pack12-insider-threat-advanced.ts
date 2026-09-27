@@ -86,7 +86,28 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects employees uploading corporate data to personal cloud accounts or email addresses.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(corporate.*file.*personal.*email|work.*data.*gmail.*personal|corporate.*upload.*personal.*dropbox|work.*file.*icloud.*personal|sensitive.*data.*personal.*cloud.*upload|corporate.*data.*personal.*account.*transfer)" },
+      // WHAT THIS REPLACED: six prose chains — `work.*data.*gmail.*personal`,
+      // `corporate.*upload.*personal.*dropbox` — which require a proxy to know that
+      // the account is the employee's own and to say so in that word order. It says
+      // neither; it says which TENANT the app was used against, and that is a field.
+      //
+      // MEASURED, against the whole library: a 2 MB customer spreadsheet uploaded to
+      // a personal Gmail tenant (`app="Gmail" instance_id=personal`) raised NOTHING,
+      // and so did the Zscaler record naming the destination identity outright
+      // (`login=jdoe@gmail.com`). The one record that raised anything was an 8 MB
+      // attachment mailed to the employee's own gmail.com address, and what it
+      // raised was a branch of `High-Volume Email Sending` — a threshold rule
+      // counting a hundred messages, which is a different finding entirely.
+      //
+      // Netskope and Zscaler both tag the app instance, which is the whole point of
+      // that field: the same app, used against the company's tenant or somebody's
+      // own. `instance_id=corp.example` stays quiet; `personal` does not. The mail
+      // branch requires a CORPORATE sender and a consumer recipient, so an ordinary
+      // message to a supplier is untouched.
+      { field: "message", operator: "regex", value: "(?i)((?:instance(?:_id|_name)?|tenant)[\"':=\\s]{1,4}\"?personal\\b|(?:login|dest_user|recipient)[\"':=\\s]{1,4}\"?[^\\s@\"']{1,64}@(?:gmail|yahoo|hotmail|outlook|proton(?:mail)?|aol|gmx|icloud|mail)\\.(?:com|me|ru|co\\.uk)|to[=:<\\s]{1,3}[^\\s@\"'<]{1,64}@(?:gmail|yahoo|hotmail|outlook|proton(?:mail)?|aol|icloud)\\.(?:com|me)[^\\n]{0,120}(?:size|numbytes|bytes)[=:\\s]{1,3}\\d{6,})" },
+      // Data coming IN is not data going out, and a personal mailbox read at lunch
+      // is not an exfiltration.
+      { field: "message", operator: "not_regex", value: "(?i)(activity[\"':=\\s]{1,4}\"?Download|\\bDownload\\b[^\\n]{0,20}app|status[=:\\s]{1,3}(?:bounced|deferred|rejected))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 15,

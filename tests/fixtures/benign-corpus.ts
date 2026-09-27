@@ -2492,6 +2492,20 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // the attack and differ only in the value, which is exactly the shape a rule
   // fires on by accident — an alert on the administrator who turned the setting
   // OFF is worse than no alert at all.
+  // A website on Kubernetes, a service being taken back to private, and an email to
+  // a supplier. The port and the tenant are the whole discrimination here.
+  { id: "k8s-web-loadbalancer-443", bucket: "clean", why: "A Service given a LoadBalancer on 443 — how every website on Kubernetes is served. The port is what separates this from the cache on 6379.",
+    line: `{"kind":"Event","verb":"update","user":{"username":"jdoe"},"objectRef":{"resource":"services","namespace":"prod","name":"web-{i}"},"requestObject":{"spec":{"type":"LoadBalancer","ports":[{"port":443}]}},"responseStatus":{"code":200}}` },
+  { id: "k8s-service-back-to-clusterip", bucket: "clean", why: "…and a service taken BACK to ClusterIP, which is the remediation and the same audit verb on the same object.",
+    line: `{"kind":"Event","verb":"update","user":{"username":"jdoe"},"objectRef":{"resource":"services","namespace":"prod","name":"redis-{i}"},"requestObject":{"spec":{"type":"ClusterIP","ports":[{"port":6379}]}},"responseStatus":{"code":200}}` },
+  { id: "kubectl-proxy-localhost", bucket: "clean", why: "`kubectl proxy` on the default loopback bind, which is how every operator reads a dashboard.",
+    line: `<13>Sep 28 10:1{i} k8s1 kubectl: kubectl proxy --port=800{i} by jdoe` },
+  { id: "gmail-corporate-tenant-upload", bucket: "clean", why: "An attachment composed in the company's OWN Gmail tenant. Same app, different instance — which is the whole point of that field.",
+    line: `<13>Sep 28 10:2{i} proxy1 netskope: user=jdoe{i}@corp.example activity=Upload app="Gmail" instance_id=corp.example url=https://mail.google.com/mail/u/0/?compose=new object=quote.pdf numbytes=20480{i} action=allow` },
+  { id: "mail-to-supplier", bucket: "clean", why: "An ordinary message to a supplier's own domain, which is most of what a mail server does all day.",
+    line: `<13>Sep 28 10:3{i} mail1 postfix/smtp: 4B2C{i}: to=<supplier@vendor.example>, relay=mx.vendor.example[203.0.113.60]:25, status=sent (250 OK) size=20480{i}` },
+  { id: "gmail-personal-download", bucket: "clean", why: "A personal mailbox READ at lunch. Data coming in is not data going out.",
+    line: `<13>Sep 28 10:4{i} proxy1 netskope: user=jdoe{i}@corp.example activity=Download app="Gmail" instance_id=personal url=https://mail.google.com/mail/u/1/ object=receipt.pdf numbytes=5120{i} action=allow` },
   // The data stores answering the people they are supposed to, and the security
   // that refused somebody. A refusal is the control working.
   { id: "es-anonymous-denied", bucket: "clean", why: "Elasticsearch REFUSING an anonymous request. That is its security working, and it was raising two CRITICALs while the record granting anonymous access raised nothing.",

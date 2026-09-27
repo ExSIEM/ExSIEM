@@ -24434,6 +24434,99 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 918. A public front door on an internal service, and the tenant nobody read ─
+//
+// The Kubernetes audit record for a Service becoming a LoadBalancer composed as
+// `K8s Audit update services/redis ns=prod user=jdoe code=200` — identical, to the
+// character, to the update that changes it BACK, and with no port either, because
+// `requestObject.spec` was discarded by the parser. Nothing in the library could
+// tell the exposure from the remediation.
+{
+  const compile918 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `918: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `918: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const ex = compile918("server/rules/pack13-kubernetes-container-advanced.ts", "Exposed Internal Service on Internet");
+  const pa = compile918("server/rules/pack12-insider-threat-advanced.ts", "Employee Transferring Files to Personal Accounts");
+
+  // THE PARSER FIRST: without the spec, the two records below are the same string.
+  {
+    const audit = (name: string, type: string, port: number) =>
+      parseLogLine(`{"kind":"Event","verb":"update","user":{"username":"jdoe"},"objectRef":{"resource":"services","namespace":"prod","name":"${name}"},"requestObject":{"spec":{"type":"${type}","ports":[{"port":${port}}]}},"responseStatus":{"code":200}}`);
+    const exposed = String(audit("redis", "LoadBalancer", 6379)?.message ?? "");
+    const fixed = String(audit("redis", "ClusterIP", 6379)?.message ?? "");
+    ok(/type=LoadBalancer/.test(exposed) && /ports=6379/.test(exposed),
+      `918: the k8s parser carries the service type and the port  [${exposed}]`);
+    ok(exposed !== fixed,
+      "918: …so the exposure and the remediation are no longer the same string, which is why neither could be detected");
+    // Not everything in the request object — only the fields that decide whether an
+    // event is a finding, named the way a manifest names them.
+    const pod = String(parseLogLine('{"kind":"Event","verb":"create","user":{"username":"jdoe"},"objectRef":{"resource":"pods","namespace":"prod","name":"x"},"requestObject":{"spec":{"hostNetwork":true,"hostPID":true,"containers":[{"securityContext":{"privileged":true}}]}},"responseStatus":{"code":201}}')?.message ?? "");
+    ok(/privileged=true/.test(pod) && /hostNetwork=true/.test(pod) && /hostPID=true/.test(pod),
+      `918: …and a pod's privileged, hostNetwork and hostPID reach the message too  [${pod}]`);
+  }
+
+  for (const [line, want, why] of [
+    ["K8s Audit update services/redis ns=prod user=jdoe code=200 type=LoadBalancer ports=6379", true,
+      "a Redis service given a public load balancer — the cache with the session tokens in it"],
+    ["K8s Audit update services/db ns=prod user=jdoe code=200 type=NodePort ports=5432", true,
+      "…and a NodePort on PostgreSQL, which is the same exposure by another mechanism"],
+    ["kubectl proxy --address=0.0.0.0 --accept-hosts=.* --port=8001 by jdoe", true,
+      "…and kubectl proxy bound to every interface, which exposes the whole API unauthenticated"],
+    // The two halves of that command are separate branches, and the full line
+    // satisfies both — so each needs a record only it can carry, or removing one
+    // leaves the suite green on the strength of the other.
+    ["kubectl proxy --address=0.0.0.0 --port=8001 by jdoe", true,
+      "…the bind on its own, without the host filter being relaxed"],
+    ["kubectl proxy --accept-hosts=.* --port=8001 by jdoe", true,
+      "…and the host filter relaxed on its own, which is the other half of the same exposure"],
+    ["kubelet: anonymous-auth=true readOnlyPort=10255", true, "…and a kubelet that authenticates nobody"],
+    ["K8s Audit update services/web ns=prod user=jdoe code=200 type=LoadBalancer ports=443", false,
+      "a website on 443, which is how every site on Kubernetes is served — the PORT is the discriminator"],
+    ["K8s Audit update services/redis ns=prod user=jdoe code=200 type=ClusterIP ports=6379", false,
+      "…and the service taken BACK to private, which is the remediation"],
+    ["kubectl proxy --port=8001 by jdoe", false, "…and kubectl proxy on its default loopback bind"],
+  ] as Array<[string, boolean, string]>) {
+    ok(ex.fires(line) === want, `918: the exposed-service rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE TENANT IS A FIELD, not a sentence. Same app, company's instance or somebody's
+  // own — which is the whole point of the app-instance tag both proxies write.
+  for (const [line, want, why] of [
+    ['netskope: user=jdoe@corp.example activity=Upload app="Gmail" instance_id=personal object=customers.xlsx numbytes=2097152 action=allow', true,
+      "customer data uploaded to a PERSONAL Gmail tenant"],
+    ['zscaler: user=jdoe@corp.example action=Allowed appname="Gmail" login=jdoe@gmail.com reqsize=4194304', true,
+      "…and a proxy naming the destination identity outright"],
+    ["postfix/smtp: 4B2C1: to=<jdoe@gmail.com>, relay=gmail-smtp-in.l.google.com[142.250.1.1]:25, status=sent (250 OK) size=8388608", true,
+      "…and an 8 MB attachment mailed to the employee's own address"],
+    ['netskope: user=jdoe@corp.example activity=Upload app="Gmail" instance_id=corp.example object=quote.pdf numbytes=204800 action=allow', false,
+      "an attachment composed in the company's OWN tenant"],
+    ["postfix/smtp: 4B2C2: to=<supplier@vendor.example>, relay=mx.vendor.example[203.0.113.60]:25, status=sent (250 OK) size=204800", false,
+      "…an ordinary message to a supplier, which is most of what a mail server does"],
+    ['netskope: user=jdoe@corp.example activity=Download app="Gmail" instance_id=personal object=receipt.pdf numbytes=51200 action=allow', false,
+      "…and a personal mailbox READ at lunch, because data coming in is not data going out"],
+    ["postfix/smtp: 4B2C3: to=<jdoe@gmail.com>, relay=gmail-smtp-in.l.google.com[142.250.1.1]:25, status=sent (250 OK) size=4096", false,
+      "…and a four-kilobyte note to the same personal address, which carries no company file"],
+  ] as Array<[string, boolean, string]>) {
+    ok(pa.fires(line) === want, `918: the personal-account rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  {
+    const bl = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(bl !== null && Number(bl[1]) <= 320,
+      `918: …and the prose-chain baseline came down with this batch  [${bl?.[1] ?? "absent"}]`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
