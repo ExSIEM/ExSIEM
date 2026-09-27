@@ -3038,6 +3038,10 @@ jobs:
       # admin had switched off started it polling again.
       - name: Editing an EDR collector keeps its enabled switch
         run: npx tsx tests/edr-edit-keeps-the-switch.test.ts
+      # The offense queue kept ticked rows across page and filter changes while its label said
+      # "on this page", and bulk Close — terminal — fired on one click.
+      - name: The offense bulk selection is page-scoped and bulk Close asks first
+        run: npx tsx tests/offense-bulk-selection-is-page-scoped.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

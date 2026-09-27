@@ -212,6 +212,11 @@ export default function OffensesPage() {
     if (!viewSeen.current) { viewSeen.current = true; return; }
     setOffensePage(0);
   }, [debouncedSearch, statusFilter, severityFilter]);
+  // The selection refers to the rows on screen — the label says "on this
+  // page". A page or filter change used to keep it, so a bulk action then
+  // silently hit offenses the analyst could no longer see. (cases.tsx clears
+  // its selection the same way.)
+  useEffect(() => { setSelectedOffenseIds(new Set()); }, [offensePage, debouncedSearch, statusFilter, severityFilter]);
   useEffect(() => {
     syncQueueUrl(encodeQueueState(
       { q: searchQuery, status: statusFilter, severity: severityFilter, page: offensePage },
@@ -659,7 +664,7 @@ export default function OffensesPage() {
                   <Button
                     size="sm" variant="outline" data-testid="button-bulk-close"
                     disabled={bulkClose.isPending}
-                    onClick={() => bulkClose.mutate()}
+                    onClick={() => { if (confirm(`Close ${selectedOffenseIds.size} offense${selectedOffenseIds.size === 1 ? "" : "s"}? Closed offenses cannot be reopened.`)) bulkClose.mutate(); }}
                     title="Close them. Each keeps its FIRST resolution time, so MTTR is not inflated by the close"
                   >
                     {bulkClose.isPending ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <CheckCircle className="h-3 w-3 mr-1" />}
