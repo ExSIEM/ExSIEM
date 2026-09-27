@@ -237,7 +237,9 @@ export async function runSavedSearch(id: string, tenantId?: string): Promise<Run
   // intact across a failed refresh; only overwrite it with real, complete data.
   const setValues: Record<string, any> = {
     lastRunAt: new Date(),
-    lastRunResults: result.totalCount,
+    // A failed run has no result count: keep the last good one rather than
+    // writing 0, which the page showed as "Last results: 0".
+    lastRunResults: result.success ? result.totalCount : sql`${savedSearchesTable.lastRunResults}`,
     lastRunMs: duration,
     runCount: sql`${savedSearchesTable.runCount} + 1`,
     updatedAt: new Date(),

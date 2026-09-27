@@ -193,7 +193,8 @@ console.log("\n=== 6. the triage loop closes without leaving the case ===");
   // resolution note.
   ok(/tag === "input" \|\| tag === "textarea"/.test(caseCode),
     "keys are ignored while a field has focus");
-  ok(/if \(addEvidenceOpen \|\| runPlaybookOpen \|\| resolveOpen \|\| shortcutsOpen\) return;/.test(caseCode),
+  // The Tune dialog joined the guard in "dialogs silence page shortcuts".
+  ok(/if \(addEvidenceOpen \|\| runPlaybookOpen \|\| resolveOpen \|\| shortcutsOpen \|\| tuneOpen\) return;/.test(caseCode),
     "…and while any of this page's dialogs is open");
 
   // Mouse parity: a key nobody can see is a key nobody presses.

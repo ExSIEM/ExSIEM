@@ -1153,8 +1153,10 @@ export default function CaseDetailPage() {
   const [addEvidenceOpen, setAddEvidenceOpen] = useState(false);
   const [runPlaybookOpen, setRunPlaybookOpen] = useState(false);
   const [resolveOpen, setResolveOpen] = useState(false);
-  // The timeline arrives with up to 500 activities; rendering them all at once
-  // makes a long-lived case's page jank. Newest-first, expand on demand.
+  // The timeline arrives NEWEST-FIRST, up to 200 activities; rendering them
+  // all at once makes a long-lived case's page jank, so show the newest and
+  // expand on demand. It used to reverse the list first, which put the OLDEST
+  // 50 on screen and hid a comment just added behind "Show more … older".
   const [activitiesShown, setActivitiesShown] = useState(50);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // Tuning proposals read history, so they are built on demand, not on render.
@@ -1457,7 +1459,7 @@ export default function CaseDetailPage() {
                     <p className="text-sm text-muted-foreground text-center py-6">No activity yet.</p>
                   ) : (
                     <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
-                      {[...activities].reverse().slice(0, activitiesShown).map((a) => (
+                      {activities.slice(0, activitiesShown).map((a) => (
                         <div key={a.id} className="flex items-start gap-3">
                           <div className="mt-0.5 shrink-0">{activityIcon(a.activityType)}</div>
                           <div className="flex-1 min-w-0">

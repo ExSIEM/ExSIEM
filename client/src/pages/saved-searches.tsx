@@ -191,7 +191,14 @@ export default function SavedSearchesPage() {
       // key above does not match (keys match element-wise); the server rewrote
       // that cache on this run.
       void queryClient.invalidateQueries({ queryKey: [`/api/saved-searches/${id}/cached`] });
-      toast({ title: "Search executed", description: `${(result as any)?.result?.totalCount || 0} results` });
+      // executeExQL answers { success:false, error } on a parse error or a tier
+      // timeout rather than throwing, so a failed run used to toast "0 results".
+      const r = (result as any)?.result;
+      if (r && r.success === false) {
+        toast({ title: "Search failed", description: r.error || "The query did not run", variant: "destructive" });
+      } else {
+        toast({ title: "Search executed", description: `${r?.totalCount || 0} results` });
+      }
       // Clear the spinner of the row that ran — not of whichever row is running now.
       setRunningId((cur) => (cur === id ? null : cur));
     },

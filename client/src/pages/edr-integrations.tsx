@@ -122,7 +122,11 @@ export default function EdrIntegrations() {
   function handleSave() {
     const meta = PLATFORM_META[formPlatform];
     const extraConfig: Record<string, string> = {};
-    const body: Record<string, unknown> = { name: form.name, platform: formPlatform, pollInterval: Number(form.pollInterval ?? 120), enabled: true };
+    // `enabled` is the row's own switch. Sending enabled:true on an EDIT
+    // re-enabled a collector the admin had switched off; only a NEW collector
+    // starts enabled.
+    const body: Record<string, unknown> = { name: form.name, platform: formPlatform, pollInterval: Number(form.pollInterval ?? 120) };
+    if (!editingId) body.enabled = true;
     for (const f of meta.fields) {
       const val = form[f.key];
       if (!val) continue;
