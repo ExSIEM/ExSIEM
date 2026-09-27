@@ -3010,6 +3010,10 @@ jobs:
       # answered a bare array, so "This Month" showed the All Time board with nothing saying so.
       - name: The leaderboard says when it fell back to All Time
         run: npx tsx tests/leaderboard-says-when-it-fell-back.test.ts
+      # UEBA's User Profiles tab fetched the first 500 profiles and searched them in the
+      # browser; on a larger tenant the rest could not be found. The route now takes ?search.
+      - name: The UEBA user search reaches every profile
+        run: npx tsx tests/ueba-user-search-reaches-every-row.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

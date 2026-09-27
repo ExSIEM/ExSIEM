@@ -29,7 +29,7 @@ function main() {
 
   // Locate the ueba user-profiles handler and pull the `const limit = ...;` line
   // that sits just above the storage.getUebaUserProfiles(...) call.
-  const anchor = src.indexOf('storage.getUebaUserProfiles(tenantId, riskLevel, limit, offset)');
+  const anchor = src.indexOf('storage.getUebaUserProfiles(tenantId, riskLevel, limit, offset, search)');
   ok(anchor > 0, "found the ueba user-profiles handler (paginated getUebaUserProfiles call)");
   const before = src.slice(Math.max(0, anchor - 600), anchor);
   const m = before.match(/const\s+limit\s*=\s*(Math\.min[\s\S]*?);/);

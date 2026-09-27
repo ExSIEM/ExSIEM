@@ -1,4 +1,5 @@
 import { createChildLogger } from "./logger";
+import { uebaProfileWhere } from "./uebaProfileFilter";
 import { rmSync } from "fs";
 import { invalidateIngestAuthCache } from "./ingestAuthCache";
 import type { VulnerabilityOverview } from "@shared/vulnerabilityOverview";
@@ -895,7 +896,8 @@ export interface IStorage {
 
   // UEBA User Profile operations
   createUebaUserProfile(profile: InsertUebaUserProfile): Promise<UebaUserProfile>;
-  getUebaUserProfiles(tenantId?: string, riskLevel?: string): Promise<UebaUserProfile[]>;
+  getUebaUserProfiles(tenantId?: string, riskLevel?: string, limit?: number, offset?: number, search?: string): Promise<UebaUserProfile[]>;
+  countUebaUserProfiles(tenantId?: string, riskLevel?: string, search?: string): Promise<number>;
   getUebaUserProfile(id: string): Promise<UebaUserProfile | undefined>;
   updateUebaUserProfile(id: string, profile: Partial<UebaUserProfile>): Promise<UebaUserProfile>;
   
@@ -5988,14 +5990,12 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async getUebaUserProfiles(tenantId?: string, riskLevel?: string, limit = 500, offset = 0): Promise<UebaUserProfile[]> {
-    if (tenantId && riskLevel) {
-      return await db.select().from(uebaUserProfiles).where(and(eq(uebaUserProfiles.tenantId, tenantId), eq(uebaUserProfiles.riskLevel, riskLevel))).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
-    }
-    if (tenantId) {
-      return await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.tenantId, tenantId)).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
-    }
-    return await db.select().from(uebaUserProfiles).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
+  async getUebaUserProfiles(tenantId?: string, riskLevel?: string, limit = 500, offset = 0, search?: string): Promise<UebaUserProfile[]> {
+    return await db.select().from(uebaUserProfiles).where(uebaProfileWhere(tenantId, riskLevel, search)).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
+  }
+  async countUebaUserProfiles(tenantId?: string, riskLevel?: string, search?: string): Promise<number> {
+    const [r] = await db.select({ n: count() }).from(uebaUserProfiles).where(uebaProfileWhere(tenantId, riskLevel, search));
+    return Number(r?.n ?? 0);
   }
 
 
@@ -8543,14 +8543,12 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async getUebaUserProfiles(tenantId?: string, riskLevel?: string, limit = 500, offset = 0): Promise<UebaUserProfile[]> {
-    if (tenantId && riskLevel) {
-      return await db.select().from(uebaUserProfiles).where(and(eq(uebaUserProfiles.tenantId, tenantId), eq(uebaUserProfiles.riskLevel, riskLevel))).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
-    }
-    if (tenantId) {
-      return await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.tenantId, tenantId)).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
-    }
-    return await db.select().from(uebaUserProfiles).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
+  async getUebaUserProfiles(tenantId?: string, riskLevel?: string, limit = 500, offset = 0, search?: string): Promise<UebaUserProfile[]> {
+    return await db.select().from(uebaUserProfiles).where(uebaProfileWhere(tenantId, riskLevel, search)).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
+  }
+  async countUebaUserProfiles(tenantId?: string, riskLevel?: string, search?: string): Promise<number> {
+    const [r] = await db.select({ n: count() }).from(uebaUserProfiles).where(uebaProfileWhere(tenantId, riskLevel, search));
+    return Number(r?.n ?? 0);
   }
 
   async getUebaUserProfile(id: string): Promise<UebaUserProfile | undefined> {

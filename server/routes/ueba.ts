@@ -99,9 +99,16 @@ app.get(["/api/ueba/user-profiles", "/api/ueba/profiles"], apiLimiter, isAuthent
   try {
     const tenantId = (req as any).tenantId;
     const riskLevel = req.query.riskLevel as string | undefined;
+    // ?search runs over username/email/department in SQL and X-Total-Count is
+    // the filtered population — the page used to search its first 500 rows.
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
     const limit = Math.min(Math.max(parseInt(req.query.limit as string || "500", 10) || 500, 1), 2000);
     const offset = Math.max(parseInt(req.query.offset as string || "0", 10) || 0, 0);
-    const profiles = await storage.getUebaUserProfiles(tenantId, riskLevel, limit, offset);
+    const [profiles, total] = await Promise.all([
+      storage.getUebaUserProfiles(tenantId, riskLevel, limit, offset, search),
+      storage.countUebaUserProfiles(tenantId, riskLevel, search),
+    ]);
+    res.setHeader("X-Total-Count", String(total));
     res.json(profiles);
   } catch (error: any) {
     routeLog.error(`Error fetching UEBA user profiles: ${error?.message ?? String(error)}`, { stack: error?.stack });

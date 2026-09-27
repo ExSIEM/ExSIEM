@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRole } from "@/hooks/useRole";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -547,21 +547,38 @@ export default function UebaPage() {
     return () => { unsubAnomaly(); unsubThreat(); };
   }, [subscribe, queryClient, toast]);
 
-  const { data: userProfilesData = [], isLoading: usersLoading } = useQuery<UserProfile[]>({
-    queryKey: ["/api/ueba/user-profiles", riskLevelFilter],
-    queryFn: async () => {
-      const url = riskLevelFilter && riskLevelFilter !== "all"
-        ? `/api/ueba/user-profiles?riskLevel=${riskLevelFilter}`
-        : "/api/ueba/user-profiles";
-      const res = await fetch(url, { credentials: "include", headers: tenantHeaders() });
+  // The search box and the risk filter go to the server. The page used to
+  // fetch the first 500 profiles (riskScore DESC) and search them in the
+  // browser, so on a larger tenant the rest could not be found. The term is
+  // debounced; the list pages by offset and reads X-Total-Count.
+  const [profileSearch, setProfileSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setProfileSearch(searchQuery.trim()), 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+  const USERS_PAGE = 50;
+  const {
+    data: profilePages, isLoading: usersLoading, fetchNextPage: fetchMoreUsers, hasNextPage: hasMoreUsers, isFetchingNextPage: isFetchingMoreUsers,
+  } = useInfiniteQuery<{ items: UserProfile[]; total: number }>({
+    queryKey: ["/api/ueba/user-profiles", riskLevelFilter, profileSearch],
+    queryFn: async ({ pageParam }) => {
+      const params = new URLSearchParams({ limit: String(USERS_PAGE), offset: String(pageParam) });
+      if (riskLevelFilter && riskLevelFilter !== "all") params.set("riskLevel", riskLevelFilter);
+      if (profileSearch) params.set("search", profileSearch);
+      const res = await fetch(`/api/ueba/user-profiles?${params}`, { credentials: "include", headers: tenantHeaders() });
+      if (!res.ok) throw new Error(`Failed to fetch user profiles: ${res.status}`);
       const data = await res.json();
-      return Array.isArray(data) ? data : [];
+      const total = parseInt(res.headers.get("X-Total-Count") || "0", 10);
+      return { items: Array.isArray(data) ? data : [], total: Number.isFinite(total) ? total : 0 };
+    },
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, p) => n + p.items.length, 0);
+      return last.items.length === USERS_PAGE && loaded < last.total ? loaded : undefined;
     },
   });
-  const userProfiles = useMemo(
-    () => (Array.isArray(userProfilesData) ? userProfilesData : []),
-    [userProfilesData]
-  );
+  const userProfiles = useMemo(() => profilePages?.pages.flatMap((p) => p.items) ?? [], [profilePages]);
+  const usersTotal = profilePages?.pages[0]?.total ?? userProfiles.length;
 
   const { data: anomaliesData = [], isError: anomaliesError } = useQuery<Anomaly[]>({
     queryKey: ["/api/ueba/anomalies"],
@@ -683,27 +700,9 @@ export default function UebaPage() {
     return "bg-green-500";
   };
 
-  // Up to 500 profiles come back and searchQuery is undebounced — filtering in
-  // the render body re-scanned all of them on every keystroke (and on every
-  // unrelated re-render). Memoize on the actual inputs.
-  const filteredUsers = useMemo(
-    () =>
-      userProfiles.filter(user =>
-        !searchQuery ||
-        user.username.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        user.email?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        user.department?.toLowerCase().includes(searchQuery.toLowerCase())
-      ),
-    [userProfiles, searchQuery]
-  );
-
-  // Same windowing pattern as the anomalies tab above: each match renders as a
-  // heavy Card, so cap the DOM and reveal more on demand.
-  const USERS_PAGE = 50;
-  const [usersShown, setUsersShown] = useState(USERS_PAGE);
-  useEffect(() => {
-    setUsersShown(USERS_PAGE);
-  }, [userProfilesData, searchQuery]);
+  // The server did the searching and the risk filtering; these are its rows,
+  // one page at a time (each renders as a heavy Card, so 50 per fetch).
+  const filteredUsers = userProfiles;
 
   // These four headline cards are estate-wide totals and must NOT be folded over
   // `userProfiles` / `anomalies` — those lists are capped (500 profiles ordered
@@ -841,7 +840,12 @@ export default function UebaPage() {
                   </Card>
                 ) : (
                   <>
-                  {filteredUsers.slice(0, usersShown).map((user) => (
+                  {usersTotal > filteredUsers.length && (
+                    <p className="text-xs text-muted-foreground" data-testid="users-shown-of-total">
+                      Showing {filteredUsers.length} of {usersTotal} profiles
+                    </p>
+                  )}
+                  {filteredUsers.map((user) => (
                     <Card
                       key={user.id}
                       className={`cursor-pointer transition-colors ${
@@ -883,14 +887,15 @@ export default function UebaPage() {
                       </CardContent>
                     </Card>
                   ))}
-                  {filteredUsers.length > usersShown && (
+                  {hasMoreUsers && (
                     <div className="text-center pt-2">
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => setUsersShown((n) => n + USERS_PAGE)}
-                        data-testid="show-more-users">
-                        Show more ({filteredUsers.length - usersShown} remaining)
+                        onClick={() => void fetchMoreUsers()}
+                        disabled={isFetchingMoreUsers}
+                        data-testid="button-load-more-users">
+                        {isFetchingMoreUsers ? "Loading…" : `Load ${Math.min(USERS_PAGE, usersTotal - filteredUsers.length)} more (${usersTotal - filteredUsers.length} on the server)`}
                       </Button>
                     </div>
                   )}
