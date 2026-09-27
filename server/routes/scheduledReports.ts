@@ -10,6 +10,7 @@ import { isAuthenticated } from "../auth";
 import { db } from "../db";
 import { effectiveRoleFor, requireAnalyst, roleAtLeast } from "../rbac";
 import { cancelScheduledReport, runReportNow, scheduleReport, validateCronExpression, validateReportRecipients } from "../reportScheduler";
+import { COMPLIANCE_FRAMEWORKS, normalizeComplianceFramework } from "../complianceReportRender";
 import { apiLimiter, enforceTenantIsolation } from "../security";
 import { storage } from "../storage";
 import { sql } from "drizzle-orm";
@@ -62,6 +63,14 @@ app.post("/api/scheduled-reports", apiLimiter, isAuthenticated, requireAnalyst, 
     if (!validateCronExpression(schedule)) {
       return res.status(400).json({ error: "Invalid cron expression" });
     }
+    // A compliance schedule renders its framework's control attestation, so the
+    // framework must be one the report can render; hyphenated spellings fold.
+    let frameworkStored: string | null = framework ?? null;
+    if (String(report_type).toLowerCase() === "compliance") {
+      const fw = normalizeComplianceFramework(framework);
+      if (!fw) return res.status(400).json({ error: `A compliance report needs a framework the report can render: one of ${COMPLIANCE_FRAMEWORKS.join(", ")}` });
+      frameworkStored = fw;
+    }
     // Validate + normalize recipients before persisting: an analyst-controlled
     // list that emails the tenant PDF out is an exfiltration/spam channel unless
     // every entry is a well-formed address and the list is bounded. The strict
@@ -76,7 +85,7 @@ app.post("/api/scheduled-reports", apiLimiter, isAuthenticated, requireAnalyst, 
     const recipientPg = `{${recipientList.map(r => `"${r}"`).join(',')}}`;
     const result = await db.execute(
       sql`INSERT INTO scheduled_reports (tenant_id, name, report_type, framework, schedule, recipients, format)
-          VALUES (${tenantId}, ${name}, ${report_type}, ${framework ?? null}, ${schedule},
+          VALUES (${tenantId}, ${name}, ${report_type}, ${frameworkStored}, ${schedule},
                   ${recipientPg}::text[], ${format ?? 'json'})
           RETURNING *`
     );
@@ -125,6 +134,19 @@ app.put("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, requireAnalys
     if (schedule !== undefined && !validateCronExpression(schedule)) {
       return res.status(400).json({ error: "Invalid cron expression" });
     }
+    // The row as it will be after this update must still name a renderable
+    // framework when it is (or becomes) a compliance schedule.
+    let frameworkStored: string | null = framework ?? null;
+    {
+      const cur: any = await db.execute(sql`SELECT report_type, framework FROM scheduled_reports WHERE id = ${id} AND tenant_id = ${tenantId} LIMIT 1`);
+      const row = ((cur as any).rows ?? cur)[0];
+      if (!row) return res.status(404).json({ error: "Scheduled report not found" });
+      if (String(report_type ?? row.report_type).toLowerCase() === "compliance") {
+        const fw = normalizeComplianceFramework(framework ?? row.framework);
+        if (!fw) return res.status(400).json({ error: `A compliance report needs a framework the report can render: one of ${COMPLIANCE_FRAMEWORKS.join(", ")}` });
+        frameworkStored = fw;
+      }
+    }
     // Build the PG array literal the same way the POST handler does, but only
     // when recipients was supplied — a null leaves the column untouched via
     // COALESCE. Previously the PUT read `recipients` but never wrote it, so a
@@ -146,7 +168,7 @@ app.put("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, requireAnalys
       sql`UPDATE scheduled_reports
           SET name        = COALESCE(${name ?? null}, name),
               report_type = COALESCE(${report_type ?? null}, report_type),
-              framework   = COALESCE(${framework ?? null}, framework),
+              framework   = COALESCE(${frameworkStored}, framework),
               schedule    = COALESCE(${schedule ?? null}, schedule),
               format      = COALESCE(${format ?? null}, format),
               recipients  = COALESCE(${recipientPg}::text[], recipients),

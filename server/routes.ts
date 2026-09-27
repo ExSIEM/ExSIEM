@@ -77,7 +77,8 @@ function reportKafkaPublishDrop(err: any, batchLen: number): void {
 import { setupLocalAuth, hashPassword, claimTotpCode } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck, detailedHealthCheck } from "./routes/health";
 import { prometheusMetrics } from "./routes/metrics";
-import productionSiemRoutes from "./routes/productionSiem";
+import productionSiemRoutes, { buildComplianceReport } from "./routes/productionSiem";
+import { normalizeComplianceFramework, sendComplianceReport } from "./complianceReportRender";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
@@ -10311,6 +10312,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         .where(sql`${reportsTable.id} = ${id} AND ${reportsTable.tenantId} = ${tenantId}`)
         .limit(1);
       if (!report) return res.status(404).json({ message: "Report not found" });
+      const complianceFw = /^compliance$/i.test(String((report as any).type ?? "").trim()) ? normalizeComplianceFramework(req.query?.framework) : null;
 
       if (ext === "pdf") {
         // pdfkit IS bundled (reportGenerator.generateReport → Buffer); the old
@@ -10351,6 +10353,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           if (model.truncated) res.setHeader("X-Export-Truncated", "true");
           return res.send(vpdf);
         }
+        if (complianceFw) return sendComplianceReport(res, "pdf", await buildComplianceReport(tenantId, complianceFw), { tenantName: (tenant as any)?.name || tenantId, generatedBy: req.user?.claims?.sub ?? req.user?.id ?? "system" });
         const pdfKey = `${tenantId}:${id}`;
         const cachedPdf = reportPdfCache.get(pdfKey);
         let pdf: Buffer;
@@ -10423,6 +10426,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
+      if (complianceFw) return sendComplianceReport(res, ext === "json" ? "json" : "csv", await buildComplianceReport(tenantId, complianceFw));
       let rows: any[] = [];
       let columns: string[] = [];
       // Whether the underlying fetch hit its row cap (more rows exist than were
