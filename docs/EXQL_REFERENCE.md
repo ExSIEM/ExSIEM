@@ -1,0 +1,819 @@
+# ExQL Reference
+
+ExQL is ExSIEM's query language — the same idea as Splunk's SPL, QRadar's AQL,
+Sentinel's KQL, or Elastic's EQL: a base search piped through a chain of
+transformations, compiled to SQL under the hood. Every query is
+`<source + filters> [| <pipe>] [| <pipe>] ...`.
+
+```
+firewall action=block last 1h | count by sourceIp | head 20
+auth last 24h | where user starts_with svc_ | count by sourceIp
+dns last 1h | where message contains txt | streamstats count by sourceIp
+```
+
+This document is generated from `server/exqlEngine.ts` (the parser and
+executor, ~10,500 lines) and cross-checked against `tests/exql-search.test.ts`
+and the other `tests/exql-*.test.ts` gates that pin real, proven-working
+queries. Where the file's own comments disagree with what the code actually
+does, this document follows the code. File:line references are given
+throughout so any claim here can be re-checked against the source directly.
+
+The same syntax table this document is built from ships live at
+`GET /api/exql/syntax` (`EXQL_SYNTAX_HELP`, `server/exqlEngine.ts:9814`) and
+powers the in-app help panel in the ExQL Explorer — if this document and the
+running server ever disagree, the endpoint is the one actually executing
+queries.
+
+> Two version strings exist and disagree slightly: the file's header comment
+> (line 2) says "v3.0"; `EXQL_SYNTAX_HELP.version` (what the API actually
+> serves) says `"3.2"`. Treat the API's value as authoritative.
+
+---
+
+## Contents
+
+1. [Query anatomy](#1-query-anatomy)
+2. [Sources](#2-sources)
+3. [Base search syntax](#3-base-search-syntax)
+4. [Shortcuts](#4-shortcuts)
+5. [Time ranges](#5-time-ranges)
+6. [Pipes](#6-pipes)
+7. [Where operators](#7-where-operators)
+8. [Stats functions](#8-stats-functions)
+9. [Field names and normalization](#9-field-names-and-normalization)
+10. [ioclookup, lookup, join, and reference sets](#10-ioclookup-lookup-join-and-reference-sets)
+11. [Row limits and pagination](#11-row-limits-and-pagination)
+12. [The HTTP API](#12-the-http-api)
+13. [Security note: why attack strings reach the engine verbatim](#13-security-note-why-attack-strings-reach-the-engine-verbatim)
+14. [Client surfaces: Log Search vs. the ExQL Explorer](#14-client-surfaces-log-search-vs-the-exql-explorer)
+15. [Gotchas](#15-gotchas)
+16. [Example queries by use case](#16-example-queries-by-use-case)
+
+---
+
+## 1. Query anatomy
+
+A query is a **base segment** (which source, which filters, which time range)
+followed by zero or more **pipe segments** separated by `|`. Pipes and quoted
+strings are parsed quote-aware, so a `|` inside `"..."` or `'...'` doesn't
+split the pipeline (`server/exqlEngine.ts:1027-1036`).
+
+```
+<source> [field=value ...] [last Nh | today | from ... to ...] | <pipe1> | <pipe2> | ...
+```
+
+Two conveniences the parser applies before anything else runs:
+
+- **Implicit base query.** If a query starts directly with a pipe-style
+  command — `count by`, `stats`, `where`, `top N`, `sort`, `table`, `dedup`,
+  `head N`, `tail N`, `regex`, `ioclookup`, `risk`, `streamstats`,
+  `eventstats`, `delta`, `accum`, `transaction`, `extract`, `multistats` —
+  `"last 24h | "` is silently prepended so the query still has a source and a
+  window. A bare `makeresults` gets `"last 1h | "` instead
+  (`server/exqlEngine.ts:1014-1018`).
+- **SQL-style rewrite.** `SELECT <cols> FROM <source> [WHERE …] [GROUP BY f]
+  [ORDER BY f [asc|desc]] [LIMIT n]` is accepted and rewritten into the pipe
+  form above before parsing continues (`GROUP BY`→`count by`, `COUNT(*)`→
+  `stats count`, the column list→`table`, `ORDER BY`→`sort`, `LIMIT`→`head`).
+  `OFFSET` in SQL text is **not** honored — pagination is the `offset` field
+  in the HTTP request body, not query text (`server/exqlEngine.ts:980-1013`).
+
+A query is capped at **8,000 characters** by the parser
+(`_MAX_QUERY_LENGTH`, line 895) and **4,000** by the HTTP route
+(`server/exqlEngine.ts:3469`) — the route's limit is the one that actually
+applies to anything sent over `/api/exql/execute`.
+
+---
+
+## 2. Sources
+
+Twelve first-class sources, each backed by its own table:
+
+| Source | What it queries |
+|---|---|
+| `logs` | Security log events — the default when no source is named |
+| `alerts` | SIEM alert records |
+| `offenses` | Offense/case records |
+| `blade:anomalies` | UEBA behavioral anomalies |
+| `blade:profiles` | UEBA user risk profiles |
+| `iocs` | IOC / threat-intelligence entries |
+| `assets` (or `network`) | Network asset inventory |
+| `rules` (or `correlations`) | Correlation detection rules |
+| `users` | User accounts (sensitive fields hidden) |
+| `playbooks` | SOAR automation playbooks |
+| `agents` | Log-collection agents |
+| `tenants` | Tenant records — analysts see their own; superadmins can search all |
+
+### Virtual sources
+
+Everything else — `auth`, `firewall`, `web`/`proxy`, `dns`, `endpoint`/`edr`,
+`cloud`, `email`/`email_logs`, `vpn`, `database`/`db`, `malware`,
+`intrusion`/`ids`/`ips`, `phishing`, `waf`, `dlp`, `vuln`/`scanner`,
+`container`/`k8s`/`docker`, `winlog`/`windows`, `sysmon`, `linux`/`syslog`,
+`netflow`/`network_flow`, `application`/`app_logs`, `iam`, `audit`, `cdn`,
+`api`, `osquery`, `ssh`, `rdp`, `smb`, `ftp`, `telnet`, `ldap`, `kerberos`,
+`saml`, `oauth`, `aws`, `azure`, `gcp`, `o365`, `gsuite`, `powershell`,
+`registry`, `wmi`, `scheduled_tasks`, `dhcp`, `ntp`, `tor`, `honeypot`,
+`threats`, `anomalies`, `blocked`, `failed`, `privileged`, `admin`,
+`scanning`, `bruteforce`, `lateral`, `exfil`, `c2`, `ransomware`, `exploit`,
+`zeroday`, `spam`, `cryptominer`, `backdoor`, `pentest`, `insider`,
+`supply_chain`, `storage`, `serverless`, `secrets`, `compliance`, `mobile`,
+`ot`, `helpdesk`, `devops`, `chat`, `backup` — is **not a separate table**.
+Each one queries `logs` with a category/keyword filter pushed in for you
+(`server/exqlEngine.ts:1050-1362`, ~150 regex branches). `firewall action=block`
+and `logs source contains firewall action=block` reach the same rows.
+
+On top of the category list, roughly 100 **vendor names** route to the same
+virtual filters — `crowdstrike`/`sentinelone`/`carbonblack`→`endpoint`,
+`okta`/`duo`/`cyberark`→`iam`/`privileged`, `palo_alto`/`fortinet`/
+`cisco_asa`/`checkpoint`/`sophos_fw`→`firewall`, `zscaler`/`cloudflare`/
+`akamai`→`web`/`cdn`, `tenable`/`qualys`/`rapid7`→`vuln`, `misp`/
+`virustotal`/`shodan`→`threats`, `aws_guardduty`/`cloudtrail`/`azure_ad`/
+`gcp_audit`→their respective cloud/IAM filters, and more
+(`server/exqlEngine.ts:1248-1362`). `splunk`/`qradar`/`elastic` pass through
+with no filter added.
+
+An OR-chain of pure virtual-source keywords — `auth OR firewall` — ORs all
+matching virtual filters together instead of only matching the first one
+(`server/exqlEngine.ts:1055-1124`). `blade:X` prefixes route to UEBA/asset/
+rule/etc. sources; an unrecognized `blade:vendor` falls back to
+`source contains vendor` (lines 1132-1160).
+
+---
+
+## 3. Base search syntax
+
+### `field=value` filters
+
+A fixed allowlist of fields (`KV_ALLOWED_FIELDS`, `server/exqlEngine.ts:1865-1880`)
+can be filtered directly in the base segment with no `where`:
+
+```
+source level category sourceip destinationip user action protocol
+hostname severity status entity port type criticality risklevel
+assignedto ruletype threatscore / threat_score riskscore confidence
+message issecurityrelevant storagetier
+```
+
+Supported operators: `=`, `!=`, `>=`, `<=`, `>`, `<`, and the text operators
+`contains`, `not_contains`, `starts_with`/`startswith`, `ends_with`/`endswith`,
+`regex`, `not_regex`, `in`, `not_in`, `in_referenceset`, `not_in_referenceset`
+(`server/exqlEngine.ts:1940`). Values may be quoted (`"..."`/`'...'`) or bare.
+
+`source=logs` is a special no-op — dropped as a leftover UI placeholder
+(`server/exqlEngine.ts:1913-1920`).
+
+A `field=value` where the field is **not** in that allowlist doesn't error —
+it becomes a literal `message contains "field=value"` search
+(`server/exqlEngine.ts:1949-1962`). This is how CEF/syslog-style pairs like
+`EventID=4625` end up working as full-text search even though `EventID`
+isn't a real column.
+
+### Quoted phrases and free text
+
+A base segment that's entirely one quoted string becomes
+`message contains <text>` (`server/exqlEngine.ts:1965-1970`). Bare keywords
+(`powershell`, `txt`) do the same — full-text search on `message`.
+
+### Boolean OR / AND / NOT
+
+- `word1 OR word2` in free text builds one `message in "term1|term2"` filter
+  (pipe-delimited alternation); `word1 AND word2` builds one
+  `message contains` filter per term, ANDed together
+  (`server/exqlEngine.ts:1972-2051`).
+- Inside `| where …`, `AND`/`OR`/parentheses are fully supported, quote-aware,
+  with `OR` binding looser than `AND` (`A AND B OR C` → `(A AND B) OR C`,
+  `server/exqlEngine.ts:2412-2497`).
+- `NOT (A AND B)` / `NOT (A OR B)` is distributed via De Morgan's law before
+  the OR/AND split: `NOT (A AND B)` → `(NOT A) OR (NOT B)`;
+  `NOT (A OR B)` → `(NOT A) AND (NOT B)` (lines 2414-2439).
+- `NOT <shortcut>:value` works per-shortcut (see [§4](#4-shortcuts)), not as
+  a blanket negation.
+
+### Comparison and text operators
+
+`=`, `!=`, `>`, `<`, `>=`, `<=` plus the text operators listed in
+[§7](#7-where-operators) are compiled in `buildCondition()`
+(`server/exqlEngine.ts:8390`). A few behaviors worth knowing:
+
+- `contains` on `message`: a single alphanumeric token uses Postgres
+  full-text search (`tsvector`/`to_tsquery`, GIN-indexed); anything else
+  falls back to `ILIKE '%term%'` (lines 8562-8575).
+- `severity`/`level` comparisons (`>=`, `<=`, etc.) expand to a rank-based
+  token set rather than comparing strings lexicographically (lines
+  8503-8512).
+- Every **negative** operator (`!=`, `not_contains`, `not_regex`, `not_in`,
+  …) is NULL-inclusive by design: a missing field satisfies the exclusion.
+  This is a deliberate anti-evasion choice, not an oversight — an attacker
+  can't dodge `user != "admin"` by omitting the `user` field.
+- `regex`/`not_regex` run as Postgres `~*` and are ReDoS-gated
+  (`safeRegex`/`isSafeRegex`); a rejected pattern **fails closed** — it
+  matches nothing rather than erroring (lines 8628-8639).
+- `np.*` (parsed/normalized ECS payload) and `rp.*` (raw payload) address
+  JSONB paths directly and get array-aware matching for ECS fields stored as
+  JSON arrays (lines 8408-8494).
+
+### Wildcards
+
+General `field=value` and `contains` **do not** interpret `*`/`?` as
+wildcards — this is more limited than Splunk users may expect. The only
+places wildcards work:
+
+- The `user:` shortcut — `*`→`%`, `?`→`_`, compiled to `ilike`/`not_ilike`
+  (`user:*` matches any non-null user; `user:adm*` matches a prefix).
+- The raw `ilike`/`like` `where` operators, where you supply the full SQL
+  `%`/`_` pattern yourself.
+
+### Quoting
+
+`"..."` and `'...'` are both accepted. Pipe-splitting and OR/AND-splitting
+are quote-aware, so a literal `|`, `AND`, or `OR` inside a quoted value is
+not mis-tokenized.
+
+---
+
+## 4. Shortcuts
+
+Shortcuts are `keyword:value` filters resolved by a dedicated registry
+(distinct from the `field=value` KV parser). This is the full set
+`EXQL_SYNTAX_HELP.shortcuts` advertises (`server/exqlEngine.ts:10309-10389`):
+
+| Shortcut | What it does |
+|---|---|
+| `ip:X.X.X.X` | Filter sourceIp OR destinationIp (any direction) |
+| `net:10.0.0.0/24` | CIDR filter — source or destination in subnet |
+| `user:name` | Filter by user/username (`user:*` = any user; `user:adm*` = prefix wildcard) |
+| `hostname:name` / `host:server01` | Filter by hostname (partial match) |
+| `port:N` | Filter by destination port; `port:80-443` = range |
+| `proto:tcp` | Filter by protocol |
+| `hash:MD5orSHA256` (also `sha256:`, `sha1:`, `md5:`) | Search for a file hash |
+| `cve:CVE-2024-XXXX` | Search for a CVE identifier |
+| `severity:critical` | Filter by severity |
+| `category:malware` | Filter by event category |
+| `action:block` | Filter by firewall/policy action |
+| `app:nginx` | Filter by application/service name |
+| `domain:evil.com` | Hostname or message contains the domain |
+| `email:user@corp.com` | User or message contains the email address |
+| `process:cmd.exe` | Message contains the process name |
+| `asn:AS15169` | Message contains the ASN |
+| `tag:value` | Filter by category/tag |
+| `rule:rule-name` | Message or source contains the rule name |
+| `country:US` | Message contains the country name/code |
+| `org:finance` / `dept:hr` | Organization/department in user or category |
+| `os:windows` | Message contains the OS type |
+| `actor:APT28` | Message contains the threat-actor name |
+| `mitre:TXXXX` (aliases `ttp:`, `technique:`) | MITRE ATT&CK technique ID |
+| `tactic:TA0001` | MITRE tactic ID |
+| `sig:sigma-rule-id` | Message contains a Sigma rule ID |
+| `score:>80` | Threat/risk score with an operator (`>=`, `>`, `=`) |
+| `blade:anomalies` / `blade:profiles` | Route to the UEBA anomaly/profile source |
+| `src:1.2.3.4` | Source IP (alias for `ip:`) |
+| `dst:1.2.3.4` | Destination IP |
+| `file:cmd.exe` | Filename mentioned in the event |
+| `cmd:powershell` | Command-line string in the event |
+| `url:/admin` | URL or path in the event |
+| `status:404` | HTTP response status code |
+| `method:POST` | HTTP request method |
+| `family:mirai` | Malware family name |
+| `verdict:malicious` | Verdict/classification |
+| `agent:agent-name` | Filter by agent/collector name |
+| `sensor:sensor-name` | Filter by sensor/log source |
+| `high:` / `med:` / `low:` | Standalone severity filter |
+| `warn:` / `error:` / `info:` | Standalone level filter |
+| `allowed:` / `blocked:` / `denied:` / `failed:` / `success:` | Standalone action filter |
+| `alert:alert-name` | Alert name in the event |
+| `offense:123` | Offense ID reference |
+| `bytes:>1000000` | Bytes-transferred threshold |
+| `since:2024-01-01` / `before:2024-12-31` | Date boundary (shortcut form of the time-range keywords) |
+| `tenant:Acme Corp` | Switch tenant (analysts: own tenant only; superadmins: any) |
+| `NOT <shortcut>:value` | Exclude instead of select — works on every shortcut above. Mixing polarities is fine (`app:nginx NOT app:apache`). `NOT tenant:` is refused, since that shortcut picks a data source rather than comparing a value |
+| `A OR B` / `A AND B` | Boolean keyword search on log messages |
+
+---
+
+## 5. Time ranges
+
+Parsed by `parseTimeRange()` (`server/exqlEngine.ts:757`), checked in this
+order, each stripping its matched text out of the query:
+
+1. **Named ranges**: `today`, `yesterday`, `this week`, `this month`,
+   `this year`, `last week`, `last month`, `last quarter`, `last year`.
+   Calendar-aware — built from `Date` constructors, not fixed millisecond
+   offsets, specifically so a DST transition doesn't drop or duplicate an
+   hour (`yesterday`'s comment at line 771 documents this was a real bug).
+2. **`last N<unit>`**: `last 24h`, `last 7d`, `last 30m`, `last 2w`.
+   Units: `h`/`hr`/`hour`/`hours`, `d`/`day`/`days`, `w`/`week`/`weeks`,
+   `m`/`min`/`minute`/`minutes` (**`m` is minutes, not months**). `N` must
+   be `1`–`10000` or the query **throws**: `"Invalid time range value: N.
+   Must be between 1 and 10000."` The upper bound is always "now" — future-
+   dated rows are excluded.
+3. **`from YYYY-MM-DD[THH:MM:SS[Z|±HH:MM]] to YYYY-MM-DD[...]`**, or `from
+   ...` alone (open-ended).
+4. **`since YYYY-MM-DD[...]`**.
+5. **`after YYYY-MM-DD[...]`** — sets the start boundary.
+6. **`before YYYY-MM-DD[...]`** — sets the end boundary.
+7. **`between YYYY-MM-DD[...] and YYYY-MM-DD[...]`** — a bare (date-only) end
+   is extended to `23:59:59` so the range is inclusive.
+
+`after`/`before` are checked unconditionally (not gated on whether a range
+was already found), so they can layer on top of a named range or `last N`.
+
+There is **no** `earliest=`/`latest=` syntax despite the Splunk-SPL
+familiarity, and no relative-to-a-field time math (`-1d@d` doesn't exist) —
+only the forms above.
+
+If a request's `timeRange` field (e.g. `"7d"`, `"24 h"`) isn't already
+expressed in the query text, the HTTP route injects a `last <n><unit>` token
+before the first `|` (`enrichExQLQuery()`, `server/routes/featureRoutes.ts:681`).
+
+---
+
+## 6. Pipes
+
+The canonical `PipeType` union has 33 members
+(`server/exqlEngine.ts:741-748`); `limit` and `bucket`/`concat`/`b64decode`/
+`length` are parser aliases onto other pipe types, not distinct ones. This
+table is `EXQL_SYNTAX_HELP.pipes` (`server/exqlEngine.ts:10222-10269`) plus
+execution notes read directly from the implementation:
+
+| Pipe | Syntax | Notes |
+|---|---|---|
+| `where` | `where <field> <op> <value>` | Boolean AND/OR/NOT/paren support — see [§3](#3-base-search-syntax) |
+| `top` | `top N <field>` | `N` clamped 1–1000; field defaults to `source` |
+| `rare` | `rare N <field>` | Least-frequent instead of most-frequent |
+| `count` | `count by <field>` | `count` alone = total row count; `count as alias`; multi-field `count by f1,f2` delegates to `multistats` |
+| `stats` | `stats [fn](<field>) by <groupField>` | Accepts comma- or space-separated multi-function lists (`stats count avg(x) max(x)`); more than one function auto-routes to `multistats`. No `by` = one aggregate row over all matches |
+| `sort` | `sort <field> [asc\|desc]` | `+field`/plain = asc, `-field` = desc; `NULLS LAST` on both directions |
+| `head` / `tail` | `head N` / `tail N` | Non-numeric `N` defaults to 10; `0` or negative is clamped to **0 rows returned while `totalCount` still reports the full match count** — see [§15](#15-gotchas) |
+| `limit` | `limit N` | Aliases directly to a `head` pipe — not a distinct pipe type at runtime |
+| `sample` | `sample N` | Random N-row sample; default 100 |
+| `timeline` | `timeline` | Forces `ORDER BY timestamp DESC` |
+| `timechart` | `timechart span=1h count [by field]` | `span=<N><unit>` (`s/m/h/d/w`), clamped 1 min–52 weeks; function from `{count,avg,sum,min,max}`; adds a `_timeBucket` column via its own dedicated execution path |
+| `dedup` | `dedup <field>` | Comma-separated multi-field supported; defaults to `message` |
+| `table` | `table f1,f2,f3` | Projects to exactly the listed fields |
+| `fields` | `fields f1,f2` / `fields - f1 f2` | Include list, or exclude with `-` |
+| `eval` | `eval newField=if(cond,val1,val2)` or an expression | Multi-assignment via `eval a=expr1, b=expr2`; supports math, `if()`, `case()`, `cidrmatch()`, string functions; each computed value is capped at 1,000,000 chars |
+| `rename` | `rename oldField as newField` | Comma-separated pairs; internally an `eval` with `rename:true` |
+| `search` | `search "keyword"` | `search field op value` becomes a `where`; bare `search "text"` = `message contains text` |
+| `enrich` | `enrich` | No args — IP/user enrichment via BLADE + IOC DB |
+| `fillnull` | `fillnull value=X` | All fields, or `fillnull field1 field2 value=X` for specific ones; bare `fillnull 0` also works |
+| `extract` | `extract "regex" from field as newField` | Also accepts `extract field=fieldname "regex"` and bare `extract "regex"` (applies to `message`) |
+| `format` | `format json\|csv\|table` | Output-format hint only |
+| `streamstats` | `streamstats count(<f>) as <name> [by <field>]` | **Running** per-row statistic; O(1) incremental for most functions, a bounded 256-row window for order-statistic ones (median/pN/values/list) |
+| `eventstats` | `eventstats avg(<f>) as <name> [by <field>]` | Aggregate over **all** matching rows, appended to **every** row — a window-function join, not running-per-row |
+| `mvexpand` | `mvexpand <field>` | Expands a JSON array field into one row per element; output capped at 100,000 rows |
+| `rex` | `rex "(?P<name>pattern)" from field` | Named-capture-group extraction into new columns; `mode=sed` variant; `field=` prefix or `from field` suffix forms |
+| `delta` | `delta <field> [as <name>]` | Difference between consecutive row values; default alias `delta_<field>` |
+| `accum` | `accum <field> [as <name>]` | Running total; default alias `accum_<field>` |
+| `addtotals` | `addtotals [col=name]` | Appends a totals row; `col=` names it (default `_totals`) |
+| `transpose` | `transpose [header_field=<f>]` | Pivots rows to columns |
+| `bin` (alias `bucket`) | `bin <field> span=N [as name]` | Equal-width numeric bucketing; `span=N<unit>` where `M`=month, `m`=minute (case matters); default alias `<field>_bin` |
+| `replace` | `replace <field> pattern="regex" with="str"` | Also accepts sed-style `s/pattern/replacement/[flags]` and arrow syntax `val1->val2` |
+| `coalesce` | `coalesce f1 f2 as result` | First non-null/non-empty value across the fields; default alias `coalesced` |
+| `concatv` (alias `concat`) | `concatv f1 f2 as result [sep=" "]` | Space- or comma-separated field lists; default separator is one space; default alias `concat_result` |
+| `split` | `split field [delim=","] [as name]` | Splits into an array field; default alias `<field>_parts` |
+| `urldecode` | `urldecode field [as name]` | Default alias `<field>_decoded` |
+| `base64decode` (alias `b64decode`) | `base64decode field [as name]` | Default alias `<field>_decoded` |
+| `len` (alias `length`) | `len field [as name]` | Default alias `<field>_len` |
+| `risk` | `risk field1=weight1 field2=weight2 as score` | Weighted composite score; default alias `riskScore` |
+| `lookup` | `lookup iocs\|assets on <field> [as prefix]` | Enriches by joining the field value against `iocs`/`assets`; prefix defaults to `<source>_` |
+| `transaction` | `transaction by <field> [maxspan=5m] [maxevents=100] [startswith="login"] [endswith="logout"]` | Sessionizes rows — see the note below the table |
+| `sequence` | `sequence [field=value] [field2=value2] ...` | Ordered step pattern — see below |
+| `makeresults` | `makeresults count=N` | Generates N synthetic rows (`source:"makeresults"`), capped at 1,000; useful for testing pipe/eval logic without real data |
+| `multisort` | `multisort field1 desc, field2 asc` | Multi-field sort with per-field direction |
+| `multistats` | `multistats count, avg(threatScore) by source, category` | Multiple aggregate functions across multiple group-by keys in one pass |
+| `join` | `join source=<src> on <field> [keep f1,f2]` | Real sub-query — see below |
+| `regex` (pipe form) | `regex field="pattern"` | Alternate spelling for `where field regex "pattern"`; bare form targets `message` |
+| `level:X` / `category:X` (pipe-position) | `\| level:error`, `\| category:malware` | Not a named pipe type — falls through the parser's default case into a `where` filter. `level`/`severity`/`lvl`/`sev:` accept `error/warn/info/debug/critical/high/medium/low` (`high`→error, `medium`→warn, `low`→info) |
+| *(unrecognized command)* | — | **Silently ignored**, not an error — only `GET /api/exql/syntax`'s validator flags it, with a "did you mean" suggestion |
+
+Three pipes deserve more than a table cell:
+
+- **`transaction`** sessionizes rows. Execution always re-sorts rows
+  **ascending** by timestamp first, regardless of the query's display order
+  (the file's own history notes this was once a bug: the default newest-
+  first order made every `maxspan` comparison silently pass and
+  `_tx_duration_ms` always compute as 0). Rows are grouped by `byField` (or
+  one global group if omitted). A `startswith` match on `message` **always**
+  starts a new transaction, closing any open one for that key first —
+  earlier behavior wrongly merged consecutive sessions into one.
+  `endswith`/`maxspan`/`maxevents` each force a flush-and-restart. Output
+  rows carry `_tx_duration_ms`.
+- **`sequence`** steps are `[field="value" ...]` bracket groups. Execution
+  scans rows in order; when a row satisfies every k/v in the **current**
+  step (case-insensitive substring match), it's tagged `_seq_match:true`
+  and the step index advances, wrapping back to 0 after the last step — so
+  it can catch a repeating cycle, not just one occurrence.
+- **`join`** is a genuine sub-query, not a static table: `join source=alerts
+  on sourceIp keep severity` re-runs `"alerts"` as its own ExQL query and
+  joins the results in-memory by equality on `sourceIp`. Matched fields land
+  as `join_<field>` columns (never overwriting the join key itself); `keep`
+  restricts which right-side fields are copied (default: all).
+
+---
+
+## 7. Where operators
+
+`EXQL_SYNTAX_HELP.operators` (`server/exqlEngine.ts:10270-10286`):
+
+| Operator | Meaning |
+|---|---|
+| `=` | Exact match |
+| `!=` | Not equal |
+| `>` / `<` / `>=` / `<=` | Numeric or date comparison |
+| `contains` | Case-insensitive substring match |
+| `not_contains` | Does not contain substring |
+| `starts_with` | Value starts with prefix (case-insensitive) |
+| `ends_with` | Value ends with suffix (case-insensitive) |
+| `is_null` | Field is null or missing |
+| `is_not_null` | Field has a non-null value |
+| `between N and M` | Value is between N and M (inclusive) |
+| `regex` | PostgreSQL case-insensitive regex (`~*`) |
+| `not_regex` | Does NOT match the regex |
+| `in` | Match any value from a comma-separated list |
+| `in_referenceset "Set name"` | Field value is a member of the tenant's named reference set |
+| `not_in_referenceset "Set name"` | Field value is NOT in the named reference set (missing/empty counts as not-in) |
+
+`like`/`not_ilike`/`ilike`/`not_like` also exist in the implementation (used
+internally by shortcut wildcards) but are not advertised in the help table —
+the caller supplies the full SQL `%`/`_` pattern.
+
+---
+
+## 8. Stats functions
+
+`EXQL_SYNTAX_HELP.statsFunctions` (`server/exqlEngine.ts:10287-10308`),
+usable anywhere a `fn(field)` is accepted — `stats`, `multistats`,
+`count by` (itself really `stats count by`), `streamstats`, `eventstats`:
+
+| Function | Meaning |
+|---|---|
+| `count` | Count of rows in group |
+| `avg` (alias `mean`) | Average of a numeric field |
+| `sum` | Sum of a numeric field |
+| `min` / `max` | Minimum / maximum value |
+| `distinct` (alias `dc`) | Count of distinct values |
+| `p50` (alias `median`) / `p90` / `p95` / `p99` | Percentile (any `p1`–`p100` is accepted, not just these four) |
+| `stddev` | Population standard deviation |
+| `variance` | Population variance |
+| `range` | max − min |
+| `values` | Comma-separated list of **distinct** values |
+| `list` | Comma-separated list of **all** values, duplicates kept |
+| `first` / `last` | First/last value by row order |
+| `mode` | Most frequently occurring value |
+| `sumsq` | Sum of squared values (for variance) |
+
+`values`/`stddev`/`variance`/`avg` round to 4 decimal places. Non-numeric
+values are excluded from numeric aggregates but still counted by
+`count`/`distinct`/`values`/`list`/`first`/`last`/`mode`.
+
+---
+
+## 9. Field names and normalization
+
+Every user-typed field name — in `where`, `count by`/`stats … by`, `sort`,
+`top`/`rare`, `dedup`, `rename`, `extract`/`rex` targets, `bin`, `coalesce`/
+`concatv`, `split`/`urldecode`/`base64decode`/`len`, `risk`, `lookup`,
+`join on`, and `sequence` step keys — passes through `normalizeField()`
+(`server/exqlEngine.ts:3166-3263`) first. `np.*`/`rp.*` paths pass through
+unchanged. The alias table:
+
+| You type | Resolves to |
+|---|---|
+| `sourceip`, `src`, `src_ip`, `srcip`, `source_ip`, `ip` | `sourceIp` |
+| `destinationip`, `dst`, `dst_ip`, `dstip`, `destip`, `dest`, `dest_ip`, `destination_ip` | `destinationIp` |
+| `severity`, `sev` | `severity` |
+| `level` | `level` |
+| `source`, `src_host` | `source` |
+| `category`, `cat` | `category` |
+| `user`, `username`, `account`, `uname`, `entity` | `user` |
+| `action`, `act` | `action` |
+| `hostname`, `host`, `fqdn` | `hostname` |
+| `message`, `msg`, `log`, `description` | `message` |
+| `timestamp`, `time`, `ts`, `datetime` | `timestamp` |
+| `status`, `state` | `status` |
+| `protocol`, `proto` | `protocol` |
+| `port`, `src_port`, `srcport`, `dst_port`, `dstport`, `ipport` | `port` |
+| `riskscore` | `riskScore` |
+| `threatscore`, `threat_score` | `threatScore` |
+| `isactive` | `isActive` |
+| `is_security_relevant`, `issecurityrelevant` | `isSecurityRelevant` |
+| `storage_tier` | `storageTier` |
+| `ai_priority_score` | `aiPriorityScore` |
+| `assignedto` | `assignedTo` |
+| `ipaddress` | `ipAddress` |
+| `ostype`, `os` | `operatingSystem` |
+| `appname`, `proc`, `vendor`, `product` | `source` |
+| `confidence`, `type`, `criticality`, `department`, `owner`, `name` | unchanged (already canonical) |
+
+> `entity` used to map to a non-existent `"username"` column and threw a SQL
+> error on every use — it's mapped straight to `user` now.
+
+**ECS field paths** (`process.name`, `winlog.event_id`, `file.hash.sha256`,
+`registry.key`, `dns.question.name`, `http.request.method`,
+`network.protocol`, `event.action`, `event.outcome`, `event.category`, and
+more) route to `np.<path>` — the JSONB `normalized_payload` column. Two
+fallback rules extend this beyond the hard-coded list: a dotless field in the
+built-in catalog (`tags`, `labels`) routes to `np.<field>`; any dotted field
+whose leading segment is a known ECS family (`source.geo.city_name`,
+`cloud.provider`, `tls.client.ja3`, …) routes to `np.<path>` too. This is
+what makes the whole field catalog (`server/dataFieldCatalog.ts`) queryable
+without a hand-written alias for every field.
+
+Anything that matches none of the above passes through unchanged — an
+unknown field doesn't error in `where`, it just fails closed (matches
+nothing) and surfaces as a warning rather than a hard rejection.
+
+---
+
+## 10. ioclookup, lookup, join, and reference sets
+
+- **`ioclookup <field>`** (`server/exqlEngine.ts:8298-8353`) collects up to
+  500 distinct values of `field` from the already-fetched rows and does a
+  case-insensitive, tenant-scoped, active-only lookup against the tenant's
+  IOC entries, adding `ioc_match` (bool), `ioc_threat_level`, `ioc_type`,
+  `ioc_confidence`, `ioc_source` columns. IP-variant canonicalization means
+  an IOC stored as `EvilDomain.COM` still matches a row differing only in
+  case. **On any DB error this fails open** — it returns the rows
+  unmodified rather than the query — unlike most of the rest of the filter
+  engine, which fails closed.
+- **`lookup iocs|assets on <field> [as prefix]`** — a declared pipe (not the
+  same code path as `ioclookup`) that enriches rows by joining against
+  `iocs` or `assets`, prefixing added columns with `prefix` (default
+  `<source>_`).
+- **`join source=<src> on <field> [keep f1,f2]`** — see [§6](#6-pipes); the
+  right side is a real sub-query.
+- **Reference sets** (`in_referenceset`/`not_in_referenceset` — a `where`
+  operator, not a pipe): `sourceIp in_referenceset "Known scanners"`.
+  Resolved per-execution from the tenant's live `referencesets`/
+  `reference_set_entries` tables (no cache); membership is exact and
+  case-insensitive. Restricted to the `logs` source and requires a tenant
+  context — cross-tenant/superadmin queries can't use it. An unknown set
+  name is a typed refusal that lists the tenant's actual set names, not a
+  silent 0-row result.
+
+---
+
+## 11. Row limits and pagination
+
+The default row limit for any query with no `head`/`tail`/`limit` pipe is
+**1,000** (`_parseExQLRaw`, `server/exqlEngine.ts:3160`). A `head N`/`tail
+N`/`limit N` pipe overrides that default.
+
+How many rows are actually pulled from Postgres before post-processing
+(the `fetchLimit` cascade, `server/exqlEngine.ts:4412-4443`) depends on what
+else is in the pipeline — a `multistats`/`eventstats`/computed-`where`
+pipeline pulls a much larger pool (5,000–50,000 rows) than a plain query
+(capped at 10,000), because aggregation, dedup, and sessionization need to
+see the real candidate set before they can produce a correct answer.
+Whenever that happens, the database-level `offset` is forced to 0 and
+pagination happens entirely in memory over the fetched pool instead.
+
+**Offset / pagination over HTTP**: `POST /api/exql/execute` takes `{ query,
+offset, timeRange, limit }`. `offset` must be an integer `0`–`100,000`
+(`exqlOffset()`, `server/routes/featureRoutes.ts:57-62`) or the route
+answers `400`.
+
+**Exact vs. bounded counts** (relevant on the ClickHouse tier for very
+large/long-range queries): interactive searches default to a bounded count
+that may under-report and mark itself `countIsLowerBound`/
+`plan.totalCountIsLowerBound` so the UI can render "at least N". A caller
+that needs a load-bearing exact count — an export, a report — passes
+`{ exactCounts: true }` to get the unbounded scan instead.
+
+---
+
+## 12. The HTTP API
+
+File: `server/routes/featureRoutes.ts`.
+
+### `POST /api/exql/execute` (and its alias `POST /api/logs/exql`)
+
+Both routes are the identical structured-only path — the alias must never
+drift from the first.
+
+- **Middleware**: `exqlSearchLimiter` → `isAuthenticated` →
+  `exqlInFlightCap` → `enforceTenantIsolation`.
+- **Body**: `{ query: string, offset?: number, timeRange?: string, limit?: number }`.
+- Missing/non-string `query` → `400 { error: "Query required" }`. No tenant
+  context (not superadmin, no tenant) → `400 { error: "Tenant context
+  required" }`.
+- The query is run through `enrichExQLQuery()` (time/limit injection, see
+  [§5](#5-time-ranges)) **before** validation, so an injected pipe is
+  covered by preflight too.
+- **Response** is the full `ExQLResult` shape: `success, query, rows,
+  totalCount, executionMs, columns, aggregation?, timechart?, format?,
+  error?, warnings?, countIsLowerBound?, plan?`. On an unexpected failure:
+  `500 { error: "Query execution failed" }`.
+- When `totalCount === 0` on a non-aggregation query, a consistency probe
+  checks whether the tenant's relational store actually has matching rows
+  (e.g. still queued for indexing) and appends a warning instead of
+  silently presenting "0 results" as conclusive.
+
+### `GET /api/exql/syntax`
+
+`isAuthenticated` only. Returns `EXQL_SYNTAX_HELP` verbatim — the same
+object this document is built from — cached `private, max-age=3600,
+stale-while-revalidate=86400`.
+
+### Rate limiting and concurrency
+
+- **300 structured queries per minute** per user/IP
+  (`exqlSearchLimiter` = `createRateLimiter(60_000, 300, …)`,
+  `server/security.ts:267-271`). This is deliberately **not** shared with
+  the 10-per-5-minute AI search budget — ExQL never invokes a model, so
+  giving it the AI limiter meant dashboards and saved searches exhausted a
+  quota meant for LLM calls.
+- **In-flight concurrency**: `EXQL_MAX_INFLIGHT_PER_USER` (default 4) and
+  `EXQL_MAX_INFLIGHT_PER_WORKER` (default 16), both env-overridable
+  (`server/exqlInFlight.ts`). The (N+1)th concurrent search from one caller
+  gets `429` with `Retry-After` — deliberately not queued, since a queue
+  turns "too many searches" into "every search is slow."
+
+See `docs/CONFIGURATION.md` for the full list of `EXQL_*` environment
+variables (cross-tier query planner, ClickHouse fan-out, count budgets).
+
+---
+
+## 13. Security note: why attack strings reach the engine verbatim
+
+ExQL is a security tool — analysts search for `UNION SELECT`, `<script>`,
+and other attack payloads because those strings **are the evidence**, not
+because they're attacking the SIEM itself. A global SQL-injection-pattern
+filter (`server/securityHardening.ts`, `detectSQLInjection()`) sits ahead of
+every route in the product, ExQL included, but only actually **rejects** a
+request when `EXSIEM_BLOCK_SQLI_PATTERNS=true` is set — and it's **off by
+default**.
+
+Detection still runs unconditionally: a match is logged
+(`log.warn("SQL injection pattern detected", …)`) and recorded on the
+request as `sqlPatternMatch` for telemetry, whether or not blocking is
+enabled.
+
+The reasoning, quoted from the source comment: rejecting the request
+outright meant an analyst searching `UNION SELECT` — the payload they were
+investigating — got `HTTP 400` instead of results, and structured
+ingest/rule-test endpoints that exist specifically to accept attacker-
+controlled strings couldn't do their job. Signature rejection also isn't
+what protects the application from SQL injection in the first place: every
+database access in `exqlEngine.ts` goes through Drizzle's parameterized
+`sql`/`eq`/`ilike`/`inArray` helpers, so user-controlled values are bind
+parameters, never string-concatenated into SQL text. `UNION SELECT`,
+`<script>`, apostrophes, and `&` are inert as SQL/HTML from the engine's
+perspective and only meaningful as **content being searched for**.
+
+An operator running ExSIEM's routes in front of something that is *not*
+parameterized can set `EXSIEM_BLOCK_SQLI_PATTERNS=true` to restore
+rejection.
+
+---
+
+## 14. Client surfaces: Log Search vs. the ExQL Explorer
+
+Two UI entry points sit on top of the same backend contract — there is no
+Explorer-only execution path.
+
+- **Log Search** (`client/src/pages/log-search.tsx`) has three mutually
+  exclusive modes: `filters` (point-and-click, compiles to ExQL under the
+  hood but never shown as raw text), `exql` (a raw textarea bound directly
+  to ExQL text, ⌘+Enter to run), and `ai` (natural-language, model-
+  interpreted). This three-way split exists because the previous page was
+  AI-only under the generic name "Log Search" while deterministic search
+  lived separately under "ExQL Explorer" — user testing found that
+  confusing, since nothing told a novice which surface was exact and which
+  was model-interpreted.
+- In `exql` mode, a link reads **"Open the full ExQL Explorer (syntax help,
+  templates) →"** — Log Search's ExQL mode is the lightweight inline
+  version; the Explorer is where syntax help and query templates live.
+- **ExQL Explorer** (`client/src/pages/exql-explorer.tsx`) calls `GET
+  /api/exql/syntax` to populate its help/template panel and `POST
+  /api/exql/execute` directly with `{ query, offset }` — the exact same
+  contract documented in [§12](#12-the-http-api), with a richer result
+  table, JSON row expansion, query history, and CSV/JSON export that pages
+  through every matching row up to a 10,000-row ceiling (not just the
+  loaded page).
+
+---
+
+## 15. Gotchas
+
+A short list of behaviors that are easy to get bitten by:
+
+- **`head 0` (or a negative count) returns 0 rows while `totalCount` still
+  reports the real match count.** The query didn't fail — it's honoring
+  exactly what you asked for. `GET /api/exql/syntax`'s validator flags this
+  as an argument warning, but the query still runs.
+- **`limit N` is not a distinct pipe.** It parses straight into a `head`
+  pipe internally — if you're reading the source looking for a `type:
+  "limit"` case, it doesn't exist.
+- **Wildcards are far more limited than Splunk muscle memory expects.**
+  Only `user:*`/`user:adm*` and the raw `ilike`/`like` operators interpret
+  `*`/`%` — there's no general-purpose wildcard in `field=value` or
+  `contains`.
+- **An unrecognized pipe command is silently ignored, not an error.**
+  `firewall last 24h | boguscommand123 xyz` runs fine and just drops that
+  segment. Only the syntax-help validator surfaces a "did you mean"
+  suggestion for it.
+- **`m` means minutes in a time range, not months.** `bin`'s `span=` uses
+  the opposite convention (`M` = month, `m` = minute, case-sensitive) —
+  don't assume the two use the same letter for the same unit.
+- **Every source but the 12 first-class ones is `logs` in disguise.**
+  `firewall`, `auth`, `dns`, and the ~150 other virtual sources are filters
+  on `logs`, not separate tables — `source=firewall` and the virtual
+  `firewall` keyword land on the same rows.
+
+---
+
+## 16. Example queries by use case
+
+All of the following are drawn from `EXQL_SYNTAX_HELP.examples`
+(`server/exqlEngine.ts:9816-10220`, ~200 total) — the same catalog the ExQL
+Explorer's template picker uses. A representative slice by category:
+
+**Threat hunting**
+```
+firewall action=block last 1h | count by sourceIp | head 20
+ssh OR sftp last 24h | where level = error | count by sourceIp | head 10
+dns last 1h | where message contains txt | count by sourceIp
+endpoint last 7d | rex "(?P<proc>[A-Za-z0-9_]+\.exe)" from message | top 20 proc
+firewall | where port between 4444 and 9999 last 1h | count by sourceIp
+```
+
+**Lateral movement**
+```
+auth last 4h | where user != SYSTEM | stats distinct(sourceIp) by user | where distinct_sourceIp > 5
+port:445 last 2h | where action = allow | count by sourceIp | where count > 20
+firewall last 4h | where protocol = smb | ioclookup sourceIp | where ioc_match = true
+```
+
+**Credential attacks**
+```
+auth | where level = error last 15m | stats count by sourceIp | where count > 50 | ioclookup sourceIp
+auth last 24h | where message contains ntlm | stats distinct(user) by sourceIp | where distinct_user > 10
+```
+
+**Data exfiltration**
+```
+dns last 24h | where message regex ".{50,}\." | count by sourceIp | head 10
+cloud last 1h | where message contains upload OR message contains put | count by user | sort count desc
+```
+
+**Session / sequence analysis**
+```
+auth last 24h | transaction by user maxspan=30m | sort _tx_count desc | head 20
+auth last 24h | transaction by user startswith="login" endswith="logout" maxspan=8h | table user,_tx_count,_tx_duration_s
+auth last 24h | sequence [action=fail] [action=fail] [action=success]
+firewall last 6h | sequence [action=block] [action=allow]
+```
+
+**Cross-source join**
+```
+logs last 1h | join source=alerts on sourceIp keep severity,message | where join_severity = critical | sort timestamp desc | head 20
+logs last 24h | join source=offenses on sourceIp keep status | table timestamp,sourceIp,message,join_status | head 50
+```
+
+**Compliance / audit**
+```
+users | where mfaEnabled = false | table email,role,lastLoginAt | head 50
+audit last 30d | where user != system | timechart span=1d count
+database last 7d | where message contains SELECT | where message regex "(patient|phi|medical|diagnosis)" | count by user | sort count desc | head 20
+```
+
+**Multi-field / advanced analytics**
+```
+logs last 24h | multistats count, avg(threatScore), max(threatScore) by source, category | sort count desc | head 20
+firewall last 7d | stats avg(threatScore) as avg_score, stddev(threatScore) as std_score by sourceIp | sort avg_score desc | head 10
+logs last 24h | timechart span=15m count | delta count as count_delta | where count_delta > 1000
+```
+
+**Field transformation**
+```
+web last 24h | urldecode message as decoded_url | where decoded_url contains select | count by sourceIp
+logs last 1h | replace message pattern="(password|secret|token)" with="[REDACTED]" | table timestamp,sourceIp,message
+logs last 24h | bin threatScore span=10 as score_range | count by score_range | sort score_range asc
+```
+
+For the full ~200-query catalog organized by category (Threat Hunting,
+Persistence, Malware, Incident Response, Phishing, User Behavior, Network
+Analysis, Cloud Security, VPN, Database, Detection Engineering, IOC/Threat
+Intel, WAF, Container/K8s, Windows/Sysmon, Linux/Syslog, IAM, Vulnerability,
+OSQuery, API Security, DLP, NetFlow, CDN, MITRE ATT&CK by technique,
+AWS/Azure/GCP/M365 cloud hunts, and PCI/HIPAA/SOC2/GDPR compliance packs),
+open the ExQL Explorer in the app or call `GET /api/exql/syntax` directly.
+
+---
+
+## Further reading
+
+- `tests/exql-search.test.ts` — proven working queries with exact-count
+  assertions against seeded data; the best source of "this definitely
+  parses and executes" examples.
+- `tests/exql-*.test.ts` (30+ files) — narrower gates for reference sets,
+  IOC lookups, regex operators, shortcut polarity, cross-tier fan-out,
+  pagination, streamstats performance, and the parser/validator parity
+  check (`exql-validator-parser-parity.test.ts`) that keeps the "known
+  commands" list honest against the real parser switch.
+- `docs/CONFIGURATION.md` — the `EXQL_*` environment variables (cross-tier
+  query planner, in-flight caps, ClickHouse count budgets).
+- `docs/CLICKHOUSE.md` — the hot/warm/cold storage-tier fan-out ExQL reads
+  across for long time ranges.

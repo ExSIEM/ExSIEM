@@ -8907,6 +8907,12 @@ aws cve:CVE-2021-44228 since:2024-01-01 | count by sourceIp
 | `GET`  | `/api/exql/syntax`  | Full syntax reference, all examples, pipe docs |
 | `POST` | `/api/logs/exql`    | Run ExQL in log context (alias) |
 
+For the full write-up — every source, pipe, operator, stats function, field alias,
+and gotcha, with worked examples by use case — see
+**[docs/EXQL_REFERENCE.md](docs/EXQL_REFERENCE.md)**. `GET /api/exql/syntax` stays
+the authoritative, live grammar; the reference doc defers to it if the two ever
+disagree.
+
 ---
 
 ##### Log Virtual Sources
