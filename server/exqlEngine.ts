@@ -84,6 +84,8 @@ import {
   networkAssets, correlationRules, users, soarPlaybooks, agents, tenants,
   referencesets, referenceSetEntries,
 } from "@shared/schema";
+import { backfillJoinSourceIp } from "./exqlJoinEvidence";
+import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce, applyConcatv, applyReplace } from "./exqlRowTransforms";
 import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -4546,6 +4548,13 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               const subResult = await executeExQL(pipe.args.rightSource, tenantId);
               if (subResult.success) pipe.args.rightRows = subResult.rows;
             } catch { /* leave rightRows empty on sub-query failure */ }
+            // EXQL-002: resolve alerts/offenses sourceIp from log evidence — see backfillJoinSourceIp.
+            if (pipe.args.onField === "sourceIp" && pipe.args.rightRows.length > 0 && tenantId) {
+              try {
+                const rightSourceName = parseExQL(pipe.args.rightSource).source;
+                await backfillJoinSourceIp(pipe.args.rightRows, rightSourceName, tenantId);
+              } catch { /* leave rightRows as fetched on backfill failure */ }
+            }
           }
         }
         // Split computed wheres: late ones reference eventstats-computed fields and must run after eventstats
@@ -6253,6 +6262,20 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           });
         }
       }
+      // EXQL-004: pre-apply these too (same as eval/bin/risk/extract/rex above) —
+      // safe pre-aggregation since each reads an existing field, not a stats output.
+      if ((pipe.type as string) === "urldecode") { preAppliedPipes.add(pipe); result = applyUrldecode(result, pipe.args.field, pipe.args.as); }
+      if ((pipe.type as string) === "base64decode") { preAppliedPipes.add(pipe); result = applyBase64decode(result, pipe.args.field, pipe.args.as); }
+      if ((pipe.type as string) === "len") { preAppliedPipes.add(pipe); result = applyLen(result, pipe.args.field, pipe.args.as); }
+      if ((pipe.type as string) === "split") { preAppliedPipes.add(pipe); result = applySplit(result, pipe.args.field, pipe.args.delim, pipe.args.as, EXQL_MAX_MV_ROWS); }
+      if ((pipe.type as string) === "coalesce") { preAppliedPipes.add(pipe); result = applyCoalesce(result, pipe.args.fields, pipe.args.as); }
+      if ((pipe.type as string) === "concatv") { preAppliedPipes.add(pipe); result = applyConcatv(result, pipe.args.fields, pipe.args.as, pipe.args.sep); }
+      if ((pipe.type as string) === "replace") {
+        preAppliedPipes.add(pipe);
+        const { field, pattern, replacement, as: asName } = pipe.args;
+        const re = safeRegex(pattern, "gi");
+        if (re) result = applyReplace(result, field, re, replacement, asName || field);
+      }
     }
   }
 
@@ -6520,56 +6543,8 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     result = applyDedup(result);
   }
 
-  // V75-EXQL-003: capture the analysis basis BEFORE the display projections
-  // below discard level/source/category/threatScore. Any `fields` pipe (include
-  // OR exclude) and any field-listing `table` pipe can hide analytical columns,
-  // so all of them arm the capture; it is bounded (counts over at most
-  // ANALYSIS_SAMPLE_CAP rows) and runs only when a projection is actually present.
-  let _analysisBasis: ExQLAnalysisBasis | undefined;
-  if (pipes.some(p => p.type === "fields" || (p.type === "table" && p.args?.fields?.length > 0))) {
-    _analysisBasis = captureAnalysisBasis(result);
-  }
-
-  // fields (include or exclude)
-  for (const pipe of pipes) {
-    if (pipe.type === "fields") {
-      // Resolve each requested field against the row via normalizeField so a
-      // user-friendly / snake_case name (e.g. threat_score, src_ip) matches the
-      // camelCase DB key (threatScore, sourceIp). Without this, `fields
-      // threat_score` selected an always-undefined column.
-      if (pipe.args.exclude) {
-        result = result.map(r => {
-          const out = { ...r };
-          for (const f of pipe.args.fields) { delete out[f]; delete out[normalizeField(f)]; }
-          return out;
-        });
-      } else {
-        result = result.map(r => {
-          const out: any = {};
-          for (const f of pipe.args.fields) {
-            const nf = normalizeField(f);
-            out[f] = r[f] !== undefined ? r[f] : r[nf];
-          }
-          return out;
-        });
-      }
-    }
-  }
-
-  // table (field selection)
-  const tablePipe = pipes.find(p => p.type === "table");
-  if (tablePipe && tablePipe.args.fields?.length > 0) {
-    result = result.map(r => {
-      const out: any = {};
-      // Resolve via normalizeField so `table threat_score` (snake_case) maps to
-      // the camelCase DB key threatScore instead of projecting an empty column.
-      for (const f of tablePipe.args.fields) {
-        const nf = normalizeField(f);
-        out[f] = r[f] !== undefined ? r[f] : r[nf];
-      }
-      return out;
-    });
-  }
+  // EXQL-003: `fields`/`table` moved to after "Post-transform where" below —
+  // see that block's comment; it used to run here and strip fields later pipes hadn't produced yet.
 
   // timechart (bucket rows by time)
   const tcPipe = pipes.find(p => p.type === "timechart");
@@ -6662,90 +6637,53 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
 
   // replace — regex replacement in a string field
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "replace") {
+    if ((pipe.type as string) === "replace" && !preAppliedPipes.has(pipe)) {
       const { field, pattern, replacement, as: asName } = pipe.args;
       const re = safeRegex(pattern, "gi");
-      if (re) {
-        const targetField = asName || field;
-        result = result.map(r => {
-          const val = String(r[field] ?? "");
-          return { ...r, [targetField]: val.replace(re, replacement ?? "") };
-        });
-      }
+      if (re) result = applyReplace(result, field, re, replacement, asName || field);
     }
   }
 
   // coalesce — first non-null/non-empty value across fields
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "coalesce") {
-      const { fields, as: asName } = pipe.args;
-      result = result.map(r => {
-        const val = (fields as string[]).reduce((found: any, f: string) => {
-          if (found !== null && found !== undefined && found !== "") return found;
-          const v = r[f];
-          return (v !== null && v !== undefined && v !== "") ? v : null;
-        }, null);
-        return { ...r, [asName]: val };
-      });
+    if ((pipe.type as string) === "coalesce" && !preAppliedPipes.has(pipe)) {
+      result = applyCoalesce(result, pipe.args.fields, pipe.args.as);
     }
   }
 
   // concatv — concatenate multiple field values into one
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "concatv") {
-      const { fields, as: asName, sep } = pipe.args;
-      result = result.map(r => {
-        const parts2 = (fields as string[]).map((f: string) => r[f] ?? "").join(sep);
-        return { ...r, [asName]: parts2 };
-      });
+    if ((pipe.type as string) === "concatv" && !preAppliedPipes.has(pipe)) {
+      result = applyConcatv(result, pipe.args.fields, pipe.args.as, pipe.args.sep);
     }
   }
 
-  // split — split string field into an array (stored as comma-joined string)
+  // split — split string field into an array (stored as comma-joined string).
+  // Cap the array length so one huge string can't later cartesian-explode in mvexpand.
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "split") {
-      const { field, delim, as: asName } = pipe.args;
-      result = result.map(r => {
-        const val = String(r[field] ?? "");
-        // Cap the array length so one huge string can't later cartesian-explode in mvexpand.
-        return { ...r, [asName]: val.split(delim).slice(0, EXQL_MAX_MV_ROWS).map((s: string) => s.trim()) };
-      });
+    if ((pipe.type as string) === "split" && !preAppliedPipes.has(pipe)) {
+      result = applySplit(result, pipe.args.field, pipe.args.delim, pipe.args.as, EXQL_MAX_MV_ROWS);
     }
   }
 
   // urldecode — URL-decode a field
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "urldecode") {
-      const { field, as: asName } = pipe.args;
-      result = result.map(r => {
-        try {
-          return { ...r, [asName]: decodeURIComponent(String(r[field] ?? "").replace(/\+/g, " ")) };
-        } catch {
-          return { ...r, [asName]: r[field] };
-        }
-      });
+    if ((pipe.type as string) === "urldecode" && !preAppliedPipes.has(pipe)) {
+      result = applyUrldecode(result, pipe.args.field, pipe.args.as);
     }
   }
 
   // base64decode — base64-decode a field
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "base64decode") {
-      const { field, as: asName } = pipe.args;
-      result = result.map(r => {
-        try {
-          return { ...r, [asName]: Buffer.from(String(r[field] ?? ""), "base64").toString("utf8") };
-        } catch {
-          return { ...r, [asName]: null };
-        }
-      });
+    if ((pipe.type as string) === "base64decode" && !preAppliedPipes.has(pipe)) {
+      result = applyBase64decode(result, pipe.args.field, pipe.args.as);
     }
   }
 
   // len — string length of a field
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "len") {
-      const { field, as: asName } = pipe.args;
-      result = result.map(r => ({ ...r, [asName]: String(r[field] ?? "").length }));
+    if ((pipe.type as string) === "len" && !preAppliedPipes.has(pipe)) {
+      result = applyLen(result, pipe.args.field, pipe.args.as);
     }
   }
 
@@ -7100,6 +7038,57 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         }
       }
     }
+  }
+
+  // EXQL-003 fix: `fields`/`table` are display-only, so they run LAST — after every
+  // field-producing pipe (urldecode, transaction, join, ...) and every `where`.
+  //
+  // V75-EXQL-003: capture the analysis basis first — it discards level/source/
+  // category/threatScore below. Bounded, armed only when a projection is present.
+  let _analysisBasis: ExQLAnalysisBasis | undefined;
+  if (pipes.some(p => p.type === "fields" || (p.type === "table" && p.args?.fields?.length > 0))) {
+    _analysisBasis = captureAnalysisBasis(result);
+  }
+
+  // fields (include or exclude)
+  for (const pipe of pipes) {
+    if (pipe.type === "fields") {
+      // Resolve each requested field against the row via normalizeField so a
+      // user-friendly / snake_case name (e.g. threat_score, src_ip) matches the
+      // camelCase DB key (threatScore, sourceIp). Without this, `fields
+      // threat_score` selected an always-undefined column.
+      if (pipe.args.exclude) {
+        result = result.map(r => {
+          const out = { ...r };
+          for (const f of pipe.args.fields) { delete out[f]; delete out[normalizeField(f)]; }
+          return out;
+        });
+      } else {
+        result = result.map(r => {
+          const out: any = {};
+          for (const f of pipe.args.fields) {
+            const nf = normalizeField(f);
+            out[f] = r[f] !== undefined ? r[f] : r[nf];
+          }
+          return out;
+        });
+      }
+    }
+  }
+
+  // table (field selection)
+  const tablePipe = pipes.find(p => p.type === "table");
+  if (tablePipe && tablePipe.args.fields?.length > 0) {
+    result = result.map(r => {
+      const out: any = {};
+      // Resolve via normalizeField so `table threat_score` (snake_case) maps to
+      // the camelCase DB key threatScore instead of projecting an empty column.
+      for (const f of tablePipe.args.fields) {
+        const nf = normalizeField(f);
+        out[f] = r[f] !== undefined ? r[f] : r[nf];
+      }
+      return out;
+    });
   }
 
   // Ride the basis out on the returned array (non-enumerable: it must never

@@ -408,7 +408,13 @@ Three pipes deserve more than a table cell:
   on sourceIp keep severity` re-runs `"alerts"` as its own ExQL query and
   joins the results in-memory by equality on `sourceIp`. Matched fields land
   as `join_<field>` columns (never overwriting the join key itself); `keep`
-  restricts which right-side fields are copied (default: all).
+  restricts which right-side fields are copied (default: all). Neither
+  `alerts` nor `offenses` has a `sourceIp` column of its own, so joining on
+  `sourceIp` against them resolves it from each source's own evidence first —
+  `alerts.sourceLogIds` for alerts, the `log_offense_mapping` table for
+  offenses — before the join's lookup runs (`server/exqlJoinEvidence.ts`).
+  An alert or offense with no linked log has no resolvable `sourceIp` and
+  simply won't match.
 
 ---
 

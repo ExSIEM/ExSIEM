@@ -2811,6 +2811,8 @@ jobs:
         run: npx tsx tests/exql-count-fanout.test.ts
       - name: ExQL multi-tier `tail N` end-selection (oldest-N across the CH/cold fan-out)
         run: npx tsx tests/exql-tail-fanout.test.ts
+      - name: "ExQL cross-source join (alerts/offenses sourceIp resolution) and pipe-order fixes (Manus AI audit EXQL-001..004)"
+        run: npx tsx tests/exql-cross-source-join-and-field-ordering.test.ts
       - name: Suppression-rule suggestion contract (FP-history-wide suggest, UI-apply shape, route branch)
         run: npx tsx tests/suppression-suggest.test.ts
       - name: Suppression suggestions match the runtime taxonomy (derive category from the source LOG, not the alert's synthetic 'other' — no dead rules)
