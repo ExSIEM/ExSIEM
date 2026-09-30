@@ -15,6 +15,7 @@ import { evidenceFromLog, caseEvidenceUrl, myOpenCasesUrl } from "@/lib/caseEvid
 import { decodeQueueState, encodeQueueState, syncQueueUrl, LOG_SEARCH_SPEC } from "@/lib/queueUrlState";
 import { copyText } from "@/lib/copyText";
 import { useRole } from "@/hooks/useRole";
+import { useAiSearchAvailable } from "@/hooks/useAiSearchAvailable";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { apiJson, apiRequest } from "@/lib/queryClient";
@@ -543,6 +544,10 @@ export default function LogSearchPage() {
   const [savedSearches, setSavedSearches] = useState<{ name: string; query: string; filters: any }[]>([]);
   const { toast } = useToast();
   const { role } = useRole();
+  // Hide "Ask AI" (and everything AI-flavored below it) when no model is
+  // actually reachable for this tenant/user — the box used to always show
+  // and fail quietly per-search instead.
+  const { available: aiAvailable, loading: aiAvailableLoading } = useAiSearchAvailable();
   const isSuperAdmin = role === "superadmin";
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
@@ -754,7 +759,9 @@ export default function LogSearchPage() {
     if (view.range !== timeRange) setTimeRange(view.range);
     // The tab a run came from, not just its text — without this, returning
     // from an "Ask AI" or ExQL search always reopened on Filters, so the box
-    // actually holding what ran was never the one on screen.
+    // actually holding what ran was never the one on screen. (A stale "ai"
+    // deep link from before AI was disabled for this tenant is caught by the
+    // aiAvailable effect below, once that check has actually resolved.)
     if (view.mode !== searchMode) setSearchMode(view.mode as typeof searchMode);
     if (view.mode === "exql") setExqlText(q);
     searchMutation.mutate({
@@ -766,6 +773,15 @@ export default function LogSearchPage() {
     } as any);
     // The dependency list is intentionally narrower than what the effect reads.
   }, [searchString]);
+
+  // A deep link (or a search made while AI was still configured) can land on
+  // "ai" mode; once the availability check actually resolves, drop back to
+  // Filters if it turns out AI isn't reachable. Waiting for aiAvailableLoading
+  // to clear avoids racing the restore effect above, which reads aiAvailable's
+  // default (false) before this query has had a chance to answer.
+  useEffect(() => {
+    if (!aiAvailableLoading && !aiAvailable && searchMode === "ai") setSearchMode("filters");
+  }, [aiAvailableLoading, aiAvailable, searchMode]);
 
   /** Put a run in the URL: the query that ran, its range, its mode and the case it came from. */
   const rememberRun = (q: string, from?: string, to?: string) => {
@@ -780,6 +796,7 @@ export default function LogSearchPage() {
   // shown so analysts can review and prune what the system has learned.
   const { data: learnedData } = useQuery<{ learned: LearnedSearch[] }>({
     queryKey: ["/api/exql/learned"],
+    enabled: aiAvailable,
   });
   const learnedSearches = learnedData?.learned ?? [];
 
@@ -1032,12 +1049,16 @@ export default function LogSearchPage() {
                 Log Search
               </CardTitle>
               <CardDescription>
-                Three explicit ways to search — pick the one you mean. Filters and ExQL are exact and never involve a model; Ask AI interprets your words and always shows you the query it ran.
+                {aiAvailable
+                  ? "Three explicit ways to search — pick the one you mean. Filters and ExQL are exact and never involve a model; Ask AI interprets your words and always shows you the query it ran."
+                  : "Two explicit ways to search — both exact, neither ever involves a model."}
               </CardDescription>
               {/* Mode selector (V72 UX revamp): the old page was AI-only under a
                   generic name; a first-user validation could not tell exact
                   search from model-interpreted search. Deterministic is the
-                  default. */}
+                  default. Ask AI itself only renders once a model is actually
+                  reachable for this tenant/user (useAiSearchAvailable) — it
+                  used to always show and fail quietly per-search instead. */}
               <div className="flex gap-2 pt-2" role="tablist" aria-label="Search mode" data-testid="search-mode-tabs">
                 <Button role="tab" aria-selected={searchMode === "filters"} variant={searchMode === "filters" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("filters")} data-testid="mode-filters">
                   Filters
@@ -1047,11 +1068,13 @@ export default function LogSearchPage() {
                   ExQL
                   <span className="ml-1.5 text-xs opacity-70">exact query language</span>
                 </Button>
-                <Button role="tab" aria-selected={searchMode === "ai"} variant={searchMode === "ai" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("ai")} data-testid="mode-ai">
-                  <Brain className="h-3.5 w-3.5 mr-1" />
-                  Ask AI
-                  <span className="ml-1.5 text-xs opacity-70">interpreted</span>
-                </Button>
+                {aiAvailable && (
+                  <Button role="tab" aria-selected={searchMode === "ai"} variant={searchMode === "ai" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("ai")} data-testid="mode-ai">
+                    <Brain className="h-3.5 w-3.5 mr-1" />
+                    Ask AI
+                    <span className="ml-1.5 text-xs opacity-70">interpreted</span>
+                  </Button>
+                )}
               </div>
             </CardHeader>
 
@@ -1100,7 +1123,7 @@ export default function LogSearchPage() {
               )}
 
               {/* ── Ask AI mode: interpreted — the generated query is always shown ── */}
-              {searchMode === "ai" && (
+              {searchMode === "ai" && aiAvailable && (
               <div className="space-y-2 relative">
                 <div className="flex items-center justify-between">
                   <label className="text-sm font-medium">Search Query</label>
@@ -1454,28 +1477,31 @@ export default function LogSearchPage() {
                 </div>
               </div>
 
-              {/* Sample Queries */}
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Sample Queries</label>
-                <div className="flex flex-wrap gap-2">
-                  {sampleQueries.map((query, index) => (
-                    <Button
-                      key={index}
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setSearchQuery(query)}
-                      className="text-xs"
-                    >
-                      {query}
-                    </Button>
-                  ))}
+              {/* Sample Queries — natural-language prose meant for Ask AI to
+                  interpret; pointless (and confusing) with no model to read them. */}
+              {aiAvailable && (
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Sample Queries</label>
+                  <div className="flex flex-wrap gap-2">
+                    {sampleQueries.map((query, index) => (
+                      <Button
+                        key={index}
+                        variant="outline"
+                        size="sm"
+                        onClick={() => { setSearchQuery(query); setSearchMode("ai"); }}
+                        className="text-xs"
+                      >
+                        {query}
+                      </Button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </CardContent>
           </Card>
 
           {/* Learned searches — what the AI generator has saved for this tenant */}
-          {learnedSearches.length > 0 && (
+          {aiAvailable && learnedSearches.length > 0 && (
             <Card data-testid="learned-searches">
               <CardHeader>
                 <CardTitle className="flex items-center justify-between gap-2">

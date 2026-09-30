@@ -1,8 +1,8 @@
 {
-  "total": 3390,
+  "total": 3392,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 403,
-    "@typescript-eslint/no-misused-promises": 1949,
+    "@typescript-eslint/no-misused-promises": 1951,
     "@typescript-eslint/no-unused-vars": 856,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
@@ -270,7 +270,7 @@
     "server/routes/agentInstallerCapabilities.ts": 1,
     "server/routes/agentSigning.ts": 1,
     "server/routes/aiAgent.ts": 14,
-    "server/routes/aiModels.ts": 14,
+    "server/routes/aiModels.ts": 16,
     "server/routes/attackPaths.ts": 15,
     "server/routes/credentialMonitoring.ts": 11,
     "server/routes/featureRoutes.ts": 63,

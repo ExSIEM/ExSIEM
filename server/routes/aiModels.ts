@@ -24,7 +24,7 @@ import { SecurityEvents, apiLimiter, assertTenantAccess, auditLog, enforceTenant
 import { storage } from "../storage";
 import { insertAiModelSchema } from "@shared/schema";
 import { claudeService } from "../claudeService";
-import { isUsableCompletion, buildOpenAIChatTokenParams, normalizeOpenAiCompatibleBaseUrl } from "../aiModelProvider";
+import { isUsableCompletion, buildOpenAIChatTokenParams, normalizeOpenAiCompatibleBaseUrl, aiModelProvider } from "../aiModelProvider";
 import { guardedFetch } from "../lib/ssrfGuard";
 import { extractAssistantText } from "../aiService";
 import { createChildLogger } from "../logger";
@@ -414,6 +414,23 @@ app.get("/api/ai-models", isAuthenticated, apiLimiter, enforceTenantIsolation, a
   } catch (error: any) {
     routeLog.error(`GET /api/ai-models failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to fetch AI models" });
+  }
+});
+
+// Log Search's "Ask AI" box used to always render, then told the analyst AFTER
+// a search ran that no model was configured. Resolves the SAME client
+// getClientForTask would pick for a "log_search" call — task assignment,
+// per-user ACL, env-key fallback all included — so the client can hide the
+// box up front instead of failing quietly per query.
+app.get("/api/logs/ai-search-available", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const userId = (req as any).user?.id ?? (req as any).user?.claims?.sub; // per-user ACL, same extraction as /api/logs/ai-search
+    const client = await aiModelProvider.getClientForTask(tenantId, "log_search", { userId });
+    res.json({ available: client !== null });
+  } catch (error: any) {
+    routeLog.error(`AI search availability check failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.json({ available: false });
   }
 });
 

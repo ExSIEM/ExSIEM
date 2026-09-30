@@ -2494,6 +2494,13 @@ jobs:
       # recomputed; another tenant's case refused.
       - name: A Log Search row is attached to a case as evidence in one click
         run: npx tsx tests/log-row-to-case-evidence.test.ts
+      # Drives GET /api/logs/ai-search-available (the same resolver a real Ask
+      # AI call would use) across zero-models / enabled / disabled / other-
+      # tenant states, and pins the client to hiding the Ask AI tab, its
+      # content, the Learned Searches card and the natural-language Sample
+      # Queries entirely whenever it answers false.
+      - name: Log Search's Ask AI box only renders when a model is actually reachable
+        run: npx tsx tests/log-search-ai-availability.test.ts
       # Drives the two list routes with the exact URLs the ⌘K palette builds
       # (client/src/lib/paletteRecords.ts): a word from a seeded case's title
       # returns that case and not another tenant's; the same for an offense;

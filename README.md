@@ -7414,6 +7414,18 @@ hand to someone. The search that came from a case keeps the case with it. An
 the box actually holding what you asked was never the one on screen — now the
 mode rides along with the query.
 
+**Ask AI only shows up once it can actually answer.** The tab used to render
+for every tenant regardless of whether a model was configured, so an analyst
+with no AI provider set up saw a natural-language box that could only ever
+degrade to a keyword guess — and only found out after running a search.
+`GET /api/logs/ai-search-available` now resolves the same model a real
+question would use (task assignment, per-user access, tenant lock, a usable
+credential) and the tab, its input, the Learned Searches card and the sample
+natural-language queries are hidden entirely until that resolves true. With
+no model configured, Log Search is just Filters and ExQL — the same
+deterministic search QRadar, Splunk or XSIAM analysts already know — until
+one is added under **Settings → AI Models**.
+
 **AI Analyst keeps what you were doing.** Your question, its settings, and
 the last investigation you ran are restored if you leave the page — an
 offense link, the sidebar, the search palette — and come back, instead of
