@@ -16,6 +16,7 @@ import { decodeQueueState, encodeQueueState, syncQueueUrl, LOG_SEARCH_SPEC } fro
 import { copyText } from "@/lib/copyText";
 import { useRole } from "@/hooks/useRole";
 import { useAiSearchAvailable } from "@/hooks/useAiSearchAvailable";
+import { getSearchSuggestions, applySearchSuggestion, type SearchSuggestion } from "@/lib/searchSuggestions";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { apiJson, apiRequest } from "@/lib/queryClient";
@@ -506,6 +507,13 @@ export default function LogSearchPage() {
   // ExQL-mode raw query (kept separate from the AI textarea so switching modes
   // never rewrites what the analyst typed).
   const [exqlText, setExqlText] = useState("");
+  // Type-ahead for the ExQL box: field-name completions and a one-keystroke
+  // "sourceip 8.8.8.8" → "sourceip:8.8.8.8" fix, computed from the same field
+  // catalog the engine validates against (client/src/lib/searchSuggestions.ts)
+  // so nothing is ever suggested that the engine wouldn't accept.
+  const [exqlSuggestions, setExqlSuggestions] = useState<SearchSuggestion[]>([]);
+  const [exqlSuggestionIndex, setExqlSuggestionIndex] = useState(0);
+  const exqlTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [timeRange, setTimeRange] = useState("24h");
   const [customStartDate, setCustomStartDate] = useState("");
   const [customEndDate, setCustomEndDate] = useState("");
@@ -989,6 +997,25 @@ export default function LogSearchPage() {
     toast({ title: "Narrowed", description: label });
   }, [searchMutation.mutate, toast]);
 
+  /** Recompute the ExQL box's type-ahead suggestions from its live cursor position. */
+  const updateExqlSuggestions = useCallback((value: string, cursorPos: number) => {
+    setExqlSuggestions(getSearchSuggestions(value, cursorPos));
+    setExqlSuggestionIndex(0);
+  }, []);
+
+  /** Accept one suggestion: rewrite exqlText, close the list, keep typing from the new cursor. */
+  const applyExqlSuggestion = useCallback((suggestion: SearchSuggestion) => {
+    setExqlText((prev) => {
+      const { text, cursorPos } = applySearchSuggestion(prev, suggestion);
+      requestAnimationFrame(() => {
+        const el = exqlTextareaRef.current;
+        if (el) { el.focus(); el.setSelectionRange(cursorPos, cursorPos); }
+      });
+      return text;
+    });
+    setExqlSuggestions([]);
+  }, []);
+
   // Per-result stats, computed once per result set instead of on every
   // keystroke in the search box.
   const resultStats = useMemo(() => {
@@ -1111,13 +1138,57 @@ export default function LogSearchPage() {
                   </div>
                   <Textarea
                     id="exql-input"
+                    ref={exqlTextareaRef}
                     placeholder={'logs sourceIp:198.51.100.44 last 24h | head 50'}
                     value={exqlText}
-                    onChange={(e) => setExqlText(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) handleSearch(); }}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setExqlText(value);
+                      updateExqlSuggestions(value, e.target.selectionStart ?? value.length);
+                    }}
+                    onSelect={(e) => {
+                      const el = e.currentTarget;
+                      updateExqlSuggestions(el.value, el.selectionStart ?? el.value.length);
+                    }}
+                    onBlur={() => setExqlSuggestions([])}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && e.metaKey) { handleSearch(); return; }
+                      if (exqlSuggestions.length === 0) return;
+                      if (e.key === "Tab") {
+                        e.preventDefault();
+                        applyExqlSuggestion(exqlSuggestions[exqlSuggestionIndex]);
+                      } else if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setExqlSuggestionIndex((i) => (i + 1) % exqlSuggestions.length);
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setExqlSuggestionIndex((i) => (i - 1 + exqlSuggestions.length) % exqlSuggestions.length);
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        setExqlSuggestions([]);
+                      }
+                    }}
                     maxLength={8000}
                     className="min-h-[80px] font-mono text-sm"
                   />
+                  {exqlSuggestions.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5" data-testid="exql-suggestions" role="listbox">
+                      <span className="text-xs text-muted-foreground">Tab to accept:</span>
+                      {exqlSuggestions.map((s, i) => (
+                        <button
+                          key={`${s.kind}-${s.label}-${i}`}
+                          type="button"
+                          role="option"
+                          aria-selected={i === exqlSuggestionIndex}
+                          data-testid={`exql-suggestion-${s.kind}`}
+                          className={`text-xs font-mono px-2 py-0.5 rounded border transition-colors ${i === exqlSuggestionIndex ? "bg-primary text-primary-foreground border-primary" : "bg-muted hover:bg-primary/10 border-transparent"}`}
+                          onMouseDown={(e) => { e.preventDefault(); applyExqlSuggestion(s); }}
+                        >
+                          {s.kind === "colon-fix" ? `→ ${s.label}` : s.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <p className="text-xs text-muted-foreground">Runs exactly what you type. Shortcuts like <code>sourceIp:</code>, <code>level:warn</code>, <code>"quoted text"</code>, <code>last 24h</code>; pipes like <code>| where</code>, <code>| count by</code>, <code>| head N</code>.</p>
                 </div>
               )}

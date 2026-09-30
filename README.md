@@ -7426,6 +7426,16 @@ no model configured, Log Search is just Filters and ExQL — the same
 deterministic search QRadar, Splunk or XSIAM analysts already know — until
 one is added under **Settings → AI Models**.
 
+**The ExQL box fixes its own missing colons.** Type `sourceip 8.8.8.8` — the
+natural way to write it, muscle memory from another SIEM — and it used to
+just fail with no hint why. The box now recognizes a known field the moment
+you finish typing the value next to it and offers `sourceip:8.8.8.8` back,
+one Tab away; typing a partial field name (`sourc`) completes it
+(`source:`, `sourceip:`, `source_ip:`) the same way. No AI involved — the
+suggestions are read from the exact field list and shortcut aliases
+`server/exqlEngine.ts` accepts, so nothing is ever suggested that the query
+would then refuse.
+
 **AI Analyst keeps what you were doing.** Your question, its settings, and
 the last investigation you ran are restored if you leave the page — an
 offense link, the sidebar, the search palette — and come back, instead of
