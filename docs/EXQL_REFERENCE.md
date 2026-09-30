@@ -530,6 +530,18 @@ Anything that matches none of the above passes through unchanged — an
 unknown field doesn't error in `where`, it just fails closed (matches
 nothing) and surfaces as a warning rather than a hard rejection.
 
+A field a pipe earlier in the same query *produces* — an `eval`/`bin`/`risk`
+alias, a `urldecode`/`base64decode`/`len`/`split`/`coalesce`/`concatv`/
+`replace` `as`, a `rex`/`extract` named capture group, an `eventstats`/
+`streamstats`/`delta`/`accum` output, a `join ... keep` field (`join_<f>`),
+or a `transaction`'s `_tx_count`/`_tx_duration_s`/etc. — is known too, even
+though it isn't in the fixed schema catalog above: `where` on one of these
+runs correctly and does not get this warning (`server/exqlComputedFields.ts`,
+used by `validateExQL`). Before this, a filter like `urldecode message as
+decoded_url | where decoded_url contains "select"` ran and matched the right
+rows while still being flagged "unknown field — matches nothing," a false
+warning that contradicted its own (correct) result.
+
 ---
 
 ## 10. ioclookup, lookup, join, and reference sets

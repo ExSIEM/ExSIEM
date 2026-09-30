@@ -86,6 +86,7 @@ import {
 } from "@shared/schema";
 import { backfillJoinSourceIp } from "./exqlJoinEvidence";
 import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce, applyConcatv, applyReplace } from "./exqlRowTransforms";
+import { pipelineComputedFieldNames } from "./exqlComputedFields";
 import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -9600,6 +9601,8 @@ export function validateExQL(query: string): ExQLValidation {
   // segment is the base query and validation starts at the second.
   const startsWithPipeCmd = trimmed.startsWith("|") || _BARE_PIPE_START_RE.test(trimmed);
   const pipeSegs = startsWithPipeCmd ? segments : segments.slice(1);
+  // EXQL-005: a field a pipe earlier in this query computes isn't "unknown".
+  const computedFields = pipelineComputedFieldNames(parseExQL(query).pipes);
   for (const seg of pipeSegs) {
     const parts = seg.trim().split(/\s+/);
     const cmd = parts[0]?.toLowerCase();
@@ -9641,22 +9644,17 @@ export function validateExQL(query: string): ExQLValidation {
       const m = seg.match(/where\s+([\p{L}_][\p{L}\p{N}_.]*)/iu);
       if (m) {
         const raw = m[1];
-        // rp.* / np.* are computed JSONB paths (rawPayload / normalizedPayload) that
-        // the engine applies as REAL filters (see safeField / normalizeField) — they
-        // are NOT unknown. Flagging them "unknown — filter ignored" was both wrong
-        // and dangerous: an analyst would believe a filter that actually ran had been
-        // dropped (SOC audit F-09 — validation, DB mapping, and computed-path syntax
-        // were not aligned).
+        // rp.* / np.* are computed JSONB paths (rawPayload / normalizedPayload) the
+        // engine applies as REAL filters — NOT unknown. Flagging them "unknown /
+        // ignored" was both wrong and dangerous (SOC audit F-09).
         const isComputedPath = (raw.startsWith("rp.") || raw.startsWith("np.")) && JSONB_PATH_RE.test(raw.slice(3));
         const norm = normalizeField(raw);
-        // A field whose NORMALIZED form is an np.* path is equally known: the
-        // engine applies it as a real JSONB filter. Before this check, even the
-        // explicitly-aliased ECS shorthands (`where process.name = "x"`) were
-        // flagged "unknown" here while executing correctly — validation only
-        // looked at the raw spelling. Every dotted field in the built-in
-        // catalog (server/dataFieldCatalog.ts) validates through this path.
+        // Also check the NORMALIZED form — an ECS shorthand like `process.name`
+        // maps to an np.* path and is equally known, not "unknown".
         const normIsComputed = (norm.startsWith("rp.") || norm.startsWith("np.")) && JSONB_PATH_RE.test(norm.slice(3));
-        if (!isComputedPath && !normIsComputed && !ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
+        // EXQL-005: also known if an earlier pipe in this query computes it.
+        const isPipelineComputed = computedFields.has(raw) || computedFields.has(norm);
+        if (!isComputedPath && !normIsComputed && !isPipelineComputed && !ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
           unknownFields.push(raw);
           const sug = _closest(raw, ALLOWED_EXQL_FIELDS);
           // A genuinely unknown field maps to no column, so the engine's in-memory

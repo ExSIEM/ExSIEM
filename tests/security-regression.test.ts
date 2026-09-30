@@ -6970,8 +6970,15 @@ function goCaseWords(src: string, probe: string): string[] {
     "exqlEngine must define a row ceiling for row-multiplying pipes — mvexpand OOM guard");
   ok(/if \(expanded\.length >= EXQL_MAX_MV_ROWS\) break outer;/.test(ex),
     "exqlEngine mvexpand must stop at EXQL_MAX_MV_ROWS (cartesian row-explosion OOM guard)");
-  ok(/\.split\(delim\)\.slice\(0, EXQL_MAX_MV_ROWS\)/.test(ex),
-    "exqlEngine split must cap the produced array length so it can't later cartesian-explode");
+  // applySplit's cap was extracted to exqlRowTransforms.ts (EXQL-001..004 fix) —
+  // the cap itself lives there (as a generic `maxRows` param); the invariant that
+  // actually matters is that exqlEngine.ts's call sites WIRE the real ceiling in.
+  const rt = stripComments(read("server/exqlRowTransforms.ts"));
+  ok(/\.split\(delim\)\.slice\(0, maxRows\)/.test(rt),
+    "exqlRowTransforms applySplit must cap the produced array length so it can't later cartesian-explode");
+  const splitCalls = ex.match(/applySplit\([^)]*\)/g) ?? [];
+  ok(splitCalls.length > 0 && splitCalls.every(c => /EXQL_MAX_MV_ROWS\)$/.test(c)),
+    "exqlEngine must pass EXQL_MAX_MV_ROWS as applySplit's cap at every call site");
 }
 
 // ── 474. EXQL eventstats/computed-where pool is bounded to 50k rows ────────────

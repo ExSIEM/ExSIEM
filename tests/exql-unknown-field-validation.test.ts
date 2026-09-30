@@ -66,6 +66,51 @@ console.log("\n=== known fields validate clean (no regression) ===");
   ok(f.unknownFields.length === 0, "a normalizable alias (src → sourceIp) validates clean");
 }
 
+console.log("\n=== EXQL-005 (Manus AI UX audit): a field an earlier pipe computes is not flagged 'unknown' ===");
+{
+  // Each of these live-verified live (against Postgres) to run correctly and
+  // match real rows — but before this fix, validateExQL flagged every one as
+  // "Unknown field ... matches nothing (fails closed)", a warning that
+  // contradicted the actual (correct) result and would have led an analyst to
+  // distrust a search that worked.
+  const cases: Array<[string, string]> = [
+    ["eval alias", 'web last 24h | eval x=message | where x contains "password"'],
+    ["urldecode alias", 'web last 24h | urldecode message as decoded_url | where decoded_url contains "select"'],
+    ["base64decode alias", "web last 24h | base64decode message as b64 | where b64 contains x"],
+    ["len alias", "web last 24h | len message as msg_len | where msg_len > 10"],
+    ["split alias", "web last 24h | split message by \",\" as parts | where parts contains x"],
+    ["coalesce alias", "web last 24h | coalesce user,sourceIp as who | where who = x"],
+    ["concatv alias", "web last 24h | concatv user,sourceIp as combo | where combo contains x"],
+    ["replace alias", 'web last 24h | replace message pattern="a" with="b" as cleaned | where cleaned contains x'],
+    ["bin alias", "web last 24h | bin threatScore span=10 as score_bucket | where score_bucket > 0"],
+    ["risk alias", "web last 24h | risk as riskband | where riskband = high"],
+    // Field names here are chosen to NOT collide with normalizeField's alias map
+    // (e.g. "proc"→source, "host"→hostname) — those would pass even without the
+    // fix, since they'd already resolve to an ALLOWED_EXQL_FIELDS entry.
+    ["rex named group", 'web last 24h | rex "(?P<procname>[A-Za-z0-9_]+\\.exe)" from message as process_label | where procname = x'],
+    ["extract named group", 'web last 24h | extract "(?P<hostlabel>\\\\S+)" from message | where hostlabel = x'],
+    ["eventstats alias", "web last 24h | eventstats avg(threatScore) as avg_score | where avg_score > 0"],
+    ["streamstats alias", "web last 24h | streamstats count as running_count | where running_count > 0"],
+    ["delta alias", "web last 24h | delta threatScore as score_delta | where score_delta > 0"],
+    ["accum alias", "web last 24h | accum threatScore as running_total | where running_total > 0"],
+    ["join keep field", "logs last 1h | join source=alerts on sourceIp keep severity | where join_severity = critical"],
+    ["join without keep (unknowable statically)", "logs last 1h | join source=alerts on sourceIp | where join_status = open"],
+    ["transaction field", 'auth last 24h | transaction by user startswith="login" endswith="logout" | where _tx_count > 1'],
+  ];
+  for (const [label, q] of cases) {
+    const v = validateExQL(q);
+    ok(v.unknownFields.length === 0, `${label}: no unknown-field warning`);
+    ok(!v.warnings.some(w => /fails closed|matches nothing/i.test(w)), `${label}: no false 'fails closed' warning`);
+  }
+}
+
+console.log("\n=== EXQL-005: a genuinely unknown field is STILL flagged even alongside pipeline-computed ones ===");
+{
+  const v = validateExQL('web last 24h | eval x=message | where totallyBogusFieldXyz = 1');
+  ok(v.unknownFields.indexOf("totallyBogusFieldXyz") !== -1, "an actually-unknown field is still caught");
+  ok(v.valid === false, "the query is still marked invalid");
+}
+
 console.log("\n=== source invariant: validateExQL accepts rp./np. and states fail-closed ===");
 {
   const src = read("server/exqlEngine.ts");
