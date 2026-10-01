@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1352.0] - 2026-10-01
+
+### Fixed
+- **The generic JSON fallback had three doors and only one led to the real reader.** `parseJSON`'s generic-only fast path and the catch that salvages a record whose vendor parser threw both called a copy in `pack18-pingone.ts` whose comment claimed it mirrored the reader at the end of the dispatch chain. It had stopped: that reader had grown nested and case-variant peer addresses, the actor, `application`, the destination, port, protocol, action, fifteen message spellings and the severity fallback, and the copy still read two IP spellings and no user. Sending each record twice — once as-is, once with one unclaimed key added to push it down the chain — 6 of 7 shapes answered differently. `level` is a required column, so an ECS record stating `error` did not arrive empty; it arrived as `info`, and that shape is Filebeat's default. There is now one reader, in `server/parsers/jsonGenericFallback.ts`, called by all three doors.
+- **A null where an object was expected took down the last reader standing.** The nested peer-address read tested `typeof obj.user === "object"` and then dereferenced it; `typeof null === "object"`. Ten parsers — gurucul, IBM Verify, Duo, FreeRADIUS among them — lost a record whose `user` arrived null twice over: the vendor parser to one throw, the salvage to another, landing it on `raw` with the JSON blob as the message. Found by the type-fuzz the moment the doors were unified; the rest of the parser library was swept and this was the only such hole.
+
+### Testing
+- `tests/one-json-reader-answers-every-door.test.ts` — 59 assertions: one reader exists (counted from the only place that stamps `parserUsed: "json"`), all three doors call it, the two reachable doors agree field by field *and* answer correctly, the fast path still skips the chain (2.3x, against 1.0x measured with it disabled), the salvage reader keeps every column its path promises, and the reader survives a `user` arriving as null, a number, an array, a string or true. Shown to fail five ways, each reintroduced alone.
+- Blast radius over the parser corpus: 0 records changed outside the known 878-record ingest-stamped noise floor, established control-against-control first. No corpus line satisfies the fast path's trigger (0 of 1,225 top-level JSON objects), which is why no corpus gate saw the drift.
+
 ## [2.1351.0] - 2026-09-27
 
 ### Fixed
