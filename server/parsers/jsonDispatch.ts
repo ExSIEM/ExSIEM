@@ -16,6 +16,10 @@ import {
 import {
   jsonFallbackFields,
 } from "./jsonFallbackFields";
+// The ONE generic JSON reader, and the key set the fast path below tests
+// against. All three doors into the fallback — the fast path, the end of the
+// dispatch chain and the catch — call this same function.
+import { _GENERIC_JSON_KEYS, _buildGenericJsonResult } from "./jsonGenericFallback";
 import {
   parseAIControlPlaneJson, parseAzureLog, parseCloudTrail, parseCloudflare, parseContainerLog, parseEDRJson, parseGCPAuditLog, parseMCPJson,
   parseMcAfeeJSON, parseSuricataEVE,
@@ -216,7 +220,7 @@ import {
   parseVectra, parseVectraJson, parseWithSecure, parseWiz, parseXSOARJson, parseZscalerZPA,
 } from "./pack17-batch-15-json-parsers";
 import {
-  _GENERIC_JSON_KEYS, _buildGenericJsonResult, _houseCategory, parseAbnormalSecurity, parseAppDynamics, parseArea1, parseAtlassian, parseAuth0Log,
+  _houseCategory, parseAbnormalSecurity, parseAppDynamics, parseArea1, parseAtlassian, parseAuth0Log,
   parseBarracudaWebGateway, parseCaddyAccess, parseCatoJson, parseChronicle, parseCiscoSecureX, parseCiscoWebexJson, parseCloudflareAccessAudit,
   parseCloudflareGatewayDns, parseCloudflareGatewayHttp, parseCribl, parseDatadog, parseDockerEngineEvent, parseDropbox, parseElasticECS,
   parseElasticSecurity, parseFireEyeHX, parseForescoutJson, parseGlobalProtectJson, parseGoogleDrive, parseHumio, parseJuniperMistJson, parseMSTeams,
@@ -3760,167 +3764,16 @@ export function parseJSON(line: string): NormalizedLog | null {
     const fireeyeHx = (NG.has(6385776)) ? parseFireEyeHX(obj) : null; /*lit:appliance*/
     if (fireeyeHx) return fireeyeHx;
 
-    // Generic JSON fallback. MongoDB structured logs put the timestamp at
-    // t.$date (canonical extended JSON); honor that nested shape too.
-    const _rawTs = obj.timestamp || obj.time || obj["@timestamp"] || obj.ts || obj.created_at || obj.eventTime || obj.event_time || obj?.t?.$date || obj?.t?.["$date"];
-    // Handle Unix epoch in number AND string form (10-digit = seconds, 13-digit = ms).
-    // A string like "1717459200" is otherwise parsed as NaN by new Date().
-    const _ts = (() => {
-      if (typeof _rawTs === "number") {
-        if (_rawTs > 1e9 && _rawTs < 1e11) return new Date(_rawTs * 1000); // seconds
-        if (_rawTs >= 1e12 && _rawTs < 1e14) return new Date(_rawTs);       // millis
-        return new Date(_rawTs);
-      }
-      if (typeof _rawTs === "string") {
-        const trimmed = _rawTs.trim();
-        if (/^\d{10}$/.test(trimmed)) return new Date(parseInt(trimmed, 10) * 1000);
-        if (/^\d{13}$/.test(trimmed)) return new Date(parseInt(trimmed, 10));
-        return new Date(trimmed);
-      }
-      return new Date();
-    })();
-    // The nested and case-variant reads live in a bounded module — see
-    // server/parsers/jsonFallbackFields.ts for what may be added to them.
-    const { srcIp: _nestedSrcIp, dstIp: _nestedDstIp, user: _nestedUser,
-            caseSrcIp: _caseSrcIp, caseUser: _caseUser, action: _nestedAction,
-            level: _altLevel } = jsonFallbackFields(obj);
-    return {
-      timestamp: _ts,
-      // `source` is REQUIRED, so a product whose name is under any other key did
-      // not arrive empty — it arrived as the literal string "json", which cannot
-      // be filtered, grouped or attributed to anything. Splunk's `sourcetype`,
-      // CEF's `deviceProduct` and a plain `product` all landed there.
-      //
-      // Appended AFTER the existing four, not merged into them: the current
-      // order prefers a MACHINE name (`hostname`, `host`) over a PRODUCT name,
-      // which is arguably backwards for a column that attributes the log
-      // source — but changing it moves records that resolve today, so it is a
-      // separate decision needing its own evidence. Recorded rather than taken.
-      source: _str(obj.source) || _str(obj.hostname) || _str(obj.host) || _str(obj.service)
-        || _str(obj.product) || _str(obj.Product) || _str(obj.sourcetype)
-        || _str(obj.logSource) || _str(obj.log_source)
-        || _str(obj.deviceProduct) || _str(obj.device_product) || _str(obj.serviceName)
-        || _str(obj.vendor) || _str(obj.Vendor) || "json",
-      // `_altLevel` is last, so a product that states `level` or `severity`
-      // outright is unaffected. Without it everything else came out `info` —
-      // and the schema requires a level, so that was a confident wrong value
-      // sitting below every alerting threshold, not an empty field.
-      level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level)
-        || _str(obj.s) || _altLevel || "info"),
-      // Same shape: `category` is REQUIRED, so a record whose product said
-      // "authentication" under a different key arrived as "application" — a
-      // confident wrong value in a column used for filtering and grouping.
-      // `Category`/`Type` are case siblings of keys already read; `event_type`
-      // and `eventType` are siblings of `type`; `event_category` and
-      // `eventCategory` are siblings of `category`.
-      //
-      // `kind` and `event.kind` are NOT added. ECS defines `event.kind` as a
-      // small fixed vocabulary — alert, event, metric, state, signal — which
-      // says what KIND of record this is, not what domain it belongs to. It is
-      // a different field, not another spelling of this one.
-      //
-      // Safe to widen because _houseCategory answers undefined for anything
-      // outside the house vocabulary, so a junk value falls through rather than
-      // landing in the column.
-      category: _houseCategory(obj.category) || _houseCategory(obj.Category)
-        || _houseCategory(obj.type) || _houseCategory(obj.Type)
-        || _houseCategory(obj.facility) || _houseCategory(obj?.event?.category)
-        || _houseCategory(obj.event_type) || _houseCategory(obj.eventType)
-        || _houseCategory(obj.event_category) || _houseCategory(obj.eventCategory)
-        || _houseCategory(obj.c) || "application",
-      // `message` is REQUIRED, and its fallback is a raw JSON dump — so a product
-      // whose sentence sat under any other spelling did not lose it, it buried
-      // it: the column an analyst reads showed serialised JSON instead of
-      // "Failed login for user alice from 203.0.113.9". Fifteen spellings did
-      // that, including `Message` (what Windows and Azure write), `short_message`
-      // (REQUIRED by GELF, so every Graylog shipper) and `@message` (Logstash).
-      //
-      // GELF order is deliberate: `short_message` is the summary line and
-      // `full_message` the long form with the backtrace, so the summary wins.
-      //
-      // REFUSED, because each names something narrower or different, and a JSON
-      // dump at least does not misrepresent which field is the event's sentence:
-      // `description` and `summary` (in a vulnerability record these are static
-      // prose about the finding, not a narrative of what happened), `reason` (a
-      // fragment presented as the whole message) and `text` (no specification
-      // behind it — it is whatever the producer felt like).
-      message: _str(obj.message) || _str(obj.msg) || _str(obj.log)
-        || _str(obj.Message) || _str(obj.MSG)
-        || _str(obj.messageText) || _str(obj.MessageText)
-        || _str(obj.logMessage) || _str(obj.eventMessage) || _str(obj.event_message)
-        || _str(obj["@message"]) || _str(obj.short_message) || _str(obj.full_message)
-        || JSON.stringify(obj).substring(0, 500),
-      sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _caseSrcIp || _nestedSrcIp),
-      destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip)
-        || _str(obj.destinationIp) || _str(obj.dstIp) || _str(obj.destIp) || _nestedDstIp),
-      // The schema carries ONE port and it is the destination, so every spelling
-      // here is a destination spelling. `dport` is the iptables/CEF short form.
-      port: safePort(typeof obj.port === "number" ? obj.port
-        : safePort(obj.port ?? obj.Port ?? obj.dst_port ?? obj.dest_port ?? obj.destination_port
-          ?? obj.destinationPort ?? obj.DestinationPort ?? obj.dstPort ?? obj.dport)),
-      // `ip_proto` / `ipproto` are read by the KV lane; the agreement section of
-      // the spelling gate caught this lane not reading them.
-      protocol: safeProto(_str(obj.protocol) || _str(obj.Protocol) || _str(obj.proto) || _str(obj.Proto)
-        || _str(obj.ip_proto) || _str(obj.ipProto) || _str(obj.ipproto)),
-      // `Action` and `eventAction` are spellings of `action`. `outcome`,
-      // `result`, `verdict`, `disposition` and `status` are NOT — they are
-      // different fields with their own meanings, and `status` is an HTTP code
-      // as often as it is a verdict, so reading them here would invent one.
-      action: _str(obj.action) || _str(obj.Action) || _str(obj.event_action)
-        || _str(obj.eventAction) || _str(_nestedAction),
-      // `user_name` and `UserName` were read and `userName` was not; `upn` was
-      // read and `UPN` was not.
-      //
-      // `account`, `accountName`, `account_name` and `principal` were refused
-      // here one release ago, on the grounds that an account may name a tenant
-      // and that neither had an accepted sibling to be consistent with. The
-      // second half of that was simply wrong: the generic KV lane has always
-      // read `account`, `accountname` and `principal` into this same column, so
-      // the two lanes disagreed about the same logical key and a record's user
-      // depended on whether the vendor shipped JSON or key=value. The first
-      // half is not borne out either — every real corpus line using those keys
-      // carries a person or a service account (pfischer, svc_sql, root, jsmith,
-      // jdoe@EXAMPLE.COM), none a tenant. Aligned to the lane that had the
-      // precedent.
-      //
-      // `login`, `subject`, `userid` and `user_id` stay out, and stay out of
-      // BOTH lanes: neither lane reads them, `subject` may be an email's
-      // subject line, and an id is not a principal — the rule the comment above
-      // states, that a fabricated user is worse than an empty one.
-      // The fallback set no `application` at all, so the producing program was
-      // dropped even when the record named it outright. Unlike the columns
-      // above this one is OPTIONAL, so the old behaviour was an honest absence
-      // rather than a wrong value — but `app`, `appName` and `process.name` are
-      // in front of us and cost nothing to read.
-      //
-      // `service` is NOT read here: the source chain already claims it, and
-      // filing one value as both the log source and the producing program
-      // states twice over something the record said once.
-      application: _str(obj.application) || _str(obj.app) || _str(obj.appName)
-        || _str(obj.app_name) || _str(obj.AppName) || _str(obj.program)
-        || _str(obj.processName) || _str(obj.process_name) || _str(obj.ProcessName)
-        || _str(obj?.process?.name) || (typeof obj.process === "string" ? obj.process : undefined)
-        || undefined,
-      user: safeUser(_str(obj.user) || _str(obj.username) || _str(obj.userName) || _str(obj.Username)
-        || _str(obj.user_name) || _str(obj.UserName) || _str(obj.account) || _str(obj.accountName)
-        || _str(obj.account_name) || _str(obj.principal) || _str(_nestedUser) || _caseUser),
-      // Siblings of what is already read: `hostname` -> Hostname/HostName/
-      // hostName/host_name, `computer` -> Computer/ComputerName/computerName,
-      // `MachineName` -> machineName/machine_name.
-      //
-      // Bare `Host` is deliberately NOT added even though lowercase `host` is
-      // read here. In a JSON web log `Host` is the HTTP Host header, which names
-      // the DESTINATION the client asked for, not the machine that wrote the
-      // line — the exact confusion the asset-column work had to undo for
-      // WatchGuard, squid and postfix. The lowercase key already carries that
-      // exposure; widening it to a second spelling would double it for nothing.
-      hostname: _str(obj.hostname) || _str(obj.Hostname) || _str(obj.HostName) || _str(obj.hostName)
-        || _str(obj.host_name) || _str(obj.host)
-        || _str(obj.computer) || _str(obj.Computer) || _str(obj.ComputerName) || _str(obj.computerName) || _str(obj.computer_name)
-        || _str(obj.MachineName) || _str(obj.machineName) || _str(obj.machine_name),
-      rawLine: line,
-      parserUsed: "json",
-    };
+    // Generic JSON fallback — no vendor parser claimed this record.
+    //
+    // The reader itself lives in server/parsers/jsonGenericFallback.ts and is
+    // called from all three doors into it, because when the fast path near the
+    // top of this function and the catch below called a COPY of it, the copy
+    // drifted: an ECS record stating `log.level: "error"` reached storage as
+    // `info` if it came through the fast path, and lost its user and peer
+    // address entirely. A record's fields must not depend on which door it
+    // came through.
+    return _buildGenericJsonResult(obj, line);
   } catch {
     // A vendor parser threw. The ENTIRE ~3,000-parser chain — every parser after
     // the one that threw, and the generic fallback directly above — lives inside

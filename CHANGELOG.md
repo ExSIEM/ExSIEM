@@ -3,6 +3,117 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1353.0] - 2026-10-01
+
+### Fixed
+
+- **A per-user count of outbound mail was counting per recipient.** The postfix parser
+  set `user` to "the first email address in the line". On a submission or queue record
+  that address is the sender; on a **delivery** record it is the person being written
+  to. One field, two opposite meanings, decided by which daemon happened to log.
+
+  `High-Volume Email Sending` counts a hundred messages per `user` and matched the
+  delivery record (`smtp.*250.ok`), so on postfix it counted **per recipient**:
+
+  - a compromised mailbox sending five hundred messages to five hundred different
+    people produced five hundred buckets of one, and the rule could never fire;
+  - a newsletter sent repeatedly to one address would have fired against *that
+    address*, naming the person receiving the mail rather than the account sending it.
+
+  `user` is the actor now, the way it is everywhere else in this product: the
+  authenticated submitter (`sasl_username=`) if the line has one, otherwise the
+  envelope sender (`from=<…>`). A delivery record names neither, so it sets **no** user
+  rather than a wrong one, and the recipient is kept as `fields.destination_user`.
+
+- **And the rule counts records that name the sender.** Postfix splits one message
+  across three records joined only by a queue id a regex cannot follow: smtpd carries
+  the authenticated submitter, qmgr the envelope sender and the size, smtp the
+  recipient and `status=sent`. So the rule counts the submission, the queue entry,
+  sendmail's `from=<…>, size=…` equivalent, and the single record platforms with one
+  log line per message write (Microsoft 365's `Operation: Send`). Dropping
+  `status=sent` loses nothing — every delivered message has a submission or a queue
+  entry — and keeping it meant counting each recipient of one message separately,
+  which both double-counted a mailing list and under-counted a spray.
+
+  A refused or bounced submission is not a message sent. That negation is load-bearing
+  on exactly one record, which the gate now carries: an **authenticated** submission
+  can still be rejected (over quota, bad recipient) and postfix puts the
+  `sasl_username` in that reject line, so without it a user bouncing off a quota limit
+  a hundred times would be reported as having sent a hundred messages.
+
+### Two corrections to the previous release
+
+- **The lead was stated wrongly.** 2.1351.0 recorded "`user` resolves on no postfix
+  record". It resolves — to the recipient, which is worse. The statement was wrong
+  because the fixture was: it omitted postfix's `[pid]`, which the parser's gate
+  requires, so the line never reached the postfix parser at all and fell to the generic
+  key-value reader. The corpus lines are realistic now, which is also why the pivot
+  audit's count returns to 3.
+
+- **The personal-accounts mail branch matched a shape postfix never writes.** It
+  required a consumer recipient and a payload size on one line; `size=` is on the queue
+  record with the sender and `to=` is on the delivery record with the recipient.
+  Sendmail does carry both halves, and better than a size — its delivery line names the
+  recipient in `to=` and the sender in `ctladdr=` — so a corporate sender beside a
+  consumer recipient is a single-line fact, and that is what is read, alongside the size
+  form for gateways that log one record per message.
+
+  **Postfix remains uncovered by that rule, deliberately and on the record.** With one
+  line per fact there is nothing for a pattern to compare, and matching the delivery
+  line alone would mean inventing the sender. The browser path — which is how most of
+  this happens — is covered by the two proxy branches, and a postfix estate's outbound
+  volume is the volume rule's business, which this release taught to count senders.
+
+### Verification
+
+Gate 919, and six mutations shown red and restored: the parser back to "first address
+in the line", the parser dropping the destination it keeps, the parser preferring the
+envelope sender over the authenticated one, the volume rule counting the delivery record
+again, the volume rule dropping the refused-submission negation, and the personal-account
+rule forgetting sendmail's `ctladdr`.
+
+**A `sendmail … stat=Sent` branch was written and then removed.** The program name is
+stripped into `source` before a rule sees the message, and on the raw surface the two
+tokens sit 150 characters apart, so it could not match anything — and it was
+unnecessary, because sendmail's own `from=<…>, size=…` record is the same per-sender
+fact and is read by the branch above it. Measured both ways.
+
+**Two mutations were mis-aimed, and one of them is worth recording.** `user:
+safeUser(actor),` is not unique in that parser file — the first occurrence belongs to a
+different parser entirely, so the mutation edited an unrelated function, changed
+nothing, and looked like a gate that could not fail. It is aimed inside `parsePostfix`
+by slicing on the function's own name now. A gate assertion was also wrong rather than
+the rule: the Microsoft 365 fixture was written as the composed message alone, while the
+matching surface carries the vendor's raw document beside it.
+
+Measured on this build: efficacy **1399/1399**; false positives **0.00%** over 92,400
+clean events from a reseeded run; threshold-bench false positives **0** with its
+positive control firing; multiplicity **1.38** at coverage **1266**; PROVEN **761**,
+UNTESTED **561 → 559**; prose chains unchanged at **320**; **pivot leads 4 → 3**.
+`rules:verify`, `rules:collide`, `rules:deadbranch` and `rules:healthy` are clean,
+`parsers:claims` reports no parser mis-claim causing a rule to fire, and
+`tests/parser-universe.test.ts` passes 1,695 assertions against the changed postfix
+parser. The security-regression gate is at 12,337 assertions.
+
+This session's container was rebuilt before this batch, so dependencies were reinstalled
+with `npm ci` from the committed lockfile and the test database was recreated and
+migrated with `npm run db:push`; both are reported because the measurements above depend
+on them.
+
+Not exercised here: Docker, a live ClickHouse and any real provider key. No live postfix,
+sendmail or Microsoft 365 tenant was available; the records above are the documented
+shapes of those products' own logs, run through this product's parsers and engine.
+
+## [2.1352.0] - 2026-10-01
+
+### Fixed
+- **The generic JSON fallback had three doors and only one led to the real reader.** `parseJSON`'s generic-only fast path and the catch that salvages a record whose vendor parser threw both called a copy in `pack18-pingone.ts` whose comment claimed it mirrored the reader at the end of the dispatch chain. It had stopped: that reader had grown nested and case-variant peer addresses, the actor, `application`, the destination, port, protocol, action, fifteen message spellings and the severity fallback, and the copy still read two IP spellings and no user. Sending each record twice — once as-is, once with one unclaimed key added to push it down the chain — 6 of 7 shapes answered differently. `level` is a required column, so an ECS record stating `error` did not arrive empty; it arrived as `info`, and that shape is Filebeat's default. There is now one reader, in `server/parsers/jsonGenericFallback.ts`, called by all three doors.
+- **A null where an object was expected took down the last reader standing.** The nested peer-address read tested `typeof obj.user === "object"` and then dereferenced it; `typeof null === "object"`. Ten parsers — gurucul, IBM Verify, Duo, FreeRADIUS among them — lost a record whose `user` arrived null twice over: the vendor parser to one throw, the salvage to another, landing it on `raw` with the JSON blob as the message. Found by the type-fuzz the moment the doors were unified; the rest of the parser library was swept and this was the only such hole.
+
+### Testing
+- `tests/one-json-reader-answers-every-door.test.ts` — 59 assertions: one reader exists (counted from the only place that stamps `parserUsed: "json"`), all three doors call it, the two reachable doors agree field by field *and* answer correctly, the fast path still skips the chain (2.3x, against 1.0x measured with it disabled), the salvage reader keeps every column its path promises, and the reader survives a `user` arriving as null, a number, an array, a string or true. Shown to fail five ways, each reintroduced alone.
+- Blast radius over the parser corpus: 0 records changed outside the known 878-record ingest-stamped noise floor, established control-against-control first. No corpus line satisfies the fast path's trigger (0 of 1,225 top-level JSON objects), which is why no corpus gate saw the drift.
+
 ## [2.1351.0] - 2026-09-27
 
 ### Fixed
