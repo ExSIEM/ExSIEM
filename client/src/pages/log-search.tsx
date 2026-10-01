@@ -878,8 +878,16 @@ export default function LogSearchPage() {
     const usr = fUser.trim();
     if (usr) parts.push(`user:${usr}`);
     if (logLevel !== "all" && logLevel) parts.push(`level:${logLevel}`);
+    // HNA-001 (New-Analyst Log Search Assessment, 2026-10-01): a bare quoted
+    // fragment ("ransomware") went through the engine's free-text keyword
+    // residue stripper, which silently dropped a single unrecognized term
+    // and truncated multi-word phrases ("Failed password" → message contains
+    // "password") — while the page's own receipt still read "Exact search —
+    // ran verbatim." Compiling to the explicit message: shortcut bypasses
+    // that stripper entirely, so the predicate that runs is the predicate
+    // the receipt claims ran.
     const text = fText.trim();
-    if (text) parts.push(`"${text.replace(/"/g, "")}"`);
+    if (text) parts.push(`message:"${text.replace(/"/g, "")}"`);
     if (parts.length === 1 && categoryFilter === "all" && sourceFilter === "all") return null;
     return `${parts.join(" ")} | head 200`;
   };
@@ -1051,6 +1059,19 @@ export default function LogSearchPage() {
     blue: "border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40",
     emerald: "border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40",
   };
+
+  // HNA-002 (New-Analyst Log Search Assessment, 2026-10-01): aiSummary and
+  // threatAnalysis are ALWAYS produced by buildSearchSummary/buildThreatAnalysis
+  // (server/searchFacets.ts, server/routes.ts) — deterministic rules over the
+  // result rows, never a model call with its own identity and timestamp. A card
+  // titled "AI Analysis Summary" on every result therefore claimed AI judgment
+  // the page never performed. The title now follows the same provenance the
+  // strip above already shows the analyst: exact input ran verbatim
+  // (Deterministic), natural-language input ran through rule-based scoring
+  // (Heuristic) — there is no third, model-backed case to title for yet.
+  const summaryProvenance: { title: string; blurb: string } = !searchResults?.naturalLanguage
+    ? { title: "Deterministic Result Summary", blurb: "Rule-based summary of this exact query's results — no AI model involved." }
+    : { title: "Heuristic Summary", blurb: "Rule-based risk labels and recommendations generated from the result set, not a model's judgment." };
 
   const sampleQueries = [
     "Show me failed login attempts from external IPs",
@@ -1800,16 +1821,21 @@ export default function LogSearchPage() {
                 </div>
               )}
 
-              {/* AI Analysis Summary */}
+              {/* Result summary — titled and labeled by provenance (HNA-002,
+                  New-Analyst Log Search Assessment, 2026-10-01); see
+                  summaryProvenance above for why. */}
               <Card>
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
                     <Shield className="h-5 w-5" />
-                    AI Analysis Summary
+                    {summaryProvenance.title}
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="prose max-w-none">
+                    <p className="text-xs text-muted-foreground" data-testid="text-summary-provenance">
+                      {summaryProvenance.blurb}
+                    </p>
                     <p className="text-foreground/80" data-testid="text-ai-summary">
                       {searchResults.aiSummary}
                     </p>
