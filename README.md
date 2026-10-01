@@ -7445,6 +7445,16 @@ no model configured, Log Search is just the one search bar and its quick
 filters — the same deterministic search QRadar, Splunk or XSIAM analysts
 already know — until a model is added under **Settings → AI Models**.
 
+That check used to stop at *could a client be resolved* — a tenant that had
+exhausted its monthly AI token budget still saw the tab lit, since the budget
+is enforced separately, on the call itself, and every "AI" search would then
+silently downgrade to the keyword heuristic with no hint why. The check now
+asks the same budget question the real call does. It was also blind to a
+superadmin's own page-local tenant sweep: viewing the cross-tenant aggregate
+while sweeping specific tenants asked only about the aggregate (platform-wide
+models only), not the one tenant the sweep's own natural-language translation
+would actually run against — it now asks about that tenant instead.
+
 **The ExQL box fixes its own missing colons.** Type `sourceip 8.8.8.8` — the
 natural way to write it, muscle memory from another SIEM — and it used to
 just fail with no hint why. The box now recognizes a known field the moment

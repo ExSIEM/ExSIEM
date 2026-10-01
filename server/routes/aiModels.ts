@@ -25,6 +25,7 @@ import { storage } from "../storage";
 import { insertAiModelSchema } from "@shared/schema";
 import { claudeService } from "../claudeService";
 import { isUsableCompletion, buildOpenAIChatTokenParams, normalizeOpenAiCompatibleBaseUrl, aiModelProvider } from "../aiModelProvider";
+import { isOverBudget } from "../aiTokenBudget";
 import { guardedFetch } from "../lib/ssrfGuard";
 import { extractAssistantText } from "../aiService";
 import { createChildLogger } from "../logger";
@@ -422,12 +423,23 @@ app.get("/api/ai-models", isAuthenticated, apiLimiter, enforceTenantIsolation, a
 // getClientForTask would pick for a "log_search" call — task assignment,
 // per-user ACL, env-key fallback all included — so the client can hide the
 // box up front instead of failing quietly per query.
+//
+// CC-03 (Hotfix Bug Assessment, 2026-10-01, severity Medium, evidence grade
+// code-path-confirmed) — a resolvable client is not a WORKING one. Every real
+// AI call (including the natural-language-to-ExQL translator this check
+// exists for: server/exqlGenerator.ts's generateExQL -> aiModelProvider.chat)
+// separately checks the tenant's monthly AI token budget and silently skips
+// the call once it's exhausted (chat() returns null; callers fall back to
+// the dumb heuristic translator). This check never consulted that budget, so
+// a tenant that had already burned through its quota kept seeing "Ask AI"
+// lit — every search would silently downgrade with no indication why.
 app.get("/api/logs/ai-search-available", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req as any).user?.id ?? (req as any).user?.claims?.sub; // per-user ACL, same extraction as /api/logs/ai-search
     const client = await aiModelProvider.getClientForTask(tenantId, "log_search", { userId });
-    res.json({ available: client !== null });
+    const available = client !== null && !(await isOverBudget(tenantId));
+    res.json({ available });
   } catch (error: any) {
     routeLog.error(`AI search availability check failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.json({ available: false });

@@ -17,9 +17,10 @@ import { copyText } from "@/lib/copyText";
 import { useRole } from "@/hooks/useRole";
 import { useAiSearchAvailable } from "@/hooks/useAiSearchAvailable";
 import { getSearchSuggestions, applySearchSuggestion, type SearchSuggestion } from "@/lib/searchSuggestions";
+import { aiAvailabilityTenantHint } from "@/lib/aiSearchTenantScope";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { apiJson, apiRequest } from "@/lib/queryClient";
+import { apiJson, apiRequest, getSelectedTenant } from "@/lib/queryClient";
 import { localInputToIso } from "@/lib/dates";
 import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles, Building2, Globe, Paperclip } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
@@ -568,11 +569,26 @@ export default function LogSearchPage() {
   const [savedSearches, setSavedSearches] = useState<{ name: string; query: string; filters: any }[]>([]);
   const { toast } = useToast();
   const { role } = useRole();
+  const isSuperAdmin = role === "superadmin";
   // Hide "Ask AI" (and everything AI-flavored below it) when no model is
   // actually reachable for this tenant/user — the box used to always show
   // and fail quietly per-search instead.
-  const { available: aiAvailable, loading: aiAvailableLoading } = useAiSearchAvailable();
-  const isSuperAdmin = role === "superadmin";
+  //
+  // CC-03 (Hotfix Bug Assessment, 2026-10-01): the check must ask about the
+  // SAME tenant a real sweep would actually resolve AI translation against
+  // (see aiSearchTenantScope.ts) — otherwise a superadmin viewing the
+  // cross-tenant aggregate while sweeping specific tenants gets an answer
+  // for the wrong one.
+  const aiTenantHint = useMemo(
+    () => aiAvailabilityTenantHint({
+      isSuperAdmin,
+      viewingAllTenants: getSelectedTenant() === "all",
+      tenantScope,
+      selectedTenants,
+    }),
+    [isSuperAdmin, tenantScope, selectedTenants],
+  );
+  const { available: aiAvailable, loading: aiAvailableLoading } = useAiSearchAvailable(aiTenantHint);
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
 
