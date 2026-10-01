@@ -1433,6 +1433,51 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   };
 
   /**
+   * CC-02 / M-101-01 (Hotfix Bug Assessment, 2026-10-01): every shortcut scan
+   * below used to run against the raw `baseSegment`, with no concept of a span
+   * already claimed by another field's quoted value. `message:"source:evil"`
+   * therefore asked for ONE predicate (message contains "source:evil") and
+   * got a SECOND, uninvited one (source = evil), because the source: shortcut
+   * rescanned the literal text sitting inside message's own quotes. The same
+   * collision reaches ip:, level:, user:, category:, action: and every other
+   * colon-keyed shortcut below — whichever one isn't the value's own key.
+   *
+   * Every `key:"value"` (or `key:'value'`) token in the raw query is located
+   * once, up front. A shortcut scanning for `ownKeys` gets a copy of
+   * `baseSegment` with every OTHER key's quoted content blanked to spaces —
+   * same length, so match offsets (which `tokenNegated` reads back against
+   * the real `baseSegment` to look for a preceding "NOT ") stay valid. A
+   * shortcut's OWN quoted values are left untouched, so `source:"Windows
+   * Security"` still resolves exactly as before.
+   */
+  type QuotedKV = { key: string; contentStart: number; contentEnd: number };
+  const baseSegmentQuotedSpans: QuotedKV[] = (() => {
+    const spans: QuotedKV[] = [];
+    const re = /\b([\w.\-]+):(?:"([^"]*)"|'([^']*)')/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(baseSegment))) {
+      const dq = m[2] !== undefined;
+      const content = (dq ? m[2] : m[3]) ?? "";
+      const quoteChar = dq ? '"' : "'";
+      const quoteIdx = m[0].indexOf(quoteChar);
+      const contentStart = m.index + quoteIdx + 1;
+      spans.push({ key: m[1].toLowerCase(), contentStart, contentEnd: contentStart + content.length });
+    }
+    return spans;
+  })();
+  const maskForeignQuotedSpans = (ownKeys: readonly string[]): string => {
+    if (baseSegmentQuotedSpans.length === 0) return baseSegment;
+    const own = new Set(ownKeys.map((k) => k.toLowerCase()));
+    let masked: string | null = null;
+    for (const span of baseSegmentQuotedSpans) {
+      if (own.has(span.key)) continue;
+      masked ??= baseSegment;
+      masked = masked.slice(0, span.contentStart) + " ".repeat(span.contentEnd - span.contentStart) + masked.slice(span.contentEnd);
+    }
+    return masked ?? baseSegment;
+  };
+
+  /**
    * The single entry point that turns a declared shortcut into filters. Scans
    * every occurrence of the alias (not just the first), groups the values by
    * resolved target and polarity, and emits at most one positive and one
@@ -1445,7 +1490,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     // A fresh RegExp per call: the declared one is module-scope and a `g` regex
     // carries lastIndex between uses.
     const flags = spec.pattern.flags.includes("g") ? spec.pattern.flags : spec.pattern.flags + "g";
-    const matches = [...baseSegment.matchAll(new RegExp(spec.pattern.source, flags))];
+    const matches = [...maskForeignQuotedSpans(spec.names).matchAll(new RegExp(spec.pattern.source, flags))];
     if (matches.length === 0) return;
     if (spec.negatable === false && matches.some(tokenNegated)) {
       throw new ExQLUnsupportedNegationError(spec.names[0]);
@@ -1480,7 +1525,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // ip:X.X.X.X or ip:X.X.X.X/N (source or destination OR; CIDR if /N present)
   // Also handles IPv6: ip:2001:db8::1 or ip:fe80::1
-  const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d{1,2})?|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){1,7}(?:\/\d{1,3})?)/);
+  const ipShortcut = maskForeignQuotedSpans(["ip"]).match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d{1,2})?|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){1,7}(?:\/\d{1,3})?)/);
   if (ipShortcut) {
     const ipNegated = tokenNegated(ipShortcut);
     if (ipShortcut[1].includes("/")) {
@@ -1501,7 +1546,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // net:10.0.0.0/24 or cidr:10.0.0.0/24 — CIDR match on source or destination IP
-  const netShortcut = baseSegment.match(/\b(?:net|cidr):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/);
+  const netShortcut = maskForeignQuotedSpans(["net", "cidr"]).match(/\b(?:net|cidr):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/);
   if (netShortcut) applyShortcut("net");
 
   // Bare CIDR notation: 10.0.0.0/8 or 192.168.0.0/24 (no prefix required).
@@ -1515,7 +1560,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // user:name — supports multiple via OR: user:root OR user:admin → in filter
   // user:* matches any non-null user; user:adm* supports trailing wildcards
-  const userShortcutAll = [...baseSegment.matchAll(/\buser:([^\s()]+)/g)];
+  const userShortcutAll = [...maskForeignQuotedSpans(["user"]).matchAll(/\buser:([^\s()]+)/g)];
   // `NOT user:svc` must EXCLUDE that user (like every sibling shortcut — port/proto/
   // sev/category/level all detect the NOT prefix and flip to a negated operator).
   // Without this the block pushed a POSITIVE filter and the trailing NOT token was
@@ -1546,9 +1591,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // port:N or port:N-M (range) or port:N,M,P (comma list); multiple port:N OR port:M → IN list
   // Multiple port: shortcuts (including a mix of range and single) are all collected and merged.
   const isValidPort = (s: string) => { const n = parseInt(s, 10); return n >= 1 && n <= 65535; };
-  const portRangeMatches = [...baseSegment.matchAll(/\bport:(\d+)-(\d+)/gi)];
+  const portRangeMatches = [...maskForeignQuotedSpans(["port"]).matchAll(/\bport:(\d+)-(\d+)/gi)];
   // (?![\d-]) prevents backtracking: ensures no partial digit match before a hyphen or another digit
-  const portSingleMatches = [...baseSegment.matchAll(/\bport:([\d,]+)(?![\d-])/gi)];
+  const portSingleMatches = [...maskForeignQuotedSpans(["port"]).matchAll(/\bport:([\d,]+)(?![\d-])/gi)];
 
   /**
    * Emit the port filters for ONE polarity group.
@@ -1628,20 +1673,20 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   applyShortcut("cve");
 
   // proto:tcp/udp/http/dns — supports proto:tcp,udp (comma list) or multiple proto: entries
-  const protoShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bproto(?:col)?:([^\s()]+)/gi)];
+  const protoShortcutAll = [...maskForeignQuotedSpans(["proto", "protocol"]).matchAll(/(?:\bNOT\s+)?\bproto(?:col)?:([^\s()]+)/gi)];
   if (protoShortcutAll.length >= 1) {
     const { pos, neg } = byPolarity(protoShortcutAll, (raw) => commaList(raw).map((v) => v.toLowerCase()));
     pushPolarised("protocol", pos, neg, { one: "=", notOne: "!=", many: "in", notMany: "not_in" });
   }
 
   // severity:critical/high/medium/low (NOT sev:X negates)
-  const sevShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bsev(?:erity)?:(critical|high|medium|low|informational|info)\b/gi)];
+  const sevShortcutAll = [...maskForeignQuotedSpans(["sev", "severity"]).matchAll(/(?:\bNOT\s+)?\bsev(?:erity)?:(critical|high|medium|low|informational|info)\b/gi)];
   if (sevShortcutAll.length >= 1) {
     const { pos, neg } = byPolarity(sevShortcutAll, (raw) => [raw.toLowerCase()]);
     pushPolarised("severity", pos, neg, { one: "=", notOne: "!=", many: "in", notMany: "not_in" });
   } else {
     // Fallback: sev:X with unrecognized value still adds a filter (returns 0 rows rather than wildcard)
-    const unknownSev = baseSegment.match(/\bsev(?:erity)?:(\S+)/i);
+    const unknownSev = maskForeignQuotedSpans(["sev", "severity"]).match(/\bsev(?:erity)?:(\S+)/i);
     if (unknownSev) {
       pushWithPolarity(tokenNegated(unknownSev), "severity",
         { field: "severity", operator: "=", value: unknownSev[1].toLowerCase() });
@@ -1649,7 +1694,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // category:malware/intrusion/... (NOT category:X negates)
-  const catShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bcat(?:egory)?:([^\s()]+)/gi)];
+  const catShortcutAll = [...maskForeignQuotedSpans(["cat", "category"]).matchAll(/(?:\bNOT\s+)?\bcat(?:egory)?:([^\s()]+)/gi)];
   if (catShortcutAll.length >= 1) {
     // Category keeps partial-match semantics (cat:auth matches "authentication"),
     // so its operators are contains / or_contains rather than = / in.
@@ -1667,7 +1712,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     failed: "fail", succeeded: "success", successful: "success",
     logon_failed: "login_failed",
   };
-  const actionShortcutAll = [...baseSegment.matchAll(/\baction:(block(?:ed)?|allow(?:ed)?|deny|denied|permit(?:ted)?|drop(?:ped)?|pass(?:ed)?|reject(?:ed)?|login(?:_failed)?|logon(?:_failed)?|logoff|connect(?:ed)?|disconnect(?:ed)?|accept(?:ed)?|create(?:d)?|delete(?:d)?|modify|read|write|execute(?:d)?|scan|probe|quarantine(?:d)?|fail(?:ed)?|success(?:ful)?)\b/gi)];
+  const actionShortcutAll = [...maskForeignQuotedSpans(["action"]).matchAll(/\baction:(block(?:ed)?|allow(?:ed)?|deny|denied|permit(?:ted)?|drop(?:ped)?|pass(?:ed)?|reject(?:ed)?|login(?:_failed)?|logon(?:_failed)?|logoff|connect(?:ed)?|disconnect(?:ed)?|accept(?:ed)?|create(?:d)?|delete(?:d)?|modify|read|write|execute(?:d)?|scan|probe|quarantine(?:d)?|fail(?:ed)?|success(?:ful)?)\b/gi)];
   // `NOT action:allow` must EXCLUDE the allowed traffic (return the blocks/denies) —
   // same negation-omission bug as the user: shortcut above. Without this it pushed a
   // positive filter and returned ONLY the allowed rows.
@@ -1741,10 +1786,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   applyShortcut("sig");
 
   // score:N or score:>N or threat_score>N or threat_score:N or score>N — risk/threat score filter
-  const scoreShortcut = baseSegment.match(/\bscore:([><=!]{0,2})(\d+)/i)
-    ?? baseSegment.match(/\bthreat_?score\s*([><=!]{1,2})\s*(\d+)/i)
-    ?? baseSegment.match(/\bthreat_?score:([><=!]{0,2})(\d+)/i)
-    ?? baseSegment.match(/\bscore\s*([><=!]{1,2})\s*(\d+)/i);
+  const scoreScanSegment = maskForeignQuotedSpans(["score", "threat_score", "threatscore"]);
+  const scoreShortcut = scoreScanSegment.match(/\bscore:([><=!]{0,2})(\d+)/i)
+    ?? scoreScanSegment.match(/\bthreat_?score\s*([><=!]{1,2})\s*(\d+)/i)
+    ?? scoreScanSegment.match(/\bthreat_?score:([><=!]{0,2})(\d+)/i)
+    ?? scoreScanSegment.match(/\bscore\s*([><=!]{1,2})\s*(\d+)/i);
   if (scoreShortcut) {
     const op = (scoreShortcut[1] || ">=") as FilterOp;
     // `NOT score:>80` inverts the COMPARISON (>80 becomes <=80), not the field.
@@ -1762,7 +1808,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // level:error/warn/info/debug/critical/notice/emergency/alert — direct match on the level field
   // NOT level:X negates the filter (level != X)
-  const levelShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\blevel:(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/gi)];
+  const levelShortcutAll = [...maskForeignQuotedSpans(["level"]).matchAll(/(?:\bNOT\s+)?\blevel:(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/gi)];
   const normalizeLevel = (raw: string) => raw === "warning" ? "warn" : raw === "informational" ? "info" : raw === "err" ? "error" :
     raw === "high" ? "error" : raw === "medium" ? "warn" : raw === "low" ? "info" : raw;
   if (levelShortcutAll.length >= 1) {
@@ -1771,7 +1817,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   } else {
     // Fallback: level:X with an unrecognized value — still add an equality filter so unknown
     // level values return 0 rows instead of silently becoming a wildcard "*" query.
-    const unknownLevel = baseSegment.match(/\blevel:(\S+)/i);
+    const unknownLevel = maskForeignQuotedSpans(["level"]).match(/\blevel:(\S+)/i);
     if (unknownLevel) {
       pushWithPolarity(tokenNegated(unknownLevel), "level",
         { field: "level", operator: "=", value: unknownLevel[1].toLowerCase() });
@@ -1840,11 +1886,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   applyShortcut("bytes");
 
   // since:YYYY-MM-DD — override time range start
-  const sinceShortcut = baseSegment.match(/\bsince:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
+  const sinceShortcut = maskForeignQuotedSpans(["since"]).match(/\bsince:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
   if (sinceShortcut && !start) { const sd = new Date(sinceShortcut[1]); if (!isNaN(sd.getTime())) start = sd; }
 
   // before:YYYY-MM-DD — override time range end
-  const beforeShortcut = baseSegment.match(/\bbefore:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
+  const beforeShortcut = maskForeignQuotedSpans(["before"]).match(/\bbefore:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
   if (beforeShortcut && !end) { const ed = new Date(beforeShortcut[1]); if (!isNaN(ed.getTime())) end = ed; }
 
   // alert:name — alert name in message
@@ -1859,7 +1905,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // tenant:name — switch to tenants source and filter by name (superadmin only).
   // Declared non-negatable: it picks the SOURCE, so an inverted operator would be
   // inert. `NOT tenant:x` is refused rather than answered as `tenant:x`.
-  const tenantShortcut = baseSegment.match(/\btenant:([\w.\- ]+?)(?=\s|$|\|)/i);
+  const tenantShortcut = maskForeignQuotedSpans(["tenant"]).match(/\btenant:([\w.\- ]+?)(?=\s|$|\|)/i);
   if (tenantShortcut) {
     source = "tenants";
     applyShortcut("tenant");

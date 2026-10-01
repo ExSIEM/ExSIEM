@@ -39,7 +39,7 @@ const BATCH_SIZE = 5000; // Delete in batches to avoid long locks
 // Tables the batched purge may touch. The name is spliced in with sql.raw, so it
 // is confined to this constant set — never a caller-supplied string.
 const BATCHED_PURGE_TABLES = new Set([
-  "alerts", "ai_insights", "login_events", "ueba_anomalies", "soar_playbook_executions",
+  "alerts", "ai_insights", "login_events", "ueba_anomalies", "soar_playbook_executions", "agent_activity",
 ]);
 
 /**
@@ -619,7 +619,10 @@ let retentionRunning = false;
 /** agent_activity rows older than this are pruned each cycle (env AGENT_ACTIVITY_RETENTION_DAYS, default 30). */
 export const AGENT_ACTIVITY_RETENTION_DAYS = Math.max(1, Number(process.env.AGENT_ACTIVITY_RETENTION_DAYS) || 30);
 export async function pruneAgentActivity(): Promise<number> {
-  return batchedDelete("agent_activity", sql`created_at < NOW() - make_interval(days => ${AGENT_ACTIVITY_RETENTION_DAYS})`);
+  // "created_at" does not exist on agent_activity — the column is "timestamp"
+  // (shared/schema.ts). The allow-list rejection below always fired first, so
+  // this was never reached against a real database until both were fixed together.
+  return batchedDelete("agent_activity", sql`"timestamp" < NOW() - make_interval(days => ${AGENT_ACTIVITY_RETENTION_DAYS})`);
 }
 
 export const DELETION_ARCHIVE_RETENTION_DAYS = Math.max(1, Number(process.env.DELETION_ARCHIVE_RETENTION_DAYS) || 90);

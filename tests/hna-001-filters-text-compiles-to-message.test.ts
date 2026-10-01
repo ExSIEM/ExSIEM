@@ -140,25 +140,24 @@ console.log("\n=== required regression matrix: normalized filters ===");
 
   // 8. A filter against a virtual-source term — adversarial input that reads
   //    like one of the engine's OWN shortcut tokens (`source:`).
+  //
+  //    CC-02 / M-101-01 (Hotfix Bug Assessment, 2026-10-01) fixed the engine-
+  //    wide defect this case used to pin as known-not-fixed: applyShortcut()
+  //    and every ad hoc colon-keyed scan (ip:, level:, user:, category:,
+  //    action:, …) independently re-scanned the FULL raw query text, with no
+  //    concept of a span already claimed by another field's quoted value, so
+  //    `message:"source:evilhost"` produced a SECOND, uninvited `source =
+  //    evilhost` filter alongside the correct message-contains one — an
+  //    incidental extra predicate an analyst never asked for, narrowing
+  //    results below what the literal message search alone would return.
+  //    Quoted content now resolves to exactly the field whose quotes it's
+  //    inside; see tests/exql-quoted-literals-not-reinterpreted.test.ts for
+  //    the full regression matrix (source/level/user/ip/category/action).
   const q8 = buildFilterExQL({ text: "source:evilhost" });
   ok(q8 === `logs message:"source:evilhost" | head 200`, `compiles: ${q8}`);
   const f8 = filtersOf(q8);
-  ok(f8.some((f) => f.field === "message" && f.operator === "contains" && f.value === "source:evilhost"),
-    "a value that reads like a source: shortcut still reaches message-contains with its FULL literal text (HNA-001's actual defect: a dropped/truncated predicate)");
-  // KNOWN, SEPARATE, PRE-EXISTING ENGINE LIMITATION (not HNA-001, not
-  // introduced by this fix, not asserted as correct — pinned here so it
-  // cannot regress silently further): applyShortcut() independently
-  // re-scans the full raw query text for EVERY shortcut, with no concept of
-  // a span already claimed by another field's quoted value. The exact same
-  // extra filter appears for a query TYPED directly in ExQL mode —
-  // `logs message:"source:evilhost"` — so this is not specific to the
-  // Filters-mode compiler this gate is about. It narrows results (an
-  // analyst gets fewer rows than the literal message search alone would
-  // give, never more), the opposite direction from HNA-001's "0 instead of
-  // 412" defect, and is out of scope for this fix. Worth its own follow-up:
-  // exclude already-double-quoted spans from shortcut scanning engine-wide.
-  ok(f8.some((f) => f.field === "source" && f.value === "evilhost"),
-    "…though the shared shortcut scanner ALSO still emits an incidental source filter from text inside the quotes — tracked, not fixed, here");
+  ok(f8.length === 1 && f8[0].field === "message" && f8[0].operator === "contains" && f8[0].value === "source:evilhost",
+    "a value that reads like a source: shortcut reaches message-contains with its FULL literal text and ONLY that filter — no incidental source filter from text inside the quotes (CC-02 fix)");
 
   // 9. Non-ASCII.
   const q9 = buildFilterExQL({ text: "café résumé 漏洞攻击" });
