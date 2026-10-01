@@ -104,7 +104,26 @@ export const RULES_PACK12: SeedRule[] = [
       // own. `instance_id=corp.example` stays quiet; `personal` does not. The mail
       // branch requires a CORPORATE sender and a consumer recipient, so an ordinary
       // message to a supplier is untouched.
-      { field: "message", operator: "regex", value: "(?i)((?:instance(?:_id|_name)?|tenant)[\"':=\\s]{1,4}\"?personal\\b|(?:login|dest_user|recipient)[\"':=\\s]{1,4}\"?[^\\s@\"']{1,64}@(?:gmail|yahoo|hotmail|outlook|proton(?:mail)?|aol|gmx|icloud|mail)\\.(?:com|me|ru|co\\.uk)|to[=:<\\s]{1,3}[^\\s@\"'<]{1,64}@(?:gmail|yahoo|hotmail|outlook|proton(?:mail)?|aol|icloud)\\.(?:com|me)[^\\n]{0,120}(?:size|numbytes|bytes)[=:\\s]{1,3}\\d{6,})" },
+      { field: "message", operator: "regex", value: "(?i)((?:instance(?:_id|_name)?|tenant)[\"':=\\s]{1,4}\"?personal\\b|(?:login|dest_user|recipient)[\"':=\\s]{1,4}\"?[^\\s@\"']{1,64}@(?:gmail|yahoo|hotmail|outlook|proton(?:mail)?|aol|gmx|icloud|mail)\\.(?:com|me|ru|co\\.uk)|to[=:<\\s]{1,3}[^\\s@\"'<]{1,64}@(?:gmail|yahoo|hotmail|outlook|proton(?:mail)?|aol|icloud)\\.(?:com|me)[^\\n]{0,200}(?:ctladdr=<[^>]{3,}@|(?:size|numbytes|bytes)[=:\\s]{1,3}\\d{6,}))" },
+      // A CORRECTION TO THE PREVIOUS RELEASE, found by using a real postfix line
+      // instead of a plausible one. The mail branch required a consumer recipient
+      // and a payload size ON ONE LINE, and postfix never writes that: `size=` is on
+      // the qmgr record with the SENDER, `to=` is on the smtp record with the
+      // recipient, and the two are joined only by a queue id a regex cannot follow.
+      // The branch therefore matched a shape that does not exist.
+      //
+      // Sendmail does carry both halves, and better than a size: its delivery line
+      // names the recipient in `to=` and the SENDER in `ctladdr=`, so a corporate
+      // sender beside a consumer recipient is a single-line fact. That is read now,
+      // alongside the size form for the gateways (Proofpoint, Mimecast and the like)
+      // that log one record per message.
+      //
+      // POSTFIX REMAINS UNCOVERED BY THIS RULE, deliberately and on the record: with
+      // one line per fact there is nothing for a pattern to compare. The browser
+      // path — which is how most of this happens — is covered by the two proxy
+      // branches above, and a postfix estate's outbound volume is `High-Volume Email
+      // Sending`'s business, which this release taught to count senders.
+      //
       // Data coming IN is not data going out, and a personal mailbox read at lunch
       // is not an exfiltration.
       { field: "message", operator: "not_regex", value: "(?i)(activity[\"':=\\s]{1,4}\"?Download|\\bDownload\\b[^\\n]{0,20}app|status[=:\\s]{1,3}(?:bounced|deferred|rejected))" },

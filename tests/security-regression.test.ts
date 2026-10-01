@@ -24540,6 +24540,108 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 919. A per-user count of outbound mail was counting per RECIPIENT ─────────
+//
+// The postfix parser set `user` to "the first email address in the line", and on a
+// delivery record the first address is the person being written TO. So `user` meant
+// the sender on a queue record and the recipient on a delivery record — one field,
+// two opposite meanings, decided by which daemon happened to log.
+//
+// `High-Volume Email Sending` counts a hundred messages per `user` and matched the
+// DELIVERY record, so on postfix it counted per recipient: a compromised mailbox
+// sending five hundred messages to five hundred people made five hundred buckets of
+// one and could never fire.
+//
+// The previous release recorded this lead as "`user` resolves on no postfix record",
+// which was wrong, and wrong because the fixture was: it omitted postfix's `[pid]`,
+// so the line never reached the postfix parser at all. With a real line `user` does
+// resolve — to the recipient, which is worse than not resolving.
+{
+  const mail = (l: string) => parseLogLine(l) as Record<string, unknown> | null;
+  const SUBMIT = "<22>Oct  1 09:00:00 mail1 postfix/smtpd[1234]: 4B2C1: client=ws07.corp.example[10.0.0.5], sasl_method=PLAIN, sasl_username=jdoe@corp.example";
+  const QUEUE = "<22>Oct  1 09:00:01 mail1 postfix/qmgr[1235]: 4B2C1: from=<jdoe@corp.example>, size=8388608, nrcpt=1 (queue active)";
+  const DELIVER = "<22>Oct  1 09:00:02 mail1 postfix/smtp[1236]: 4B2C1: to=<attacker@gmail.com>, relay=gmail-smtp-in.l.google.com[142.250.1.1]:25, delay=1.2, status=sent (250 2.0.0 OK)";
+
+  ok(String(mail(SUBMIT)?.user ?? "") === "jdoe@corp.example",
+    `919: the authenticated submitter is the user on a submission  [${String(mail(SUBMIT)?.user ?? "")}]`);
+  ok(String(mail(QUEUE)?.user ?? "") === "jdoe@corp.example",
+    `919: …and the envelope sender is the user on a queue entry  [${String(mail(QUEUE)?.user ?? "")}]`);
+  // THE WHOLE POINT: a delivery record names neither, so it sets NO user rather than
+  // the recipient. `user` is the actor everywhere else in this product.
+  ok(String(mail(DELIVER)?.user ?? "") === "",
+    `919: …and a delivery record sets no user at all, because the only address in it is the RECIPIENT  [${String(mail(DELIVER)?.user ?? "")}]`);
+  ok(String((mail(DELIVER)?.fields as Record<string, unknown> | undefined)?.destination_user ?? "") === "attacker@gmail.com",
+    "919: …which is kept as a destination, where a destination belongs, rather than thrown away");
+
+  // A PER-SENDER COUNT MUST COUNT AN EVENT THAT NAMES THE SENDER.
+  {
+    const src = read("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf('name: "High-Volume Email Sending"');
+    ok(at >= 0, "919: the volume rule is in the library");
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `919: the volume rule stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    const fires = (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l));
+    for (const [line, want, why] of [
+      ["4B2C1: client=ws07.corp.example[10.0.0.5], sasl_method=PLAIN, sasl_username=jdoe@corp.example", true,
+        "the authenticated submission, which names the account doing the sending"],
+      ["4B2C1: from=<jdoe@corp.example>, size=8388608, nrcpt=1 (queue active)", true,
+        "…the queue entry, which names the envelope sender"],
+      ["4B2C1: from=<jdoe@corp.example>, size=8388608, class=0, nrcpts=1, msgid=<x@corp>", true,
+        "…sendmail's own equivalent, which spells the recipient count differently"],
+      // The raw document, because that is what the matching surface carries: the
+      // composed message reads `Send by jdoe@corp.example` and the vendor's own key
+      // is in the raw line beside it. Written as the composed form alone, this
+      // assertion failed while the real ingest path worked.
+      ['Send by jdoe@corp.example {"Operation":"Send","Workload":"Exchange","UserId":"jdoe@corp.example"}', true,
+        "…and Microsoft 365, which logs one record per message and names the sender in it"],
+      ["4B2C1: to=<attacker@gmail.com>, relay=gmail-smtp-in.l.google.com[142.250.1.1]:25, status=sent (250 2.0.0 OK)", false,
+        "the DELIVERY record — counting this is what made the rule count per recipient"],
+      ["NOQUEUE: reject: RCPT from unknown[203.0.113.9]: 554 5.7.1 Relay access denied; from=<spam@evil.example>", false,
+        "a relay attempt refused at the door, which is not a message sent"],
+      // THE RECORD THE REFUSAL NEGATION IS FOR. An AUTHENTICATED submission can
+      // still be rejected — over quota, bad recipient — and postfix puts the
+      // `sasl_username` in that reject line, so the positive matches it. Every
+      // other refusal is refused by the positive itself; this one is not, and
+      // without the negation a user bouncing off a quota limit a hundred times
+      // would be reported as sending a hundred messages.
+      ["NOQUEUE: reject: RCPT from ws07[10.0.0.5]: 552 5.2.2 <x@corp.example>: Mailbox full; from=<jdoe@corp.example> to=<x@corp.example> sasl_username=jdoe@corp.example", false,
+        "…and an AUTHENTICATED submission that was rejected, which carries the sending account in the reject line"],
+      ["4B2C3: to=<nobody@corp.example>, relay=none, delay=0.1, status=bounced (host not found)", false,
+        "…and a delivery that bounced, which is a message that did not arrive"],
+    ] as Array<[string, boolean, string]>) {
+      ok(fires(line) === want, `919: the volume rule ${want ? "counts" : "does not count"} ${why}`);
+    }
+  }
+
+  // AND A CORRECTION TO THE PREVIOUS RELEASE'S OWN WORK. The personal-accounts mail
+  // branch required a consumer recipient and a payload size on ONE line, which
+  // postfix never writes: size is on the queue record with the sender, `to=` on the
+  // delivery record with the recipient. Sendmail does carry both halves — the
+  // recipient in `to=` and the sender in `ctladdr=` — and that is read now.
+  {
+    const src = read("server/rules/pack12-insider-threat-advanced.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf('name: "Employee Transferring Files to Personal Accounts"');
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    const fires = (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l));
+    ok(fires("4B2C1: to=<jdoe@gmail.com>, ctladdr=<jdoe@corp.example> (1000/1000), delay=00:00:01, mailer=esmtp, relay=gmail-smtp-in.l.google.com. [142.250.1.1], dsn=2.0.0, stat=Sent"),
+      "919: a corporate sender beside a consumer recipient on ONE line is read, which is the shape sendmail writes");
+    ok(!fires("4B2C2: to=<supplier@vendor.example>, ctladdr=<jdoe@corp.example> (1000/1000), mailer=esmtp, dsn=2.0.0, stat=Sent"),
+      "919: …and a message to a supplier is not, because the recipient is not a consumer host");
+    ok(!fires("4B2D1: to=<jdoe@gmail.com>, relay=gmail-smtp-in.l.google.com[142.250.1.1]:25, delay=1.2, status=sent (250 2.0.0 OK)"),
+      "919: …and postfix's delivery line stays quiet, because it names no sender and no size — there is nothing to compare, and matching it would be inventing the sender");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

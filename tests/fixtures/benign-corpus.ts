@@ -2492,6 +2492,12 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // the attack and differ only in the value, which is exactly the shape a rule
   // fires on by accident — an alert on the administrator who turned the setting
   // OFF is worse than no alert at all.
+  // A refused submission and a bounce. Neither is a message sent, and the volume
+  // rule counts messages sent.
+  { id: "postfix-reject-relay-denied", bucket: "clean", why: "A relay attempt REFUSED at the door. Nothing was sent, and counting it would count the spam somebody tried to push through us.",
+    line: `<22>Oct  1 09:0{i} mail1 postfix/smtpd[1234]: NOQUEUE: reject: RCPT from unknown[203.0.113.{i}]: 554 5.7.1 Relay access denied; from=<spam@evil.example> to=<victim@corp.example>` },
+  { id: "postfix-bounced-delivery", bucket: "clean", why: "…and a delivery that bounced, which is a message that did not arrive.",
+    line: `<22>Oct  1 09:1{i} mail1 postfix/smtp[1236]: 4B2C{i}: to=<nobody@corp.example>, relay=none, delay=0.1, status=bounced (host not found)` },
   // A website on Kubernetes, a service being taken back to private, and an email to
   // a supplier. The port and the tenant are the whole discrimination here.
   { id: "k8s-web-loadbalancer-443", bucket: "clean", why: "A Service given a LoadBalancer on 443 — how every website on Kubernetes is served. The port is what separates this from the cache on 6379.",
@@ -2503,7 +2509,9 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   { id: "gmail-corporate-tenant-upload", bucket: "clean", why: "An attachment composed in the company's OWN Gmail tenant. Same app, different instance — which is the whole point of that field.",
     line: `<13>Sep 28 10:2{i} proxy1 netskope: user=jdoe{i}@corp.example activity=Upload app="Gmail" instance_id=corp.example url=https://mail.google.com/mail/u/0/?compose=new object=quote.pdf numbytes=20480{i} action=allow` },
   { id: "mail-to-supplier", bucket: "clean", why: "An ordinary message to a supplier's own domain, which is most of what a mail server does all day.",
-    line: `<13>Sep 28 10:3{i} mail1 postfix/smtp: 4B2C{i}: to=<supplier@vendor.example>, relay=mx.vendor.example[203.0.113.60]:25, status=sent (250 OK) size=20480{i}` },
+    line: `<13>Sep 28 10:3{i} mail1 sendmail[123{i}]: 4B2C{i}: to=<supplier@vendor.example>, ctladdr=<jdoe@corp.example> (1000/1000), delay=00:00:01, mailer=esmtp, relay=mx.vendor.example. [203.0.113.60], dsn=2.0.0, stat=Sent` },
+  { id: "postfix-delivery-to-personal", bucket: "clean", why: "A postfix DELIVERY line to a personal address. It names the recipient and nothing else — no sender, no size — so there is nothing for a rule to compare, and inventing a match would be inventing the sender.",
+    line: `<13>Sep 28 10:5{i} mail1 postfix/smtp[123{i}]: 4B2D{i}: to=<jdoe{i}@gmail.com>, relay=gmail-smtp-in.l.google.com[142.250.1.1]:25, delay=1.2, status=sent (250 2.0.0 OK)` },
   { id: "gmail-personal-download", bucket: "clean", why: "A personal mailbox READ at lunch. Data coming in is not data going out.",
     line: `<13>Sep 28 10:4{i} proxy1 netskope: user=jdoe{i}@corp.example activity=Download app="Gmail" instance_id=personal url=https://mail.google.com/mail/u/1/ object=receipt.pdf numbytes=5120{i} action=allow` },
   // The data stores answering the people they are supposed to, and the security
