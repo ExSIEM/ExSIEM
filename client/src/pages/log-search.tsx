@@ -1092,7 +1092,7 @@ export default function LogSearchPage() {
     <RoleGuard minimum="analyst" fallback="page">
       <div>
         <SIEMNavigation
-          title="AI Log Search"
+          title="Log Search"
           icon={Search}
           backTo="/"
         />
@@ -2069,14 +2069,16 @@ export default function LogSearchPage() {
               <CardContent>
                 <Search className="mx-auto h-12 w-12 text-muted-foreground mb-4" />
                 <h3 className="text-lg font-medium text-foreground mb-2">
-                  AI-Powered Log Search
+                  Search your logs
                 </h3>
                 <p className="text-muted-foreground mb-6">
-                  Use natural language to search through your security logs. The AI will understand your intent and find relevant events.
+                  {aiAvailable
+                    ? "Enter an exact ExQL query, or switch to Ask AI above to describe what you're looking for in plain English."
+                    : "Enter an exact ExQL query — field:value shortcuts, quoted phrases, and pipes are all supported."}
                 </p>
                 <div className="max-w-2xl mx-auto">
                   <Input
-                    placeholder="Try: 'Show me failed login attempts from the last hour'"
+                    placeholder={aiAvailable ? "Try: 'Show me failed login attempts from the last hour'" : "Try: message:\"failed login\" level:error"}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     onKeyDown={(e) => {
