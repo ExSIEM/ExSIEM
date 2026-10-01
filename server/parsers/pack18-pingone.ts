@@ -1445,48 +1445,11 @@ export function parseFireEyeHX(obj: any): NormalizedLog | null {
   };
 }
 
-// Top-level JSON keys that appear in EVERY generic log shape — and never
-// alone signal a specific vendor parser. If an input's keys are all in this
-// set the dispatch chain is guaranteed to fall through; we route directly
-// to the generic JSON fallback.
-export const _GENERIC_JSON_KEYS = new Set([
-  "message", "msg", "log", "level", "severity", "timestamp", "time", "ts",
-  "@timestamp", "created_at", "host", "hostname", "source", "service", "app",
-  "application", "category", "type", "facility", "logger", "tag", "tags",
-  "fields", "labels", "thread", "pid", "file", "line", "function", "stack",
-]);
-
-// Build the generic-JSON NormalizedLog without running the vendor chain.
-// Mirrors the inline fallback at the bottom of parseJSON; shared so the
-// fast-path and the after-chain path produce identical results.
-export function _buildGenericJsonResult(obj: any, line: string): NormalizedLog {
-  const _rawTs = obj.timestamp || obj.time || obj["@timestamp"] || obj.ts || obj.created_at || obj.eventTime || obj.event_time || obj?.t?.$date || obj?.t?.["$date"];
-  const _ts = (() => {
-    if (typeof _rawTs === "number") {
-      if (_rawTs > 1e9 && _rawTs < 1e11) return new Date(_rawTs * 1000);
-      if (_rawTs >= 1e12 && _rawTs < 1e14) return new Date(_rawTs);
-      return new Date(_rawTs);
-    }
-    if (typeof _rawTs === "string") {
-      const t = _rawTs.trim();
-      if (/^\d{10}$/.test(t)) return new Date(parseInt(t, 10) * 1000);
-      if (/^\d{13}$/.test(t)) return new Date(parseInt(t, 10));
-      return new Date(t);
-    }
-    return new Date();
-  })();
-  return {
-    timestamp: _ts,
-    source: _str(obj.source) || _str(obj.hostname) || _str(obj.host) || _str(obj.service) || "json",
-    level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level) || _str(obj.s) || "info"),
-    category: _houseCategory(obj.category) || _houseCategory(obj.type) || _houseCategory(obj.facility) || _houseCategory(obj.c) || "application",
-    message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
-    sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.ip) || _str(obj.ipAddress)),
-    hostname: _str(obj.hostname) || _str(obj.host),
-    rawLine: line,
-    parserUsed: "json",
-  };
-}
+// `_GENERIC_JSON_KEYS` and `_buildGenericJsonResult` moved to
+// server/parsers/jsonGenericFallback.ts. The copy that lived here claimed to
+// mirror the full reader at the bottom of parseJSON and had stopped doing so,
+// which made a record's fields depend on which of the three doors into the
+// generic fallback it came through — see that module's header.
 
 // The generic JSON fallbacks passed `obj.category` through verbatim, so a
 // vendor's own taxonomy silently became ours: "Medical Devices" (Armis),
