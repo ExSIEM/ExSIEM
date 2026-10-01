@@ -493,19 +493,23 @@ function AttachToCase({ log, query, fromCaseId, fromCaseTitle }: {
 
 export default function LogSearchPage() {
   const [searchQuery, setSearchQuery] = useState("");
-  // ── Search modes (V72 UX revamp) ─────────────────────────────────────────
-  // One page, three EXPLICIT ways to search — the old page was AI-only under a
-  // generic "Log Search" name while deterministic search hid in a separately
-  // named ExQL Explorer, and the V72 first-user validation called the split
-  // "confusing": a novice couldn't tell which surface was exact and which was
-  // model-interpreted. Filters is the default: deterministic, no DSL, no model.
-  const [searchMode, setSearchMode] = useState<"filters" | "exql" | "ai">("filters");
-  // Filters-mode fields (level/category/source/time reuse the shared controls below).
+  // ── Search modes (V72 UX revamp; Phase 2 collapsed Filters+ExQL into one) ──
+  // The old page was AI-only under a generic "Log Search" name while
+  // deterministic search hid in a separately named ExQL Explorer (V72); then
+  // Filters and ExQL lived behind their own tabs, three tabs total, and the
+  // quick-filter fields vanished whenever an analyst was looking at the ExQL
+  // box. Phase 2: ONE search bar — exact ExQL syntax, quick filters shown
+  // beside it always, never behind a tab you have to find first — with
+  // "Ask AI" as a second, distinct, clearly-labeled choice, not a third tab.
+  const [searchMode, setSearchMode] = useState<"search" | "ai">("search");
+  // Quick-filter fields — always shown alongside the search bar (not tab-gated).
+  // Compiled into ExQL by buildFilterExQL() below, and ONLY consulted when the
+  // bar itself is empty — the bar is authoritative the moment it has text.
   const [fSourceIp, setFSourceIp] = useState("");
   const [fText, setFText] = useState("");
   const [fUser, setFUser] = useState("");
-  // ExQL-mode raw query (kept separate from the AI textarea so switching modes
-  // never rewrites what the analyst typed).
+  // The search bar's raw ExQL text (kept separate from the AI textarea so
+  // switching to Ask AI and back never rewrites what the analyst typed).
   const [exqlText, setExqlText] = useState("");
   // Type-ahead for the ExQL box: field-name completions and a one-keystroke
   // "sourceip 8.8.8.8" → "sourceip:8.8.8.8" fix, computed from the same field
@@ -765,13 +769,13 @@ export default function LogSearchPage() {
     setSearchQuery(q);
     saveQueryToHistory(q);
     if (view.range !== timeRange) setTimeRange(view.range);
-    // The tab a run came from, not just its text — without this, returning
-    // from an "Ask AI" or ExQL search always reopened on Filters, so the box
+    // The mode a run came from, not just its text — without this, returning
+    // from an "Ask AI" search always reopened on the search bar, so the box
     // actually holding what ran was never the one on screen. (A stale "ai"
     // deep link from before AI was disabled for this tenant is caught by the
     // aiAvailable effect below, once that check has actually resolved.)
     if (view.mode !== searchMode) setSearchMode(view.mode as typeof searchMode);
-    if (view.mode === "exql") setExqlText(q);
+    if (view.mode !== "ai") setExqlText(q);
     searchMutation.mutate({
       query: q,
       timeRange: view.range,
@@ -784,11 +788,12 @@ export default function LogSearchPage() {
 
   // A deep link (or a search made while AI was still configured) can land on
   // "ai" mode; once the availability check actually resolves, drop back to
-  // Filters if it turns out AI isn't reachable. Waiting for aiAvailableLoading
-  // to clear avoids racing the restore effect above, which reads aiAvailable's
-  // default (false) before this query has had a chance to answer.
+  // the search bar if it turns out AI isn't reachable. Waiting for
+  // aiAvailableLoading to clear avoids racing the restore effect above, which
+  // reads aiAvailable's default (false) before this query has had a chance
+  // to answer.
   useEffect(() => {
-    if (!aiAvailableLoading && !aiAvailable && searchMode === "ai") setSearchMode("filters");
+    if (!aiAvailableLoading && !aiAvailable && searchMode === "ai") setSearchMode("search");
   }, [aiAvailableLoading, aiAvailable, searchMode]);
 
   /** Put a run in the URL: the query that ran, its range, its mode and the case it came from. */
@@ -880,23 +885,12 @@ export default function LogSearchPage() {
   };
 
   const handleSearch = () => {
-    // Per-mode input: Filters compiles the form; ExQL runs verbatim; Ask AI
-    // sends the natural-language question.
+    // Ask AI sends the natural-language question. Otherwise, the search bar
+    // is authoritative the moment it has text (exact ExQL, verbatim); an
+    // EMPTY bar falls back to whatever the quick-filter fields compile to —
+    // the bar is never required just to use the fields.
     let effectiveQuery: string;
-    if (searchMode === "filters") {
-      const built = buildFilterExQL();
-      if (!built) {
-        toast({ title: "Add a filter", description: "Fill in at least one field (IP, text, user, level, category, or source).", variant: "destructive" });
-        return;
-      }
-      effectiveQuery = built;
-    } else if (searchMode === "exql") {
-      if (!exqlText.trim()) {
-        toast({ title: "Query required", description: "Type an ExQL query, e.g. logs sourceIp:10.0.0.5 last 24h | head 50", variant: "destructive" });
-        return;
-      }
-      effectiveQuery = exqlText.trim();
-    } else {
+    if (searchMode === "ai") {
       if (!searchQuery.trim()) {
         toast({
           title: "Search Required",
@@ -907,6 +901,15 @@ export default function LogSearchPage() {
       }
       effectiveQuery = searchQuery;
       saveQueryToHistory(searchQuery);
+    } else if (exqlText.trim()) {
+      effectiveQuery = exqlText.trim();
+    } else {
+      const built = buildFilterExQL();
+      if (!built) {
+        toast({ title: "Add a search", description: "Type an ExQL query above, or fill in a quick filter (IP, text, user, level, category, or source).", variant: "destructive" });
+        return;
+      }
+      effectiveQuery = built;
     }
     setShowSuggestions(false);
 
@@ -1077,23 +1080,20 @@ export default function LogSearchPage() {
               </CardTitle>
               <CardDescription>
                 {aiAvailable
-                  ? "Three explicit ways to search — pick the one you mean. Filters and ExQL are exact and never involve a model; Ask AI interprets your words and always shows you the query it ran."
-                  : "Two explicit ways to search — both exact, neither ever involves a model."}
+                  ? "One search bar — exact ExQL syntax, never a model — with quick filters built in below it. Flip to Ask AI to describe what you're looking for in plain English instead; it always shows you the query it ran."
+                  : "One search bar — exact ExQL syntax, with quick filters built in below it. Never involves a model."}
               </CardDescription>
-              {/* Mode selector (V72 UX revamp): the old page was AI-only under a
-                  generic name; a first-user validation could not tell exact
-                  search from model-interpreted search. Deterministic is the
+              {/* Mode selector (V72 UX revamp; Phase 2 collapsed Filters+ExQL
+                  into one search bar — two tabs now, not three, and the
+                  quick-filter fields below the bar are no longer hidden
+                  behind a tab of their own). Search (exact, no model) is the
                   default. Ask AI itself only renders once a model is actually
                   reachable for this tenant/user (useAiSearchAvailable) — it
                   used to always show and fail quietly per-search instead. */}
               <div className="flex gap-2 pt-2" role="tablist" aria-label="Search mode" data-testid="search-mode-tabs">
-                <Button role="tab" aria-selected={searchMode === "filters"} variant={searchMode === "filters" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("filters")} data-testid="mode-filters">
-                  Filters
-                  <span className="ml-1.5 text-xs opacity-70">exact</span>
-                </Button>
-                <Button role="tab" aria-selected={searchMode === "exql"} variant={searchMode === "exql" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("exql")} data-testid="mode-exql">
-                  ExQL
-                  <span className="ml-1.5 text-xs opacity-70">exact query language</span>
+                <Button role="tab" aria-selected={searchMode === "search"} variant={searchMode === "search" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("search")} data-testid="mode-search">
+                  Search
+                  <span className="ml-1.5 text-xs opacity-70">exact, never a model</span>
                 </Button>
                 {aiAvailable && (
                   <Button role="tab" aria-selected={searchMode === "ai"} variant={searchMode === "ai" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("ai")} data-testid="mode-ai">
@@ -1106,34 +1106,18 @@ export default function LogSearchPage() {
             </CardHeader>
 
             <CardContent className="space-y-6">
-              {/* ── Filters mode: exact, form-driven, canonical values ── */}
-              {searchMode === "filters" && (
-                <div className="space-y-3" data-testid="filters-mode">
-                  <div className="grid gap-3 md:grid-cols-3">
-                    <div className="space-y-1">
-                      <label className="text-sm font-medium" htmlFor="f-source-ip">Source IP</label>
-                      <Input id="f-source-ip" placeholder="e.g. 198.51.100.44" value={fSourceIp} onChange={(e) => setFSourceIp(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} data-testid="filter-source-ip" />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-sm font-medium" htmlFor="f-text">Message contains</label>
-                      <Input id="f-text" placeholder='e.g. Failed password' value={fText} onChange={(e) => setFText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} data-testid="filter-text" />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-sm font-medium" htmlFor="f-user">User</label>
-                      <Input id="f-user" placeholder="e.g. admin" value={fUser} onChange={(e) => setFUser(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} data-testid="filter-user" />
-                    </div>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Level, category, source and time range apply from the controls below. Stored level values are canonical: <code>error</code>, <code>warn</code>, <code>info</code>, <code>debug</code> (a device's "warning" is stored as <code>warn</code>). This mode compiles to an exact ExQL query — shown with your results — and never calls a model.
-                  </p>
-                </div>
-              )}
-
-              {/* ── ExQL mode: the exact query language, in place ── */}
-              {searchMode === "exql" && (
+              {/* ── Search mode: the search bar, exact query language, with the
+                  quick-filter fields always shown beside it — collapsing what
+                  used to be two separate tabs (Filters, ExQL) into one, so an
+                  analyst who doesn't know the syntax never has to go looking
+                  for the fields that don't require it. An empty bar falls
+                  back to whatever the fields compile to; a non-empty bar runs
+                  verbatim, exactly as typed. ── */}
+              {searchMode === "search" && (
+                <div className="space-y-4" data-testid="search-mode">
                 <div className="space-y-2" data-testid="exql-mode">
                   <div className="flex items-center justify-between">
-                    <label className="text-sm font-medium" htmlFor="exql-input">ExQL query</label>
+                    <label className="text-sm font-medium" htmlFor="exql-input">Search</label>
                     <a href="/exql" className="text-xs text-primary hover:underline">Open the full ExQL Explorer (syntax help, templates) →</a>
                   </div>
                   <Textarea
@@ -1190,6 +1174,30 @@ export default function LogSearchPage() {
                     </div>
                   )}
                   <p className="text-xs text-muted-foreground">Runs exactly what you type. Shortcuts like <code>sourceIp:</code>, <code>level:warn</code>, <code>"quoted text"</code>, <code>last 24h</code>; pipes like <code>| where</code>, <code>| count by</code>, <code>| head N</code>.</p>
+                </div>
+
+                {/* Quick filters — always shown beside the bar, not behind a
+                    tab of their own. They build a query when the bar above is
+                    empty; the bar is authoritative the moment it has text. */}
+                <div className="space-y-3 border-t pt-4" data-testid="filters-mode">
+                  <div className="grid gap-3 md:grid-cols-3">
+                    <div className="space-y-1">
+                      <label className="text-sm font-medium" htmlFor="f-source-ip">Source IP</label>
+                      <Input id="f-source-ip" placeholder="e.g. 198.51.100.44" value={fSourceIp} onChange={(e) => setFSourceIp(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} data-testid="filter-source-ip" />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-sm font-medium" htmlFor="f-text">Message contains</label>
+                      <Input id="f-text" placeholder='e.g. Failed password' value={fText} onChange={(e) => setFText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} data-testid="filter-text" />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-sm font-medium" htmlFor="f-user">User</label>
+                      <Input id="f-user" placeholder="e.g. admin" value={fUser} onChange={(e) => setFUser(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} data-testid="filter-user" />
+                    </div>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Quick filters — used only when the search bar above is empty. Level, category, source and time range apply from the controls below regardless. Stored level values are canonical: <code>error</code>, <code>warn</code>, <code>info</code>, <code>debug</code> (a device's "warning" is stored as <code>warn</code>). None of this calls a model.
+                  </p>
+                </div>
                 </div>
               )}
 
@@ -1656,7 +1664,7 @@ export default function LogSearchPage() {
                         size="sm"
                         className="ml-2 h-6 text-xs"
                         data-testid="edit-as-exql"
-                        onClick={() => { setExqlText(searchResults.query); setSearchMode("exql"); window.scrollTo({ top: 0, behavior: "smooth" }); }}
+                        onClick={() => { setExqlText(searchResults.query); setSearchMode("search"); window.scrollTo({ top: 0, behavior: "smooth" }); }}
                       >
                         Edit as ExQL
                       </Button>
@@ -1680,7 +1688,7 @@ export default function LogSearchPage() {
                       <p className="text-red-700 dark:text-red-400">
                         This zero is a <strong>query fault, not an absence of activity</strong>. Do not treat it as low risk. The matching evidence is shown below; refine the query, or
                         <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs underline" data-testid="unverified-edit-exql"
-                          onClick={() => { setExqlText(searchResults.query); setSearchMode("exql"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
+                          onClick={() => { setExqlText(searchResults.query); setSearchMode("search"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
                           edit it as ExQL
                         </Button>.
                       </p>

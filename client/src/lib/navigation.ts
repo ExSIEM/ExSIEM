@@ -146,10 +146,11 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         icon: FileSearch, label: "Log Search", href: "/log-search", requires: "analyst",
-        // V72 UX revamp: ONE search entry, three explicit modes inside it.
-        // Deterministic filters are the default; "Ask AI" is a labeled choice,
-        // never the silent behavior of a generically named page.
-        description: "Search logs three ways: exact filters (default), ExQL, or ask AI",
+        // Phase 2 of the search UX simplification: ONE search bar (exact
+        // ExQL syntax, quick filters built in — never a model) with "Ask AI"
+        // a distinct, clearly-labeled second choice, not a third tab in a
+        // three-way switch.
+        description: "One search bar — exact ExQL syntax (default), or ask AI in plain English",
         keywords: ["search", "logs", "events", "find", "grep", "query", "raw", "keyword", "lookup", "filter", "ai search", "natural language"],
       },
       {

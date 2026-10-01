@@ -7404,15 +7404,30 @@ type (after a short pause, at least two characters), and Enter opens the one you
 meant. The lists come from the same search the queue pages run, so a case is
 found by anything hanging off it: a comment, an evidence record, a Jira key.
 
+**One search bar, not three tabs.** Log Search used to split Filters and ExQL
+into their own tabs — both exact, neither ever touching a model, yet an
+analyst had to pick one before typing anything, and the quick-filter fields
+vanished the moment you were looking at the ExQL box. They now live under one
+**Search** tab: the ExQL bar on top, the same allowlisted quick filters
+(source IP, message contains, user, plus the shared level/category/source/time
+range controls) always visible beneath it, never hidden behind a tab of their
+own. The bar is authoritative the instant it has text and runs verbatim; an
+empty bar falls back to whatever the quick filters compile to, so you never
+need the syntax just to use the fields. **Ask AI** stays a second, clearly
+labeled tab of its own — natural language needs a different box and different
+affordances, so it stays a deliberate choice instead of folding into the same
+input. Two tabs now, not three.
+
 **Log Search remembers its last run.** The query that ran, its time range and
-which of the three tabs — Filters, ExQL, Ask AI — it ran from all go into the
+which of the two tabs — Search, Ask AI — it ran from all go into the
 URL when you run a search — not as you type — so Back from a row, an
 offense or a case returns to the results you had **on the tab you were
 reading them from**, a refresh keeps them, and the URL is a search you can
 hand to someone. The search that came from a case keeps the case with it. An
-"Ask AI" question used to re-run correctly but reopen on the Filters tab, so
+"Ask AI" question used to re-run correctly but reopen on the Search tab, so
 the box actually holding what you asked was never the one on screen — now the
-mode rides along with the query.
+mode rides along with the query. (A link saved from before the two tabs
+merged still opens on the Search tab — the view it would have shown anyway.)
 
 **Ask AI only shows up once it can actually answer.** The tab used to render
 for every tenant regardless of whether a model was configured, so an analyst
@@ -7422,9 +7437,9 @@ degrade to a keyword guess — and only found out after running a search.
 question would use (task assignment, per-user access, tenant lock, a usable
 credential) and the tab, its input, the Learned Searches card and the sample
 natural-language queries are hidden entirely until that resolves true. With
-no model configured, Log Search is just Filters and ExQL — the same
-deterministic search QRadar, Splunk or XSIAM analysts already know — until
-one is added under **Settings → AI Models**.
+no model configured, Log Search is just the one search bar and its quick
+filters — the same deterministic search QRadar, Splunk or XSIAM analysts
+already know — until a model is added under **Settings → AI Models**.
 
 **The ExQL box fixes its own missing colons.** Type `sourceip 8.8.8.8` — the
 natural way to write it, muscle memory from another SIEM — and it used to
