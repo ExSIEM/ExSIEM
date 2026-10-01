@@ -105,9 +105,16 @@ console.log("\n=== P3s and P4 ===");
   const ac = read("agent/exsiem-agent-collect.js");
   ok(/commandRegistry\(installDir, hours\)/.test(ac) && /--since '" \+ sinceH \+ " hours ago'/.test(ac),
     "P3-01: --hours windows the journald collection (bounded integer)");
+  // The classification moved into a shared helper so AiInvestigationPanel.tsx
+  // (offense/case pages) and siem-alerts.tsx's own AI call never carry two
+  // copies of the same fallback — see client/src/lib/aiInvestigationFailure.ts.
   const panel = read("client/src/components/AiInvestigationPanel.tsx");
-  ok(/Not Permitted/.test(panel) && /AI Timed Out/.test(panel) && /Service Error/.test(panel),
+  const alerts = read("client/src/pages/siem-alerts.tsx");
+  const classifier = read("client/src/lib/aiInvestigationFailure.ts");
+  ok(/Not Permitted/.test(classifier) && /AI Timed Out/.test(classifier) && /Service Error/.test(classifier),
     "P3-02: investigation failures are classified, not all blamed on configuration");
+  ok(/classifyAiInvestigationFailure/.test(panel) && /classifyAiInvestigationFailure/.test(alerts),
+    "…and both AI-investigation call sites use the one shared classifier, not their own copy");
   const cls = read("server/aiStreamClassifier.ts");
   ok(/export function resolvedOllamaUrl/.test(cls) && /!!resolvedOllamaUrl\(\)/.test(cls) &&
      !/!!process\.env\.OLLAMA_BASE_URL/.test(cls),

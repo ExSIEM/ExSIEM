@@ -83,6 +83,22 @@ async function main() {
       await mk(randomUUID(), tenantA, `Routine ${i} ${S}`, `r${i}-${S}.corp`, `10.${100 + Math.floor(i / 250)}.${Math.floor((i % 250) / 1) % 256}.${(i * 7) % 250 + 1}`, i % 10 === 0 ? segment : null, null, new Date(now - i * 1000));
     }
     await mk(randomUUID(), tenantB, `Needle ${S}`, `needle-${S}.corp`, "10.99.255.254", null, null, new Date(now));
+    // asset_risk_scores is not in the Drizzle schema — assetRiskEngine.ts
+    // creates it lazily on its own first run (server/assetRiskEngine.ts,
+    // updateAllAssetRiskScores), so a freshly-provisioned CI database never
+    // has it yet. Mirror that same DDL here rather than depend on the
+    // engine's 15-minute cycle having fired before this gate runs.
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS asset_risk_scores (
+        asset_id    TEXT        NOT NULL,
+        tenant_id   TEXT        NOT NULL,
+        risk_score  INTEGER     NOT NULL DEFAULT 0,
+        risk_category TEXT      NOT NULL DEFAULT 'minimal',
+        breakdown   JSONB       NOT NULL DEFAULT '{}',
+        calculated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (asset_id, tenant_id)
+      )
+    `);
     await pool.query(`INSERT INTO asset_risk_scores (tenant_id, asset_id, risk_score, risk_category, breakdown, calculated_at) VALUES ($1,$2,77,'high','{}',now())`, [tenantA, needle]);
 
     console.log("\n=== 1. the default answer is the cap, and says so ===");

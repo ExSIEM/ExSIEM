@@ -7408,15 +7408,30 @@ type (after a short pause, at least two characters), and Enter opens the one you
 meant. The lists come from the same search the queue pages run, so a case is
 found by anything hanging off it: a comment, an evidence record, a Jira key.
 
+**One search bar, not three tabs.** Log Search used to split Filters and ExQL
+into their own tabs — both exact, neither ever touching a model, yet an
+analyst had to pick one before typing anything, and the quick-filter fields
+vanished the moment you were looking at the ExQL box. They now live under one
+**Search** tab: the ExQL bar on top, the same allowlisted quick filters
+(source IP, message contains, user, plus the shared level/category/source/time
+range controls) always visible beneath it, never hidden behind a tab of their
+own. The bar is authoritative the instant it has text and runs verbatim; an
+empty bar falls back to whatever the quick filters compile to, so you never
+need the syntax just to use the fields. **Ask AI** stays a second, clearly
+labeled tab of its own — natural language needs a different box and different
+affordances, so it stays a deliberate choice instead of folding into the same
+input. Two tabs now, not three.
+
 **Log Search remembers its last run.** The query that ran, its time range and
-which of the three tabs — Filters, ExQL, Ask AI — it ran from all go into the
+which of the two tabs — Search, Ask AI — it ran from all go into the
 URL when you run a search — not as you type — so Back from a row, an
 offense or a case returns to the results you had **on the tab you were
 reading them from**, a refresh keeps them, and the URL is a search you can
 hand to someone. The search that came from a case keeps the case with it. An
-"Ask AI" question used to re-run correctly but reopen on the Filters tab, so
+"Ask AI" question used to re-run correctly but reopen on the Search tab, so
 the box actually holding what you asked was never the one on screen — now the
-mode rides along with the query.
+mode rides along with the query. (A link saved from before the two tabs
+merged still opens on the Search tab — the view it would have shown anyway.)
 
 **Ask AI only shows up once it can actually answer.** The tab used to render
 for every tenant regardless of whether a model was configured, so an analyst
@@ -7426,9 +7441,9 @@ degrade to a keyword guess — and only found out after running a search.
 question would use (task assignment, per-user access, tenant lock, a usable
 credential) and the tab, its input, the Learned Searches card and the sample
 natural-language queries are hidden entirely until that resolves true. With
-no model configured, Log Search is just Filters and ExQL — the same
-deterministic search QRadar, Splunk or XSIAM analysts already know — until
-one is added under **Settings → AI Models**.
+no model configured, Log Search is just the one search bar and its quick
+filters — the same deterministic search QRadar, Splunk or XSIAM analysts
+already know — until a model is added under **Settings → AI Models**.
 
 **The ExQL box fixes its own missing colons.** Type `sourceip 8.8.8.8` — the
 natural way to write it, muscle memory from another SIEM — and it used to
@@ -7439,6 +7454,41 @@ one Tab away; typing a partial field name (`sourc`) completes it
 suggestions are read from the exact field list and shortcut aliases
 `server/exqlEngine.ts` accepts, so nothing is ever suggested that the query
 would then refuse.
+
+**One result-status strip, not up to six stacked banners.** A single search
+used to be able to surface its AI-interpretation box, its exact-search
+receipt, its AI-unavailable notice, its evidence-store-fallback explanation,
+its unverified-zero fault warning and its non-fatal-warnings list as up to
+three independently bordered, independently colored boxes, stacked with
+their own padding before a single result row rendered. They now share one
+strip: its border and background are set by the single most severe signal
+present (an unverified-zero fault outranks everything; a non-fatal warning
+or an AI-unavailable fallback outranks a plain exact-search receipt or an
+AI-interpreted answer), and every signal that applies for this result
+renders as a row inside it, divided by a hairline rather than a border of
+its own. Nothing about what any individual signal says changed — only what
+wraps them.
+
+**The quick-filter text box runs the predicate it claims to run.** Typing a
+bare word or phrase into the Filters text field used to compile to a quoted
+fragment with no field name (`logs "ransomware" | head 200`), which never
+reaches a `message` predicate at all — the engine's free-text parser silently
+dropped an unrecognized single word entirely (0 of 412 logs actually
+matched, yet every row came back) and truncated a multi-word phrase to its
+last term (`"Failed password"` became `message contains password`), all
+while the receipt above the results still read "Exact search — ran verbatim."
+The field now compiles to the explicit `message:"..."` predicate, so the
+query that runs is always the query the receipt claims ran, in full.
+
+**The result summary is titled by how it was produced, not always "AI."**
+Every search used to render a card titled **AI Analysis Summary**, whether
+the result came from an exact Filters/ExQL query or a natural-language one —
+but the summary text and risk labels underneath it are always generated by
+the same deterministic, rule-based scoring (no model call, ever, for this
+card). It's now titled **Deterministic Result Summary** for an exact query
+and **Heuristic Summary** for a natural-language one, each with a one-line
+note underneath saying so, so the card never implies a model judgment that
+didn't happen.
 
 **AI Analyst keeps what you were doing.** Your question, its settings, and
 the last investigation you ran are restored if you leave the page — an

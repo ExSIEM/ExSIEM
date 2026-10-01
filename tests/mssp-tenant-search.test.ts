@@ -86,8 +86,13 @@ ok(/data-testid=\{`badge-tenant-\$\{log\.id\}`\}/.test(page),
   "cross-tenant result rows carry a tenant chip");
 ok(/showTenant=\{!!searchResults\.sweep \|\| \(isSuperAdmin && tenantScope === "all"\)\}/.test(page),
   "…shown for sweeps AND the all-tenants aggregate view");
-ok(/data-testid="sweep-tenant-counts"/.test(page) && /tenantIds: \[t\.tenantId\],/.test(page),
+// task #141 moved this call from four hand-picked fields (which dropped the
+// custom window, category and source) to the shared field builder plus an
+// override — a strictly more complete re-run, not a different feature.
+ok(/data-testid="sweep-tenant-counts"/.test(page) && /tenantIds: \[t\.tenantId\]/.test(page),
   "the sweep digest is clickable — one click narrows the sweep to that customer and re-runs");
+ok(/searchMutation\.mutate\(\{ \.\.\.currentSearchFields\(searchQuery\), scopeAll: undefined, tenantIds: \[t\.tenantId\] \}\)/.test(page),
+  "…re-running with the full current search fields (window, category, source), not a stripped-down copy");
 ok(/if \(on\) \{ if \(next\.size < 20\) next\.add\(t\.id\); \}/.test(page),
   "the tenant picker enforces the same 20-tenant cap client-side");
 

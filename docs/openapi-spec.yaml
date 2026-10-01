@@ -16133,6 +16133,30 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/logs/ai-search-available:
+    get:
+      tags:
+        - logs
+      summary: List ai search availables
+      operationId: get_api_logs_ai_search_available
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/logs/analytics:
     get:
       tags:

@@ -101,15 +101,22 @@ export const OFFENSE_QUEUE_SPEC = {
 /**
  * Log Search's last RUN: the ExQL that ran, its time range (custom ranges
  * carry their ISO bounds), the case the search came from, and which of the
- * three input modes (Filters / ExQL / Ask AI) produced it. Written when
+ * two input modes (the search bar / Ask AI) produced it. Written when
  * a search runs, not on a keystroke, so Back and refresh return to the
  * results on screen, and the query in the URL is always one that ran.
  *
  * `mode` matters as much as `q`: without it, returning to the page after an
  * "Ask AI" search re-ran the same natural-language question but always
- * reopened on the Filters tab, so the box holding what was actually typed
+ * reopened on the search bar, so the box holding what was actually typed
  * was never the one on screen — indistinguishable, to the analyst, from the
  * question having vanished.
+ *
+ * Phase 2 of the search UX simplification collapsed the old three-way
+ * Filters/ExQL/Ask AI switch into two: the search bar (exact ExQL syntax,
+ * quick filters built in — what used to be Filters and ExQL separately) and
+ * Ask AI. A URL carrying one of the old "filters"/"exql" values decodes to
+ * the "search" default — exactly the view it would have opened on anyway —
+ * rather than being treated as the unknown-mode fallback it technically is.
  */
 export const LOG_SEARCH_SPEC = {
   q: { default: "" },
@@ -117,5 +124,5 @@ export const LOG_SEARCH_SPEC = {
   from: { default: "" },
   to: { default: "" },
   case: { default: "" },
-  mode: { default: "filters", allowed: ["filters", "exql", "ai"] as const },
+  mode: { default: "search", allowed: ["search", "ai"] as const },
 } as const satisfies QueueSpec;

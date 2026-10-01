@@ -11,11 +11,8 @@
  * follow the code here.
  */
 import {
-  NormalizedLog, _ng3Json, _restorePrimitiveCoercion, _str, normalizeLevel, safeIp, safePort, safeProto, safeUser,
+  NormalizedLog, _ng3Json, _restorePrimitiveCoercion, _str,
 } from "./common";
-import {
-  jsonFallbackFields,
-} from "./jsonFallbackFields";
 // The ONE generic JSON reader, and the key set the fast path below tests
 // against. All three doors into the fallback — the fast path, the end of the
 // dispatch chain and the catch — call this same function.
