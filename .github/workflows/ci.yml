@@ -2000,6 +2000,8 @@ jobs:
         run: npx tsx tests/agent-baseline.test.ts
       - name: Agent Identity Service (signature forgery, replay, clock skew, attestation mismatch, revocation — and every denial covered by a rule that fires)
         run: npx tsx tests/agent-identity.test.ts
+      - name: Agent activity retention purge (M-101-07 — agent_activity was missing from BATCHED_PURGE_TABLES and the predicate named a column the table doesn't have; both fixed together)
+        run: npx tsx tests/agent-activity-retention-purge.test.ts
       - name: The AIS wire surface returns one generic refusal to an unproven caller (no instance-id oracle)
         run: npx tsx tests/ais-http-surface.test.ts
       # Four wholly-live suites that were never in CI: a placeholder URL only

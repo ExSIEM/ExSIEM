@@ -457,15 +457,23 @@ async function performAiLogSearch(query: string, filters: {
     exqlQuery = translateNaturalLanguageToExQL(query, filters);
   }
 
-  // Apply the Category/Source dropdown filters uniformly across all three query
-  // paths as ExQL base filters (e.g. `category:malware source:firewall`) — a
-  // documented ExQL construct. Only when not already present in the query, and
-  // skipping the "all"/"any" sentinels. Base filters precede any `| pipe`.
+  // Apply the Category/Source/Level dropdown filters uniformly across all three
+  // query paths as ExQL base filters (e.g. `category:malware source:firewall
+  // level:error`) — a documented ExQL construct. Only when not already present
+  // in the query, and skipping the "all"/"any" sentinel. Base filters precede
+  // any `| pipe`.
+  //
+  // CC-04 (Hotfix Bug Assessment, 2026-10-01): the page tells the analyst these
+  // shared controls "apply... regardless" of search mode, but level was never
+  // in this block — a typed ExQL query silently ignored the Level dropdown
+  // (category/source already were, see the fix that added this comment).
   const _prefix: string[] = [];
   const _cat = filters.category?.trim();
   const _src = filters.source?.trim();
+  const _lvl = filters.logLevel?.trim();
   if (_cat && _cat !== "all" && _cat !== "any" && !/\bcategory:/i.test(exqlQuery)) _prefix.push(`category:${_cat}`);
   if (_src && _src !== "all" && _src !== "any" && !/\bsource:/i.test(exqlQuery)) _prefix.push(`source:${_src}`);
+  if (_lvl && _lvl !== "all" && !/\blevel:/i.test(exqlQuery)) _prefix.push(`level:${_lvl}`);
   if (_prefix.length) exqlQuery = `${_prefix.join(" ")} ${exqlQuery}`.trim();
 
   // FOCUSED-SEARCH-006 (v74 external validation): the analyst's explicit
@@ -491,6 +499,30 @@ async function performAiLogSearch(query: string, filters: {
     exqlQuery = pipeIdx >= 0
       ? `${exqlQuery.slice(0, pipeIdx).trim()} ${_bounds.join(" ")} ${exqlQuery.slice(pipeIdx)}`.trim()
       : `${exqlQuery} ${_bounds.join(" ")}`.trim();
+  }
+
+  // CC-04 (Hotfix Bug Assessment, 2026-10-01): the explicit-dates-wins rule
+  // above only ever ran for AI-generated output. A typed ExQL query with NO
+  // time token of its own ran against the engine's own unbounded-scan
+  // default instead of either the Time Range dropdown or an explicit custom
+  // date window the page displays right beside the search bar. Unlike the
+  // AI-generated branch, a typed query's OWN time token — its author's
+  // deliberate choice — is never stripped or second-guessed here; this only
+  // fills in a window when the query specifies none at all.
+  if (isExQL && !/\b(after|before)\s/i.test(exqlQuery) && !/\blast\s+\d+\s*[hdmwHDMW]\b/i.test(exqlQuery)) {
+    const _bounds: string[] = [];
+    if (_hasExplicitDates) {
+      if (filters.startDate) _bounds.push(`after ${filters.startDate}`);
+      if (filters.endDate) _bounds.push(`before ${filters.endDate}`);
+    } else if (filters.timeRange && filters.timeRange !== "custom") {
+      _bounds.push(filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`);
+    }
+    if (_bounds.length) {
+      const pipeIdx = exqlQuery.indexOf("|");
+      exqlQuery = pipeIdx >= 0
+        ? `${exqlQuery.slice(0, pipeIdx).trim()} ${_bounds.join(" ")} ${exqlQuery.slice(pipeIdx)}`.trim()
+        : `${exqlQuery} ${_bounds.join(" ")}`.trim();
+    }
   }
 
   // Step 2: Execute via ExQL engine (parameterized, limited, safe)
