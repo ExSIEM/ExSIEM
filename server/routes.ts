@@ -10916,14 +10916,50 @@ Be specific, actionable, and concise. Use security terminology.`;
         const merged = perTenant.flatMap(({ tenant, result }) =>
           ((result?.logs ?? []) as any[]).map((l) => ({ ...l, tenantId: l.tenantId ?? tenant.id })));
         merged.sort((a, b) => new Date(b.timestamp ?? 0).getTime() - new Date(a.timestamp ?? 0).getTime());
+        // H-101-01 (Hotfix Bug Assessment, 2026-10-01): performAiLogSearch already
+        // builds a canonical per-tenant receipt (executed ExQL, origin, reliability,
+        // fallback reason, aggregate fallback evidence) — the sweep used to keep
+        // only `logs` and `totalCount` from it and discard the rest, then hardcode
+        // the rollup below as `hotStoreFallback: false, fallbackReason: null`
+        // regardless of what actually happened. A superadmin's authorized sweep
+        // could show evidence-store substitutes or an unverified aggregate zero as
+        // ordinary direct-query output. Preserving the receipt here is what lets
+        // the rollup be DERIVED, not asserted, and lets the UI warn per tenant.
         const tenantCounts = perTenant.map(({ tenant, result, error }) => ({
           tenantId: tenant.id,
           tenantName: tenant.name,
           count: result?.totalCount ?? 0,
           error,
+          exqlQuery: result?.exqlQuery ?? sweepQuery,
+          queryOrigin: result?.queryOrigin ?? null,
+          reliability: result ? (result.reliability ?? "direct") : null,
+          hotStoreFallback: result?.hotStoreFallback ?? false,
+          fallbackReason: result?.fallbackReason ?? null,
+          ...(result?.aggregateFallbackEvidence ? { aggregateFallbackEvidence: result.aggregateFallbackEvidence } : {}),
         }));
         const sweepTotal = tenantCounts.reduce((n, t) => n + t.count, 0);
         const tenantsWithHits = tenantCounts.filter((t) => t.count > 0).length;
+        // Sweep-level reliability is the WORST case across tenants, never a
+        // hardcoded "direct" — a reader of only the top-line summary must not be
+        // told a sweep containing a fallback or unverified-zero tenant is clean.
+        // unverified-zero (no risk conclusion possible for those rows) outranks
+        // fallback (rows are evidence-store substitutes) outranks direct.
+        const RELIABILITY_RANK: Record<string, number> = { "unverified-zero": 2, fallback: 1, direct: 0 };
+        let sweepReliability: "direct" | "fallback" | "unverified-zero" = "direct";
+        for (const t of tenantCounts) {
+          if (t.reliability && (RELIABILITY_RANK[t.reliability] ?? 0) > RELIABILITY_RANK[sweepReliability]) {
+            sweepReliability = t.reliability as typeof sweepReliability;
+          }
+        }
+        const sweepHotStoreFallback = tenantCounts.some((t) => t.hotStoreFallback);
+        // Fallback REASON has different remedies ("retry" vs "rewrite the query"),
+        // so when tenants disagree the more actionable one wins: query-rewrite
+        // means retrying is useless for at least one of them.
+        let sweepFallbackReason: "indexing-lag" | "query-rewrite" | null = null;
+        for (const t of tenantCounts) {
+          if (t.fallbackReason === "query-rewrite") { sweepFallbackReason = "query-rewrite"; break; }
+          if (t.fallbackReason === "indexing-lag") sweepFallbackReason = "indexing-lag";
+        }
         return res.json({
           sweep: true,
           logs: merged.slice(0, 200),
@@ -10937,8 +10973,9 @@ Be specific, actionable, and concise. Use security terminology.`;
           queryOrigin: "sweep",
           warnings: perTenant.flatMap(({ tenant, result }) =>
             ((result?.warnings ?? []) as string[]).map((w) => `[${tenant.name}] ${w}`)).slice(0, 20),
-          hotStoreFallback: false,
-          fallbackReason: null,
+          hotStoreFallback: sweepHotStoreFallback,
+          fallbackReason: sweepFallbackReason,
+          reliability: sweepReliability,
         });
       }
 

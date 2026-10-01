@@ -77,6 +77,18 @@ interface TenantHitCount {
   tenantName: string;
   count: number;
   error?: string | null;
+  /**
+   * The canonical per-tenant receipt (H-101-01): preserved so an analyst can
+   * tell WHICH tenant's count came from a direct query vs. evidence-store
+   * fallback vs. an unverified aggregate zero, instead of one blanket
+   * sweep-wide verdict that silently covered for all of them.
+   */
+  exqlQuery?: string;
+  queryOrigin?: string | null;
+  reliability?: "direct" | "fallback" | "unverified-zero" | null;
+  hotStoreFallback?: boolean;
+  fallbackReason?: "indexing-lag" | "query-rewrite" | null;
+  aggregateFallbackEvidence?: { total: number; rows: LogEntry[] };
 }
 
 interface SearchResult {
@@ -725,14 +737,28 @@ export default function LogSearchPage() {
         data = { ...data, logs: data.aggregateFallbackEvidence.rows };
       }
       setSearchResults(data);
+      // H-101-01: a sweep's unverified-zero/fallback state is derived from its
+      // PER-TENANT receipts (tenantCounts) — there is no single top-level
+      // aggregateFallbackEvidence to quote a count from, so the toast must not
+      // claim one (it used to silently read "0 matching event(s) exist" via the
+      // `?? 0` default, which is the opposite of what the state means).
+      const sweepCaveatTenants = data?.sweep
+        ? ((data.tenantCounts ?? []) as any[]).filter((t) => t.reliability === "unverified-zero" || t.hotStoreFallback)
+        : [];
       toast({
-        title: data?.reliability === "unverified-zero" ? "Query matched 0 — but matching evidence exists" : "Search Completed",
-        description: data?.reliability === "unverified-zero"
+        title: data?.sweep
+          ? (sweepCaveatTenants.length > 0 ? "Sweep completed — some tenants need review" : "Sweep Completed")
+          : data?.reliability === "unverified-zero" ? "Query matched 0 — but matching evidence exists" : "Search Completed",
+        description: data?.sweep
+          ? (sweepCaveatTenants.length > 0
+              ? `${sweepCaveatTenants.length} of ${data.tenantCounts?.length ?? 0} tenant(s) returned fallback or unverified results — see the amber-marked badges.`
+              : `Found ${data.totalCount} matching logs across ${data.tenantCounts?.length ?? 0} tenant(s) in ${data.executionTime}ms`)
+          : data?.reliability === "unverified-zero"
           ? `The executed query found nothing, yet ${data.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist — review the evidence and refine the query.`
           : data.hotStoreFallback
           ? `The query matched 0 directly — showing ${data.totalCount} evidence-store match(es), in ${data.executionTime}ms`
           : `Found ${data.totalCount} matching logs in ${data.executionTime}ms`,
-        ...(data?.reliability === "unverified-zero" ? { variant: "destructive" as const } : {}),
+        ...((!data?.sweep && data?.reliability === "unverified-zero") || (data?.sweep && sweepCaveatTenants.length > 0) ? { variant: "destructive" as const } : {}),
       });
     },
     onError: (error: any) => {
@@ -1735,11 +1761,23 @@ export default function LogSearchPage() {
                       <div className="flex items-start gap-2">
                         <AlertTriangle className="h-5 w-5 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
                         <div className="text-sm space-y-1">
-                          <p className="font-semibold text-red-800 dark:text-red-300">
-                            The executed query matched 0 events — but {searchResults.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist in this tenant.
-                          </p>
+                          {searchResults.sweep ? (
+                            // H-101-01: a sweep's unverified-zero state is derived from
+                            // its PER-TENANT receipts — there is no single top-level
+                            // evidence count to quote, so this must point at the
+                            // amber-marked tenant badges instead of guessing a number.
+                            <p className="font-semibold text-red-800 dark:text-red-300">
+                              One or more tenants in this sweep matched 0 events — but matching evidence exists. See the
+                              amber-marked tenant(s) above (<AlertTriangle className="h-3 w-3 inline mx-0.5" />) for which ones.
+                            </p>
+                          ) : (
+                            <p className="font-semibold text-red-800 dark:text-red-300">
+                              The executed query matched 0 events — but {searchResults.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist in this tenant.
+                            </p>
+                          )}
                           <p className="text-red-700 dark:text-red-400">
-                            This zero is a <strong>query fault, not an absence of activity</strong>. Do not treat it as low risk. The matching evidence is shown below; refine the query, or
+                            This zero is a <strong>query fault, not an absence of activity</strong>. Do not treat it as low risk.{" "}
+                            {!searchResults.sweep && "The matching evidence is shown below; refine the query, or"}
                             <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs underline" data-testid="unverified-edit-exql"
                               onClick={() => { setExqlText(searchResults.query); setSearchMode("search"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
                               edit it as ExQL
@@ -1790,15 +1828,29 @@ export default function LogSearchPage() {
                           <div className="font-medium text-blue-900 dark:text-blue-200">
                             Evidence-store results — the executed query matched 0 events directly
                           </div>
-                          <div>
-                            The {searchResults.totalCount} record(s) below are keyword matches from this tenant's relational
-                            evidence store, shown because{" "}
-                            <code className="font-mono break-all">{searchResults.query}</code>{" "}
-                            returned nothing.{" "}
-                            {searchResults.fallbackReason === "indexing-lag"
-                              ? "Accepted events are still queued for indexing, so the search tier is behind — retrying shortly should return them from the query itself."
-                              : "Those events are indexed and searchable, so this is not indexing lag — the query is what has to change. Search the exact term in quotes, or use logs | search \"<term>\"."}
-                          </div>
+                          {searchResults.sweep ? (
+                            // H-101-01: a sweep spans tenants, and only SOME of them may
+                            // have needed the fallback — "this tenant" and "the {total}
+                            // record(s) below" would both be false here. Point at the
+                            // per-tenant receipts (the amber-marked badges above) instead
+                            // of asserting a blanket claim the response can't back up.
+                            <div>
+                              One or more tenants in this sweep matched 0 events directly with{" "}
+                              <code className="font-mono break-all">{searchResults.query}</code>{" "}
+                              and served evidence-store matches instead. See the amber-marked tenant(s) above
+                              (<AlertTriangle className="h-3 w-3 inline mx-0.5" />) for which ones, and why.
+                            </div>
+                          ) : (
+                            <div>
+                              The {searchResults.totalCount} record(s) below are keyword matches from this tenant's relational
+                              evidence store, shown because{" "}
+                              <code className="font-mono break-all">{searchResults.query}</code>{" "}
+                              returned nothing.{" "}
+                              {searchResults.fallbackReason === "indexing-lag"
+                                ? "Accepted events are still queued for indexing, so the search tier is behind — retrying shortly should return them from the query itself."
+                                : "Those events are indexed and searchable, so this is not indexing lag — the query is what has to change. Search the exact term in quotes, or use logs | search \"<term>\"."}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1946,27 +1998,45 @@ export default function LogSearchPage() {
               </div>
 
               {/* Sweep digest: who was hit, at a glance. Clicking a tenant
-                  narrows the sweep to just that customer and re-runs. */}
+                  narrows the sweep to just that customer and re-runs.
+                  H-101-01: a tenant whose count came from evidence-store
+                  fallback or an unverified aggregate zero gets its OWN marker
+                  and tooltip here, rather than one sweep-wide banner (or
+                  silence) covering for every tenant alike. */}
               {searchResults.sweep && (searchResults.tenantCounts ?? []).length > 0 && (
                 <Card className="mb-4" data-testid="sweep-tenant-counts">
                   <CardContent className="py-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-medium text-muted-foreground mr-1">Hits by tenant:</span>
-                      {(searchResults.tenantCounts ?? []).map((t) => (
-                        <Badge
-                          key={t.tenantId}
-                          variant={t.count > 0 ? "default" : "outline"}
-                          className={`cursor-pointer ${t.error ? "border-red-500 text-red-500" : t.count > 0 ? "" : "text-muted-foreground"}`}
-                          title={t.error ? `Search failed for this tenant: ${t.error}` : `Narrow the sweep to ${t.tenantName}`}
-                          onClick={() => {
-                            setTenantScope("custom");
-                            setSelectedTenants(new Set([t.tenantId]));
-                            searchMutation.mutate({ ...currentSearchFields(searchQuery), scopeAll: undefined, tenantIds: [t.tenantId] });
-                          }}
-                        >
-                          {t.tenantName}: {t.error ? "error" : t.count.toLocaleString()}
-                        </Badge>
-                      ))}
+                      {(searchResults.tenantCounts ?? []).map((t) => {
+                        const unverified = t.reliability === "unverified-zero";
+                        const fallback = !!t.hotStoreFallback;
+                        const caveat = unverified || fallback;
+                        const tooltip = t.error
+                          ? `Search failed for this tenant: ${t.error}`
+                          : unverified
+                            ? `Unverified: the executed query matched 0 events here, but matching evidence exists — not a verified no-match. Click to narrow and inspect.`
+                            : fallback
+                              ? `Evidence-store fallback: ${t.count.toLocaleString()} record(s) are keyword matches, not direct query results (${t.fallbackReason === "indexing-lag" ? "indexing lag — retry shortly" : "query rewrite needed"}). Click to narrow and inspect.`
+                              : `Narrow the sweep to ${t.tenantName}`;
+                        return (
+                          <Badge
+                            key={t.tenantId}
+                            variant={t.count > 0 ? "default" : "outline"}
+                            className={`cursor-pointer ${t.error ? "border-red-500 text-red-500" : caveat ? "border-amber-500 text-amber-700 dark:text-amber-400" : t.count > 0 ? "" : "text-muted-foreground"}`}
+                            title={tooltip}
+                            data-testid={caveat ? `tenant-badge-caveat-${t.tenantId}` : undefined}
+                            onClick={() => {
+                              setTenantScope("custom");
+                              setSelectedTenants(new Set([t.tenantId]));
+                              searchMutation.mutate({ ...currentSearchFields(searchQuery), scopeAll: undefined, tenantIds: [t.tenantId] });
+                            }}
+                          >
+                            {t.tenantName}: {t.error ? "error" : t.count.toLocaleString()}
+                            {caveat && <AlertTriangle className="h-3 w-3 ml-1 inline" />}
+                          </Badge>
+                        );
+                      })}
                     </div>
                   </CardContent>
                 </Card>
@@ -1977,9 +2047,18 @@ export default function LogSearchPage() {
                 <CardHeader>
                   <div className="flex items-center justify-between">
                     <CardTitle>
-                      {searchResults.reliability === "unverified-zero"
-                        ? "Matching Evidence (query itself matched 0)"
-                        : searchResults.hotStoreFallback ? "Evidence-Store Entries" : "Log Entries"} ({(searchResults.logs ?? []).length})
+                      {searchResults.sweep
+                        // H-101-01: a sweep's merged rows are a MIX of direct hits from
+                        // some tenants and whatever happened in others — "Matching
+                        // Evidence (query itself matched 0)" or "Evidence-Store Entries"
+                        // would falsely describe every row below. The per-tenant caveat
+                        // lives in the badges and banners above instead.
+                        ? `Log Entries (${(searchResults.logs ?? []).length})`
+                        : searchResults.reliability === "unverified-zero"
+                        ? `Matching Evidence (query itself matched 0) (${(searchResults.logs ?? []).length})`
+                        : searchResults.hotStoreFallback
+                        ? `Evidence-Store Entries (${(searchResults.logs ?? []).length})`
+                        : `Log Entries (${(searchResults.logs ?? []).length})`}
                     </CardTitle>
                     <div className="flex items-center gap-2">
                     <Button
