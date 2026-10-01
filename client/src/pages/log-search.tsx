@@ -1029,6 +1029,29 @@ export default function LogSearchPage() {
     };
   }, [searchResults]);
 
+  // Phase 3 of the search UX simplification: the "how did this run" / "how
+  // trustworthy is this" / "what got ignored" signals used to be up to three
+  // independently bordered, independently colored boxes stacked with their
+  // own padding — a result could show an AI-origin box AND an
+  // unverified-zero box AND a warnings box, three borders deep, before a
+  // single result row rendered. They now share one strip: the tone (and
+  // therefore the one border/background) is the MOST severe signal present,
+  // and every signal that applies renders as a row inside it, divided by a
+  // hairline rather than its own box. Each row keeps its original condition,
+  // text and data-testid — this only changes what wraps them.
+  const resultStripTone: "red" | "amber" | "blue" | "emerald" | null = !searchResults ? null
+    : searchResults.reliability === "unverified-zero" ? "red"
+    : (searchResults.warnings && searchResults.warnings.length > 0) || (searchResults.queryOrigin === "heuristic" && searchResults.naturalLanguage) ? "amber"
+    : searchResults.hotStoreFallback || searchResults.queryOrigin === "ai" || searchResults.queryOrigin === "learned-cache" ? "blue"
+    : !searchResults.naturalLanguage ? "emerald"
+    : null;
+  const resultStripToneClass: Record<"red" | "amber" | "blue" | "emerald", string> = {
+    red: "border-2 border-red-400 dark:border-red-800 bg-red-50 dark:bg-red-950/40",
+    amber: "border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40",
+    blue: "border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40",
+    emerald: "border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40",
+  };
+
   const sampleQueries = [
     "Show me failed login attempts from external IPs",
     "Find suspicious network traffic and IDS alerts", 
@@ -1640,129 +1663,140 @@ export default function LogSearchPage() {
           {/* Search Results */}
           {searchResults && (
             <div className="space-y-6">
-              {/* How the query was resolved — show the ExQL the engine actually
-                  ran when the AI (or a learned cache hit) translated the input. */}
-              {(searchResults.queryOrigin === "ai" || searchResults.queryOrigin === "learned-cache") && (
-                <div className="rounded-md border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40 px-4 py-3" data-testid="ai-query-banner">
-                  <div className="flex items-start gap-2">
-                    <Brain className="h-4 w-4 mt-0.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <div className="text-sm">
-                      <span className="text-foreground/80">
-                        {searchResults.queryOrigin === "learned-cache"
-                          ? "Matched a previously learned search — ran ExQL:"
-                          : "AI interpreted your search as ExQL:"}
-                      </span>{" "}
-                      <code className="font-mono text-blue-800 dark:text-blue-300 break-all">{searchResults.query}</code>
-                      {searchResults.aiCorrected && (
-                        <Badge variant="outline" className="ml-2 text-amber-700 border-amber-300">self-corrected</Badge>
-                      )}
-                      {/* Cross-mode handoff: the interpreted query becomes an editable
-                          exact query in one click — the analyst can verify or refine
-                          without retyping (V72 UX revamp). */}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="ml-2 h-6 text-xs"
-                        data-testid="edit-as-exql"
-                        onClick={() => { setExqlText(searchResults.query); setSearchMode("search"); window.scrollTo({ top: 0, behavior: "smooth" }); }}
-                      >
-                        Edit as ExQL
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* V72-AI-001: an AGGREGATE query returned zero while matching raw
-                  evidence exists — a query fault, never a "no results / low risk"
-                  conclusion. Rendered as loudly as an error, with the evidence
-                  attached below in place of the empty result. */}
-              {searchResults.reliability === "unverified-zero" && (
-                <div className="rounded-md border-2 border-red-400 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-4 py-3" data-testid="unverified-zero-banner">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="h-5 w-5 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
-                    <div className="text-sm space-y-1">
-                      <p className="font-semibold text-red-800 dark:text-red-300">
-                        The executed query matched 0 events — but {searchResults.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist in this tenant.
-                      </p>
-                      <p className="text-red-700 dark:text-red-400">
-                        This zero is a <strong>query fault, not an absence of activity</strong>. Do not treat it as low risk. The matching evidence is shown below; refine the query, or
-                        <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs underline" data-testid="unverified-edit-exql"
-                          onClick={() => { setExqlText(searchResults.query); setSearchMode("search"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
-                          edit it as ExQL
-                        </Button>.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Exact-mode receipt: input was ExQL (typed or compiled from the
-                  Filters form) and ran verbatim — no model, no interpretation.
-                  The complement of the AI banner above, so every result answers
-                  "how did this run?" (V72 UX revamp). */}
-              {!searchResults.naturalLanguage && (
-                <div className="rounded-md border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2 text-sm" data-testid="exact-query-banner">
-                  <span className="text-emerald-800 dark:text-emerald-300 font-medium">Exact search</span>
-                  <span className="text-muted-foreground"> — ran verbatim, no model involved: </span>
-                  <code className="font-mono break-all">{searchResults.query}</code>
-                </div>
-              )}
-
-              {/* AI was expected (natural-language input) but unavailable — we fell
-                  back to a keyword heuristic. Tell the analyst so a missing/failed
-                  AI model isn't a silent degradation (v12 audit transparency gap). */}
-              {searchResults.queryOrigin === "heuristic" && searchResults.naturalLanguage && (
-                <div className="rounded-md border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-4 py-3" data-testid="ai-unavailable-banner">
-                  <div className="flex items-start gap-2">
-                    <Brain className="h-4 w-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <div className="text-sm text-foreground/80">
-                      AI model unavailable — used keyword search. Configure an AI model in{" "}
-                      <span className="font-medium">Settings → AI Models</span> for smarter natural-language queries. Ran ExQL:{" "}
-                      <code className="font-mono text-amber-800 dark:text-amber-300 break-all">{searchResults.query}</code>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Deterministic fallback as a RESULT MODE, not a footnote.
-                  These rows did not come from the query above them; saying so
-                  once, prominently, is what stops "0 direct matches" and three
-                  rendered rows reading as a contradiction. */}
-              {searchResults.hotStoreFallback && (
-                <div className="rounded-md border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 px-4 py-3" data-testid="evidence-fallback-banner">
-                  <div className="flex items-start gap-2">
-                    <Database className="h-4 w-4 mt-0.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <div className="text-sm text-foreground/80 space-y-1">
-                      <div className="font-medium text-blue-900 dark:text-blue-200">
-                        Evidence-store results — the executed query matched 0 events directly
-                      </div>
-                      <div>
-                        The {searchResults.totalCount} record(s) below are keyword matches from this tenant's relational
-                        evidence store, shown because{" "}
-                        <code className="font-mono break-all">{searchResults.query}</code>{" "}
-                        returned nothing.{" "}
-                        {searchResults.fallbackReason === "indexing-lag"
-                          ? "Accepted events are still queued for indexing, so the search tier is behind — retrying shortly should return them from the query itself."
-                          : "Those events are indexed and searchable, so this is not indexing lag — the query is what has to change. Search the exact term in quotes, or use logs | search \"<term>\"."}
+              {/* Result-status strip (Phase 3 of the search UX simplification):
+                  one container whose border/background is the most severe
+                  signal present, holding every applicable row below,
+                  hairline-divided instead of each in its own box. Every row
+                  keeps the exact condition, text and data-testid it always
+                  had — resultStripTone (computed above, next to resultStats)
+                  decides only the wrapper. */}
+              {resultStripTone && (
+                <div className={`rounded-md divide-y divide-black/10 dark:divide-white/10 ${resultStripToneClass[resultStripTone]}`} data-testid="result-status-strip">
+                  {/* How the query was resolved — show the ExQL the engine actually
+                      ran when the AI (or a learned cache hit) translated the input. */}
+                  {(searchResults.queryOrigin === "ai" || searchResults.queryOrigin === "learned-cache") && (
+                    <div className="px-4 py-3" data-testid="ai-query-banner">
+                      <div className="flex items-start gap-2">
+                        <Brain className="h-4 w-4 mt-0.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <div className="text-sm">
+                          <span className="text-foreground/80">
+                            {searchResults.queryOrigin === "learned-cache"
+                              ? "Matched a previously learned search — ran ExQL:"
+                              : "AI interpreted your search as ExQL:"}
+                          </span>{" "}
+                          <code className="font-mono text-blue-800 dark:text-blue-300 break-all">{searchResults.query}</code>
+                          {searchResults.aiCorrected && (
+                            <Badge variant="outline" className="ml-2 text-amber-700 border-amber-300">self-corrected</Badge>
+                          )}
+                          {/* Cross-mode handoff: the interpreted query becomes an editable
+                              exact query in one click — the analyst can verify or refine
+                              without retyping (V72 UX revamp). */}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="ml-2 h-6 text-xs"
+                            data-testid="edit-as-exql"
+                            onClick={() => { setExqlText(searchResults.query); setSearchMode("search"); window.scrollTo({ top: 0, behavior: "smooth" }); }}
+                          >
+                            Edit as ExQL
+                          </Button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </div>
-              )}
+                  )}
 
-              {/* Non-fatal validation warnings — unknown command/field the
-                  engine ignored (so the analyst knows a typo did nothing). */}
-              {searchResults.warnings && searchResults.warnings.length > 0 && (
-                <div className="rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3" data-testid="exql-warnings">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="h-4 w-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <div className="text-sm space-y-1">
-                      {searchResults.warnings.map((w, i) => (
-                        <div key={i} className="text-amber-800 dark:text-amber-300">{w}</div>
-                      ))}
+                  {/* V72-AI-001: an AGGREGATE query returned zero while matching raw
+                      evidence exists — a query fault, never a "no results / low risk"
+                      conclusion. Rendered as loudly as an error, with the evidence
+                      attached below in place of the empty result. */}
+                  {searchResults.reliability === "unverified-zero" && (
+                    <div className="px-4 py-3" data-testid="unverified-zero-banner">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="h-5 w-5 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
+                        <div className="text-sm space-y-1">
+                          <p className="font-semibold text-red-800 dark:text-red-300">
+                            The executed query matched 0 events — but {searchResults.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist in this tenant.
+                          </p>
+                          <p className="text-red-700 dark:text-red-400">
+                            This zero is a <strong>query fault, not an absence of activity</strong>. Do not treat it as low risk. The matching evidence is shown below; refine the query, or
+                            <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs underline" data-testid="unverified-edit-exql"
+                              onClick={() => { setExqlText(searchResults.query); setSearchMode("search"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
+                              edit it as ExQL
+                            </Button>.
+                          </p>
+                        </div>
+                      </div>
                     </div>
-                  </div>
+                  )}
+
+                  {/* Exact-mode receipt: input was ExQL (typed or compiled from the
+                      Filters form) and ran verbatim — no model, no interpretation.
+                      The complement of the AI banner above, so every result answers
+                      "how did this run?" (V72 UX revamp). */}
+                  {!searchResults.naturalLanguage && (
+                    <div className="px-4 py-3 text-sm" data-testid="exact-query-banner">
+                      <span className="text-emerald-800 dark:text-emerald-300 font-medium">Exact search</span>
+                      <span className="text-muted-foreground"> — ran verbatim, no model involved: </span>
+                      <code className="font-mono break-all">{searchResults.query}</code>
+                    </div>
+                  )}
+
+                  {/* AI was expected (natural-language input) but unavailable — we fell
+                      back to a keyword heuristic. Tell the analyst so a missing/failed
+                      AI model isn't a silent degradation (v12 audit transparency gap). */}
+                  {searchResults.queryOrigin === "heuristic" && searchResults.naturalLanguage && (
+                    <div className="px-4 py-3" data-testid="ai-unavailable-banner">
+                      <div className="flex items-start gap-2">
+                        <Brain className="h-4 w-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <div className="text-sm text-foreground/80">
+                          AI model unavailable — used keyword search. Configure an AI model in{" "}
+                          <span className="font-medium">Settings → AI Models</span> for smarter natural-language queries. Ran ExQL:{" "}
+                          <code className="font-mono text-amber-800 dark:text-amber-300 break-all">{searchResults.query}</code>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Deterministic fallback as a RESULT MODE, not a footnote.
+                      These rows did not come from the query above them; saying so
+                      once, prominently, is what stops "0 direct matches" and three
+                      rendered rows reading as a contradiction. */}
+                  {searchResults.hotStoreFallback && (
+                    <div className="px-4 py-3" data-testid="evidence-fallback-banner">
+                      <div className="flex items-start gap-2">
+                        <Database className="h-4 w-4 mt-0.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <div className="text-sm text-foreground/80 space-y-1">
+                          <div className="font-medium text-blue-900 dark:text-blue-200">
+                            Evidence-store results — the executed query matched 0 events directly
+                          </div>
+                          <div>
+                            The {searchResults.totalCount} record(s) below are keyword matches from this tenant's relational
+                            evidence store, shown because{" "}
+                            <code className="font-mono break-all">{searchResults.query}</code>{" "}
+                            returned nothing.{" "}
+                            {searchResults.fallbackReason === "indexing-lag"
+                              ? "Accepted events are still queued for indexing, so the search tier is behind — retrying shortly should return them from the query itself."
+                              : "Those events are indexed and searchable, so this is not indexing lag — the query is what has to change. Search the exact term in quotes, or use logs | search \"<term>\"."}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Non-fatal validation warnings — unknown command/field the
+                      engine ignored (so the analyst knows a typo did nothing). */}
+                  {searchResults.warnings && searchResults.warnings.length > 0 && (
+                    <div className="px-4 py-3" data-testid="exql-warnings">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="h-4 w-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <div className="text-sm space-y-1">
+                          {searchResults.warnings.map((w, i) => (
+                            <div key={i} className="text-amber-800 dark:text-amber-300">{w}</div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

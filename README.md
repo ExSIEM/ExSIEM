@@ -7451,6 +7451,20 @@ suggestions are read from the exact field list and shortcut aliases
 `server/exqlEngine.ts` accepts, so nothing is ever suggested that the query
 would then refuse.
 
+**One result-status strip, not up to six stacked banners.** A single search
+used to be able to surface its AI-interpretation box, its exact-search
+receipt, its AI-unavailable notice, its evidence-store-fallback explanation,
+its unverified-zero fault warning and its non-fatal-warnings list as up to
+three independently bordered, independently colored boxes, stacked with
+their own padding before a single result row rendered. They now share one
+strip: its border and background are set by the single most severe signal
+present (an unverified-zero fault outranks everything; a non-fatal warning
+or an AI-unavailable fallback outranks a plain exact-search receipt or an
+AI-interpreted answer), and every signal that applies for this result
+renders as a row inside it, divided by a hairline rather than a border of
+its own. Nothing about what any individual signal says changed — only what
+wraps them.
+
 **AI Analyst keeps what you were doing.** Your question, its settings, and
 the last investigation you ran are restored if you leave the page — an
 offense link, the sidebar, the search palette — and come back, instead of
