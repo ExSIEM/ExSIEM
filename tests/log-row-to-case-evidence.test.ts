@@ -207,8 +207,13 @@ async function main() {
       ok(/raw: log\.rawPayload\?\.raw == null \? null : String\(log\.rawPayload\.raw\)/.test(ls),
         "…handing over the RAW payload when the row carries one");
       ok(/queryFn: \(\) => apiJson\(myOpenCasesUrl\(userId!\)\)/.test(ls), "the picker lists my open cases through the same URL section 4 drove");
-      ok(/<AttachToCase\s+log=\{selectedLog\}\s+query=\{searchQuery\}\s+fromCaseId=\{fromCaseId\}/.test(ls),
-        "…mounted on the selected row with the running query and the case the search came from");
+      // CC-04/M-101-04 (Hotfix Bug Assessment, 2026-10-01): this used to read
+      // query={searchQuery} — the live search box, which can already hold
+      // unexecuted edits (or, in Ask AI mode, the natural-language question
+      // rather than the ExQL that actually produced the row) by the time a
+      // row is attached. searchResults.query is the executed-query receipt.
+      ok(/<AttachToCase\s+log=\{selectedLog\}/.test(ls) && /query=\{searchResults\?\.query \?\? searchQuery\}/.test(ls) && /fromCaseId=\{fromCaseId\}/.test(ls),
+        "…mounted on the selected row with the query that ACTUALLY ran and the case the search came from");
       const readme = read("README.md");
       ok(/\*\*Attach to case\*\*/.test(readme) && /the way back is one click/i.test(readme), "README says so");
     }

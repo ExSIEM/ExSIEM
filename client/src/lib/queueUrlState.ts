@@ -100,16 +100,28 @@ export const OFFENSE_QUEUE_SPEC = {
 
 /**
  * Log Search's last RUN: the ExQL that ran, its time range (custom ranges
- * carry their ISO bounds), the case the search came from, and which of the
- * two input modes (the search bar / Ask AI) produced it. Written when
- * a search runs, not on a keystroke, so Back and refresh return to the
- * results on screen, and the query in the URL is always one that ran.
+ * carry their ISO bounds), the case the search came from, which of the two
+ * input modes (the search bar / Ask AI) produced it, and the shared filters
+ * and tenant scope that constrained it. Written when a search runs, not on a
+ * keystroke, so Back and refresh return to the results on screen, and the
+ * query in the URL is always one that ran.
  *
  * `mode` matters as much as `q`: without it, returning to the page after an
  * "Ask AI" search re-ran the same natural-language question but always
  * reopened on the search bar, so the box holding what was actually typed
  * was never the one on screen — indistinguishable, to the analyst, from the
  * question having vanished.
+ *
+ * `level`/`category`/`source`/`scope`/`tenants` round out the receipt
+ * (CC-05/M-101-05, Hotfix Bug Assessment 2026-10-01): the URL used to carry
+ * only the query and time range, so Back or a shared link restored those but
+ * silently reset the Level/Category/Source dropdowns to "all" and a sweep's
+ * tenant scope to "current" — a filtered, scoped view read back as its own,
+ * broader unfiltered one. `scope`/`tenants` mirror the page's tenant-scope
+ * control (`current`/`all`/`custom`, with `tenants` a comma-joined tenant-id
+ * list meaningful only for `custom`) rather than the server's own
+ * `scopeAll`/`tenantIds` request fields, so a URL always names a scope even
+ * when nothing was swept.
  *
  * Phase 2 of the search UX simplification collapsed the old three-way
  * Filters/ExQL/Ask AI switch into two: the search bar (exact ExQL syntax,
@@ -125,4 +137,9 @@ export const LOG_SEARCH_SPEC = {
   to: { default: "" },
   case: { default: "" },
   mode: { default: "search", allowed: ["search", "ai"] as const },
+  level: { default: "" },
+  category: { default: "" },
+  source: { default: "" },
+  scope: { default: "current", allowed: ["current", "all", "custom"] as const },
+  tenants: { default: "" },
 } as const satisfies QueueSpec;

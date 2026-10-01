@@ -154,6 +154,44 @@ interface LearnedSearch {
   lastUsedAt: string;
 }
 
+/** The fields a search is actually sent with — what POST /api/logs/ai-search receives. */
+interface SearchRunFields {
+  query: string;
+  timeRange: string;
+  startDate?: string;
+  endDate?: string;
+  logLevel: string;
+  category?: string;
+  source?: string;
+  scopeAll?: boolean;
+  tenantIds?: string[];
+}
+
+/**
+ * The run's receipt, as LOG_SEARCH_SPEC's query-string shape (CC-05/M-101-05,
+ * Hotfix Bug Assessment 2026-10-01) — a pure, module-level transform (not a
+ * component closure) so every search-triggering control can call it with
+ * whatever fields it actually sent, including controls that read current
+ * case/mode via refs rather than render-time state to keep a stable
+ * callback identity.
+ */
+function searchRunToQueueState(fields: SearchRunFields, caseId: string, mode: string) {
+  const tenantIds = fields.tenantIds ?? [];
+  return {
+    q: fields.query,
+    range: fields.timeRange,
+    from: fields.timeRange === "custom" ? (fields.startDate ?? "") : "",
+    to: fields.timeRange === "custom" ? (fields.endDate ?? "") : "",
+    case: caseId,
+    mode,
+    level: fields.logLevel ?? "",
+    category: fields.category ?? "",
+    source: fields.source ?? "",
+    scope: fields.scopeAll ? "all" : tenantIds.length > 0 ? "custom" : "current",
+    tenants: tenantIds.join(","),
+  };
+}
+
 const querySuggestions = [
   { category: "Authentication", queries: [
     "Show me failed login attempts",
@@ -818,12 +856,29 @@ export default function LogSearchPage() {
     // aiAvailable effect below, once that check has actually resolved.)
     if (view.mode !== searchMode) setSearchMode(view.mode as typeof searchMode);
     if (view.mode !== "ai") setExqlText(q);
+    // CC-05/M-101-05 (Hotfix Bug Assessment, 2026-10-01): the URL used to
+    // carry only the query and time range, so Back or a shared link reset the
+    // Level/Category/Source dropdowns to "all" and a sweep's tenant scope to
+    // "current" — a filtered, scoped run read back as its own broader,
+    // unscoped one. Restore the UI controls AND feed the decoded values
+    // straight into this run (never the not-yet-updated component state).
+    setLogLevel(view.level || "all");
+    setCategoryFilter(view.category || "all");
+    setSourceFilter(view.source || "all");
+    setTenantScope(view.scope as typeof tenantScope);
+    const tenants = view.tenants ? view.tenants.split(",").filter(Boolean) : [];
+    setSelectedTenants(new Set(tenants));
     searchMutation.mutate({
       query: q,
       timeRange: view.range,
       startDate: view.range === "custom" ? view.from || undefined : undefined,
       endDate: view.range === "custom" ? view.to || undefined : undefined,
-      logLevel: "",
+      logLevel: view.level,
+      category: view.category || undefined,
+      source: view.source || undefined,
+      ...(view.scope === "all" ? { scopeAll: true }
+        : view.scope === "custom" && tenants.length > 0 ? { tenantIds: tenants }
+        : {}),
     } as any);
     // The dependency list is intentionally narrower than what the effect reads.
   }, [searchString]);
@@ -838,13 +893,31 @@ export default function LogSearchPage() {
     if (!aiAvailableLoading && !aiAvailable && searchMode === "ai") setSearchMode("search");
   }, [aiAvailableLoading, aiAvailable, searchMode]);
 
-  /** Put a run in the URL: the query that ran, its range, its mode and the case it came from. */
-  const rememberRun = (q: string, from?: string, to?: string) => {
-    lastRunRef.current = q;
-    syncQueueUrl(encodeQueueState(
-      { q, range: timeRange, from: timeRange === "custom" ? (from ?? "") : "", to: timeRange === "custom" ? (to ?? "") : "", case: fromCaseId ?? "", mode: searchMode },
-      LOG_SEARCH_SPEC,
-    ));
+  /**
+   * Put a run in the URL — the query that ran, its range, filters and
+   * tenant scope, its mode and the case it came from — reading every value
+   * from the fields the search was ACTUALLY sent with (never from the live
+   * search box or component state, which can already have moved on by the
+   * time a result renders).
+   */
+  const rememberRun = (fields: SearchRunFields) => {
+    lastRunRef.current = fields.query;
+    syncQueueUrl(encodeQueueState(searchRunToQueueState(fields, fromCaseId ?? "", searchMode), LOG_SEARCH_SPEC));
+  };
+
+  /**
+   * Run a search and remember its full receipt in the URL — the one path
+   * every search-triggering control uses (CC-05/06/07, Hotfix Bug Assessment
+   * 2026-10-01), so the URL, the case-evidence attachment and a tenant
+   * drill-down all agree on exactly what ran instead of three call sites
+   * each assembling their own partial, drifting copy.
+   */
+  const runSearch = (query: string, scopeOverride?: { scopeAll?: true; tenantIds?: string[] }) => {
+    const fields: SearchRunFields = scopeOverride
+      ? { ...currentSearchFields(query), scopeAll: scopeOverride.scopeAll, tenantIds: scopeOverride.tenantIds }
+      : currentSearchFields(query);
+    searchMutation.mutate(fields as any);
+    rememberRun(fields);
   };
 
   // Learned NL→ExQL searches the AI generator has saved for this tenant —
@@ -897,8 +970,12 @@ export default function LogSearchPage() {
         ) : undefined,
       });
       queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
-      // Refresh search results to show the new offense association
-      if (searchQuery) searchMutation.mutate(currentSearchFields(searchQuery));
+      // Refresh search results to show the new offense association — the
+      // query that ACTUALLY ran (searchResults.query), not the live search
+      // box, which in "search" mode holds something the box never even
+      // compiled (buildFilterExQL/exqlText are authoritative there instead).
+      const ranQuery = searchResults?.query ?? searchQuery;
+      if (ranQuery) runSearch(ranQuery);
     },
     onError: (error: any) => {
       toast({
@@ -962,10 +1039,7 @@ export default function LogSearchPage() {
       effectiveQuery = built;
     }
     setShowSuggestions(false);
-
-    const fields = currentSearchFields(effectiveQuery);
-    searchMutation.mutate(fields);
-    rememberRun(effectiveQuery, fields.startDate, fields.endDate);
+    runSearch(effectiveQuery);
   };
 
   const getThreatLevelColor = (level: string | null | undefined) => {
@@ -1046,7 +1120,11 @@ export default function LogSearchPage() {
     const fields = searchFieldsRef.current(next);
     searchMutation.mutate(fields);
     lastRunRef.current = next;
-    syncQueueUrl(encodeQueueState({ q: next, range: fields.timeRange, from: fields.startDate ?? "", to: fields.endDate ?? "", case: fromCaseIdRef.current ?? "", mode: searchModeRef.current }, LOG_SEARCH_SPEC));
+    // CC-05/M-101-05: the full receipt (filters + tenant scope), not just
+    // query/range/case/mode — the same shape every other search-triggering
+    // control now writes, via the shared pure transform (this callback reads
+    // case/mode through refs to stay stable, so it can't close over rememberRun).
+    syncQueueUrl(encodeQueueState(searchRunToQueueState(fields, fromCaseIdRef.current ?? "", searchModeRef.current), LOG_SEARCH_SPEC));
     toast({ title: "Narrowed", description: label });
   }, [searchMutation.mutate, toast]);
 
@@ -2045,7 +2123,12 @@ export default function LogSearchPage() {
                             onClick={() => {
                               setTenantScope("custom");
                               setSelectedTenants(new Set([t.tenantId]));
-                              searchMutation.mutate({ ...currentSearchFields(searchQuery), scopeAll: undefined, tenantIds: [t.tenantId] });
+                              // CC-06/M-101-06 (Hotfix Bug Assessment, 2026-10-01): narrow with
+                              // the sweep's own executed query (searchResults.query), not the
+                              // live search box — which can already hold unexecuted edits, or,
+                              // in Ask AI mode, the natural-language question rather than the
+                              // ExQL the digest's counts actually came from.
+                              runSearch(searchResults.query, { tenantIds: [t.tenantId] });
                             }}
                           >
                             {t.tenantName}: {t.error ? "error" : t.count.toLocaleString()}
@@ -2202,7 +2285,12 @@ export default function LogSearchPage() {
                   <div className="flex items-center gap-2 pt-1">
                     <AttachToCase
                       log={selectedLog}
-                      query={searchQuery}
+                      // CC-04/M-101-04 (Hotfix Bug Assessment, 2026-10-01): record the
+                      // query that ACTUALLY produced this row (searchResults.query —
+                      // the executed ExQL, Ask AI included) rather than the live search
+                      // box, which can already hold unexecuted edits by the time a row
+                      // is attached as evidence.
+                      query={searchResults?.query ?? searchQuery}
                       fromCaseId={fromCaseId}
                       fromCaseTitle={fromCase.data?.title}
                     />

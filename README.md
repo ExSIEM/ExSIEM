@@ -7433,6 +7433,16 @@ the box actually holding what you asked was never the one on screen — now the
 mode rides along with the query. (A link saved from before the two tabs
 merged still opens on the Search tab — the view it would have shown anyway.)
 
+The URL used to stop at the query and time range: Back or a shared link reset
+the Level/Category/Source filters to "all" and a superadmin's tenant sweep
+back to your own tenant, so a filtered, scoped search read back as its own
+broader, unscoped one. They now ride along too — and three OTHER places that
+had quietly drifted to reading the live search box instead of the query that
+actually ran (narrow-to, the case-evidence "Attach to case" button, and a
+sweep digest's tenant drill-down) now read the same one receipt a single
+shared function builds, so all three agree with what's on screen rather than
+each keeping a partial, independent copy of it.
+
 **Ask AI only shows up once it can actually answer.** The tab used to render
 for every tenant regardless of whether a model was configured, so an analyst
 with no AI provider set up saw a natural-language box that could only ever
