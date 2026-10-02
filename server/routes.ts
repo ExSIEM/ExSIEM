@@ -105,7 +105,7 @@ import { batchLogWriter } from './batchLogWriter';
 import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
-import { executeExQL, validateExQL, detectUnknownSqlSource } from './exqlEngine';
+import { executeExQL, validateExQL, detectUnknownSqlSource, maskQuotedLiterals, queryHasExplicitTimeToken } from './exqlEngine';
 import { zeroResultConsistencyCheck } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
 import { ensureBladeAITable } from './bladeAI';
@@ -479,13 +479,20 @@ async function performAiLogSearch(query: string, filters: {
   // shared controls "apply... regardless" of search mode, but level was never
   // in this block — a typed ExQL query silently ignored the Level dropdown
   // (category/source already were, see the fix that added this comment).
+  //
+  // M-102-02 (Differential Hotfix Assessment, 2026-10-01): these presence
+  // checks tested the raw exqlQuery string, so `message:"level:error"` read
+  // as "the query already specifies a level" from text sitting inside a
+  // quoted literal — and the REAL Level dropdown filter the analyst picked
+  // was silently dropped. Test the quote-masked copy instead.
   const _prefix: string[] = [];
   const _cat = filters.category?.trim();
   const _src = filters.source?.trim();
   const _lvl = filters.logLevel?.trim();
-  if (_cat && _cat !== "all" && _cat !== "any" && !/\bcategory:/i.test(exqlQuery)) _prefix.push(`category:${_cat}`);
-  if (_src && _src !== "all" && _src !== "any" && !/\bsource:/i.test(exqlQuery)) _prefix.push(`source:${_src}`);
-  if (_lvl && _lvl !== "all" && !/\blevel:/i.test(exqlQuery)) _prefix.push(`level:${_lvl}`);
+  const _exqlQueryMasked = maskQuotedLiterals(exqlQuery);
+  if (_cat && _cat !== "all" && _cat !== "any" && !/\bcategory:/i.test(_exqlQueryMasked)) _prefix.push(`category:${_cat}`);
+  if (_src && _src !== "all" && _src !== "any" && !/\bsource:/i.test(_exqlQueryMasked)) _prefix.push(`source:${_src}`);
+  if (_lvl && _lvl !== "all" && !/\blevel:/i.test(_exqlQueryMasked)) _prefix.push(`level:${_lvl}`);
   if (_prefix.length) exqlQuery = `${_prefix.join(" ")} ${exqlQuery}`.trim();
 
   // FOCUSED-SEARCH-006 (v74 external validation): the analyst's explicit
@@ -498,7 +505,7 @@ async function performAiLogSearch(query: string, filters: {
   // and the generated query doesn't already bound the same way, strip any
   // model-emitted relative/named time token and append the canonical bounds.
   const _hasExplicitDates = !!(filters.startDate || filters.endDate);
-  if (aiGenerated && _hasExplicitDates && !/\b(after|before)\s/i.test(exqlQuery)) {
+  if (aiGenerated && _hasExplicitDates && !queryHasExplicitTimeToken(exqlQuery)) {
     exqlQuery = exqlQuery
       .replace(/\blast\s+\d+\s*\w+\b/gi, "")
       .replace(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/gi, "")
@@ -521,7 +528,17 @@ async function performAiLogSearch(query: string, filters: {
   // AI-generated branch, a typed query's OWN time token — its author's
   // deliberate choice — is never stripped or second-guessed here; this only
   // fills in a window when the query specifies none at all.
-  if (isExQL && !/\b(after|before)\s/i.test(exqlQuery) && !/\blast\s+\d+\s*[hdmwHDMW]\b/i.test(exqlQuery)) {
+  //
+  // M-102-02 (Differential Hotfix Assessment, 2026-10-01): "none at all" used
+  // to mean only "no bare after/before and no numeric last Nh/d/w/m" — so
+  // `since:2026-01-01` (the colon shortcut) and a named range (`today`,
+  // `last week`, …) both read as "no time token", and the dropdown's `last
+  // Nd` got layered on top of the analyst's own explicit bound. The same raw
+  // test also fired on `message:"last 1h"`, a quoted literal with no time
+  // meaning at all. queryHasExplicitTimeToken() asks the real time parser —
+  // every form it recognizes counts, quote-aware, with no separate list to
+  // fall out of sync.
+  if (isExQL && !queryHasExplicitTimeToken(exqlQuery)) {
     const _bounds: string[] = [];
     if (_hasExplicitDates) {
       if (filters.startDate) _bounds.push(`after ${filters.startDate}`);

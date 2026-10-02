@@ -757,13 +757,47 @@ interface Pipe {
 
 // ── Time Parsing ─────────────────────────────────────────────────────────────
 
-function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: string } {
+/**
+ * Mask every quoted span (double- or single-quoted, backslash-escape aware,
+ * same scan the pipe-splitter below already uses) to spaces, preserving the
+ * string's length and its quote characters. A caller matches a regex against
+ * the masked copy and then removes the SAME span from the real string by
+ * position (`match.index`/`match[0].length`) — never by `.replace(text, "")`,
+ * which would target the first textual occurrence even when that occurrence
+ * sits inside a quote the regex was never meant to see.
+ *
+ * M-102-01 (Differential Hotfix Assessment, 2026-10-01): parseTimeRange()
+ * used to match straight against the raw query, so `message:"last 1h"` had
+ * its quoted literal read as a real relative-time window — the quoted text
+ * vanished from the filter and an unrelated 1-hour clock window got injected
+ * in its place.
+ */
+export function maskQuotedLiterals(s: string): string {
+  let out = "";
+  let inQ: string | null = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (!inQ && (c === '"' || c === "'")) { inQ = c; out += c; }
+    else if (inQ && c === inQ && s[i - 1] !== "\\") { inQ = null; out += c; }
+    else if (inQ) out += " ";
+    else out += c;
+  }
+  return out;
+}
+
+/** Remove a regex match found against a MASKED copy from the real string, by position. */
+function stripMatchByPosition(real: string, m: RegExpMatchArray): string {
+  const idx = m.index ?? real.indexOf(m[0]);
+  return (real.slice(0, idx) + real.slice(idx + m[0].length)).trim();
+}
+
+export function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: string } {
   let start: Date | undefined;
   let end: Date | undefined;
   let cleaned = query;
 
   // Named ranges: today, yesterday, this week, this month, this year, last week, last month, last quarter, last year
-  const namedMatch = cleaned.match(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/i);
+  const namedMatch = maskQuotedLiterals(cleaned).match(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/i);
   if (namedMatch) {
     const now = new Date();
     const name = namedMatch[1].toLowerCase().replace(/\s+/g, " ");
@@ -811,12 +845,12 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
       start = new Date(now.getFullYear() - 1, 0, 1);
       end = new Date(now.getFullYear(), 0, 1);
     }
-    cleaned = cleaned.replace(namedMatch[0], "").trim();
+    cleaned = stripMatchByPosition(cleaned, namedMatch);
   }
 
   // "last Nh" / "last Nd" / "last Nm" / "last Nw"
   if (!start) {
-    const lastMatch = cleaned.match(/\blast\s+(\d+)\s*(h|hr|hour|hours|d|day|days|m|min|minute|minutes|w|week|weeks)\b/i);
+    const lastMatch = maskQuotedLiterals(cleaned).match(/\blast\s+(\d+)\s*(h|hr|hour|hours|d|day|days|m|min|minute|minutes|w|week|weeks)\b/i);
     if (lastMatch) {
       const n = parseInt(lastMatch[1]);
       if (n <= 0 || n > 10000) throw new Error(`Invalid time range value: ${n}. Must be between 1 and 10000.`);
@@ -824,57 +858,57 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
       const ms = unit === "h" ? n * 3600000 : unit === "d" ? n * 86400000 : unit === "w" ? n * 604800000 : n * 60000;
       start = new Date(Date.now() - ms);
       end = new Date();   // implicit upper bound: exclude future-dated records
-      cleaned = cleaned.replace(lastMatch[0], "").trim();
+      cleaned = stripMatchByPosition(cleaned, lastMatch);
     }
   }
 
   // "from YYYY-MM-DD to YYYY-MM-DD" / "from YYYY-MM-DD"
   if (!start) {
-    const fromToMatch = cleaned.match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+to\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+    const fromToMatch = maskQuotedLiterals(cleaned).match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+to\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
     if (fromToMatch) {
       const ds = new Date(fromToMatch[1].replace(" ", "T"));
       const de = new Date(fromToMatch[2].replace(" ", "T") + (fromToMatch[2].length === 10 ? "T23:59:59Z" : ""));
       if (!isNaN(ds.getTime())) start = ds;
       if (!isNaN(de.getTime())) end = de;
-      cleaned = cleaned.replace(fromToMatch[0], "").trim();
+      cleaned = stripMatchByPosition(cleaned, fromToMatch);
     } else {
-      const fromMatch = cleaned.match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+      const fromMatch = maskQuotedLiterals(cleaned).match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
       if (fromMatch) {
         const d = new Date(fromMatch[1].replace(" ", "T"));
         if (!isNaN(d.getTime())) start = d;
-        cleaned = cleaned.replace(fromMatch[0], "").trim();
+        cleaned = stripMatchByPosition(cleaned, fromMatch);
       }
     }
   }
 
   // "since YYYY-MM-DD[T...]"
   if (!start) {
-    const sinceMatch = cleaned.match(/\bsince\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+    const sinceMatch = maskQuotedLiterals(cleaned).match(/\bsince\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
     if (sinceMatch) {
       const d = new Date(sinceMatch[1].replace(" ", "T"));
       if (!isNaN(d.getTime())) start = d;
-      cleaned = cleaned.replace(sinceMatch[0], "").trim();
+      cleaned = stripMatchByPosition(cleaned, sinceMatch);
     }
   }
 
   // "after YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
-  const afterMatch = cleaned.match(/\bafter\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+  const afterMatch = maskQuotedLiterals(cleaned).match(/\bafter\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (afterMatch) {
     const d = new Date(afterMatch[1].replace(" ", "T"));
     if (!isNaN(d.getTime())) start = d;
-    cleaned = cleaned.replace(afterMatch[0], "").trim();
+    cleaned = stripMatchByPosition(cleaned, afterMatch);
   }
 
   // "before YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
-  const beforeMatch = cleaned.match(/\bbefore\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+  const beforeMatch = maskQuotedLiterals(cleaned).match(/\bbefore\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (beforeMatch) {
     const d = new Date(beforeMatch[1].replace(" ", "T"));
     if (!isNaN(d.getTime())) end = d;
-    cleaned = cleaned.replace(beforeMatch[0], "").trim();
+    cleaned = stripMatchByPosition(cleaned, beforeMatch);
   }
 
   // "between YYYY-MM-DD[T...] and YYYY-MM-DD[T...]"
-  const betweenMatch = cleaned.match(/\bbetween\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+and\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+  const betweenMatch = maskQuotedLiterals(cleaned).match(/\bbetween\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+and\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (betweenMatch) {
     const ds = new Date(betweenMatch[1].replace(" ", "T"));
     // Extend a bare end date to end-of-day so the range is INCLUSIVE (end is
@@ -884,10 +918,41 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
     const de = new Date(betweenMatch[2].replace(" ", "T") + (betweenMatch[2].length === 10 ? "T23:59:59Z" : ""));
     if (!isNaN(ds.getTime())) start = ds;
     if (!isNaN(de.getTime())) end = de;
-    cleaned = cleaned.replace(betweenMatch[0], "").trim();
+    cleaned = stripMatchByPosition(cleaned, betweenMatch);
   }
 
   return { start, end, cleaned };
+}
+
+/**
+ * True when the query already carries SOMETHING the engine will turn into a
+ * real time bound — everything parseTimeRange() recognizes (named range,
+ * "last Nh/d/w/m", from/since/after/before/between) PLUS the colon shortcuts
+ * `since:YYYY-MM-DD` / `before:YYYY-MM-DD` that are layered on afterward,
+ * inside the base-segment scan, not inside parseTimeRange() itself — asked
+ * the same way the engine itself would answer it (parseExQLQuery's own
+ * resolved timeRange), not by re-guessing a shorter, separately-maintained
+ * list of patterns.
+ *
+ * M-102-02 (Differential Hotfix Assessment, 2026-10-01): the route-level
+ * guard deciding whether to inject the Time Range dropdown onto a typed ExQL
+ * query recognized only a bare `after`/`before` and a numeric `last Nh/d/w/m`
+ * — not `since:YYYY-MM-DD` (the colon shortcut) or a named range
+ * (`today`, `last week`, …) — and tested the raw string, so a token sitting
+ * inside a quoted literal (`message:"last 1h"`) could also be misread as the
+ * query's own real time bound. Delegating to the full parser removes every
+ * one of those gaps at once and can never drift from what the engine
+ * actually resolves. A refused query (parseExQLQuery throws) still counts as
+ * "has its own token" — it will fail validation on its own merits, and the
+ * guard's only job is to not layer a second, unrelated bound on it.
+ */
+export function queryHasExplicitTimeToken(query: string): boolean {
+  try {
+    const { timeRange } = parseExQLQuery(query);
+    return !!(timeRange?.start || timeRange?.end);
+  } catch {
+    return true;
+  }
 }
 
 // ── Query Parser ─────────────────────────────────────────────────────────────
@@ -1931,11 +1996,25 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // Helper to extract kv value from regex groups (double-quoted, single-quoted, unquoted)
   const kvVal = (m: RegExpMatchArray, offset: number) => m[offset] ?? m[offset + 1] ?? m[offset + 2] ?? "";
 
+  // M-102-01 (Differential Hotfix Assessment, 2026-10-01): every scan below —
+  // the OR-branch split, the `field op value` comparison scan, the
+  // `field contains value` text-operator scan, and the unrecognized-field
+  // `field=value` fallback — used to read straight from `baseSegment`, so a
+  // quoted literal like `message:"level = error"` or
+  // `message:"user contains admin"` had its OWN quoted text re-parsed as a
+  // second, uninvited filter (`level = error`, `user contains admin`) on top
+  // of the real `message contains "..."` one. None of these are a specific
+  // shortcut's OWN value (there is no "own key" here — any quoted span could
+  // collide), so every quoted `key:"..."` span in baseSegment is masked,
+  // exactly like `maskForeignQuotedSpans` already does for the colon
+  // shortcuts above.
+  const _kvScanSegment = maskForeignQuotedSpans([]);
+
   // If the base segment contains top-level OR, process each OR branch and collect OR filters for same field.
   // e.g. "level = error OR level = warn" → {field:"level", operator:"in", value:"error,warn"}
   const orKvMap = new Map<string, string[]>(); // normalizedField → [value, ...]
-  if (/\bOR\b/i.test(baseSegment)) {
-    const orParts = baseSegment.split(/\s+OR\s+/i);
+  if (/\bOR\b/i.test(_kvScanSegment)) {
+    const orParts = _kvScanSegment.split(/\s+OR\s+/i);
     const kvRx = /^(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))$/;
     for (const part of orParts) {
       const pm = part.trim().match(kvRx);
@@ -1953,7 +2032,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // Comparison operators: field = value, field >= value, etc. (only when no OR detected for that field)
   const kvMatches = orKvMap.size === 0
-    ? baseSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g)
+    ? _kvScanSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g)
     : ([] as RegExpMatchArray[]).values() as ReturnType<typeof baseSegment.matchAll>;
   for (const m of kvMatches) {
     const field = m[1].toLowerCase();
@@ -1986,7 +2065,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // their expression was ignored.
   // `in_referenceset` / `not_in_referenceset` sit ahead of `in` / `not_in` so
   // the alternation cannot stop at the shorter spelling.
-  const kvTextMatches = baseSegment.matchAll(/(\w+)\s+(in_referenceset|not_in_referenceset|contains|not_contains|starts_with|startswith|ends_with|endswith|not_regex|regex|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
+  const kvTextMatches = _kvScanSegment.matchAll(/(\w+)\s+(in_referenceset|not_in_referenceset|contains|not_contains|starts_with|startswith|ends_with|endswith|not_regex|regex|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
   for (const m of kvTextMatches) {
     const field = m[1].toLowerCase();
     if (KV_ALLOWED_FIELDS.has(field)) {
@@ -2000,7 +2079,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // Only fires when the field is NOT in KV_ALLOWED_FIELDS (already handled above).
   if (orKvMap.size === 0) {
     const unkKvRx = /\b([A-Za-z]\w+)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g;
-    for (const m of baseSegment.matchAll(unkKvRx)) {
+    for (const m of _kvScanSegment.matchAll(unkKvRx)) {
       const field = m[1].toLowerCase();
       if (!KV_ALLOWED_FIELDS.has(field)) {
         const val = m[2] ?? m[3] ?? m[4] ?? "";
