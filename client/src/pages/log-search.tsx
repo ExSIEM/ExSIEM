@@ -477,6 +477,7 @@ function AttachToCase({ log, query, fromCaseId, fromCaseTitle }: {
       apiJson(caseEvidenceUrl(target.id), "POST", evidenceFromLog({
         id: log.id, timestamp: log.timestamp, source: log.source, message: log.message,
         raw: log.rawPayload?.raw == null ? null : String(log.rawPayload.raw),
+        tenantId: log.tenantId,
       }, query)).then(() => target),
     onSuccess: (target) => {
       setAttachedTo(target);

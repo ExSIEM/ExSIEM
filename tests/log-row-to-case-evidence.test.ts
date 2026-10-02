@@ -128,7 +128,7 @@ async function main() {
     // The row the analyst opened in Log Search. `raw` is the verbatim line;
     // `message` is the parser's much shorter summary of it.
     const rawLine = `<134>Sep 24 21:58:01 fw01 kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:11:22:33:44:55 SRC=10.0.0.5 DST=203.0.113.9 LEN=60 PROTO=TCP SPT=51544 DPT=4444 SYN  -- ${S}`;
-    const row = { id: `log-${S}`, timestamp: "2026-09-24T21:58:01.000Z", source: "fw01", message: "UFW BLOCK 10.0.0.5 → 203.0.113.9:4444", raw: rawLine };
+    const row = { id: `log-${S}`, timestamp: "2026-09-24T21:58:01.000Z", source: "fw01", message: "UFW BLOCK 10.0.0.5 → 203.0.113.9:4444", raw: rawLine, tenantId: tenantA };
     const query = "src_ip:10.0.0.5 AND dst_port:4444";
 
     console.log("\n=== 1. the body the page builds is what the route stores ===");

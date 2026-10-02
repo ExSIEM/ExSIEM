@@ -21,6 +21,16 @@ export interface EvidenceSourceLog {
   message: string;
   /** The verbatim line the device sent, when the row still carries one. */
   raw?: string | null;
+  /**
+   * The tenant the row actually came from (M-102-05). A granted MSSP analyst
+   * sweeping another tenant while a case is open in their own can attach that
+   * tenant's row with zero recorded provenance of where it originated — not a
+   * read-access bypass (the row was already visible under the analyst's
+   * grant), but the evidence trail then lies about its own origin. Every row
+   * the search routes return carries its tenantId; this just carries it one
+   * step further, into the evidence body.
+   */
+  tenantId: string;
 }
 
 /** What POST /api/cases/:id/evidence receives. Mirrors the route's whitelist. */
@@ -30,6 +40,8 @@ export interface LogEvidenceBody {
   description: string;
   content: string;
   source: string;
+  /** The tenant the log row came from — may differ from the case's own tenant. */
+  sourceTenantId: string;
 }
 
 const TITLE_MAX = 140;
@@ -52,6 +64,7 @@ export function evidenceFromLog(log: EvidenceSourceLog, query: string | null | u
     description: q ? `Attached from Log Search — query: ${q}` : "Attached from Log Search",
     content: (log.raw && log.raw.trim()) ? log.raw : message,
     source: `log ${log.id} @ ${log.timestamp} (${log.source})`,
+    sourceTenantId: log.tenantId,
   };
 }
 
