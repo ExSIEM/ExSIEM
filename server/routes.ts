@@ -11047,14 +11047,27 @@ Be specific, actionable, and concise. Use security terminology.`;
           if (t.fallbackReason === "query-rewrite") { sweepFallbackReason = "query-rewrite"; break; }
           if (t.fallbackReason === "indexing-lag") sweepFallbackReason = "indexing-lag";
         }
+        // M-102-03 (Differential Hotfix Assessment, 2026-10-01): the top-level
+        // query/exqlQuery used to be `sweepQuery` — the PRE-EXECUTION text,
+        // resolved before performAiLogSearch injects the shared category/
+        // level/time-range base filters each leg actually ran with. A
+        // superadmin sweeping `category:auth level:error logs INCIDENT last
+        // 7d` saw the top-level receipt (and everything downstream that reads
+        // it — the client's drill-down re-run, case-evidence attachment)
+        // answer with the bare, uninjected `logs INCIDENT`. Every tenant runs
+        // the identical resolved query by design (same base filters, same
+        // time bounds), so any one successful leg's own executed exqlQuery is
+        // the sweep's real answer; sweepQuery survives only as the fallback
+        // for the (pathological) case where every leg errored.
+        const executedSweepQuery = tenantCounts.find((t) => !t.error && t.exqlQuery)?.exqlQuery ?? sweepQuery;
         return res.json({
           sweep: true,
           logs: merged.slice(0, 200),
           totalCount: sweepTotal,
           tenantCounts,
           executionTime: Date.now() - sweepStart,
-          query: sweepQuery,
-          exqlQuery: sweepQuery,
+          query: executedSweepQuery,
+          exqlQuery: executedSweepQuery,
           aiSummary: `Sweep across ${validTenants.length} tenant(s): ${sweepTotal} matching event(s); ${tenantsWithHits} tenant(s) had hits.`,
           naturalLanguage: !looksLikeExQL(query),
           queryOrigin: "sweep",
