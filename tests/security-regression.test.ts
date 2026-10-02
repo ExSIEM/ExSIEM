@@ -23593,8 +23593,6 @@ function goCaseWords(src: string, probe: string): string[] {
     const norm = read("shared/exnorm.ts");
     ok(/"actor\.email", "actor\.alternateId", "actor\.user\.email"/.test(norm),
       "906: the normaliser reads the actor object those three products name the person in");
-    const i = norm.indexOf('"actor.email"');
-    const j = norm.indexOf('"SubjectUserName"');
     ok((() => {
       const m = /ingest: \[([^\]]*)\]/.exec(norm.slice(norm.indexOf('f("user.name"')));
       if (!m) return false;
