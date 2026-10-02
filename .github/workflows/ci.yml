@@ -1703,6 +1703,8 @@ jobs:
         run: npx tsx tests/a-vpn-log-names-who-got-in.test.ts
       - name: A field survives its own spelling (the JSON fallback read source_ip but not sourceIp, user_name but not userName)
         run: npx tsx tests/a-field-survives-its-own-spelling.test.ts
+      - name: An ECS record keeps its detection fields (a regex over text cannot see a key's parent, so process.name, url.full and file.path were lost)
+        run: npx tsx tests/an-ecs-record-keeps-its-detection-fields.test.ts
       - name: One JSON reader answers every door (the fast path and the salvage called a stale copy, so an ECS log.level of error reached storage as info)
         run: npx tsx tests/one-json-reader-answers-every-door.test.ts
       - name: A missing field is absent, not the word undefined (five composers wrote it into the message an analyst reads)

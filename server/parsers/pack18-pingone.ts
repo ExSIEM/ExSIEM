@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, _msgOrSummary, _parseJsonMemo, _str, extractHashIocs, extractHostname, extractTimestamp, mapSeverity, normalizeLevel, safeIp, safePort, safeProto, safeUser, worstLevel, vendorTime } from "./common";
+import { NormalizedLog, _ecsDetectionFields, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, _msgOrSummary, _parseJsonMemo, _str, extractHashIocs, extractHostname, extractTimestamp, mapSeverity, normalizeLevel, safeIp, safePort, safeProto, safeUser, worstLevel, vendorTime } from "./common";
 
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -669,6 +669,16 @@ export function parseElasticECS(obj: any): NormalizedLog | null {
     // carries the allow/deny verdict. Prefer the verdict when there is one, so
     // normalizeAction sees a verdict rather than a noun.
     action: (/^(?:denied|allowed|blocked|start|end|creation|deletion|info)$/i.test(evType) ? evType : action) || undefined,
+    // This parser set NO structured fields at all. Everything above spends the
+    // record's substance on the message string — `process=`, `image=`, `file=`,
+    // `hash=` — which an analyst can read and nothing can filter, group or
+    // match a rule against. The ECS tree an event is searched through is built
+    // from this `fields` map by logNormalizer's alias map, so an ECS record
+    // naming powershell.exe arrived with process.name empty. Eight of the
+    // twelve detection fields this schema specifies were lost; the three that
+    // survived did so through a regex over the raw text happening to find a
+    // distinctive leaf key.
+    fields: _ecsDetectionFields(obj),
     iocs: extractHashIocs(JSON.stringify(obj)),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "elastic-ecs",

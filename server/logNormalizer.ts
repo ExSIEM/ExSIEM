@@ -415,8 +415,46 @@ function resolveFilePath(raw: Record<string, unknown>): { path?: string; name?: 
   // a rule that cannot fire however many objects are pulled. Appended, not
   // reordered: the existing keys keep priority, so no record changes meaning.
   // The list lives in ExNorm (shared/exnorm.ts, file.path → ingest), in this order.
-  const fp = str(pick(raw, I["file.path"]));
-  if (!fp) return {};
+  const first = str(pick(raw, I["file.path"]));
+  if (!first) return {};
+  // That list has `filename` ahead of `file_path`, and everything below is
+  // derived from the ONE value it returns — so a parser that emitted both a
+  // name and a path (pack16's PAM and EDR readers, the ECS reader, nine CEF
+  // paths) had `file.path` set to a bare basename and `file.directory` left
+  // empty. ECS defines file.path as the full path, and the directory is exactly
+  // what a staging- or exfil-location rule groups by, so both were wrong rather
+  // than merely short: a search for file.path = "C:\\Users\\Public\\x.exe"
+  // matched nothing while the record was stored under "x.exe".
+  //
+  // Resolved on the VALUE, not by reordering ExNorm's list — the order there is
+  // a published contract, and a value-level rule holds whatever order it grows
+  // into. A value containing a path separator IS a path and outranks one that
+  // is not; a `filename` that happens to carry a full path still wins, and a
+  // `file_path` carrying only a basename changes nothing.
+  const qualified = /[\\/]/.test(first) ? undefined
+    : str(pick(raw, ["file_path", "file.path", "filePath", "FilePath", "TargetFilename",
+        "target_filename", "full_path", "ObjectName", "path", "object_key", "objectKey"]));
+  let fp = first;
+  if (qualified && /[\\/]/.test(qualified)) {
+    const sep = qualified.includes("\\") ? "\\" : "/";
+    const tail = qualified.slice(qualified.lastIndexOf(sep) + 1);
+    if (tail.toLowerCase() === first.toLowerCase()) {
+      // Same file, stated twice — once bare, once with its directory.
+      fp = qualified;
+    } else if (!tail.includes(".")) {
+      // The qualified value is the CONTAINING DIRECTORY, which is how
+      // CrowdStrike Falcon, CrowdStrike LogScale and Defender XDR all spell
+      // `FilePath` — `\Device\HarddiskVolume3\Users\amcguire\Downloads`, with
+      // `FileName` holding `procdump64.exe` separately. Joining them states
+      // what the record states; taking the directory alone would have renamed
+      // the file to "Downloads" and dropped its extension, and taking the name
+      // alone (the old behaviour) threw the directory away.
+      fp = qualified.replace(/[\\/]+$/, "") + sep + first;
+    }
+    // Otherwise the two name DIFFERENT files — a tail with an extension that is
+    // not this file. Synthesising a path from two disagreeing values would
+    // invent one, so the bare name stands, exactly as before.
+  }
   const lastSlash = Math.max(fp.lastIndexOf("/"), fp.lastIndexOf("\\"));
   const name = lastSlash >= 0 ? fp.slice(lastSlash + 1) : fp;
   const directory = lastSlash >= 0 ? fp.slice(0, lastSlash) : undefined;

@@ -50,7 +50,7 @@
  * #StumpIndustriesLLC;)
  */
 import {
-  NormalizedLog, _str, normalizeLevel, safeIp, safePort, safeProto, safeUser,
+  NormalizedLog, _ecsDetectionFields, _str, normalizeLevel, safeIp, safePort, safeProto, safeUser,
 } from "./common";
 import { jsonFallbackFields } from "./jsonFallbackFields";
 import { _houseCategory } from "./pack18-pingone";
@@ -232,6 +232,15 @@ export function _buildGenericJsonResult(obj: any, line: string): NormalizedLog {
       || _str(obj.host_name) || _str(obj.host)
       || _str(obj.computer) || _str(obj.Computer) || _str(obj.ComputerName) || _str(obj.computerName) || _str(obj.computer_name)
       || _str(obj.MachineName) || _str(obj.machineName) || _str(obj.machine_name),
+    // The detection fields an ECS-shaped record states, read from the paths ECS
+    // specifies. parseElasticECS declines a record with no `event.category`,
+    // `event.action`, `event.kind` or `event.dataset`, and declines any record
+    // with no nested ECS object at all — so plenty of ECS-shaped output from
+    // shippers and SIEM forwarders lands here, where the only thing looking for
+    // a process name was a regex over the raw text that cannot see a key's
+    // parent. parseLogLine merges this map OVER that regex's findings, which is
+    // the right direction: a path read from the schema beats a pattern guess.
+    fields: _ecsDetectionFields(obj),
     rawLine: line,
     parserUsed: "json",
   };

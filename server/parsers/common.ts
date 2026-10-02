@@ -2873,6 +2873,95 @@ export function _extractDetectionFields(raw: string, msg: string): Record<string
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/**
+ * The detection fields an ECS record states, read from the paths ECS specifies.
+ *
+ * WHY A SECOND READER. _extractDetectionFields above is a regex over TEXT, and
+ * a regex cannot see a key's PARENT. So it finds a field whose leaf key is
+ * distinctive — `command_line`, `CommandLine`, `method`, `status_code` — and
+ * misses every field where ECS puts a generic leaf under a meaningful parent.
+ * Measured over seventeen real shapes: Sysmon's flat keys all arrived, ECS's
+ * nested ones mostly did not — 9 lost, every one of them a parent/leaf pair:
+ *
+ *   process.name  process.parent.name  event.code  http.response.status_code
+ *   url.full  user_agent.original  file.name  file.path  user.target.name
+ *
+ * It is not a spelling gap that more alternations would close. `name` under
+ * `process` is a process and `name` under `user` is a principal; a pattern that
+ * matched a bare `"name":` would file one as the other. The parent is the
+ * information, so the read has to happen where the parsed object is.
+ *
+ * WHY IT MATTERS. These keys are not decoration: logNormalizer's alias map
+ * turns each one into the ECS tree an analyst searches (processName ->
+ * process_name -> process.name, requestUrl -> url, targetUser ->
+ * TargetUserName). An ECS record naming `powershell.exe` therefore reached
+ * storage with process.name EMPTY — and parseElasticECS, the parser named for
+ * this schema, emitted no `fields` at all: it spent the process name, the
+ * executable, the file path and the hashes on a prose message string and left
+ * every structured column unset. The three that did survive got there by
+ * accident, through the text regex finding a distinctive leaf.
+ *
+ * WHAT IS REFUSED, and why it is not an oversight:
+ *   - `event.id` is NOT read as eventId. ECS defines it as a unique identifier
+ *     for the event — a GUID in practice — while eventId is the Windows event
+ *     CODE that rules match on (4625, 4688). Filing a GUID there would be a
+ *     confident wrong value in a column with a small known vocabulary.
+ *   - `process.pid`, `process.hash.*` and `rule.name` have no entry in the
+ *     alias map, so emitting them would add keys nothing downstream reads.
+ *   - `event.outcome` is read, but only its two decided values: ECS's third,
+ *     `unknown`, is the product saying it does not know, and recording that as
+ *     a failure would invent an answer.
+ */
+export function _ecsDetectionFields(obj: any): Record<string, string | number> | undefined {
+  if (!obj || typeof obj !== "object") return undefined;
+  const out: Record<string, string | number> = {};
+  const put = (k: string, v: unknown, cap: number): void => {
+    const s = typeof v === "string" ? v.trim() : undefined;
+    if (s) out[k] = s.slice(0, cap);
+  };
+  // `process.name` is the basename and `process.executable` the full path. The
+  // house column already holds either — Sysmon's `Image` is a path and
+  // `process_name` a basename, and both have always landed in processName — so
+  // the specific one wins and the path is the fallback rather than a second key.
+  put("processName", obj.process?.name ?? obj.process?.executable, 300);
+  put("parentProcess", obj.process?.parent?.name ?? obj.process?.parent?.executable, 300);
+  put("commandLine", obj.process?.command_line, 500);
+  // event.code is a string in ECS ("4625") and the column is numeric wherever
+  // the code is numeric, which is what rules compare against. A non-numeric
+  // code — a vendor's own symbolic id — is kept as the string it is rather than
+  // coerced to NaN.
+  const code = obj.event?.code;
+  if (typeof code === "number" && Number.isFinite(code)) out.eventId = code;
+  else if (typeof code === "string" && /^\d{1,9}$/.test(code.trim())) out.eventId = Number(code.trim());
+  else put("eventId", code, 64);
+  put("fileName", obj.file?.name, 128);
+  put("filePath", obj.file?.path, 400);
+  // `url.full` is the whole URL and `url.original` the form as it appeared.
+  // `url.path` is LAST and is a stem, not a whole URL — accepted only because
+  // the column already carries stems: the Azure CDN reader files `CsUriStem`,
+  // a bare path, into this same key. A partial URL is the record's own words;
+  // an empty column is not better.
+  put("requestUrl", obj.url?.full ?? obj.url?.original ?? obj.url?.path, 500);
+  put("userAgent", obj.user_agent?.original, 300);
+  // `user.name` is the actor and goes to the first-class user column; the
+  // TARGET of the action is a different principal, and conflating them is the
+  // mistake the asset-versus-peer work had to undo for hostnames.
+  put("targetUser", obj.user?.target?.name, 128);
+  const method = obj.http?.request?.method;
+  if (typeof method === "string" && /^[A-Za-z]{3,10}$/.test(method.trim())) out.httpMethod = method.trim().toUpperCase();
+  const status = obj.http?.response?.status_code;
+  const statusNum = typeof status === "number" ? status : (typeof status === "string" && /^\d{3}$/.test(status) ? Number(status) : undefined);
+  if (statusNum !== undefined && statusNum >= 100 && statusNum <= 599) out.httpStatus = statusNum;
+  // ECS allows an array here, because one event can map to several techniques.
+  const tech = obj.threat?.technique?.id;
+  const techId = Array.isArray(tech) ? tech.find((x: unknown) => typeof x === "string") : tech;
+  if (typeof techId === "string" && /^T\d{4}(?:\.\d{3})?$/.test(techId.trim())) out.mitreTechniqueId = techId.trim();
+  const oc = typeof obj.event?.outcome === "string" ? obj.event.outcome.trim().toLowerCase() : "";
+  if (oc === "success") out.outcome = "success";
+  else if (oc === "failure") out.outcome = "failure";
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 // ── Single-call JSON parse memo ──────────────────────────────────────────────
 // The JSON dispatch chain runs ~300 batch parsers per non-matching line. Each
 // one historically did its own `JSON.parse(line)` → for an unmatched ECS
