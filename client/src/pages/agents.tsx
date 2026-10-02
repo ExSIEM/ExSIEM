@@ -3269,7 +3269,7 @@ service:
                       <Button
                         variant="destructive"
                         size="sm"
-                        onClick={() => onRevoke(agent.id)}
+                        onClick={() => { if (confirm(`Revoke access for agent "${agent.hostname ?? agent.id}"? Its API key is revoked and it can no longer send logs. This cannot be undone.`)) onRevoke(agent.id); }}
                         disabled={revokePending}
                         data-testid={`button-revoke-${agent.id}`}
                       >

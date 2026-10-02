@@ -134,6 +134,13 @@ export const caseEvidence = pgTable("case_evidence", {
   collectedBy: varchar("collected_by"),
   collectedAt: timestamp("collected_at").defaultNow(),
   createdAt: timestamp("created_at").defaultNow(),
+  // M-102-05: the tenant this evidence actually came from, when that differs
+  // from the case's own tenant (an MSSP analyst sweeping tenant B while a
+  // case is open in tenant A). NULL means "same as tenantId" — the
+  // overwhelmingly common single-tenant case. Not itself an access-control
+  // boundary (the row was already visible under the analyst's grant); it's
+  // the provenance record that was previously silently dropped.
+  sourceTenantId: varchar("source_tenant_id").references(() => tenants.id),
 }, (table) => [
   index("idx_case_evidence_case").on(table.caseId),
 ]);
@@ -588,7 +595,8 @@ export async function ensureCaseTables(): Promise<void> {
         source TEXT,
         collected_by VARCHAR,
         collected_at TIMESTAMP DEFAULT NOW(),
-        created_at TIMESTAMP DEFAULT NOW()
+        created_at TIMESTAMP DEFAULT NOW(),
+        source_tenant_id VARCHAR REFERENCES tenants(id)
       )
     `);
     await db.execute(sql`
@@ -721,6 +729,7 @@ export async function ensureCaseTables(): Promise<void> {
       collected_by: "VARCHAR",
       collected_at: "TIMESTAMP DEFAULT NOW()",
       created_at: "TIMESTAMP DEFAULT NOW()",
+      source_tenant_id: "VARCHAR",
     });
     await healMissingColumns("case_attachments", {
       case_id: "VARCHAR",
@@ -2004,6 +2013,42 @@ export function registerCaseRoutes(app: any) {
       if (!c) return;
       const tenantId = c.tenantId;
 
+      // M-102-05: the tenant this row actually came from, when the caller
+      // claims it differs from the case's own tenant (an MSSP analyst
+      // attaching a row swept from tenant B while working a case in tenant
+      // A). This is NOT a read-access check — the row was already visible to
+      // the analyst under their grant, the same way the tenant-sweep search
+      // route already allowed it — it is provenance: the claim itself must be
+      // one this caller is actually authorized to vouch for, using the exact
+      // same grant set the sweep route trusts (home tenant ∪
+      // user_tenant_grants ∪ superadmin), so an ungranted tenant can't be
+      // named as a source out of thin air. Left null (→ same as the case's
+      // own tenant) when the caller makes no claim at all.
+      const rawSourceTenantId = typeof req.body?.sourceTenantId === "string" ? req.body.sourceTenantId.trim() : "";
+      let sourceTenantId: string | null = null;
+      if (rawSourceTenantId && rawSourceTenantId !== tenantId) {
+        const isSuperAdmin = !!(req as any).isSuperAdmin;
+        let authorized = isSuperAdmin;
+        if (!authorized) {
+          try {
+            const { getGrantedTenantIds } = await import("./tenantGrants");
+            const granted = await getGrantedTenantIds(userId);
+            const homeTenantId = (req as any).homeTenantId ?? (req as any).tenantId;
+            authorized = granted.has(rawSourceTenantId) || rawSourceTenantId === homeTenantId;
+          } catch {
+            authorized = false; // fail-closed, matching userMayViewTenant
+          }
+        }
+        if (!authorized) {
+          return res.status(403).json({ error: "You are not granted access to the claimed source tenant" });
+        }
+        const srcRows = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, rawSourceTenantId)).limit(1);
+        if (srcRows.length === 0) {
+          return res.status(400).json({ error: "Unknown source tenant" });
+        }
+        sourceTenantId = rawSourceTenantId;
+      }
+
       const evidenceId = randomUUID();
       await db.insert(caseEvidence).values({
         id: evidenceId,
@@ -2017,6 +2062,7 @@ export function registerCaseRoutes(app: any) {
         collectedBy: userId,
         collectedAt: new Date(),
         createdAt: new Date(),
+        sourceTenantId,
       });
 
       // Increment evidenceCount

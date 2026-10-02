@@ -15,9 +15,12 @@ import { evidenceFromLog, caseEvidenceUrl, myOpenCasesUrl } from "@/lib/caseEvid
 import { decodeQueueState, encodeQueueState, syncQueueUrl, LOG_SEARCH_SPEC } from "@/lib/queueUrlState";
 import { copyText } from "@/lib/copyText";
 import { useRole } from "@/hooks/useRole";
+import { useAiSearchAvailable } from "@/hooks/useAiSearchAvailable";
+import { getSearchSuggestions, applySearchSuggestion, type SearchSuggestion } from "@/lib/searchSuggestions";
+import { aiAvailabilityTenantHint } from "@/lib/aiSearchTenantScope";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { apiJson, apiRequest } from "@/lib/queryClient";
+import { apiJson, apiRequest, getSelectedTenant } from "@/lib/queryClient";
 import { localInputToIso } from "@/lib/dates";
 import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles, Building2, Globe, Paperclip } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
@@ -75,6 +78,18 @@ interface TenantHitCount {
   tenantName: string;
   count: number;
   error?: string | null;
+  /**
+   * The canonical per-tenant receipt (H-101-01): preserved so an analyst can
+   * tell WHICH tenant's count came from a direct query vs. evidence-store
+   * fallback vs. an unverified aggregate zero, instead of one blanket
+   * sweep-wide verdict that silently covered for all of them.
+   */
+  exqlQuery?: string;
+  queryOrigin?: string | null;
+  reliability?: "direct" | "fallback" | "unverified-zero" | null;
+  hotStoreFallback?: boolean;
+  fallbackReason?: "indexing-lag" | "query-rewrite" | null;
+  aggregateFallbackEvidence?: { total: number; rows: LogEntry[] };
 }
 
 interface SearchResult {
@@ -122,9 +137,13 @@ interface SearchResult {
    * "direct" — the executed query's own results; "fallback" — rows replaced by
    * evidence-store matches; "unverified-zero" — an AGGREGATE query returned 0
    * while matching raw evidence exists: a query fault, never a low-risk
-   * conclusion. This page must render unverified-zero as loudly as an error.
+   * conclusion. "partial" (sweep only, M-102-04) — at least one tenant leg
+   * never ran at all (it threw), ranked above every other state: a tenant
+   * that was never searched is a worse guarantee than one whose result needs
+   * scrutiny. This page must render unverified-zero and partial as loudly as
+   * an error.
    */
-  reliability?: "direct" | "fallback" | "unverified-zero";
+  reliability?: "direct" | "fallback" | "unverified-zero" | "partial";
   /** The matching raw evidence behind an unverified-zero aggregate. */
   aggregateFallbackEvidence?: { total: number; rows: LogEntry[] };
 }
@@ -137,6 +156,53 @@ interface LearnedSearch {
   rowCount: number;
   createdAt: string;
   lastUsedAt: string;
+}
+
+/** The fields a search is actually sent with — what POST /api/logs/ai-search receives. */
+interface SearchRunFields {
+  query: string;
+  timeRange: string;
+  startDate?: string;
+  endDate?: string;
+  logLevel: string;
+  category?: string;
+  source?: string;
+  scopeAll?: boolean;
+  tenantIds?: string[];
+  /**
+   * H-102-02 (Differential Hotfix Assessment, 2026-10-01): the Search tab's
+   * "exact ExQL, never a model" promise was only ever true by accident — the
+   * server decided AI-vs-not from looksLikeExQL(query) alone, so prose typed
+   * into that tab still reached generateExQL() whenever a model was
+   * configured. 'deterministic' tells the server to refuse the AI branch
+   * outright for this request, whatever the query text looks like.
+   */
+  executionMode: "deterministic" | "interpreted";
+}
+
+/**
+ * The run's receipt, as LOG_SEARCH_SPEC's query-string shape (CC-05/M-101-05,
+ * Hotfix Bug Assessment 2026-10-01) — a pure, module-level transform (not a
+ * component closure) so every search-triggering control can call it with
+ * whatever fields it actually sent, including controls that read current
+ * case/mode via refs rather than render-time state to keep a stable
+ * callback identity.
+ */
+function searchRunToQueueState(fields: SearchRunFields, caseId: string, mode: string) {
+  const tenantIds = fields.tenantIds ?? [];
+  return {
+    q: fields.query,
+    range: fields.timeRange,
+    from: fields.timeRange === "custom" ? (fields.startDate ?? "") : "",
+    to: fields.timeRange === "custom" ? (fields.endDate ?? "") : "",
+    case: caseId,
+    mode,
+    level: fields.logLevel ?? "",
+    category: fields.category ?? "",
+    source: fields.source ?? "",
+    scope: fields.scopeAll ? "all" : tenantIds.length > 0 ? "custom" : "current",
+    tenants: tenantIds.join(","),
+  };
 }
 
 const querySuggestions = [
@@ -411,6 +477,7 @@ function AttachToCase({ log, query, fromCaseId, fromCaseTitle }: {
       apiJson(caseEvidenceUrl(target.id), "POST", evidenceFromLog({
         id: log.id, timestamp: log.timestamp, source: log.source, message: log.message,
         raw: log.rawPayload?.raw == null ? null : String(log.rawPayload.raw),
+        tenantId: log.tenantId,
       }, query)).then(() => target),
     onSuccess: (target) => {
       setAttachedTo(target);
@@ -491,20 +558,31 @@ function AttachToCase({ log, query, fromCaseId, fromCaseTitle }: {
 
 export default function LogSearchPage() {
   const [searchQuery, setSearchQuery] = useState("");
-  // ── Search modes (V72 UX revamp) ─────────────────────────────────────────
-  // One page, three EXPLICIT ways to search — the old page was AI-only under a
-  // generic "Log Search" name while deterministic search hid in a separately
-  // named ExQL Explorer, and the V72 first-user validation called the split
-  // "confusing": a novice couldn't tell which surface was exact and which was
-  // model-interpreted. Filters is the default: deterministic, no DSL, no model.
-  const [searchMode, setSearchMode] = useState<"filters" | "exql" | "ai">("filters");
-  // Filters-mode fields (level/category/source/time reuse the shared controls below).
+  // ── Search modes (V72 UX revamp; Phase 2 collapsed Filters+ExQL into one) ──
+  // The old page was AI-only under a generic "Log Search" name while
+  // deterministic search hid in a separately named ExQL Explorer (V72); then
+  // Filters and ExQL lived behind their own tabs, three tabs total, and the
+  // quick-filter fields vanished whenever an analyst was looking at the ExQL
+  // box. Phase 2: ONE search bar — exact ExQL syntax, quick filters shown
+  // beside it always, never behind a tab you have to find first — with
+  // "Ask AI" as a second, distinct, clearly-labeled choice, not a third tab.
+  const [searchMode, setSearchMode] = useState<"search" | "ai">("search");
+  // Quick-filter fields — always shown alongside the search bar (not tab-gated).
+  // Compiled into ExQL by buildFilterExQL() below, and ONLY consulted when the
+  // bar itself is empty — the bar is authoritative the moment it has text.
   const [fSourceIp, setFSourceIp] = useState("");
   const [fText, setFText] = useState("");
   const [fUser, setFUser] = useState("");
-  // ExQL-mode raw query (kept separate from the AI textarea so switching modes
-  // never rewrites what the analyst typed).
+  // The search bar's raw ExQL text (kept separate from the AI textarea so
+  // switching to Ask AI and back never rewrites what the analyst typed).
   const [exqlText, setExqlText] = useState("");
+  // Type-ahead for the ExQL box: field-name completions and a one-keystroke
+  // "sourceip 8.8.8.8" → "sourceip:8.8.8.8" fix, computed from the same field
+  // catalog the engine validates against (client/src/lib/searchSuggestions.ts)
+  // so nothing is ever suggested that the engine wouldn't accept.
+  const [exqlSuggestions, setExqlSuggestions] = useState<SearchSuggestion[]>([]);
+  const [exqlSuggestionIndex, setExqlSuggestionIndex] = useState(0);
+  const exqlTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [timeRange, setTimeRange] = useState("24h");
   const [customStartDate, setCustomStartDate] = useState("");
   const [customEndDate, setCustomEndDate] = useState("");
@@ -544,6 +622,25 @@ export default function LogSearchPage() {
   const { toast } = useToast();
   const { role } = useRole();
   const isSuperAdmin = role === "superadmin";
+  // Hide "Ask AI" (and everything AI-flavored below it) when no model is
+  // actually reachable for this tenant/user — the box used to always show
+  // and fail quietly per-search instead.
+  //
+  // CC-03 (Hotfix Bug Assessment, 2026-10-01): the check must ask about the
+  // SAME tenant a real sweep would actually resolve AI translation against
+  // (see aiSearchTenantScope.ts) — otherwise a superadmin viewing the
+  // cross-tenant aggregate while sweeping specific tenants gets an answer
+  // for the wrong one.
+  const aiTenantHint = useMemo(
+    () => aiAvailabilityTenantHint({
+      isSuperAdmin,
+      viewingAllTenants: getSelectedTenant() === "all",
+      tenantScope,
+      selectedTenants,
+    }),
+    [isSuperAdmin, tenantScope, selectedTenants],
+  );
+  const { available: aiAvailable, loading: aiAvailableLoading } = useAiSearchAvailable(aiTenantHint);
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
 
@@ -667,7 +764,7 @@ export default function LogSearchPage() {
    * category and source filters, so the rows that came back were not the rows
    * the analyst had just been looking at.
    */
-  const currentSearchFields = (query: string) => ({
+  const currentSearchFields = (query: string): SearchRunFields => ({
     query,
     timeRange,
     startDate: timeRange === "custom" ? localInputToIso(customStartDate) : undefined,
@@ -675,6 +772,10 @@ export default function LogSearchPage() {
     logLevel: logLevel === "all" ? "" : logLevel,
     category: categoryFilter === "all" ? undefined : categoryFilter,
     source: sourceFilter === "all" ? undefined : sourceFilter,
+    // H-102-02: only the Ask AI tab may invoke a model. Search mode (the
+    // default, and whatever the bar compiles to when it's empty) is always
+    // deterministic, regardless of what the query text happens to look like.
+    executionMode: searchMode === "ai" ? "interpreted" : "deterministic",
     ...tenantScopeFields(),
   });
 
@@ -695,6 +796,7 @@ export default function LogSearchPage() {
       source?: string;
       scopeAll?: boolean;
       tenantIds?: string[];
+      executionMode?: "deterministic" | "interpreted";
     }) => {
       return apiJson<SearchResult>("/api/logs/ai-search", "POST", searchData);
     },
@@ -708,14 +810,33 @@ export default function LogSearchPage() {
         data = { ...data, logs: data.aggregateFallbackEvidence.rows };
       }
       setSearchResults(data);
+      // H-101-01: a sweep's unverified-zero/fallback state is derived from its
+      // PER-TENANT receipts (tenantCounts) — there is no single top-level
+      // aggregateFallbackEvidence to quote a count from, so the toast must not
+      // claim one (it used to silently read "0 matching event(s) exist" via the
+      // `?? 0` default, which is the opposite of what the state means).
+      //
+      // M-102-04: a tenant leg that THREW (t.error set) has reliability null —
+      // this filter used to miss it entirely, so a sweep where one tenant was
+      // never actually searched could toast a plain "Sweep Completed" with no
+      // caveat at all. Count error legs alongside fallback/unverified-zero.
+      const sweepCaveatTenants = data?.sweep
+        ? ((data.tenantCounts ?? []) as any[]).filter((t) => t.reliability === "unverified-zero" || t.hotStoreFallback || t.error)
+        : [];
       toast({
-        title: data?.reliability === "unverified-zero" ? "Query matched 0 — but matching evidence exists" : "Search Completed",
-        description: data?.reliability === "unverified-zero"
+        title: data?.sweep
+          ? (sweepCaveatTenants.length > 0 ? "Sweep completed — some tenants need review" : "Sweep Completed")
+          : data?.reliability === "unverified-zero" ? "Query matched 0 — but matching evidence exists" : "Search Completed",
+        description: data?.sweep
+          ? (sweepCaveatTenants.length > 0
+              ? `${sweepCaveatTenants.length} of ${data.tenantCounts?.length ?? 0} tenant(s) returned fallback, unverified or failed results — see the marked badges.`
+              : `Found ${data.totalCount} matching logs across ${data.tenantCounts?.length ?? 0} tenant(s) in ${data.executionTime}ms`)
+          : data?.reliability === "unverified-zero"
           ? `The executed query found nothing, yet ${data.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist — review the evidence and refine the query.`
           : data.hotStoreFallback
           ? `The query matched 0 directly — showing ${data.totalCount} evidence-store match(es), in ${data.executionTime}ms`
           : `Found ${data.totalCount} matching logs in ${data.executionTime}ms`,
-        ...(data?.reliability === "unverified-zero" ? { variant: "destructive" as const } : {}),
+        ...((!data?.sweep && data?.reliability === "unverified-zero") || (data?.sweep && sweepCaveatTenants.length > 0) ? { variant: "destructive" as const } : {}),
       });
     },
     onError: (error: any) => {
@@ -752,34 +873,86 @@ export default function LogSearchPage() {
     setSearchQuery(q);
     saveQueryToHistory(q);
     if (view.range !== timeRange) setTimeRange(view.range);
-    // The tab a run came from, not just its text — without this, returning
-    // from an "Ask AI" or ExQL search always reopened on Filters, so the box
-    // actually holding what ran was never the one on screen.
+    // The mode a run came from, not just its text — without this, returning
+    // from an "Ask AI" search always reopened on the search bar, so the box
+    // actually holding what ran was never the one on screen. (A stale "ai"
+    // deep link from before AI was disabled for this tenant is caught by the
+    // aiAvailable effect below, once that check has actually resolved.)
     if (view.mode !== searchMode) setSearchMode(view.mode as typeof searchMode);
-    if (view.mode === "exql") setExqlText(q);
+    if (view.mode !== "ai") setExqlText(q);
+    // CC-05/M-101-05 (Hotfix Bug Assessment, 2026-10-01): the URL used to
+    // carry only the query and time range, so Back or a shared link reset the
+    // Level/Category/Source dropdowns to "all" and a sweep's tenant scope to
+    // "current" — a filtered, scoped run read back as its own broader,
+    // unscoped one. Restore the UI controls AND feed the decoded values
+    // straight into this run (never the not-yet-updated component state).
+    setLogLevel(view.level || "all");
+    setCategoryFilter(view.category || "all");
+    setSourceFilter(view.source || "all");
+    setTenantScope(view.scope as typeof tenantScope);
+    const tenants = view.tenants ? view.tenants.split(",").filter(Boolean) : [];
+    setSelectedTenants(new Set(tenants));
     searchMutation.mutate({
       query: q,
       timeRange: view.range,
       startDate: view.range === "custom" ? view.from || undefined : undefined,
       endDate: view.range === "custom" ? view.to || undefined : undefined,
-      logLevel: "",
+      logLevel: view.level,
+      category: view.category || undefined,
+      source: view.source || undefined,
+      // H-102-02: a restored deep link must honor the mode it was run under —
+      // an "ai" link stays interpreted, everything else (including a stale/
+      // unrecognized mode) is deterministic, same default as a fresh search.
+      executionMode: view.mode === "ai" ? "interpreted" : "deterministic",
+      ...(view.scope === "all" ? { scopeAll: true }
+        : view.scope === "custom" && tenants.length > 0 ? { tenantIds: tenants }
+        : {}),
     } as any);
     // The dependency list is intentionally narrower than what the effect reads.
   }, [searchString]);
 
-  /** Put a run in the URL: the query that ran, its range, its mode and the case it came from. */
-  const rememberRun = (q: string, from?: string, to?: string) => {
-    lastRunRef.current = q;
-    syncQueueUrl(encodeQueueState(
-      { q, range: timeRange, from: timeRange === "custom" ? (from ?? "") : "", to: timeRange === "custom" ? (to ?? "") : "", case: fromCaseId ?? "", mode: searchMode },
-      LOG_SEARCH_SPEC,
-    ));
+  // A deep link (or a search made while AI was still configured) can land on
+  // "ai" mode; once the availability check actually resolves, drop back to
+  // the search bar if it turns out AI isn't reachable. Waiting for
+  // aiAvailableLoading to clear avoids racing the restore effect above, which
+  // reads aiAvailable's default (false) before this query has had a chance
+  // to answer.
+  useEffect(() => {
+    if (!aiAvailableLoading && !aiAvailable && searchMode === "ai") setSearchMode("search");
+  }, [aiAvailableLoading, aiAvailable, searchMode]);
+
+  /**
+   * Put a run in the URL — the query that ran, its range, filters and
+   * tenant scope, its mode and the case it came from — reading every value
+   * from the fields the search was ACTUALLY sent with (never from the live
+   * search box or component state, which can already have moved on by the
+   * time a result renders).
+   */
+  const rememberRun = (fields: SearchRunFields) => {
+    lastRunRef.current = fields.query;
+    syncQueueUrl(encodeQueueState(searchRunToQueueState(fields, fromCaseId ?? "", searchMode), LOG_SEARCH_SPEC));
+  };
+
+  /**
+   * Run a search and remember its full receipt in the URL — the one path
+   * every search-triggering control uses (CC-05/06/07, Hotfix Bug Assessment
+   * 2026-10-01), so the URL, the case-evidence attachment and a tenant
+   * drill-down all agree on exactly what ran instead of three call sites
+   * each assembling their own partial, drifting copy.
+   */
+  const runSearch = (query: string, scopeOverride?: { scopeAll?: true; tenantIds?: string[] }) => {
+    const fields: SearchRunFields = scopeOverride
+      ? { ...currentSearchFields(query), scopeAll: scopeOverride.scopeAll, tenantIds: scopeOverride.tenantIds }
+      : currentSearchFields(query);
+    searchMutation.mutate(fields as any);
+    rememberRun(fields);
   };
 
   // Learned NL→ExQL searches the AI generator has saved for this tenant —
   // shown so analysts can review and prune what the system has learned.
   const { data: learnedData } = useQuery<{ learned: LearnedSearch[] }>({
     queryKey: ["/api/exql/learned"],
+    enabled: aiAvailable,
   });
   const learnedSearches = learnedData?.learned ?? [];
 
@@ -825,8 +998,12 @@ export default function LogSearchPage() {
         ) : undefined,
       });
       queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
-      // Refresh search results to show the new offense association
-      if (searchQuery) searchMutation.mutate(currentSearchFields(searchQuery));
+      // Refresh search results to show the new offense association — the
+      // query that ACTUALLY ran (searchResults.query), not the live search
+      // box, which in "search" mode holds something the box never even
+      // compiled (buildFilterExQL/exqlText are authoritative there instead).
+      const ranQuery = searchResults?.query ?? searchQuery;
+      if (ranQuery) runSearch(ranQuery);
     },
     onError: (error: any) => {
       toast({
@@ -848,30 +1025,27 @@ export default function LogSearchPage() {
     const usr = fUser.trim();
     if (usr) parts.push(`user:${usr}`);
     if (logLevel !== "all" && logLevel) parts.push(`level:${logLevel}`);
+    // HNA-001 (New-Analyst Log Search Assessment, 2026-10-01): a bare quoted
+    // fragment ("ransomware") went through the engine's free-text keyword
+    // residue stripper, which silently dropped a single unrecognized term
+    // and truncated multi-word phrases ("Failed password" → message contains
+    // "password") — while the page's own receipt still read "Exact search —
+    // ran verbatim." Compiling to the explicit message: shortcut bypasses
+    // that stripper entirely, so the predicate that runs is the predicate
+    // the receipt claims ran.
     const text = fText.trim();
-    if (text) parts.push(`"${text.replace(/"/g, "")}"`);
+    if (text) parts.push(`message:"${text.replace(/"/g, "")}"`);
     if (parts.length === 1 && categoryFilter === "all" && sourceFilter === "all") return null;
     return `${parts.join(" ")} | head 200`;
   };
 
   const handleSearch = () => {
-    // Per-mode input: Filters compiles the form; ExQL runs verbatim; Ask AI
-    // sends the natural-language question.
+    // Ask AI sends the natural-language question. Otherwise, the search bar
+    // is authoritative the moment it has text (exact ExQL, verbatim); an
+    // EMPTY bar falls back to whatever the quick-filter fields compile to —
+    // the bar is never required just to use the fields.
     let effectiveQuery: string;
-    if (searchMode === "filters") {
-      const built = buildFilterExQL();
-      if (!built) {
-        toast({ title: "Add a filter", description: "Fill in at least one field (IP, text, user, level, category, or source).", variant: "destructive" });
-        return;
-      }
-      effectiveQuery = built;
-    } else if (searchMode === "exql") {
-      if (!exqlText.trim()) {
-        toast({ title: "Query required", description: "Type an ExQL query, e.g. logs sourceIp:10.0.0.5 last 24h | head 50", variant: "destructive" });
-        return;
-      }
-      effectiveQuery = exqlText.trim();
-    } else {
+    if (searchMode === "ai") {
       if (!searchQuery.trim()) {
         toast({
           title: "Search Required",
@@ -882,12 +1056,18 @@ export default function LogSearchPage() {
       }
       effectiveQuery = searchQuery;
       saveQueryToHistory(searchQuery);
+    } else if (exqlText.trim()) {
+      effectiveQuery = exqlText.trim();
+    } else {
+      const built = buildFilterExQL();
+      if (!built) {
+        toast({ title: "Add a search", description: "Type an ExQL query above, or fill in a quick filter (IP, text, user, level, category, or source).", variant: "destructive" });
+        return;
+      }
+      effectiveQuery = built;
     }
     setShowSuggestions(false);
-
-    const fields = currentSearchFields(effectiveQuery);
-    searchMutation.mutate(fields);
-    rememberRun(effectiveQuery, fields.startDate, fields.endDate);
+    runSearch(effectiveQuery);
   };
 
   const getThreatLevelColor = (level: string | null | undefined) => {
@@ -968,9 +1148,32 @@ export default function LogSearchPage() {
     const fields = searchFieldsRef.current(next);
     searchMutation.mutate(fields);
     lastRunRef.current = next;
-    syncQueueUrl(encodeQueueState({ q: next, range: fields.timeRange, from: fields.startDate ?? "", to: fields.endDate ?? "", case: fromCaseIdRef.current ?? "", mode: searchModeRef.current }, LOG_SEARCH_SPEC));
+    // CC-05/M-101-05: the full receipt (filters + tenant scope), not just
+    // query/range/case/mode — the same shape every other search-triggering
+    // control now writes, via the shared pure transform (this callback reads
+    // case/mode through refs to stay stable, so it can't close over rememberRun).
+    syncQueueUrl(encodeQueueState(searchRunToQueueState(fields, fromCaseIdRef.current ?? "", searchModeRef.current), LOG_SEARCH_SPEC));
     toast({ title: "Narrowed", description: label });
   }, [searchMutation.mutate, toast]);
+
+  /** Recompute the ExQL box's type-ahead suggestions from its live cursor position. */
+  const updateExqlSuggestions = useCallback((value: string, cursorPos: number) => {
+    setExqlSuggestions(getSearchSuggestions(value, cursorPos));
+    setExqlSuggestionIndex(0);
+  }, []);
+
+  /** Accept one suggestion: rewrite exqlText, close the list, keep typing from the new cursor. */
+  const applyExqlSuggestion = useCallback((suggestion: SearchSuggestion) => {
+    setExqlText((prev) => {
+      const { text, cursorPos } = applySearchSuggestion(prev, suggestion);
+      requestAnimationFrame(() => {
+        const el = exqlTextareaRef.current;
+        if (el) { el.focus(); el.setSelectionRange(cursorPos, cursorPos); }
+      });
+      return text;
+    });
+    setExqlSuggestions([]);
+  }, []);
 
   // Per-result stats, computed once per result set instead of on every
   // keystroke in the search box.
@@ -981,6 +1184,42 @@ export default function LogSearchPage() {
       sources: new Set(logs.map(log => log.source)).size,
     };
   }, [searchResults]);
+
+  // Phase 3 of the search UX simplification: the "how did this run" / "how
+  // trustworthy is this" / "what got ignored" signals used to be up to three
+  // independently bordered, independently colored boxes stacked with their
+  // own padding — a result could show an AI-origin box AND an
+  // unverified-zero box AND a warnings box, three borders deep, before a
+  // single result row rendered. They now share one strip: the tone (and
+  // therefore the one border/background) is the MOST severe signal present,
+  // and every signal that applies renders as a row inside it, divided by a
+  // hairline rather than its own box. Each row keeps its original condition,
+  // text and data-testid — this only changes what wraps them.
+  const resultStripTone: "red" | "amber" | "blue" | "emerald" | null = !searchResults ? null
+    : searchResults.reliability === "unverified-zero" || searchResults.reliability === "partial" ? "red"
+    : (searchResults.warnings && searchResults.warnings.length > 0) || (searchResults.queryOrigin === "heuristic" && searchResults.naturalLanguage) ? "amber"
+    : searchResults.hotStoreFallback || searchResults.queryOrigin === "ai" || searchResults.queryOrigin === "learned-cache" ? "blue"
+    : !searchResults.naturalLanguage ? "emerald"
+    : null;
+  const resultStripToneClass: Record<"red" | "amber" | "blue" | "emerald", string> = {
+    red: "border-2 border-red-400 dark:border-red-800 bg-red-50 dark:bg-red-950/40",
+    amber: "border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40",
+    blue: "border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40",
+    emerald: "border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40",
+  };
+
+  // HNA-002 (New-Analyst Log Search Assessment, 2026-10-01): aiSummary and
+  // threatAnalysis are ALWAYS produced by buildSearchSummary/buildThreatAnalysis
+  // (server/searchFacets.ts, server/routes.ts) — deterministic rules over the
+  // result rows, never a model call with its own identity and timestamp. A card
+  // titled "AI Analysis Summary" on every result therefore claimed AI judgment
+  // the page never performed. The title now follows the same provenance the
+  // strip above already shows the analyst: exact input ran verbatim
+  // (Deterministic), natural-language input ran through rule-based scoring
+  // (Heuristic) — there is no third, model-backed case to title for yet.
+  const summaryProvenance: { title: string; blurb: string } = !searchResults?.naturalLanguage
+    ? { title: "Deterministic Result Summary", blurb: "Rule-based summary of this exact query's results — no AI model involved." }
+    : { title: "Heuristic Summary", blurb: "Rule-based risk labels and recommendations generated from the result set, not a model's judgment." };
 
   const sampleQueries = [
     "Show me failed login attempts from external IPs",
@@ -1001,7 +1240,7 @@ export default function LogSearchPage() {
     <RoleGuard minimum="analyst" fallback="page">
       <div>
         <SIEMNavigation
-          title="AI Log Search"
+          title="Log Search"
           icon={Search}
           backTo="/"
         />
@@ -1032,33 +1271,107 @@ export default function LogSearchPage() {
                 Log Search
               </CardTitle>
               <CardDescription>
-                Three explicit ways to search — pick the one you mean. Filters and ExQL are exact and never involve a model; Ask AI interprets your words and always shows you the query it ran.
+                {aiAvailable
+                  ? "One search bar — exact ExQL syntax, never a model — with quick filters built in below it. Flip to Ask AI to describe what you're looking for in plain English instead; it always shows you the query it ran."
+                  : "One search bar — exact ExQL syntax, with quick filters built in below it. Never involves a model."}
               </CardDescription>
-              {/* Mode selector (V72 UX revamp): the old page was AI-only under a
-                  generic name; a first-user validation could not tell exact
-                  search from model-interpreted search. Deterministic is the
-                  default. */}
+              {/* Mode selector (V72 UX revamp; Phase 2 collapsed Filters+ExQL
+                  into one search bar — two tabs now, not three, and the
+                  quick-filter fields below the bar are no longer hidden
+                  behind a tab of their own). Search (exact, no model) is the
+                  default. Ask AI itself only renders once a model is actually
+                  reachable for this tenant/user (useAiSearchAvailable) — it
+                  used to always show and fail quietly per-search instead. */}
               <div className="flex gap-2 pt-2" role="tablist" aria-label="Search mode" data-testid="search-mode-tabs">
-                <Button role="tab" aria-selected={searchMode === "filters"} variant={searchMode === "filters" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("filters")} data-testid="mode-filters">
-                  Filters
-                  <span className="ml-1.5 text-xs opacity-70">exact</span>
+                <Button role="tab" aria-selected={searchMode === "search"} variant={searchMode === "search" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("search")} data-testid="mode-search">
+                  Search
+                  <span className="ml-1.5 text-xs opacity-70">exact, never a model</span>
                 </Button>
-                <Button role="tab" aria-selected={searchMode === "exql"} variant={searchMode === "exql" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("exql")} data-testid="mode-exql">
-                  ExQL
-                  <span className="ml-1.5 text-xs opacity-70">exact query language</span>
-                </Button>
-                <Button role="tab" aria-selected={searchMode === "ai"} variant={searchMode === "ai" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("ai")} data-testid="mode-ai">
-                  <Brain className="h-3.5 w-3.5 mr-1" />
-                  Ask AI
-                  <span className="ml-1.5 text-xs opacity-70">interpreted</span>
-                </Button>
+                {aiAvailable && (
+                  <Button role="tab" aria-selected={searchMode === "ai"} variant={searchMode === "ai" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("ai")} data-testid="mode-ai">
+                    <Brain className="h-3.5 w-3.5 mr-1" />
+                    Ask AI
+                    <span className="ml-1.5 text-xs opacity-70">interpreted</span>
+                  </Button>
+                )}
               </div>
             </CardHeader>
 
             <CardContent className="space-y-6">
-              {/* ── Filters mode: exact, form-driven, canonical values ── */}
-              {searchMode === "filters" && (
-                <div className="space-y-3" data-testid="filters-mode">
+              {/* ── Search mode: the search bar, exact query language, with the
+                  quick-filter fields always shown beside it — collapsing what
+                  used to be two separate tabs (Filters, ExQL) into one, so an
+                  analyst who doesn't know the syntax never has to go looking
+                  for the fields that don't require it. An empty bar falls
+                  back to whatever the fields compile to; a non-empty bar runs
+                  verbatim, exactly as typed. ── */}
+              {searchMode === "search" && (
+                <div className="space-y-4" data-testid="search-mode">
+                <div className="space-y-2" data-testid="exql-mode">
+                  <div className="flex items-center justify-between">
+                    <label className="text-sm font-medium" htmlFor="exql-input">Search</label>
+                    <a href="/exql" className="text-xs text-primary hover:underline">Open the full ExQL Explorer (syntax help, templates) →</a>
+                  </div>
+                  <Textarea
+                    id="exql-input"
+                    ref={exqlTextareaRef}
+                    placeholder={'logs sourceIp:198.51.100.44 last 24h | head 50'}
+                    value={exqlText}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setExqlText(value);
+                      updateExqlSuggestions(value, e.target.selectionStart ?? value.length);
+                    }}
+                    onSelect={(e) => {
+                      const el = e.currentTarget;
+                      updateExqlSuggestions(el.value, el.selectionStart ?? el.value.length);
+                    }}
+                    onBlur={() => setExqlSuggestions([])}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && e.metaKey) { handleSearch(); return; }
+                      if (exqlSuggestions.length === 0) return;
+                      if (e.key === "Tab") {
+                        e.preventDefault();
+                        applyExqlSuggestion(exqlSuggestions[exqlSuggestionIndex]);
+                      } else if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setExqlSuggestionIndex((i) => (i + 1) % exqlSuggestions.length);
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setExqlSuggestionIndex((i) => (i - 1 + exqlSuggestions.length) % exqlSuggestions.length);
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        setExqlSuggestions([]);
+                      }
+                    }}
+                    maxLength={8000}
+                    className="min-h-[80px] font-mono text-sm"
+                  />
+                  {exqlSuggestions.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5" data-testid="exql-suggestions" role="listbox">
+                      <span className="text-xs text-muted-foreground">Tab to accept:</span>
+                      {exqlSuggestions.map((s, i) => (
+                        <button
+                          key={`${s.kind}-${s.label}-${i}`}
+                          type="button"
+                          role="option"
+                          aria-selected={i === exqlSuggestionIndex}
+                          data-testid={`exql-suggestion-${s.kind}`}
+                          className={`text-xs font-mono px-2 py-0.5 rounded border transition-colors ${i === exqlSuggestionIndex ? "bg-primary text-primary-foreground border-primary" : "bg-muted hover:bg-primary/10 border-transparent"}`}
+                          onMouseDown={(e) => { e.preventDefault(); applyExqlSuggestion(s); }}
+                        >
+                          {s.kind === "colon-fix" ? `→ ${s.label}` : s.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-xs text-muted-foreground">Runs exactly what you type. Shortcuts like <code>sourceIp:</code>, <code>level:warn</code>, <code>"quoted text"</code>, <code>last 24h</code>; pipes like <code>| where</code>, <code>| count by</code>, <code>| head N</code>.</p>
+                </div>
+
+                {/* Quick filters — always shown beside the bar, not behind a
+                    tab of their own. They build a query when the bar above is
+                    empty; the bar is authoritative the moment it has text. */}
+                <div className="space-y-3 border-t pt-4" data-testid="filters-mode">
                   <div className="grid gap-3 md:grid-cols-3">
                     <div className="space-y-1">
                       <label className="text-sm font-medium" htmlFor="f-source-ip">Source IP</label>
@@ -1074,33 +1387,14 @@ export default function LogSearchPage() {
                     </div>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Level, category, source and time range apply from the controls below. Stored level values are canonical: <code>error</code>, <code>warn</code>, <code>info</code>, <code>debug</code> (a device's "warning" is stored as <code>warn</code>). This mode compiles to an exact ExQL query — shown with your results — and never calls a model.
+                    Quick filters — used only when the search bar above is empty. Level, category, source and time range apply from the controls below regardless. Stored level values are canonical: <code>error</code>, <code>warn</code>, <code>info</code>, <code>debug</code> (a device's "warning" is stored as <code>warn</code>). None of this calls a model.
                   </p>
                 </div>
-              )}
-
-              {/* ── ExQL mode: the exact query language, in place ── */}
-              {searchMode === "exql" && (
-                <div className="space-y-2" data-testid="exql-mode">
-                  <div className="flex items-center justify-between">
-                    <label className="text-sm font-medium" htmlFor="exql-input">ExQL query</label>
-                    <a href="/exql" className="text-xs text-primary hover:underline">Open the full ExQL Explorer (syntax help, templates) →</a>
-                  </div>
-                  <Textarea
-                    id="exql-input"
-                    placeholder={'logs sourceIp:198.51.100.44 last 24h | head 50'}
-                    value={exqlText}
-                    onChange={(e) => setExqlText(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) handleSearch(); }}
-                    maxLength={8000}
-                    className="min-h-[80px] font-mono text-sm"
-                  />
-                  <p className="text-xs text-muted-foreground">Runs exactly what you type. Shortcuts like <code>sourceIp:</code>, <code>level:warn</code>, <code>"quoted text"</code>, <code>last 24h</code>; pipes like <code>| where</code>, <code>| count by</code>, <code>| head N</code>.</p>
                 </div>
               )}
 
               {/* ── Ask AI mode: interpreted — the generated query is always shown ── */}
-              {searchMode === "ai" && (
+              {searchMode === "ai" && aiAvailable && (
               <div className="space-y-2 relative">
                 <div className="flex items-center justify-between">
                   <label className="text-sm font-medium">Search Query</label>
@@ -1454,28 +1748,31 @@ export default function LogSearchPage() {
                 </div>
               </div>
 
-              {/* Sample Queries */}
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Sample Queries</label>
-                <div className="flex flex-wrap gap-2">
-                  {sampleQueries.map((query, index) => (
-                    <Button
-                      key={index}
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setSearchQuery(query)}
-                      className="text-xs"
-                    >
-                      {query}
-                    </Button>
-                  ))}
+              {/* Sample Queries — natural-language prose meant for Ask AI to
+                  interpret; pointless (and confusing) with no model to read them. */}
+              {aiAvailable && (
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Sample Queries</label>
+                  <div className="flex flex-wrap gap-2">
+                    {sampleQueries.map((query, index) => (
+                      <Button
+                        key={index}
+                        variant="outline"
+                        size="sm"
+                        onClick={() => { setSearchQuery(query); setSearchMode("ai"); }}
+                        className="text-xs"
+                      >
+                        {query}
+                      </Button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </CardContent>
           </Card>
 
           {/* Learned searches — what the AI generator has saved for this tenant */}
-          {learnedSearches.length > 0 && (
+          {aiAvailable && learnedSearches.length > 0 && (
             <Card data-testid="learned-searches">
               <CardHeader>
                 <CardTitle className="flex items-center justify-between gap-2">
@@ -1488,7 +1785,7 @@ export default function LogSearchPage() {
                     variant="ghost"
                     size="sm"
                     className="text-red-600 hover:text-red-700"
-                    onClick={() => clearLearnedMutation.mutate()}
+                    onClick={() => { if (confirm(`Clear all ${learnedSearches.length} learned searches for this tenant? This cannot be undone.`)) clearLearnedMutation.mutate(); }}
                     disabled={clearLearnedMutation.isPending}
                     data-testid="clear-learned"
                   >
@@ -1535,142 +1832,209 @@ export default function LogSearchPage() {
           {/* Search Results */}
           {searchResults && (
             <div className="space-y-6">
-              {/* How the query was resolved — show the ExQL the engine actually
-                  ran when the AI (or a learned cache hit) translated the input. */}
-              {(searchResults.queryOrigin === "ai" || searchResults.queryOrigin === "learned-cache") && (
-                <div className="rounded-md border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40 px-4 py-3" data-testid="ai-query-banner">
-                  <div className="flex items-start gap-2">
-                    <Brain className="h-4 w-4 mt-0.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <div className="text-sm">
-                      <span className="text-foreground/80">
-                        {searchResults.queryOrigin === "learned-cache"
-                          ? "Matched a previously learned search — ran ExQL:"
-                          : "AI interpreted your search as ExQL:"}
-                      </span>{" "}
-                      <code className="font-mono text-blue-800 dark:text-blue-300 break-all">{searchResults.query}</code>
-                      {searchResults.aiCorrected && (
-                        <Badge variant="outline" className="ml-2 text-amber-700 border-amber-300">self-corrected</Badge>
-                      )}
-                      {/* Cross-mode handoff: the interpreted query becomes an editable
-                          exact query in one click — the analyst can verify or refine
-                          without retyping (V72 UX revamp). */}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="ml-2 h-6 text-xs"
-                        data-testid="edit-as-exql"
-                        onClick={() => { setExqlText(searchResults.query); setSearchMode("exql"); window.scrollTo({ top: 0, behavior: "smooth" }); }}
-                      >
-                        Edit as ExQL
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* V72-AI-001: an AGGREGATE query returned zero while matching raw
-                  evidence exists — a query fault, never a "no results / low risk"
-                  conclusion. Rendered as loudly as an error, with the evidence
-                  attached below in place of the empty result. */}
-              {searchResults.reliability === "unverified-zero" && (
-                <div className="rounded-md border-2 border-red-400 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-4 py-3" data-testid="unverified-zero-banner">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="h-5 w-5 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
-                    <div className="text-sm space-y-1">
-                      <p className="font-semibold text-red-800 dark:text-red-300">
-                        The executed query matched 0 events — but {searchResults.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist in this tenant.
-                      </p>
-                      <p className="text-red-700 dark:text-red-400">
-                        This zero is a <strong>query fault, not an absence of activity</strong>. Do not treat it as low risk. The matching evidence is shown below; refine the query, or
-                        <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs underline" data-testid="unverified-edit-exql"
-                          onClick={() => { setExqlText(searchResults.query); setSearchMode("exql"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
-                          edit it as ExQL
-                        </Button>.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Exact-mode receipt: input was ExQL (typed or compiled from the
-                  Filters form) and ran verbatim — no model, no interpretation.
-                  The complement of the AI banner above, so every result answers
-                  "how did this run?" (V72 UX revamp). */}
-              {!searchResults.naturalLanguage && (
-                <div className="rounded-md border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2 text-sm" data-testid="exact-query-banner">
-                  <span className="text-emerald-800 dark:text-emerald-300 font-medium">Exact search</span>
-                  <span className="text-muted-foreground"> — ran verbatim, no model involved: </span>
-                  <code className="font-mono break-all">{searchResults.query}</code>
-                </div>
-              )}
-
-              {/* AI was expected (natural-language input) but unavailable — we fell
-                  back to a keyword heuristic. Tell the analyst so a missing/failed
-                  AI model isn't a silent degradation (v12 audit transparency gap). */}
-              {searchResults.queryOrigin === "heuristic" && searchResults.naturalLanguage && (
-                <div className="rounded-md border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-4 py-3" data-testid="ai-unavailable-banner">
-                  <div className="flex items-start gap-2">
-                    <Brain className="h-4 w-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <div className="text-sm text-foreground/80">
-                      AI model unavailable — used keyword search. Configure an AI model in{" "}
-                      <span className="font-medium">Settings → AI Models</span> for smarter natural-language queries. Ran ExQL:{" "}
-                      <code className="font-mono text-amber-800 dark:text-amber-300 break-all">{searchResults.query}</code>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Deterministic fallback as a RESULT MODE, not a footnote.
-                  These rows did not come from the query above them; saying so
-                  once, prominently, is what stops "0 direct matches" and three
-                  rendered rows reading as a contradiction. */}
-              {searchResults.hotStoreFallback && (
-                <div className="rounded-md border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 px-4 py-3" data-testid="evidence-fallback-banner">
-                  <div className="flex items-start gap-2">
-                    <Database className="h-4 w-4 mt-0.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <div className="text-sm text-foreground/80 space-y-1">
-                      <div className="font-medium text-blue-900 dark:text-blue-200">
-                        Evidence-store results — the executed query matched 0 events directly
-                      </div>
-                      <div>
-                        The {searchResults.totalCount} record(s) below are keyword matches from this tenant's relational
-                        evidence store, shown because{" "}
-                        <code className="font-mono break-all">{searchResults.query}</code>{" "}
-                        returned nothing.{" "}
-                        {searchResults.fallbackReason === "indexing-lag"
-                          ? "Accepted events are still queued for indexing, so the search tier is behind — retrying shortly should return them from the query itself."
-                          : "Those events are indexed and searchable, so this is not indexing lag — the query is what has to change. Search the exact term in quotes, or use logs | search \"<term>\"."}
+              {/* Result-status strip (Phase 3 of the search UX simplification):
+                  one container whose border/background is the most severe
+                  signal present, holding every applicable row below,
+                  hairline-divided instead of each in its own box. Every row
+                  keeps the exact condition, text and data-testid it always
+                  had — resultStripTone (computed above, next to resultStats)
+                  decides only the wrapper. */}
+              {resultStripTone && (
+                <div className={`rounded-md divide-y divide-black/10 dark:divide-white/10 ${resultStripToneClass[resultStripTone]}`} data-testid="result-status-strip">
+                  {/* How the query was resolved — show the ExQL the engine actually
+                      ran when the AI (or a learned cache hit) translated the input. */}
+                  {(searchResults.queryOrigin === "ai" || searchResults.queryOrigin === "learned-cache") && (
+                    <div className="px-4 py-3" data-testid="ai-query-banner">
+                      <div className="flex items-start gap-2">
+                        <Brain className="h-4 w-4 mt-0.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <div className="text-sm">
+                          <span className="text-foreground/80">
+                            {searchResults.queryOrigin === "learned-cache"
+                              ? "Matched a previously learned search — ran ExQL:"
+                              : "AI interpreted your search as ExQL:"}
+                          </span>{" "}
+                          <code className="font-mono text-blue-800 dark:text-blue-300 break-all">{searchResults.query}</code>
+                          {searchResults.aiCorrected && (
+                            <Badge variant="outline" className="ml-2 text-amber-700 border-amber-300">self-corrected</Badge>
+                          )}
+                          {/* Cross-mode handoff: the interpreted query becomes an editable
+                              exact query in one click — the analyst can verify or refine
+                              without retyping (V72 UX revamp). */}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="ml-2 h-6 text-xs"
+                            data-testid="edit-as-exql"
+                            onClick={() => { setExqlText(searchResults.query); setSearchMode("search"); window.scrollTo({ top: 0, behavior: "smooth" }); }}
+                          >
+                            Edit as ExQL
+                          </Button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </div>
-              )}
+                  )}
 
-              {/* Non-fatal validation warnings — unknown command/field the
-                  engine ignored (so the analyst knows a typo did nothing). */}
-              {searchResults.warnings && searchResults.warnings.length > 0 && (
-                <div className="rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3" data-testid="exql-warnings">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="h-4 w-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <div className="text-sm space-y-1">
-                      {searchResults.warnings.map((w, i) => (
-                        <div key={i} className="text-amber-800 dark:text-amber-300">{w}</div>
-                      ))}
+                  {/* V72-AI-001: an AGGREGATE query returned zero while matching raw
+                      evidence exists — a query fault, never a "no results / low risk"
+                      conclusion. Rendered as loudly as an error, with the evidence
+                      attached below in place of the empty result. */}
+                  {searchResults.reliability === "unverified-zero" && (
+                    <div className="px-4 py-3" data-testid="unverified-zero-banner">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="h-5 w-5 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
+                        <div className="text-sm space-y-1">
+                          {searchResults.sweep ? (
+                            // H-101-01: a sweep's unverified-zero state is derived from
+                            // its PER-TENANT receipts — there is no single top-level
+                            // evidence count to quote, so this must point at the
+                            // amber-marked tenant badges instead of guessing a number.
+                            <p className="font-semibold text-red-800 dark:text-red-300">
+                              One or more tenants in this sweep matched 0 events — but matching evidence exists. See the
+                              amber-marked tenant(s) above (<AlertTriangle className="h-3 w-3 inline mx-0.5" />) for which ones.
+                            </p>
+                          ) : (
+                            <p className="font-semibold text-red-800 dark:text-red-300">
+                              The executed query matched 0 events — but {searchResults.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist in this tenant.
+                            </p>
+                          )}
+                          <p className="text-red-700 dark:text-red-400">
+                            This zero is a <strong>query fault, not an absence of activity</strong>. Do not treat it as low risk.{" "}
+                            {!searchResults.sweep && "The matching evidence is shown below; refine the query, or"}
+                            <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs underline" data-testid="unverified-edit-exql"
+                              onClick={() => { setExqlText(searchResults.query); setSearchMode("search"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
+                              edit it as ExQL
+                            </Button>.
+                          </p>
+                        </div>
+                      </div>
                     </div>
-                  </div>
+                  )}
+
+                  {/* M-102-04 (Differential Hotfix Assessment, 2026-10-01): a
+                      sweep where at least one tenant leg THREW — never
+                      actually ran — used to roll up as plain "direct"
+                      reliability, the same as a clean sweep. That tenant is
+                      not a zero result; it is no result at all. Rendered as
+                      loudly as the unverified-zero case, pointed at the
+                      red-marked (not amber) tenant badges that already show
+                      the per-tenant error. */}
+                  {searchResults.reliability === "partial" && (
+                    <div className="px-4 py-3" data-testid="sweep-partial-banner">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="h-5 w-5 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
+                        <div className="text-sm space-y-1">
+                          <p className="font-semibold text-red-800 dark:text-red-300">
+                            One or more tenants in this sweep could not be searched at all. See the
+                            red-marked tenant(s) above for which ones and why.
+                          </p>
+                          <p className="text-red-700 dark:text-red-400">
+                            Their counts below are <strong>not zero results — they are no result</strong>. Do not treat this sweep as complete until those tenants are retried.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Exact-mode receipt: input was ExQL (typed or compiled from the
+                      Filters form) and ran verbatim — no model, no interpretation.
+                      The complement of the AI banner above, so every result answers
+                      "how did this run?" (V72 UX revamp). */}
+                  {!searchResults.naturalLanguage && (
+                    <div className="px-4 py-3 text-sm" data-testid="exact-query-banner">
+                      <span className="text-emerald-800 dark:text-emerald-300 font-medium">Exact search</span>
+                      <span className="text-muted-foreground"> — ran verbatim, no model involved: </span>
+                      <code className="font-mono break-all">{searchResults.query}</code>
+                    </div>
+                  )}
+
+                  {/* AI was expected (natural-language input) but unavailable — we fell
+                      back to a keyword heuristic. Tell the analyst so a missing/failed
+                      AI model isn't a silent degradation (v12 audit transparency gap). */}
+                  {searchResults.queryOrigin === "heuristic" && searchResults.naturalLanguage && (
+                    <div className="px-4 py-3" data-testid="ai-unavailable-banner">
+                      <div className="flex items-start gap-2">
+                        <Brain className="h-4 w-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <div className="text-sm text-foreground/80">
+                          AI model unavailable — used keyword search. Configure an AI model in{" "}
+                          <span className="font-medium">Settings → AI Models</span> for smarter natural-language queries. Ran ExQL:{" "}
+                          <code className="font-mono text-amber-800 dark:text-amber-300 break-all">{searchResults.query}</code>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Deterministic fallback as a RESULT MODE, not a footnote.
+                      These rows did not come from the query above them; saying so
+                      once, prominently, is what stops "0 direct matches" and three
+                      rendered rows reading as a contradiction. */}
+                  {searchResults.hotStoreFallback && (
+                    <div className="px-4 py-3" data-testid="evidence-fallback-banner">
+                      <div className="flex items-start gap-2">
+                        <Database className="h-4 w-4 mt-0.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <div className="text-sm text-foreground/80 space-y-1">
+                          <div className="font-medium text-blue-900 dark:text-blue-200">
+                            Evidence-store results — the executed query matched 0 events directly
+                          </div>
+                          {searchResults.sweep ? (
+                            // H-101-01: a sweep spans tenants, and only SOME of them may
+                            // have needed the fallback — "this tenant" and "the {total}
+                            // record(s) below" would both be false here. Point at the
+                            // per-tenant receipts (the amber-marked badges above) instead
+                            // of asserting a blanket claim the response can't back up.
+                            <div>
+                              One or more tenants in this sweep matched 0 events directly with{" "}
+                              <code className="font-mono break-all">{searchResults.query}</code>{" "}
+                              and served evidence-store matches instead. See the amber-marked tenant(s) above
+                              (<AlertTriangle className="h-3 w-3 inline mx-0.5" />) for which ones, and why.
+                            </div>
+                          ) : (
+                            <div>
+                              The {searchResults.totalCount} record(s) below are keyword matches from this tenant's relational
+                              evidence store, shown because{" "}
+                              <code className="font-mono break-all">{searchResults.query}</code>{" "}
+                              returned nothing.{" "}
+                              {searchResults.fallbackReason === "indexing-lag"
+                                ? "Accepted events are still queued for indexing, so the search tier is behind — retrying shortly should return them from the query itself."
+                                : "Those events are indexed and searchable, so this is not indexing lag — the query is what has to change. Search the exact term in quotes, or use logs | search \"<term>\"."}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Non-fatal validation warnings — unknown command/field the
+                      engine ignored (so the analyst knows a typo did nothing). */}
+                  {searchResults.warnings && searchResults.warnings.length > 0 && (
+                    <div className="px-4 py-3" data-testid="exql-warnings">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="h-4 w-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <div className="text-sm space-y-1">
+                          {searchResults.warnings.map((w, i) => (
+                            <div key={i} className="text-amber-800 dark:text-amber-300">{w}</div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* AI Analysis Summary */}
+              {/* Result summary — titled and labeled by provenance (HNA-002,
+                  New-Analyst Log Search Assessment, 2026-10-01); see
+                  summaryProvenance above for why. */}
               <Card>
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
                     <Shield className="h-5 w-5" />
-                    AI Analysis Summary
+                    {summaryProvenance.title}
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="prose max-w-none">
+                    <p className="text-xs text-muted-foreground" data-testid="text-summary-provenance">
+                      {summaryProvenance.blurb}
+                    </p>
                     <p className="text-foreground/80" data-testid="text-ai-summary">
                       {searchResults.aiSummary}
                     </p>
@@ -1781,27 +2145,50 @@ export default function LogSearchPage() {
               </div>
 
               {/* Sweep digest: who was hit, at a glance. Clicking a tenant
-                  narrows the sweep to just that customer and re-runs. */}
+                  narrows the sweep to just that customer and re-runs.
+                  H-101-01: a tenant whose count came from evidence-store
+                  fallback or an unverified aggregate zero gets its OWN marker
+                  and tooltip here, rather than one sweep-wide banner (or
+                  silence) covering for every tenant alike. */}
               {searchResults.sweep && (searchResults.tenantCounts ?? []).length > 0 && (
                 <Card className="mb-4" data-testid="sweep-tenant-counts">
                   <CardContent className="py-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-medium text-muted-foreground mr-1">Hits by tenant:</span>
-                      {(searchResults.tenantCounts ?? []).map((t) => (
-                        <Badge
-                          key={t.tenantId}
-                          variant={t.count > 0 ? "default" : "outline"}
-                          className={`cursor-pointer ${t.error ? "border-red-500 text-red-500" : t.count > 0 ? "" : "text-muted-foreground"}`}
-                          title={t.error ? `Search failed for this tenant: ${t.error}` : `Narrow the sweep to ${t.tenantName}`}
-                          onClick={() => {
-                            setTenantScope("custom");
-                            setSelectedTenants(new Set([t.tenantId]));
-                            searchMutation.mutate({ ...currentSearchFields(searchQuery), scopeAll: undefined, tenantIds: [t.tenantId] });
-                          }}
-                        >
-                          {t.tenantName}: {t.error ? "error" : t.count.toLocaleString()}
-                        </Badge>
-                      ))}
+                      {(searchResults.tenantCounts ?? []).map((t) => {
+                        const unverified = t.reliability === "unverified-zero";
+                        const fallback = !!t.hotStoreFallback;
+                        const caveat = unverified || fallback;
+                        const tooltip = t.error
+                          ? `Search failed for this tenant: ${t.error}`
+                          : unverified
+                            ? `Unverified: the executed query matched 0 events here, but matching evidence exists — not a verified no-match. Click to narrow and inspect.`
+                            : fallback
+                              ? `Evidence-store fallback: ${t.count.toLocaleString()} record(s) are keyword matches, not direct query results (${t.fallbackReason === "indexing-lag" ? "indexing lag — retry shortly" : "query rewrite needed"}). Click to narrow and inspect.`
+                              : `Narrow the sweep to ${t.tenantName}`;
+                        return (
+                          <Badge
+                            key={t.tenantId}
+                            variant={t.count > 0 ? "default" : "outline"}
+                            className={`cursor-pointer ${t.error ? "border-red-500 text-red-500" : caveat ? "border-amber-500 text-amber-700 dark:text-amber-400" : t.count > 0 ? "" : "text-muted-foreground"}`}
+                            title={tooltip}
+                            data-testid={caveat ? `tenant-badge-caveat-${t.tenantId}` : undefined}
+                            onClick={() => {
+                              setTenantScope("custom");
+                              setSelectedTenants(new Set([t.tenantId]));
+                              // CC-06/M-101-06 (Hotfix Bug Assessment, 2026-10-01): narrow with
+                              // the sweep's own executed query (searchResults.query), not the
+                              // live search box — which can already hold unexecuted edits, or,
+                              // in Ask AI mode, the natural-language question rather than the
+                              // ExQL the digest's counts actually came from.
+                              runSearch(searchResults.query, { tenantIds: [t.tenantId] });
+                            }}
+                          >
+                            {t.tenantName}: {t.error ? "error" : t.count.toLocaleString()}
+                            {caveat && <AlertTriangle className="h-3 w-3 ml-1 inline" />}
+                          </Badge>
+                        );
+                      })}
                     </div>
                   </CardContent>
                 </Card>
@@ -1812,9 +2199,18 @@ export default function LogSearchPage() {
                 <CardHeader>
                   <div className="flex items-center justify-between">
                     <CardTitle>
-                      {searchResults.reliability === "unverified-zero"
-                        ? "Matching Evidence (query itself matched 0)"
-                        : searchResults.hotStoreFallback ? "Evidence-Store Entries" : "Log Entries"} ({(searchResults.logs ?? []).length})
+                      {searchResults.sweep
+                        // H-101-01: a sweep's merged rows are a MIX of direct hits from
+                        // some tenants and whatever happened in others — "Matching
+                        // Evidence (query itself matched 0)" or "Evidence-Store Entries"
+                        // would falsely describe every row below. The per-tenant caveat
+                        // lives in the badges and banners above instead.
+                        ? `Log Entries (${(searchResults.logs ?? []).length})`
+                        : searchResults.reliability === "unverified-zero"
+                        ? `Matching Evidence (query itself matched 0) (${(searchResults.logs ?? []).length})`
+                        : searchResults.hotStoreFallback
+                        ? `Evidence-Store Entries (${(searchResults.logs ?? []).length})`
+                        : `Log Entries (${(searchResults.logs ?? []).length})`}
                     </CardTitle>
                     <div className="flex items-center gap-2">
                     <Button
@@ -1904,14 +2300,16 @@ export default function LogSearchPage() {
               <CardContent>
                 <Search className="mx-auto h-12 w-12 text-muted-foreground mb-4" />
                 <h3 className="text-lg font-medium text-foreground mb-2">
-                  AI-Powered Log Search
+                  Search your logs
                 </h3>
                 <p className="text-muted-foreground mb-6">
-                  Use natural language to search through your security logs. The AI will understand your intent and find relevant events.
+                  {aiAvailable
+                    ? "Enter an exact ExQL query, or switch to Ask AI above to describe what you're looking for in plain English."
+                    : "Enter an exact ExQL query — field:value shortcuts, quoted phrases, and pipes are all supported."}
                 </p>
                 <div className="max-w-2xl mx-auto">
                   <Input
-                    placeholder="Try: 'Show me failed login attempts from the last hour'"
+                    placeholder={aiAvailable ? "Try: 'Show me failed login attempts from the last hour'" : "Try: message:\"failed login\" level:error"}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     onKeyDown={(e) => {
@@ -1940,7 +2338,12 @@ export default function LogSearchPage() {
                   <div className="flex items-center gap-2 pt-1">
                     <AttachToCase
                       log={selectedLog}
-                      query={searchQuery}
+                      // CC-04/M-101-04 (Hotfix Bug Assessment, 2026-10-01): record the
+                      // query that ACTUALLY produced this row (searchResults.query —
+                      // the executed ExQL, Ask AI included) rather than the live search
+                      // box, which can already hold unexecuted edits by the time a row
+                      // is attached as evidence.
+                      query={searchResults?.query ?? searchQuery}
                       fromCaseId={fromCaseId}
                       fromCaseTitle={fromCase.data?.title}
                     />

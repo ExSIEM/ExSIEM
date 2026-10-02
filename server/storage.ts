@@ -1,6 +1,7 @@
 import { createChildLogger } from "./logger";
 import { uebaProfileWhere } from "./uebaProfileFilter";
 import { networkAssetWhere, type NetworkAssetFilter } from "./networkAssetFilter";
+import { soarPlaybookWhere, type SoarPlaybookFilter } from "./soarPlaybookFilter";
 import { rmSync } from "fs";
 import { invalidateIngestAuthCache } from "./ingestAuthCache";
 import type { VulnerabilityOverview } from "@shared/vulnerabilityOverview";
@@ -837,7 +838,8 @@ export interface IStorage {
 
   // SOAR Playbook operations
   createSoarPlaybook(playbook: InsertSoarPlaybook): Promise<SoarPlaybook>;
-  getSoarPlaybooks(tenantId?: string): Promise<SoarPlaybook[]>;
+  getSoarPlaybooks(tenantId?: string, f?: SoarPlaybookFilter): Promise<SoarPlaybook[]>;
+  countSoarPlaybooks(tenantId?: string, f?: SoarPlaybookFilter): Promise<number>;
   getSoarPlaybook(id: string): Promise<SoarPlaybook | undefined>;
   updateSoarPlaybook(id: string, playbook: Partial<SoarPlaybook>): Promise<SoarPlaybook>;
   deleteSoarPlaybook(id: string, tenantId?: string): Promise<void>;
@@ -5660,13 +5662,13 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async getSoarPlaybooks(tenantId?: string): Promise<SoarPlaybook[]> {
-    if (tenantId) {
-      return await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.tenantId, tenantId)).orderBy(desc(soarPlaybooks.createdAt)).limit(200);
-    }
-    return await db.select().from(soarPlaybooks).orderBy(desc(soarPlaybooks.createdAt)).limit(500);
+  async getSoarPlaybooks(tenantId?: string, f?: SoarPlaybookFilter): Promise<SoarPlaybook[]> {
+    return await db.select().from(soarPlaybooks).where(soarPlaybookWhere(tenantId, f)).orderBy(desc(soarPlaybooks.createdAt)).limit(f?.limit ?? (tenantId ? 200 : 500)).offset(f?.offset ?? 0);
   }
-
+  async countSoarPlaybooks(tenantId?: string, f?: SoarPlaybookFilter): Promise<number> {
+    const [r] = await db.select({ n: count() }).from(soarPlaybooks).where(soarPlaybookWhere(tenantId, f));
+    return Number(r?.n ?? 0);
+  }
 
   async getSoarPlaybook(id: string): Promise<SoarPlaybook | undefined> {
     const [result] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, id));
@@ -8275,12 +8277,10 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async getSoarPlaybooks(tenantId?: string): Promise<SoarPlaybook[]> {
-    if (tenantId) {
-      return await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.tenantId, tenantId)).orderBy(desc(soarPlaybooks.createdAt)).limit(200);
-    }
-    return await db.select().from(soarPlaybooks).orderBy(desc(soarPlaybooks.createdAt)).limit(500);
+  async getSoarPlaybooks(tenantId?: string, f?: SoarPlaybookFilter): Promise<SoarPlaybook[]> {
+    return await db.select().from(soarPlaybooks).where(soarPlaybookWhere(tenantId, f)).orderBy(desc(soarPlaybooks.createdAt)).limit(f?.limit ?? (tenantId ? 200 : 500)).offset(f?.offset ?? 0);
   }
+  async countSoarPlaybooks(tenantId?: string, f?: SoarPlaybookFilter): Promise<number> { const [r] = await db.select({ n: count() }).from(soarPlaybooks).where(soarPlaybookWhere(tenantId, f)); return Number(r?.n ?? 0); }
 
   async getSoarPlaybook(id: string): Promise<SoarPlaybook | undefined> {
     const [result] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, id));

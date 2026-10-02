@@ -1743,7 +1743,32 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Single account sending unusually high volume of emails (spam/exfiltration indicator)",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(email.sent|message.sent|smtp.sent|smtp.*250.ok)" },
+      // A PER-SENDER COUNT HAS TO COUNT AN EVENT THAT NAMES THE SENDER, and
+      // `smtp.*250.ok` is not one. Postfix splits a message across three records
+      // correlated only by queue id: smtpd carries the authenticated submitter,
+      // qmgr carries the envelope sender and the size, and smtp carries the
+      // RECIPIENT and the `status=sent`. This rule matched the third, so on postfix
+      // it counted per recipient — five hundred messages to five hundred people made
+      // five hundred buckets of one, and the rule could never fire. A regex cannot
+      // join the three lines, so the rule counts the records that name the actor:
+      // the authenticated submission, the queue entry, and the equivalent single
+      // record that platforms with one log line per message write (Microsoft 365's
+      // `Operation: Send`, a generic `message sent` from an application mailer).
+      //
+      // A `sendmail … stat=Sent` branch was written here and then removed: the
+      // program name is stripped into `source` before a rule sees the message, and
+      // on the raw surface the two tokens sit 150 characters apart, so it could not
+      // match anything. It was also unnecessary — sendmail's own `from=<…>, size=…`
+      // record is the same per-sender fact and the branch above reads it, measured.
+      //
+      // `status=sent` is deliberately NOT here. Dropping it loses nothing — every
+      // message that reaches a delivery has a submission or a queue entry — and
+      // keeping it would mean counting each recipient of one message separately,
+      // which is how the original rule double-counted a mailing list and
+      // under-counted a spray.
+      { field: "message", operator: "regex", value: "(?i)(sasl_username=|\\bfrom=<[^>]{3,}@[^>]{2,}>[^\\n]{0,60}(?:size=\\d|nrcpt=\\d)|\\bOperation[\"':=\\s]{1,4}\"?Send\\b|(?:email|message)[\\s_-]?sent\\b)" },
+      // A refused or bounced submission is not a message sent.
+      { field: "message", operator: "not_regex", value: "(?i)(NOQUEUE:\\s*reject|\\breject:|status=(?:bounced|deferred)|\\b5\\d\\d\\s+5\\.\\d\\.\\d)" },
     ],
     ruleLogic: { threshold: 100, groupBy: "user" },
     timeWindowMinutes: 60,

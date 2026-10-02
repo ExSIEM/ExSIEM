@@ -12,8 +12,13 @@
  *      agents to inventory snapshots and finding rollups by hostname, derives
  *      connection state from the shared heartbeat rule, says WHY a host was
  *      not assessed rather than calling it clean, counts the fleet, lists
- *      findings that match no agent instead of dropping them, and flags a
- *      capped list.
+ *      findings that match no agent instead of dropping them, and folds the
+ *      fleet totals over EVERY agent it is handed — never just the rows a
+ *      display cap leaves in the response. (The route used to hand it
+ *      storage.getAgents(tenantId, { limit: 1000 }) — a display-page size,
+ *      not a fleet size — so every tile but the total silently undercounted
+ *      past 1000 agents; it now calls getAllAgentsForTenant and this module
+ *      caps only the OUTPUT rows, after the fold.)
  *   2. The sidebar: an AGENT HUB section exists, sits after the analyst
  *      sections and before CONTENT DEVELOPMENT, leads with /agent-hub, holds
  *      every `agentHub: true` entry and nothing else, and AGENT_HUB_CATALOG
@@ -118,9 +123,24 @@ section("assembly: connection, inventory coverage, findings joined by hostname, 
   eq(out.staleAfterSecs, 300, "the window in force is echoed");
   eq(out.generatedAt, NOW.toISOString(), "generated-at is the server's clock");
 
+  // The caller under-fetching (fewer agents handed in than the tenant has) is
+  // still flagged, and the fleet total still comes from the full count.
   const capped = assembleAgentVulnerabilityStatus({ agents: agents.slice(0, 2), inventoryEnabled, inventoryByHost, findingsByHost, now: NOW, staleAfterSecs: 300, totalAgents: 5 });
-  eq(capped.truncated, true, "a capped list says so");
+  eq(capped.truncated, true, "a capped INPUT list says so");
   eq(capped.fleet.total, 5, "…and the fleet total still comes from the full count");
+
+  // The real defect this pins: every agent must be handed in (routes.ts now
+  // calls getAllAgentsForTenant, not getAgents({ limit: 1000 })) — the fleet
+  // fold must cover ALL of them even when the display list is capped
+  // afterward, not just the total.
+  const displayCapped = assembleAgentVulnerabilityStatus({ agents, inventoryEnabled, inventoryByHost, findingsByHost, now: NOW, staleAfterSecs: 300, totalAgents: 5, displayLimit: 2 });
+  eq(displayCapped.truncated, true, "a display-capped row list says so");
+  eq(displayCapped.agents.length, 2, "…only 2 rows are returned for display");
+  eq(displayCapped.fleet.total, 5, "…but the fleet total covers every agent handed in, not just the displayed rows");
+  eq(displayCapped.fleet.online, 2, "…fleet online is the fold over all 5, not the 2 displayed");
+  eq(displayCapped.fleet.offline, 1, "…fleet offline too");
+  eq(displayCapped.fleet.never, 1, "…fleet never too");
+  eq(displayCapped.fleet.findings.total, 15, "…and fleet findings are the same full-fold total as the untruncated run above");
 
   const degenerate = assembleAgentVulnerabilityStatus({ agents: [], inventoryEnabled: new Map(), inventoryByHost: [], findingsByHost: [], now: NOW, staleAfterSecs: 0, totalAgents: 0 });
   eq(degenerate.agents.length, 0, "no agents → no rows, no throw");
@@ -181,11 +201,14 @@ section("wiring: route, page, endpoint guards and order, API-key scope, storage,
   const param = routes.indexOf('app.get("/api/agents/:id"');
   ok(at >= 0 && param >= 0 && at < param, "…and registered before GET /api/agents/:id, which would otherwise swallow the literal path");
   ok(/assembleAgentVulnerabilityStatus\(\{/.test(routes) && /resolveAgentConfig\(a\.groupId \? groupConfigs\.get\(a\.groupId\) : null, a\.config\)\.enableInventory === true/.test(routes), "the route assembles through the pure module and resolves the inventory flag from the merged group + agent config");
+  ok(/import \{ getAllAgentsForTenant \} from "\.\/agentFleetQuery";/.test(routes) && /getAllAgentsForTenant\(tenantId\),/.test(routes) && !/storage\.getAgents\(tenantId, \{ limit: 1000 \}\)/.test(routes), "the route folds the fleet tiles over EVERY agent (getAllAgentsForTenant), not a 1000-row display page");
   ok(keyAllowsReadToPath(["read:agents"], "/api/agents/vulnerability-status") === true, "an API key with read:agents may read it");
   ok(keyAllowsReadToPath(["read:logs"], "/api/agents/vulnerability-status") === false, "…a key without an agents scope may not (the path is classified, not fall-through)");
 
   const storage = readFileSync(join(ROOT, "server/storage.ts"), "utf8");
   ok(/getVulnerabilityFindingsByHost\(tenantId: string\): Promise</.test(storage) && /getNetworkAssetInventoryByHostnames\(tenantId: string, hostnames: string\[\]\): Promise</.test(storage), "both rollups are on the storage interface");
+  const agentFleetQuery = readFileSync(join(ROOT, "server/agentFleetQuery.ts"), "utf8");
+  ok(/export async function getAllAgentsForTenant\(tenantId: string\): Promise<Agent\[\]>/.test(agentFleetQuery), "getAllAgentsForTenant is its own bounded module, not folded into storage.ts");
   ok(/eq\(vf\.status, "active"\)/.test(storage) && /\.groupBy\(vf\.hostname\)/.test(storage), "the finding rollup counts active findings per hostname");
   ok(/jsonb_array_length\(\$\{vf\.cveIds\}\) > 0/.test(storage), "…and counts findings that carry CVE ids");
 

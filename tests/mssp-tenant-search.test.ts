@@ -86,8 +86,26 @@ ok(/data-testid=\{`badge-tenant-\$\{log\.id\}`\}/.test(page),
   "cross-tenant result rows carry a tenant chip");
 ok(/showTenant=\{!!searchResults\.sweep \|\| \(isSuperAdmin && tenantScope === "all"\)\}/.test(page),
   "…shown for sweeps AND the all-tenants aggregate view");
-ok(/data-testid="sweep-tenant-counts"/.test(page) && /tenantIds: \[t\.tenantId\],/.test(page),
+// task #141 moved this call from four hand-picked fields (which dropped the
+// custom window, category and source) to the shared field builder plus an
+// override — a strictly more complete re-run, not a different feature.
+//
+// CC-06/M-101-06 (Hotfix Bug Assessment, 2026-10-01): that shared builder was
+// STILL being handed `searchQuery` — the live search box — not the sweep's
+// own executed query. A sweep's digest and counts come from whatever ExQL
+// actually ran (resolved once, before the fan-out); narrowing with the box
+// instead could re-translate a natural-language question differently, or run
+// text the analyst had since edited but never re-ran. The fix (and its gate,
+// tests/log-search-remembers-its-run.test.ts) routes every search-triggering
+// control, this one included, through ONE runSearch() that both executes and
+// remembers the receipt — see that file for the full "canonical receipt"
+// picture (it also covers CC-04/M-101-04 and CC-05/M-101-05).
+ok(/data-testid="sweep-tenant-counts"/.test(page) && /tenantIds: \[t\.tenantId\]/.test(page),
   "the sweep digest is clickable — one click narrows the sweep to that customer and re-runs");
+ok(/runSearch\(searchResults\.query, \{ tenantIds: \[t\.tenantId\] \}\)/.test(page),
+  "…re-running with the SWEEP'S OWN executed query (searchResults.query), not the live search box, via the shared runSearch path");
+ok(!/searchMutation\.mutate\(\{ \.\.\.currentSearchFields\(searchQuery\), scopeAll: undefined, tenantIds: \[t\.tenantId\] \}\)/.test(page),
+  "…the old direct mutate call, built from the live search box, is gone");
 ok(/if \(on\) \{ if \(next\.size < 20\) next\.add\(t\.id\); \}/.test(page),
   "the tenant picker enforces the same 20-tenant cap client-side");
 

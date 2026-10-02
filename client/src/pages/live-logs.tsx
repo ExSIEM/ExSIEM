@@ -401,8 +401,11 @@ export default function LiveLogs() {
     setSourceTypeFilter("all");
   };
 
+  // Export writes what is on screen: the level, category, search and exclude
+  // filters applied. It used to serialise the whole buffer, so an export taken
+  // after narrowing to one host carried every unrelated row.
   const handleExport = () => {
-    const lines = logs.map(l =>
+    const lines = visibleLogs.map(l =>
       `${l.timestamp} [${l.level.toUpperCase()}] [${l.category}] ${l.source}: ${l.message}`
     ).join("\n");
     const blob = new Blob([lines], { type: "text/plain" });
@@ -449,7 +452,7 @@ export default function LiveLogs() {
             <Button variant="outline" size="sm" onClick={handleClear}>
               <Trash2 className="h-4 w-4 mr-1" /> Clear
             </Button>
-            <Button variant="outline" size="sm" onClick={handleExport} disabled={logs.length === 0}>
+            <Button variant="outline" size="sm" onClick={handleExport} disabled={visibleLogs.length === 0}>
               <Download className="h-4 w-4 mr-1" /> Export
             </Button>
           </div>

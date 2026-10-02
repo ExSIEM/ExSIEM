@@ -30,7 +30,8 @@ import {
   insertEntityProfilingConfigSchema,
   sessionAudit, logIngestionSources, reports, dataFields,
 } from "@shared/schema";
-import { eq, and, or, desc, sql, count, gte, isNull } from "drizzle-orm";
+import { eq, and, or, desc, sql, count, gte, lt, isNull } from "drizzle-orm";
+import { billingPeriodWindow } from "../billingPeriod";
 import os from "os";
 import { getPipelineStats } from "../realtimePipeline";
 import { batchLogWriter } from "../batchLogWriter";
@@ -256,7 +257,12 @@ router.get("/billing/info", isAuthenticated, enforceTenantIsolation, async (req:
 router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    // The dashboard's period selector: current (the last 30 days, what this
+    // route always answered), last month, this quarter or year to date. It
+    // used to change nothing but the exported CSV's filename.
+    const win = billingPeriodWindow(req.query.period);
+    const since30d = win.since;
+    const inWindow = (col: any) => (win.until ? and(gte(col, since30d), lt(col, win.until))! : gte(col, since30d));
     const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
     const conditions = tenantId ? [eq(securityLogs.tenantId, tenantId)] : [];
@@ -264,7 +270,7 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
     // Total logs this month
     const [monthCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(securityLogs)
-      .where(and(...conditions, gte(securityLogs.timestamp, since30d)));
+      .where(and(...conditions, inWindow(securityLogs.timestamp)));
 
     // Total logs today
     const [dayCount] = await db.select({ count: sql<number>`count(*)::int` })
@@ -274,24 +280,24 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
     // AI insights this month
     const [aiCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(aiInsights)
-      .where(and(eq(aiInsights.tenantId, tenantId), gte(aiInsights.createdAt, since30d)));
+      .where(and(eq(aiInsights.tenantId, tenantId), inWindow(aiInsights.createdAt)));
 
     // Offenses this month
     const [offCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(offenses)
-      .where(and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, since30d)));
+      .where(and(eq(offenses.tenantId, tenantId), inWindow(offenses.createdAt)));
 
     // Alerts this month (surfaced so the billing dashboard's "Alerts" usage tile
     // has a real backing count instead of reading a field cost_metrics never had).
     const [alertCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, since30d)));
+      .where(and(eq(alerts.tenantId, tenantId), inWindow(alerts.createdAt)));
 
     // Reports generated this month (backs the billing "Reports Generated" tile, which
     // read a field this endpoint never returned → the tile was permanently 0).
     const [reportCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(reports)
-      .where(and(eq(reports.tenantId, tenantId), gte(reports.generatedAt, since30d)));
+      .where(and(eq(reports.tenantId, tenantId), inWindow(reports.generatedAt)));
 
     // Users
     const [userCount] = await db.select({ count: sql<number>`count(*)::int` })
@@ -311,7 +317,10 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
     }
 
     res.json({
-      period: "last_30_days",
+      period: win.period,
+      periodLabel: win.label,
+      periodStart: win.since.toISOString(),
+      periodEnd: (win.until ?? new Date()).toISOString(),
       logsIngested: monthCount?.count || 0,
       logsToday: dayCount?.count || 0,
       aiAnalyses: aiCount?.count || 0,
@@ -324,6 +333,9 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
       // real table size instead (null when it cannot be read), and say which it is.
       storageUsedMB: realStorageMB,
       storageMeasured: realStorageMB !== null,
+      // pg_total_relation_size is the whole log table — every tenant's rows —
+      // so the tile must say so rather than call it this tenant's storage.
+      storageScope: "log_table_all_tenants",
       // Nothing in this deployment knows what storage or compute costs, so a
       // literal 0 was an assertion that usage is free. Null means "not known".
       cost: null,

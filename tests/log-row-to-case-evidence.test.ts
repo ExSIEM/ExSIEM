@@ -128,7 +128,7 @@ async function main() {
     // The row the analyst opened in Log Search. `raw` is the verbatim line;
     // `message` is the parser's much shorter summary of it.
     const rawLine = `<134>Sep 24 21:58:01 fw01 kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:11:22:33:44:55 SRC=10.0.0.5 DST=203.0.113.9 LEN=60 PROTO=TCP SPT=51544 DPT=4444 SYN  -- ${S}`;
-    const row = { id: `log-${S}`, timestamp: "2026-09-24T21:58:01.000Z", source: "fw01", message: "UFW BLOCK 10.0.0.5 → 203.0.113.9:4444", raw: rawLine };
+    const row = { id: `log-${S}`, timestamp: "2026-09-24T21:58:01.000Z", source: "fw01", message: "UFW BLOCK 10.0.0.5 → 203.0.113.9:4444", raw: rawLine, tenantId: tenantA };
     const query = "src_ip:10.0.0.5 AND dst_port:4444";
 
     console.log("\n=== 1. the body the page builds is what the route stores ===");
@@ -207,8 +207,13 @@ async function main() {
       ok(/raw: log\.rawPayload\?\.raw == null \? null : String\(log\.rawPayload\.raw\)/.test(ls),
         "…handing over the RAW payload when the row carries one");
       ok(/queryFn: \(\) => apiJson\(myOpenCasesUrl\(userId!\)\)/.test(ls), "the picker lists my open cases through the same URL section 4 drove");
-      ok(/<AttachToCase\s+log=\{selectedLog\}\s+query=\{searchQuery\}\s+fromCaseId=\{fromCaseId\}/.test(ls),
-        "…mounted on the selected row with the running query and the case the search came from");
+      // CC-04/M-101-04 (Hotfix Bug Assessment, 2026-10-01): this used to read
+      // query={searchQuery} — the live search box, which can already hold
+      // unexecuted edits (or, in Ask AI mode, the natural-language question
+      // rather than the ExQL that actually produced the row) by the time a
+      // row is attached. searchResults.query is the executed-query receipt.
+      ok(/<AttachToCase\s+log=\{selectedLog\}/.test(ls) && /query=\{searchResults\?\.query \?\? searchQuery\}/.test(ls) && /fromCaseId=\{fromCaseId\}/.test(ls),
+        "…mounted on the selected row with the query that ACTUALLY ran and the case the search came from");
       const readme = read("README.md");
       ok(/\*\*Attach to case\*\*/.test(readme) && /the way back is one click/i.test(readme), "README says so");
     }

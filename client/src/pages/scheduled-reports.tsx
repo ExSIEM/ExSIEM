@@ -39,6 +39,9 @@ interface ScheduledReport {
   format: string;
   last_run_at: string | null;
   next_run_at: string | null;
+  /** How the last run ended: "ok", "failed", or null before the first run. */
+  last_status?: string | null;
+  last_error?: string | null;
   is_active: boolean;
   created_at: string;
 }
@@ -146,12 +149,13 @@ function NewScheduleDialog({ open, onClose, onSave, isSaving }: NewScheduleDialo
                   <SelectValue placeholder="Select framework" />
                 </SelectTrigger>
                 <SelectContent>
+                  {/* The ids the compliance report renders (server/complianceReportRender.ts
+                      COMPLIANCE_FRAMEWORKS). GDPR was offered here and nothing rendered it. */}
                   <SelectItem value="SOC2">SOC 2</SelectItem>
-                  <SelectItem value="PCI-DSS">PCI-DSS</SelectItem>
+                  <SelectItem value="PCI_DSS">PCI DSS</SelectItem>
                   <SelectItem value="HIPAA">HIPAA</SelectItem>
                   <SelectItem value="ISO27001">ISO 27001</SelectItem>
-                  <SelectItem value="NIST-CSF">NIST CSF</SelectItem>
-                  <SelectItem value="GDPR">GDPR</SelectItem>
+                  <SelectItem value="NIST_CSF">NIST CSF</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -427,9 +431,15 @@ export default function ScheduledReportsPage() {
                         )}
                       </td>
 
-                      {/* Last Run */}
+                      {/* Last Run — and how it ended: a withheld run used to be
+                          indistinguishable from a delivered one here. */}
                       <td className="px-4 py-3 text-xs text-slate-400">
                         {formatDate(sched.last_run_at)}
+                        {sched.last_status === "failed" && sched.last_error && (
+                          <div className="mt-0.5 max-w-[16rem] text-red-500" title={sched.last_error} data-testid="schedule-last-error">
+                            Last run failed: {sched.last_error}
+                          </div>
+                        )}
                       </td>
 
                       {/* Status */}

@@ -12,6 +12,8 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { generateReport, ReportDataUnavailable } from "./reportGenerator";
+import { buildComplianceReport } from "./routes/productionSiem";
+import { COMPLIANCE_FRAMEWORKS, normalizeComplianceFramework, renderComplianceReportPdf } from "./complianceReportRender";
 import { storage } from "./storage";
 
 const log = createChildLogger("report-scheduler");
@@ -22,16 +24,40 @@ const log = createChildLogger("report-scheduler");
 // nothing an analyst could retrieve. Returns the download URL, or null on failure
 // (non-fatal — the run is still logged).
 /**
+ * A schedule that cannot produce the document it names. Its run is withheld
+ * with the reason recorded (last_status / last_error), not replaced by a
+ * different document.
+ */
+export class ScheduleMisconfigured extends Error {
+  constructor(message: string) { super(message); this.name = "ScheduleMisconfigured"; }
+}
+
+/** True for a schedule whose type is "compliance" (the dialog's default type). */
+export function isComplianceSchedule(sched: any): boolean {
+  return /^compliance$/i.test(String(sched?.report_type ?? "").trim());
+}
+
+/**
  * The PDF a schedule's run attaches to its e-mail. Every type rendered the
  * executive briefing, whatever the schedule was called; a "vulnerability"
  * schedule now renders the vulnerability report (server/vulnerabilityReport.ts)
- * over the same period the schedule's cadence implies.
+ * over the same period the schedule's cadence implies, and a "compliance"
+ * schedule renders its framework's control attestation — the same document
+ * the Compliance page shows — or is withheld when the framework it names is
+ * one nothing can render.
  */
 async function renderScheduledPdf(sched: any, tenantId: string, tenantName: string, periodDays: number, generatedBy: string): Promise<Buffer> {
   if (/vulnerab/i.test(String(sched?.report_type ?? ""))) {
     const { buildVulnerabilityReport, renderVulnerabilityReportPdf } = await import("./vulnerabilityReport");
     const model = await buildVulnerabilityReport(storage, { tenantId, tenantName, periodDays, generatedBy });
     return renderVulnerabilityReportPdf(model);
+  }
+  if (isComplianceSchedule(sched)) {
+    const framework = normalizeComplianceFramework(sched?.framework);
+    if (!framework) {
+      throw new ScheduleMisconfigured(`This compliance schedule names no framework the report can render (${JSON.stringify(sched?.framework ?? null)}). Edit it and choose one of ${COMPLIANCE_FRAMEWORKS.join(", ")}. Nothing was generated or delivered.`);
+    }
+    return renderComplianceReportPdf(await buildComplianceReport(tenantId, framework), { tenantName, generatedBy });
   }
   return generateReport({ tenantId, tenantName, periodDays, generatedBy });
 }
@@ -54,7 +80,11 @@ async function persistReportArtifact(sched: any, periodDays: number, generatedBy
       tenantId: sched.tenant_id,
       userId: null,
     } as any);
-    const url = publicUrlFor(`/api/reports/${(report as any).id}/download.${fmt}`);
+    // A compliance artifact's link carries its framework: the reports row has no
+    // column for it, and the download route renders the attestation only when
+    // told which one (otherwise a legacy link falls back to the briefing).
+    const framework = isComplianceSchedule(sched) ? normalizeComplianceFramework(sched.framework) : null;
+    const url = publicUrlFor(`/api/reports/${(report as any).id}/download.${fmt}${framework ? `?framework=${framework}` : ""}`);
     // Backfill the real download URL now that the row has an ID.
     await db.execute(sql`UPDATE reports SET download_url = ${url} WHERE id = ${(report as any).id}`);
     const recipients: string[] = Array.isArray(sched.recipients) ? sched.recipients : [];
@@ -281,6 +311,11 @@ export function scheduleReport(sched: any): void {
           log.error(`Scheduled report WITHHELD (id=${id}, name=${sched.name}): required input "${err.input}" could not be read — nothing was persisted or emailed. ${err.message}`);
           return;
         }
+        if (err instanceof ScheduleMisconfigured) {
+          await recordRunOutcome(id, "failed", err.message.slice(0, 500));
+          log.error(`Scheduled report WITHHELD (id=${id}, name=${sched.name}): ${err.message}`);
+          return;
+        }
         await recordRunOutcome(id, "failed", (err?.message ?? String(err)).slice(0, 500));
         log.error(`Scheduled report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
       }
@@ -455,6 +490,11 @@ export async function runReportNow(id: string, tenantId: string): Promise<{ succ
         success: false,
         message: `This report cannot be generated: the "${err.input}" input could not be read. No report was produced and nothing was delivered.`,
       };
+    }
+    if (err instanceof ScheduleMisconfigured) {
+      await recordRunOutcome(id, "failed", err.message.slice(0, 500));
+      log.error(`On-demand report WITHHELD (id=${id}): ${err.message}`);
+      return { success: false, message: err.message };
     }
     await recordRunOutcome(id, "failed", (err?.message ?? String(err)).slice(0, 500));
     log.error(`On-demand report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });

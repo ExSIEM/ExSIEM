@@ -356,10 +356,9 @@ Every guide that ships with ExSIEM, grouped by task. Links are relative to this
 | [SDK_CODE_EXAMPLES.md](SDK_CODE_EXAMPLES.md) | Copy-paste SDK examples (auth, ingest, search, integrations) in multiple languages |
 | [openapi-spec.yaml](openapi-spec.yaml) | Machine-readable OpenAPI 3 spec for the whole REST surface (import into Postman/Insomnia) |
 | [API_GAPS.md](API_GAPS.md) | Known API coverage backlog (single-item GET gaps, intentionally-left entries) |
+| [EXQL_REFERENCE.md](EXQL_REFERENCE.md) | Full ExQL reference: sources, base search syntax, all pipes/operators/stats functions, field normalization, row limits, security notes, curated examples |
 
-> **ExQL search language.** The complete, always-current ExQL syntax reference and
-> examples are served **in-app** at `GET /api/exql/syntax` (also surfaced in the
-> Search UI's help panel). ExQL is a pipe-based query language — e.g.
+> **ExQL search language.** ExQL is a pipe-based query language — e.g.
 > `logs | search "failed password" | stats count by sourceIp | sort -count` — with
 > pipes including `search`, `where`, `stats`/`eventstats`, `dedup`, `sort`, `eval`,
 > `fields`, `head`/`limit`, `join`, `enrich`, and `ioclookup`, plus match operators
@@ -367,9 +366,12 @@ Every guide that ships with ExSIEM, grouped by task. Links are relative to this
 > `not_regex`. Prefixing any shortcut with `NOT` **excludes** rather than selects
 > (`logs NOT app:nginx last 1h`), including mixed forms such as
 > `app:nginx NOT app:apache`; `NOT tenant:` is refused, because that shortcut
-> picks a data source rather than comparing a value. Query the endpoint for the
-> authoritative, versioned grammar rather than duplicating it here so it never
-> drifts from the engine.
+> picks a data source rather than comparing a value. **[EXQL_REFERENCE.md](EXQL_REFERENCE.md)**
+> is the full write-up — every pipe, operator, stats function, source, and shortcut,
+> with worked examples. The complete, always-current grammar is still served
+> **in-app** at `GET /api/exql/syntax` (also surfaced in the Search UI's help
+> panel) and stays authoritative: if the reference doc and the running server
+> ever disagree, the live endpoint wins and the doc is stale, not the engine.
 
 ### Log ingestion & integration
 

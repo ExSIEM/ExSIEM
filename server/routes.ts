@@ -77,7 +77,8 @@ function reportKafkaPublishDrop(err: any, batchLen: number): void {
 import { setupLocalAuth, hashPassword, claimTotpCode } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck, detailedHealthCheck } from "./routes/health";
 import { prometheusMetrics } from "./routes/metrics";
-import productionSiemRoutes from "./routes/productionSiem";
+import productionSiemRoutes, { buildComplianceReport } from "./routes/productionSiem";
+import { normalizeComplianceFramework, sendComplianceReport } from "./complianceReportRender";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
@@ -104,7 +105,7 @@ import { batchLogWriter } from './batchLogWriter';
 import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
-import { executeExQL, validateExQL, detectUnknownSqlSource } from './exqlEngine';
+import { executeExQL, validateExQL, detectUnknownSqlSource, maskQuotedLiterals, queryHasExplicitTimeToken } from './exqlEngine';
 import { zeroResultConsistencyCheck } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
 import { ensureBladeAITable } from './bladeAI';
@@ -229,6 +230,9 @@ import { isAllowedFetchUrl, upload } from './routes/shared';
 import { registerOriRoutes } from './routes/ori';
 import { registerPlaybookRoutes } from './routes/playbooks';
 import { registerRetentionPolicyRoutes } from './routes/retentionPolicies';
+import { soarPlaybookListHandler, withPlaybookNames } from "./soarPlaybookList";
+import { calculatedRoiMetricsHandler } from "./routes/roiMetrics";
+import { getAllAgentsForTenant } from "./agentFleetQuery";
 import { registerCredentialMonitoringRoutes } from './routes/credentialMonitoring';
 import { registerPerformanceRoutes } from './routes/performance';
 import { registerThreatIntelRoutes } from './routes/threatIntel';
@@ -426,6 +430,17 @@ async function performAiLogSearch(query: string, filters: {
   source?: string;
   tenantId?: string | null;
   userId?: string | null;
+  // H-102-02 (Differential Hotfix Assessment, 2026-10-01): the page's "Search"
+  // tab promises "exact ExQL syntax, never a model" — but this function used
+  // to decide AI-vs-not from looksLikeExQL(query) alone, with no way for a
+  // caller to say which tab the request came from. Prose typed into that tab
+  // (anything that doesn't happen to match the ExQL heuristics) still called
+  // generateExQL() whenever the tenant had a model configured, silently
+  // breaking the tab's own promise. 'deterministic' refuses the AI branch
+  // outright, regardless of how the input looks; omitted/'interpreted'
+  // preserves the prior auto-detect behavior for every existing caller
+  // (the Ask AI tab, the API, sweeps) that never set it.
+  executionMode?: "deterministic" | "interpreted";
 }) {
   const startTime = Date.now();
   // null = superadmin (no tenant filter); empty string falls back to null too
@@ -442,7 +457,8 @@ async function performAiLogSearch(query: string, filters: {
   let exqlQuery: string;
   let aiGenerated: ExqlGenResult | null = null;
   const isExQL = looksLikeExQL(query);
-  if (!isExQL && tenantId) {
+  const aiAllowed = filters.executionMode !== "deterministic";
+  if (!isExQL && aiAllowed && tenantId) {
     try { aiGenerated = await generateExQL(query, tenantId, filters.userId); } catch { /* fall back */ }
   }
   if (isExQL) {
@@ -453,15 +469,30 @@ async function performAiLogSearch(query: string, filters: {
     exqlQuery = translateNaturalLanguageToExQL(query, filters);
   }
 
-  // Apply the Category/Source dropdown filters uniformly across all three query
-  // paths as ExQL base filters (e.g. `category:malware source:firewall`) — a
-  // documented ExQL construct. Only when not already present in the query, and
-  // skipping the "all"/"any" sentinels. Base filters precede any `| pipe`.
+  // Apply the Category/Source/Level dropdown filters uniformly across all three
+  // query paths as ExQL base filters (e.g. `category:malware source:firewall
+  // level:error`) — a documented ExQL construct. Only when not already present
+  // in the query, and skipping the "all"/"any" sentinel. Base filters precede
+  // any `| pipe`.
+  //
+  // CC-04 (Hotfix Bug Assessment, 2026-10-01): the page tells the analyst these
+  // shared controls "apply... regardless" of search mode, but level was never
+  // in this block — a typed ExQL query silently ignored the Level dropdown
+  // (category/source already were, see the fix that added this comment).
+  //
+  // M-102-02 (Differential Hotfix Assessment, 2026-10-01): these presence
+  // checks tested the raw exqlQuery string, so `message:"level:error"` read
+  // as "the query already specifies a level" from text sitting inside a
+  // quoted literal — and the REAL Level dropdown filter the analyst picked
+  // was silently dropped. Test the quote-masked copy instead.
   const _prefix: string[] = [];
   const _cat = filters.category?.trim();
   const _src = filters.source?.trim();
-  if (_cat && _cat !== "all" && _cat !== "any" && !/\bcategory:/i.test(exqlQuery)) _prefix.push(`category:${_cat}`);
-  if (_src && _src !== "all" && _src !== "any" && !/\bsource:/i.test(exqlQuery)) _prefix.push(`source:${_src}`);
+  const _lvl = filters.logLevel?.trim();
+  const _exqlQueryMasked = maskQuotedLiterals(exqlQuery);
+  if (_cat && _cat !== "all" && _cat !== "any" && !/\bcategory:/i.test(_exqlQueryMasked)) _prefix.push(`category:${_cat}`);
+  if (_src && _src !== "all" && _src !== "any" && !/\bsource:/i.test(_exqlQueryMasked)) _prefix.push(`source:${_src}`);
+  if (_lvl && _lvl !== "all" && !/\blevel:/i.test(_exqlQueryMasked)) _prefix.push(`level:${_lvl}`);
   if (_prefix.length) exqlQuery = `${_prefix.join(" ")} ${exqlQuery}`.trim();
 
   // FOCUSED-SEARCH-006 (v74 external validation): the analyst's explicit
@@ -474,7 +505,7 @@ async function performAiLogSearch(query: string, filters: {
   // and the generated query doesn't already bound the same way, strip any
   // model-emitted relative/named time token and append the canonical bounds.
   const _hasExplicitDates = !!(filters.startDate || filters.endDate);
-  if (aiGenerated && _hasExplicitDates && !/\b(after|before)\s/i.test(exqlQuery)) {
+  if (aiGenerated && _hasExplicitDates && !queryHasExplicitTimeToken(exqlQuery)) {
     exqlQuery = exqlQuery
       .replace(/\blast\s+\d+\s*\w+\b/gi, "")
       .replace(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/gi, "")
@@ -487,6 +518,46 @@ async function performAiLogSearch(query: string, filters: {
     exqlQuery = pipeIdx >= 0
       ? `${exqlQuery.slice(0, pipeIdx).trim()} ${_bounds.join(" ")} ${exqlQuery.slice(pipeIdx)}`.trim()
       : `${exqlQuery} ${_bounds.join(" ")}`.trim();
+  }
+
+  // CC-04 (Hotfix Bug Assessment, 2026-10-01): the explicit-dates-wins rule
+  // above only ever ran for AI-generated output. A typed ExQL query with NO
+  // time token of its own ran against the engine's own unbounded-scan
+  // default instead of either the Time Range dropdown or an explicit custom
+  // date window the page displays right beside the search bar. Unlike the
+  // AI-generated branch, a typed query's OWN time token — its author's
+  // deliberate choice — is never stripped or second-guessed here; this only
+  // fills in a window when the query specifies none at all.
+  //
+  // M-102-02 (Differential Hotfix Assessment, 2026-10-01): "none at all" used
+  // to mean only "no bare after/before and no numeric last Nh/d/w/m" — so
+  // `since:2026-01-01` (the colon shortcut) and a named range (`today`,
+  // `last week`, …) both read as "no time token", and the dropdown's `last
+  // Nd` got layered on top of the analyst's own explicit bound. The same raw
+  // test also fired on `message:"last 1h"`, a quoted literal with no time
+  // meaning at all. queryHasExplicitTimeToken() asks the real time parser —
+  // every form it recognizes counts, quote-aware, with no separate list to
+  // fall out of sync.
+  if (isExQL && !queryHasExplicitTimeToken(exqlQuery)) {
+    const _bounds: string[] = [];
+    if (_hasExplicitDates) {
+      if (filters.startDate) _bounds.push(`after ${filters.startDate}`);
+      if (filters.endDate) _bounds.push(`before ${filters.endDate}`);
+    } else if (filters.timeRange && filters.timeRange !== "custom" && filters.timeRange !== "all") {
+      // L-102-01 (Differential Hotfix Assessment, 2026-10-01): "all" is an
+      // explicit no-bound sentinel, the same way category/source/level treat
+      // "all"/"any" above — inject nothing. It used to fall through to
+      // `last ${timeRange}`, producing the malformed `last all` token; harmless
+      // only by accident (the time parser doesn't recognize it as a range, so
+      // the query stayed unbounded regardless), not by design.
+      _bounds.push(filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`);
+    }
+    if (_bounds.length) {
+      const pipeIdx = exqlQuery.indexOf("|");
+      exqlQuery = pipeIdx >= 0
+        ? `${exqlQuery.slice(0, pipeIdx).trim()} ${_bounds.join(" ")} ${exqlQuery.slice(pipeIdx)}`.trim()
+        : `${exqlQuery} ${_bounds.join(" ")}`.trim();
+    }
   }
 
   // Step 2: Execute via ExQL engine (parameterized, limited, safe)
@@ -799,6 +870,12 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
       // Custom date range from UI date pickers
       if (filters.startDate) parts.push(`after ${filters.startDate}`);
       if (filters.endDate)   parts.push(`before ${filters.endDate}`);
+    } else if (filters.timeRange === "all") {
+      // L-102-01: the same no-bound sentinel as the ExQL injection guard above
+      // — inject nothing, leaving the translated query genuinely unbounded,
+      // rather than the malformed `last all` token this used to produce (or a
+      // silent `last 24h` default, which would narrow what the analyst asked
+      // for).
     } else if (filters.timeRange && filters.timeRange !== "custom") {
       // Handle timeRange that already includes "last " prefix (e.g. "last 1h") or bare (e.g. "1h")
       const tr = filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`;
@@ -4888,8 +4965,12 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         staleAfterSecs = Number.isFinite(p) && p > 0 ? p : 300;
       } catch { staleAfterSecs = 300; }
     }
+    // getAllAgentsForTenant (server/agentFleetQuery.ts), not
+    // getAgents({ limit: 1000 }): the fleet tiles below fold over every row
+    // this returns, so a display-page cap here silently undercounted every
+    // tile but the total past 1000 agents.
     const [agentRows, totalAgents] = await Promise.all([
-      storage.getAgents(tenantId, { limit: 1000 }),
+      getAllAgentsForTenant(tenantId),
       storage.getAgentCount(tenantId),
     ]);
     const list = Array.isArray(agentRows) ? (agentRows as any[]) : [];
@@ -10310,6 +10391,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         .where(sql`${reportsTable.id} = ${id} AND ${reportsTable.tenantId} = ${tenantId}`)
         .limit(1);
       if (!report) return res.status(404).json({ message: "Report not found" });
+      const complianceFw = /^compliance$/i.test(String((report as any).type ?? "").trim()) ? normalizeComplianceFramework(req.query?.framework) : null;
 
       if (ext === "pdf") {
         // pdfkit IS bundled (reportGenerator.generateReport → Buffer); the old
@@ -10350,6 +10432,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           if (model.truncated) res.setHeader("X-Export-Truncated", "true");
           return res.send(vpdf);
         }
+        if (complianceFw) return sendComplianceReport(res, "pdf", await buildComplianceReport(tenantId, complianceFw), { tenantName: (tenant as any)?.name || tenantId, generatedBy: req.user?.claims?.sub ?? req.user?.id ?? "system" });
         const pdfKey = `${tenantId}:${id}`;
         const cachedPdf = reportPdfCache.get(pdfKey);
         let pdf: Buffer;
@@ -10422,6 +10505,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
+      if (complianceFw) return sendComplianceReport(res, ext === "json" ? "json" : "csv", await buildComplianceReport(tenantId, complianceFw));
       let rows: any[] = [];
       let columns: string[] = [];
       // Whether the underlying fetch hit its row cap (more rows exist than were
@@ -10745,6 +10829,11 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/logs/ai-search", searchRateLimiter, isAuthenticated, apiLimiter, exqlInFlightCap, requireAnalyst, enforceTenantIsolation, async (req, res) => {
     try {
       const { query, timeRange, startDate, endDate, logLevel, category, source, tenantId } = req.body;
+      // H-102-02: the "Search" tab sends this explicitly to refuse the AI
+      // branch outright — any other value (or its absence) leaves the
+      // existing auto-detect behavior untouched for every other caller.
+      const executionMode: "deterministic" | "interpreted" | undefined =
+        req.body?.executionMode === "deterministic" ? "deterministic" : undefined;
 
       if (!query || typeof query !== "string") {
         return res.status(400).json({ message: "Search query is required" });
@@ -10866,6 +10955,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         const validTenants = await db.select({ id: tenantsTable.id, name: tenantsTable.name })
           .from(tenantsTable).where(inArray(tenantsTable.id, ids));
         if (validTenants.length === 0) return res.status(400).json({ message: "No matching tenants" });
+        // M-102-07 (Differential Hotfix Assessment, 2026-10-01): `WHERE id IN
+        // (...)` makes no row-order guarantee — Postgres returns these in
+        // whatever order its own scan finds them, not the order `ids` names
+        // (the client's own selection order, sent verbatim as tenantIds =
+        // Array.from(selectedTenants)). "The first swept tenant" below —
+        // the one AI translation resolves against, and tenantCounts[0] in the
+        // response — must be the SAME tenant the client's own
+        // aiAvailabilityTenantHint() names by the identical rule
+        // (Array.from(selectedTenants)[0]); otherwise the cached availability
+        // answer and the sweep's actual AI resolution can silently disagree
+        // about which tenant is "first". Re-sort to match the client's order.
+        validTenants.sort((a: { id: string }, b: { id: string }) => ids.indexOf(a.id) - ids.indexOf(b.id));
 
         // Resolve natural language to ExQL ONCE, so every tenant runs the SAME
         // query (a sweep is a controlled experiment — per-tenant translations
@@ -10874,9 +10975,29 @@ Be specific, actionable, and concise. Use security terminology.`;
         const sweepStart = Date.now();
         const sweepUserId = (req as any).user?.id ?? (req as any).user?.claims?.sub;
         let sweepQuery = query.trim();
-        if (!looksLikeExQL(sweepQuery)) {
+        // H-102-02: a sweep launched from the deterministic Search tab must
+        // honor that tab's "never a model" promise exactly like the
+        // single-tenant path below — skip generateExQL entirely and go
+        // straight to the same heuristic translator used on AI failure.
+        if (!looksLikeExQL(sweepQuery) && executionMode === "deterministic") {
+          sweepQuery = translateNaturalLanguageToExQL(sweepQuery, { timeRange, logLevel });
+        } else if (!looksLikeExQL(sweepQuery)) {
           try {
-            const gen = await generateExQL(sweepQuery, (req as any).tenantId ?? validTenants[0].id, sweepUserId);
+            // H-102-02 follow-on (found while gating this fix): this used to
+            // read `(req as any).tenantId ?? validTenants[0].id`. For a
+            // superadmin — the only caller who reaches a multi-tenant sweep
+            // without per-tenant grants — enforceTenantIsolation resolves
+            // req.tenantId to the shared DEFAULT tenant, never null (null is
+            // reserved for the explicit "All tenants" selector). That default
+            // is truthy, so the `??` fallback never ran: every superadmin NL
+            // sweep resolved its AI model against the unrelated default
+            // tenant's configuration instead of any tenant actually being
+            // swept, silently falling back to the heuristic translator unless
+            // that default tenant happened to have its own model configured.
+            // The swept set has no single "owner" tenant to defer to — always
+            // resolve against the first swept tenant, the same one every
+            // other per-tenant receipt already treats as representative.
+            const gen = await generateExQL(sweepQuery, validTenants[0].id, sweepUserId);
             if (gen) sweepQuery = gen.exql;
             else sweepQuery = translateNaturalLanguageToExQL(sweepQuery, { timeRange, logLevel });
           } catch {
@@ -10895,6 +11016,7 @@ Be specific, actionable, and concise. Use security terminology.`;
               source: typeof source === "string" ? source : undefined,
               tenantId: t.id,
               userId: sweepUserId,
+              executionMode,
             });
             return { tenant: t, result: r, error: null as string | null };
           } catch (e: any) {
@@ -10905,29 +11027,94 @@ Be specific, actionable, and concise. Use security terminology.`;
         const merged = perTenant.flatMap(({ tenant, result }) =>
           ((result?.logs ?? []) as any[]).map((l) => ({ ...l, tenantId: l.tenantId ?? tenant.id })));
         merged.sort((a, b) => new Date(b.timestamp ?? 0).getTime() - new Date(a.timestamp ?? 0).getTime());
+        // H-101-01 (Hotfix Bug Assessment, 2026-10-01): performAiLogSearch already
+        // builds a canonical per-tenant receipt (executed ExQL, origin, reliability,
+        // fallback reason, aggregate fallback evidence) — the sweep used to keep
+        // only `logs` and `totalCount` from it and discard the rest, then hardcode
+        // the rollup below as `hotStoreFallback: false, fallbackReason: null`
+        // regardless of what actually happened. A superadmin's authorized sweep
+        // could show evidence-store substitutes or an unverified aggregate zero as
+        // ordinary direct-query output. Preserving the receipt here is what lets
+        // the rollup be DERIVED, not asserted, and lets the UI warn per tenant.
         const tenantCounts = perTenant.map(({ tenant, result, error }) => ({
           tenantId: tenant.id,
           tenantName: tenant.name,
           count: result?.totalCount ?? 0,
           error,
+          exqlQuery: result?.exqlQuery ?? sweepQuery,
+          queryOrigin: result?.queryOrigin ?? null,
+          reliability: result ? (result.reliability ?? "direct") : null,
+          hotStoreFallback: result?.hotStoreFallback ?? false,
+          fallbackReason: result?.fallbackReason ?? null,
+          ...(result?.aggregateFallbackEvidence ? { aggregateFallbackEvidence: result.aggregateFallbackEvidence } : {}),
         }));
         const sweepTotal = tenantCounts.reduce((n, t) => n + t.count, 0);
         const tenantsWithHits = tenantCounts.filter((t) => t.count > 0).length;
+        // Sweep-level reliability is the WORST case across tenants, never a
+        // hardcoded "direct" — a reader of only the top-line summary must not be
+        // told a sweep containing a fallback or unverified-zero tenant is clean.
+        // "partial" (a tenant leg never ran at all) outranks unverified-zero
+        // (no risk conclusion possible for those rows) outranks fallback (rows
+        // are evidence-store substitutes) outranks direct.
+        //
+        // M-102-04 (Differential Hotfix Assessment, 2026-10-01): a thrown
+        // tenant leg becomes `{ result: null, error }`, so `t.reliability` is
+        // null for it — and `if (t.reliability && …)` is false for null,
+        // which SKIPPED that tenant in this ranking entirely. A sweep where
+        // one tenant errored out (auth failure, a refused query, a timeout)
+        // and every other tenant was a clean direct hit rolled up as
+        // sweep-level "direct": the one tenant that was never actually
+        // searched was invisible to the only signal a reader of the top-line
+        // summary sees. An errored leg now ranks as "partial" — ahead of
+        // every other state, since "some tenant wasn't searched" is a worse
+        // guarantee than "every tenant was searched but some result needs
+        // scrutiny".
+        const RELIABILITY_RANK: Record<string, number> = { partial: 3, "unverified-zero": 2, fallback: 1, direct: 0 };
+        let sweepReliability: "direct" | "fallback" | "unverified-zero" | "partial" = "direct";
+        for (const t of tenantCounts) {
+          const rank = t.error ? "partial" : t.reliability;
+          if (rank && (RELIABILITY_RANK[rank] ?? 0) > RELIABILITY_RANK[sweepReliability]) {
+            sweepReliability = rank as typeof sweepReliability;
+          }
+        }
+        const sweepHotStoreFallback = tenantCounts.some((t) => t.hotStoreFallback);
+        // Fallback REASON has different remedies ("retry" vs "rewrite the query"),
+        // so when tenants disagree the more actionable one wins: query-rewrite
+        // means retrying is useless for at least one of them.
+        let sweepFallbackReason: "indexing-lag" | "query-rewrite" | null = null;
+        for (const t of tenantCounts) {
+          if (t.fallbackReason === "query-rewrite") { sweepFallbackReason = "query-rewrite"; break; }
+          if (t.fallbackReason === "indexing-lag") sweepFallbackReason = "indexing-lag";
+        }
+        // M-102-03 (Differential Hotfix Assessment, 2026-10-01): the top-level
+        // query/exqlQuery used to be `sweepQuery` — the PRE-EXECUTION text,
+        // resolved before performAiLogSearch injects the shared category/
+        // level/time-range base filters each leg actually ran with. A
+        // superadmin sweeping `category:auth level:error logs INCIDENT last
+        // 7d` saw the top-level receipt (and everything downstream that reads
+        // it — the client's drill-down re-run, case-evidence attachment)
+        // answer with the bare, uninjected `logs INCIDENT`. Every tenant runs
+        // the identical resolved query by design (same base filters, same
+        // time bounds), so any one successful leg's own executed exqlQuery is
+        // the sweep's real answer; sweepQuery survives only as the fallback
+        // for the (pathological) case where every leg errored.
+        const executedSweepQuery = tenantCounts.find((t) => !t.error && t.exqlQuery)?.exqlQuery ?? sweepQuery;
         return res.json({
           sweep: true,
           logs: merged.slice(0, 200),
           totalCount: sweepTotal,
           tenantCounts,
           executionTime: Date.now() - sweepStart,
-          query: sweepQuery,
-          exqlQuery: sweepQuery,
+          query: executedSweepQuery,
+          exqlQuery: executedSweepQuery,
           aiSummary: `Sweep across ${validTenants.length} tenant(s): ${sweepTotal} matching event(s); ${tenantsWithHits} tenant(s) had hits.`,
           naturalLanguage: !looksLikeExQL(query),
           queryOrigin: "sweep",
           warnings: perTenant.flatMap(({ tenant, result }) =>
             ((result?.warnings ?? []) as string[]).map((w) => `[${tenant.name}] ${w}`)).slice(0, 20),
-          hotStoreFallback: false,
-          fallbackReason: null,
+          hotStoreFallback: sweepHotStoreFallback,
+          fallbackReason: sweepFallbackReason,
+          reliability: sweepReliability,
         });
       }
 
@@ -10948,6 +11135,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         source:   typeof source   === "string" ? source   : undefined,
         tenantId: effectiveSearchTenantId, // enforced tenant ID, or null when a verified superadmin asked for the aggregate view
         userId: (req as any).user?.id ?? (req as any).user?.claims?.sub, // per-user model ACL
+        executionMode,
       });
 
       res.json(searchResult);
@@ -17979,16 +18167,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // SOAR PLAYBOOKS API
   // ==========================================
 
-  app.get("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const playbooks = await storage.getSoarPlaybooks(tenantId);
-      res.json(playbooks);
-    } catch (error: any) {
-      routeLog.error(`Error fetching playbooks: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch playbooks" });
-    }
-  });
+  app.get("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, soarPlaybookListHandler);
 
   // Registered BEFORE /:id so "stats" is not matched as a playbook id.
   //
@@ -18008,7 +18187,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           COUNT(*) FILTER (WHERE COALESCE(execution_count,0) = 0)::int AS never_run,
           COALESCE(SUM(execution_count), 0)::int                     AS total_executions,
           COALESCE(SUM(success_count), 0)::int                       AS total_successes,
-          COALESCE(SUM(failure_count), 0)::int                       AS total_failures
+          COALESCE(SUM(failure_count), 0)::int                       AS total_failures,
+          ARRAY(SELECT DISTINCT category FROM soar_playbooks WHERE tenant_id = ${tenantId} AND category <> '' ORDER BY 1) AS categories
         FROM soar_playbooks
         WHERE tenant_id = ${tenantId}
       `);
@@ -18026,6 +18206,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         totalExecutions,
         totalSuccesses,
         totalFailures: Number(r.total_failures) || 0,
+        categories: Array.isArray(r.categories) ? r.categories.map(String) : [],
         successRate: totalExecutions > 0 ? Math.round((totalSuccesses / totalExecutions) * 100) : 0,
       });
     } catch (error: any) {
@@ -18867,10 +19048,10 @@ Be specific, actionable, and concise. Use security terminology.`;
           .where(and(...conds))
           .orderBy(desc(soarPlaybookExecutions.createdAt))
           .limit(status && !caseId && !entityId ? 1000 : 100);
-        return res.json(rows);
+        return res.json(await withPlaybookNames(rows));
       }
       const executions = await storage.getSoarPlaybookExecutions(playbookId, tenantId);
-      res.json(executions);
+      res.json(await withPlaybookNames(executions));
     } catch (error: any) {
       routeLog.error(`Error fetching executions: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch executions" });
@@ -19477,269 +19658,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.get("/api/calculated-roi-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const periodType = (req.query.periodType as string) || "monthly";
-      
-      const now = new Date();
-      let periodStart: Date;
-      
-      switch (periodType) {
-        case "daily":
-          periodStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-          break;
-        case "weekly":
-          periodStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-          break;
-        case "monthly":
-          periodStart = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-          break;
-        case "quarterly":
-          periodStart = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-          break;
-        case "yearly":
-          periodStart = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
-          break;
-        default:
-          periodStart = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-      }
-      
-      const offenses = await storage.getOffenses(tenantId);
-
-      // Real log volume for the period. `logsProcessed` below used to be
-      // `totalOffenses * 1000` — a made-up multiplier that reported 5,000 logs
-      // processed for a tenant with five offenses, regardless of how much this
-      // tenant had actually ingested.
-      let logsProcessedCount = 0;
-      try {
-        const logCountRes = await db.execute(sql`
-          SELECT COUNT(*)::bigint AS n
-          FROM security_logs
-          WHERE tenant_id = ${tenantId} AND timestamp >= ${periodStart}
-        `);
-        logsProcessedCount = Number((logCountRes.rows as any[])[0]?.n ?? 0);
-      } catch { /* leave at 0 if the count is unavailable */ }
-
-      const periodOffenses = (offenses || []).filter((o: any) => {
-        const timestamp = o.createdAt || o.firstSeen;
-        return timestamp && new Date(timestamp) >= periodStart;
-      });
-      
-      const resolvedOffenses = periodOffenses.filter((o: any) => 
-        o.status === "resolved" || o.status === "closed"
-      );
-      const falsePositiveOffenses = periodOffenses.filter((o: any) => 
-        o.status === "false_positive"
-      );
-      
-      // ── ROI assumptions: configuration, not measurement ─────────────────
-      //
-      // Every dollar figure below rests on inputs no operator ever supplied:
-      // a $75/hr analyst rate, 2 hours saved per automated response, a $500/day
-      // platform cost, "15% of resolved offenses would each have drawn a $30,000
-      // fine", and a per-category breach-cost table. The counts in this handler
-      // (threats blocked, logs processed, MTTD/MTTR) are genuinely measured; the
-      // MONEY was invented and then shipped under
-      // `dataSource: "calculated_from_platform_data"`, which is exactly the label
-      // that makes a reader trust it. These are the numbers that end up in a
-      // board deck justifying spend.
-      //
-      // The conversions are org-specific and can only come from the operator, so
-      // they are read from configuration. When they are absent the endpoint still
-      // returns every real operational metric and reports the dollar fields as
-      // null with `assumptionsConfigured: false`, instead of manufacturing a
-      // number that looks measured.
-      const num = (v: string | undefined) => {
-        const n = v == null ? NaN : Number(v);
-        return Number.isFinite(n) && n >= 0 ? n : null;
-      };
-      const ANALYST_HOURLY_USD   = num(process.env.ROI_ANALYST_HOURLY_USD);
-      const HOURS_PER_RESPONSE   = num(process.env.ROI_HOURS_PER_RESPONSE);
-      const PLATFORM_COST_DAY_USD = num(process.env.ROI_PLATFORM_COST_PER_DAY_USD);
-      const AVG_INCIDENT_COST_USD = num(process.env.ROI_AVG_INCIDENT_COST_USD);
-      const assumptionsConfigured =
-        ANALYST_HOURLY_USD !== null && HOURS_PER_RESPONSE !== null &&
-        PLATFORM_COST_DAY_USD !== null && AVG_INCIDENT_COST_USD !== null;
-
-      const threatCosts: Record<string, number> = {
-        "malware": 25000,
-        "ransomware": 4620000,
-        "data_breach": 4450000,
-        "phishing": 14800,
-        "unauthorized_access": 50000,
-        "dos": 50000,
-        "ddos": 50000,
-        "insider_threat": 15380000,
-        "intrusion": 100000,
-        "data_exfil": 500000,
-        "policy_violation": 5000,
-        "reconnaissance": 1000,
-        "other": 10000,
-      };
-      
-      let estimatedDamagePreventedUsd: number | null = 0;
-      let malwareIncidentsBlocked = 0;
-      let phishingAttacksBlocked = 0;
-      let dataBreachesPreventedEstimate = 0;
-      
-      for (const offense of resolvedOffenses) {
-        const category = (offense.category || "other").toLowerCase();
-        const baseCost = threatCosts[category] || threatCosts["other"];
-        const severityMultiplier = offense.severity === "critical" ? 2 : 
-                                   offense.severity === "high" ? 1.5 : 
-                                   offense.severity === "medium" ? 1 : 0.5;
-        // Only accumulate when the operator supplied a conversion basis; the
-        // per-category breach-cost table below is an industry-report figure, not
-        // a measurement of THIS organisation.
-        if (assumptionsConfigured) estimatedDamagePreventedUsd += baseCost * severityMultiplier;
-        
-        if (category === "malware" || category === "ransomware") {
-          malwareIncidentsBlocked++;
-        }
-        if (category === "phishing") {
-          phishingAttacksBlocked++;
-        }
-        if (category === "data_breach" || category === "data_exfil") {
-          dataBreachesPreventedEstimate++;
-        }
-      }
-      
-      if (!assumptionsConfigured) estimatedDamagePreventedUsd = null;
-
-      const automatedResponsesCount = resolvedOffenses.length;
-      
-      // Hours saved and the analyst rate are operator inputs, not observations:
-      // "2 hours per automated response" and "$75/hr" were hardcoded here.
-      const manualHoursSaved = assumptionsConfigured
-        ? automatedResponsesCount * (HOURS_PER_RESPONSE as number) : null;
-      const staffTimeSavedUsd = assumptionsConfigured
-        ? (manualHoursSaved as number) * (ANALYST_HOURLY_USD as number) : null;
-      
-      let totalMttdMinutes = 0;
-      let totalMttrMinutes = 0;
-      let mttdCount = 0;
-      let mttrCount = 0;
-      
-      for (const offense of periodOffenses) {
-        // Parse createdAt once per offense — it's used by both the MTTD
-        // (firstSeen → createdAt) and MTTR (createdAt → resolvedAt)
-        // computations below, so the prior code constructed it twice
-        // for every offense that had both timestamps.
-        const createdMs = offense.createdAt ? new Date(offense.createdAt).getTime() : NaN;
-        if (offense.firstSeen && !isNaN(createdMs)) {
-          const detectTime = (createdMs - new Date(offense.firstSeen).getTime()) / 60000;
-          if (detectTime > 0 && detectTime < 10000) {
-            totalMttdMinutes += detectTime;
-            mttdCount++;
-          }
-        }
-        if (!isNaN(createdMs) && offense.resolvedAt) {
-          const respondTime = (new Date(offense.resolvedAt).getTime() - createdMs) / 60000;
-          if (respondTime > 0 && respondTime < 100000) {
-            totalMttrMinutes += respondTime;
-            mttrCount++;
-          }
-        }
-      }
-      
-      // null when nothing in the period has a measurable time. These used to fall
-      // back to 5.0 and 15.0 minutes, which the ROI dashboard rendered next to a
-      // hardcoded "99.9% faster" badge against a 197-day industry average — so a
-      // tenant that had never detected or resolved an offense was shown as
-      // outperforming the industry by three orders of magnitude.
-      const meanTimeToDetectMinutes = mttdCount > 0 ?
-        Math.round((totalMttdMinutes / mttdCount) * 10) / 10 : null;
-      const meanTimeToRespondMinutes = mttrCount > 0 ?
-        Math.round((totalMttrMinutes / mttrCount) * 10) / 10 : null;
-      
-      const totalOffenses = periodOffenses.length;
-      const falsePositiveCount = falsePositiveOffenses.length;
-      const falsePositivesReduced = totalOffenses > 0 ? 
-        Math.round(((totalOffenses - falsePositiveCount) / totalOffenses) * 100) : 0;
-      
-      const periodMultiplier = periodType === "daily" ? 1 :
-                               periodType === "weekly" ? 7 :
-                               periodType === "monthly" ? 30 :
-                               periodType === "quarterly" ? 90 : 365;
-      // All money is null unless the operator configured the conversions.
-      const platformCostUsd = assumptionsConfigured
-        ? Math.round(PLATFORM_COST_DAY_USD! * periodMultiplier) : null;
-
-      // The old formula asserted that 15% of resolved offenses would EACH have
-      // drawn a $30,000 regulatory fine — a claim about the operator's regulator,
-      // invented in this file. There is no honest way to derive it here, so it is
-      // reported as null rather than guessed.
-      const estimatedFinesPreventedUsd: number | null = null;
-      // Gross value the platform delivered — damage avoided + staff time saved +
-      // fines avoided. This is what the "Total Value Delivered" card shows; it is
-      // never negative. `totalRoiUsd` below stays NET (value minus platform cost)
-      // for true ROI math, but a fresh install with no activity would otherwise
-      // render the green value card as a negative dollar amount (looked broken).
-      const grossValueDeliveredUsd = assumptionsConfigured
-        ? (estimatedDamagePreventedUsd ?? 0) + (staffTimeSavedUsd ?? 0) : null;
-      const totalRoiUsd = assumptionsConfigured
-        ? (estimatedDamagePreventedUsd ?? 0) + (staffTimeSavedUsd ?? 0) - (platformCostUsd ?? 0) : null;
-      const roiPercentage = assumptionsConfigured && (platformCostUsd ?? 0) > 0
-        ? Math.round(((totalRoiUsd ?? 0) / (platformCostUsd as number)) * 100) : null;
-      
-      const metrics = {
-        periodType,
-        periodStart: periodStart.toISOString(),
-        periodEnd: now.toISOString(),
-        // "Threats Blocked" must count only genuine, dispositioned threats.
-        // false_positive offenses were determined NOT to be threats — folding
-        // them in inflated this security-value card (they are already surfaced
-        // separately as `falsePositivesReduced`). Every dollar figure in this
-        // handler already excludes FPs; this now matches.
-        threatsBlocked: resolvedOffenses.length,
-        estimatedDamagePreventedUsd,
-        malwareIncidentsBlocked,
-        phishingAttacksBlocked,
-        dataBreachesPreventedEstimate,
-        automatedResponsesCount,
-        manualHoursSaved,
-        meanTimeToDetectMinutes,
-        meanTimeToRespondMinutes,
-        falsePositivesReduced,
-        // Both of these were magic ratios (one audit per 90 days; 15% of resolved
-        // offenses are "violations prevented") with no basis in anything the
-        // platform observed.
-        complianceAuditsSupported: null,
-        complianceViolationsPrevented: null,
-        estimatedFinesPrevented: estimatedFinesPreventedUsd,
-        logsProcessed: logsProcessedCount,
-        alertsGenerated: totalOffenses,
-        offensesInvestigated: periodOffenses.length,
-        incidentsResolved: resolvedOffenses.length,
-        platformCostUsd,
-        staffTimeSavedUsd,
-        grossValueDeliveredUsd,
-        totalRoiUsd,
-        roiPercentage,
-        // Say plainly which half is measured. The counts above are; the dollar
-        // conversions are only present when the operator configured them.
-        dataSource: "counts_measured_from_platform_data",
-        assumptionsConfigured,
-        assumptions: assumptionsConfigured ? {
-          analystHourlyUsd: ANALYST_HOURLY_USD,
-          hoursPerAutomatedResponse: HOURS_PER_RESPONSE,
-          platformCostPerDayUsd: PLATFORM_COST_DAY_USD,
-          avgIncidentCostUsd: AVG_INCIDENT_COST_USD,
-          note: "Operator-supplied conversions (ROI_* env). Dollar figures are estimates derived from these, not measurements.",
-        } : null,
-        assumptionsNote: assumptionsConfigured ? undefined :
-          "Dollar figures are unavailable: set ROI_ANALYST_HOURLY_USD, ROI_HOURS_PER_RESPONSE, " +
-          "ROI_PLATFORM_COST_PER_DAY_USD and ROI_AVG_INCIDENT_COST_USD to enable them. " +
-          "All counts and timings above are measured.",
-      };
-      
-      res.json(metrics);
-    } catch (error: any) {
-      routeLog.error(`Error calculating ROI metrics: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to calculate ROI metrics" });
-    }
-  });
+  app.get("/api/calculated-roi-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, calculatedRoiMetricsHandler);
 
   // ==========================================
   // DARK WEB & CREDENTIAL MONITORING API

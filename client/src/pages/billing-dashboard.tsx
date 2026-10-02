@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { RoleGuard } from "@/components/RoleGuard";
@@ -57,6 +58,8 @@ interface UsageMetrics {
   activeUsers: number;
   alertsGenerated: number;
   reportsGenerated: number;
+  /** The window the figures cover, from the server ("Last 30 days", "Last month", …). */
+  periodLabel: string;
 }
 
 interface BillingInfo {
@@ -122,8 +125,10 @@ export default function BillingDashboard() {
     // alertsGenerated, so storageUsedGb / aiQueriesUsed / activeUsers /
     // reportsGenerated were always 0. /api/billing/usage computes the real usage
     // (logs, AI, users, storage, alerts) live — map its fields onto the tiles' shape.
-    queryKey: ["/api/billing/usage"],
+    queryKey: ["/api/billing/usage", selectedPeriod],
+    queryFn: () => apiJson<any>(`/api/billing/usage?period=${encodeURIComponent(selectedPeriod)}`),
     select: (d: any): UsageMetrics => ({
+      periodLabel:     d?.periodLabel ?? "Last 30 days",
       logsProcessed:   d?.logsIngested ?? 0,
       // `?? 0` turned "storage could not be measured" into "0 GB used" — on a
       // BILLING dashboard, where a zero is a claim about what the customer owes.
@@ -146,7 +151,7 @@ export default function BillingDashboard() {
   // so every usage chart rendered a permanently-zero bar. /api/billing/usage
   // (already fetched above as usageMetrics) carries the real 30-day counts.
   const usageHistory = usageMetrics ? [
-    { month: "Current", logs: usageMetrics.logsProcessed || 0, storage: usageMetrics.storageUsedGb || 0, ai: usageMetrics.aiQueriesUsed || 0, cost: 0 },
+    { month: usageMetrics.periodLabel, logs: usageMetrics.logsProcessed || 0, storage: usageMetrics.storageUsedGb || 0, ai: usageMetrics.aiQueriesUsed || 0, cost: 0 },
   ] : [];
 
   // Share of measured usage across categories, normalised so the legend always
@@ -509,6 +514,9 @@ export default function BillingDashboard() {
           </TabsContent>
 
           <TabsContent value="usage" className="space-y-6">
+            <p className="text-sm text-muted-foreground" data-testid="usage-period-label">
+              Usage for {usageMetrics?.periodLabel ?? "the selected period"}
+            </p>
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
               <Card>
                 <CardContent className="p-4 text-center">
@@ -525,7 +533,7 @@ export default function BillingDashboard() {
                   <p className="text-2xl font-bold text-foreground">
                     {usageMetrics?.storageUsedGb == null ? "—" : `${usageMetrics.storageUsedGb} GB`}
                   </p>
-                  <p className="text-xs text-muted-foreground">Storage Used</p>
+                  <p className="text-xs text-muted-foreground">Log table on disk (all tenants)</p>
                 </CardContent>
               </Card>
               <Card>

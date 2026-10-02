@@ -2101,5 +2101,11 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1190", desc: "…and kubectl proxy bound to every interface, which exposes the whole API unauthenticated", line: "<13>Sep 28 10:04:00 k8s1 kubectl: kubectl proxy --address=0.0.0.0 --accept-hosts=.* --port=8001 by jdoe" },
   { technique: "T1567.002", desc: "Customer data uploaded to a PERSONAL Gmail tenant, which the proxy tags as such", line: "<13>Sep 28 10:00:00 proxy1 netskope: user=jdoe@corp.example activity=Upload app=\"Gmail\" instance_id=personal url=https://mail.google.com/mail/u/1/?compose=new object=customers.xlsx numbytes=2097152 action=allow" },
   { technique: "T1567.002", desc: "…and the same through a proxy that names the destination identity outright", line: "<13>Sep 28 10:01:00 proxy1 zscaler: user=jdoe@corp.example action=Allowed urlcategory=\"Web Mail\" url=\"mail.google.com/mail/u/1\" appname=\"Gmail\" login=jdoe@gmail.com reqsize=4194304" },
-  { technique: "T1048.003", desc: "…and an 8 MB attachment mailed from the corporate server to the employee's own address", line: "<13>Sep 28 10:02:00 mail1 postfix/smtp: 4B2C1: to=<jdoe@gmail.com>, relay=gmail-smtp-in.l.google.com[142.250.1.1]:25, status=sent (250 OK) size=8388608" },
+  { technique: "T1048.003", desc: "…and a message from the corporate server to the employee's own address, where the MTA names both halves on one line", line: "<13>Sep 28 10:02:00 mail1 sendmail[1236]: 4B2C1: to=<jdoe@gmail.com>, ctladdr=<jdoe@corp.example> (1000/1000), delay=00:00:01, mailer=esmtp, relay=gmail-smtp-in.l.google.com. [142.250.1.1], dsn=2.0.0, stat=Sent" },
+
+  // The two records that name the SENDER of a message. The rule that counts
+  // outbound volume per user was counting the delivery record, which names the
+  // recipient — so on postfix it counted per recipient and could never fire.
+  { technique: "T1048", desc: "An authenticated submission, which is where the sending account is named", line: "<22>Oct  1 09:00:00 mail1 postfix/smtpd[1234]: 4B2C1: client=ws07.corp.example[10.0.0.5], sasl_method=PLAIN, sasl_username=jdoe@corp.example" },
+  { technique: "T1048", desc: "…and the queue entry, which names the envelope sender and the size", line: "<22>Oct  1 09:00:01 mail1 postfix/qmgr[1235]: 4B2C1: from=<jdoe@corp.example>, size=8388608, nrcpt=1 (queue active)" },
 ];

@@ -190,7 +190,23 @@ function collectFileToMount(): { fileToMounts: Map<string, string[]>; bareMounts
 
   // Step 1: for each mount, locate the var declaration first IN THE SAME FILE,
   // else search for an `import varName from "..."` in the mount's file.
-  const importHits = scan("server", /import\s+(\w+)\s+from\s+["']([^"']+)["']/);
+  // Also matches the combined default+named form `import varName, { X } from
+  // "..."` (e.g. `import productionSiemRoutes, { buildComplianceReport } from
+  // "./routes/productionSiem"`) — without the optional group, every route in
+  // that file was unreachable by prefix resolution and reported as a dead
+  // link although `app.use('/api/siem', productionSiemRoutes)` mounts them
+  // live (Q-101-01, Hotfix Bug Assessment 2026-10-01: 47 false positives,
+  // 6 confirmed live by direct HTTP request).
+  // Step 1: for each mount, locate the var declaration first IN THE SAME FILE,
+  // else search for an `import varName from "..."` in the mount's file.
+  // Also matches the combined default+named form `import varName, { X } from
+  // "..."` (e.g. `import productionSiemRoutes, { buildComplianceReport } from
+  // "./routes/productionSiem"`) — without the optional group, every route in
+  // that file was unreachable by prefix resolution and reported as a dead
+  // link although `app.use('/api/siem', productionSiemRoutes)` mounts them
+  // live (Q-101-01, Hotfix Bug Assessment 2026-10-01: 47 false positives,
+  // 6 confirmed live by direct HTTP request).
+  const importHits = scan("server", /import\s+(\w+)\s*(?:,\s*\{[^}]*\})?\s+from\s+["']([^"']+)["']/);
   const routerDeclHits = scan("server", /(?:const|let)\s+(\w+)\s*=\s*(?:express\.)?Router\(\)/);
 
   for (const h of mountHits) {

@@ -168,7 +168,13 @@ export function jsonFallbackFields(obj: any): JsonFallbackFields {
       ?? obj?.req?.remoteAddress ?? obj?.req?.ip ?? obj?.req?.connection?.remoteAddress
       ?? obj?.request?.remote_address ?? obj?.request?.clientIp ?? obj?.request?.remote_ip
       ?? obj?.httpRequest?.remoteIp ?? obj?.httpRequest?.clientIp
-      ?? (typeof obj?.user === "object" ? (obj.user.ip_address ?? obj.user.ip) : undefined)
+      // `typeof null === "object"`, so this guard used to let `"user": null`
+      // through and then dereference it — the one place in the parser library
+      // that tested for an object without also testing for null. It threw
+      // inside the generic reader, which is the LAST thing standing between a
+      // record and `raw`: a Gurucul line whose `user` arrived null lost its
+      // vendor parser to the throw and then lost the salvage to this one.
+      ?? (obj?.user !== null && typeof obj?.user === "object" ? (obj.user.ip_address ?? obj.user.ip) : undefined)
       ?? obj?.Properties?.ClientIP ?? obj?.properties?.clientIP ?? obj?.properties?.clientIp
       ?? obj?.properties?.callerIpAddress ?? obj?.properties?.sourceIPAddress
       ?? obj?.request?.headers?.["x-forwarded-for"] ?? obj?.request?.headers?.["X-Forwarded-For"]

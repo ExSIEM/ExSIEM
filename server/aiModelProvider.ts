@@ -42,6 +42,13 @@ interface AIClientConfig {
   modelName: string;
   modelType: string;
   systemPrompt?: string;
+  // The resolved row's own id in ai_models — present only when this config came
+  // from a tenant-stored model (not the ANTHROPIC_API_KEY/OPENAI_API_KEY
+  // environment fallback, which has no such row). Lets a caller that needs to
+  // know whether THIS SPECIFIC model is healthy — not just resolvable — read
+  // its own ai_model_status row (M-102-06) without re-running the whole
+  // assignment/ACL resolution a second time.
+  modelId?: string;
 }
 
 const openaiClientCache = new Map<string, { client: OpenAI; expiry: number }>();
@@ -539,7 +546,8 @@ export class AIModelProvider {
             temperature: assignment.temperature ?? model.temperature ?? 0.7,
             modelName: model.displayName,
             modelType: model.modelType,
-            systemPrompt: assignment.systemPrompt
+            systemPrompt: assignment.systemPrompt,
+            modelId: model.id,
           };
         }
       }
@@ -615,7 +623,8 @@ export class AIModelProvider {
           // tasks), not an absent one — || silently ran those models at 0.7.
           temperature: model.temperature ?? 0.7,
           modelName: model.displayName,
-          modelType: model.modelType
+          modelType: model.modelType,
+          modelId: model.id,
         };
       }
 

@@ -24,7 +24,8 @@ import { SecurityEvents, apiLimiter, assertTenantAccess, auditLog, enforceTenant
 import { storage } from "../storage";
 import { insertAiModelSchema } from "@shared/schema";
 import { claudeService } from "../claudeService";
-import { isUsableCompletion, buildOpenAIChatTokenParams, normalizeOpenAiCompatibleBaseUrl } from "../aiModelProvider";
+import { isUsableCompletion, buildOpenAIChatTokenParams, normalizeOpenAiCompatibleBaseUrl, aiModelProvider } from "../aiModelProvider";
+import { isOverBudget } from "../aiTokenBudget";
 import { guardedFetch } from "../lib/ssrfGuard";
 import { extractAssistantText } from "../aiService";
 import { createChildLogger } from "../logger";
@@ -414,6 +415,51 @@ app.get("/api/ai-models", isAuthenticated, apiLimiter, enforceTenantIsolation, a
   } catch (error: any) {
     routeLog.error(`GET /api/ai-models failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to fetch AI models" });
+  }
+});
+
+// Log Search's "Ask AI" box used to always render, then told the analyst AFTER
+// a search ran that no model was configured. Resolves the SAME client
+// getClientForTask would pick for a "log_search" call — task assignment,
+// per-user ACL, env-key fallback all included — so the client can hide the
+// box up front instead of failing quietly per query.
+//
+// CC-03 (Hotfix Bug Assessment, 2026-10-01, severity Medium, evidence grade
+// code-path-confirmed) — a resolvable client is not a WORKING one. Every real
+// AI call (including the natural-language-to-ExQL translator this check
+// exists for: server/exqlGenerator.ts's generateExQL -> aiModelProvider.chat)
+// separately checks the tenant's monthly AI token budget and silently skips
+// the call once it's exhausted (chat() returns null; callers fall back to
+// the dumb heuristic translator). This check never consulted that budget, so
+// a tenant that had already burned through its quota kept seeing "Ask AI"
+// lit — every search would silently downgrade with no indication why.
+//
+// M-102-06 (Differential Hotfix Assessment, 2026-10-01, severity High) — nor
+// is a resolvable client a HEALTHY one. An admin's POST /api/ai-models/:id/test
+// records the outcome on that model's own ai_model_status row (status: "active"
+// | "error") — the only thing that ever writes it — and this check never read
+// it: a model that had just FAILED its connectivity test still resolved a
+// client here and lit "Ask AI", which then silently downgraded to the
+// heuristic translator on every real query. Reusing the resolved client's own
+// modelId (present only for a tenant-stored model — the environment-key
+// fallback has no status row to consult) closes that gap without re-running
+// the assignment/ACL resolution a second time.
+app.get("/api/logs/ai-search-available", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const userId = (req as any).user?.id ?? (req as any).user?.claims?.sub; // per-user ACL, same extraction as /api/logs/ai-search
+    const client = await aiModelProvider.getClientForTask(tenantId, "log_search", { userId });
+    let unhealthy = false;
+    if (client?.modelId) {
+      const statuses = await storage.getAiModelStatuses();
+      const modelStatus = statuses.find((st: any) => st.modelId === client.modelId);
+      unhealthy = modelStatus?.status === "error";
+    }
+    const available = client !== null && !unhealthy && !(await isOverBudget(tenantId));
+    res.json({ available });
+  } catch (error: any) {
+    routeLog.error(`AI search availability check failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.json({ available: false });
   }
 });
 

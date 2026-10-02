@@ -84,6 +84,9 @@ import {
   networkAssets, correlationRules, users, soarPlaybooks, agents, tenants,
   referencesets, referenceSetEntries,
 } from "@shared/schema";
+import { backfillJoinSourceIp } from "./exqlJoinEvidence";
+import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce, applyConcatv, applyReplace } from "./exqlRowTransforms";
+import { pipelineComputedFieldNames } from "./exqlComputedFields";
 import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -755,13 +758,47 @@ interface Pipe {
 
 // ── Time Parsing ─────────────────────────────────────────────────────────────
 
-function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: string } {
+/**
+ * Mask every quoted span (double- or single-quoted, backslash-escape aware,
+ * same scan the pipe-splitter below already uses) to spaces, preserving the
+ * string's length and its quote characters. A caller matches a regex against
+ * the masked copy and then removes the SAME span from the real string by
+ * position (`match.index`/`match[0].length`) — never by `.replace(text, "")`,
+ * which would target the first textual occurrence even when that occurrence
+ * sits inside a quote the regex was never meant to see.
+ *
+ * M-102-01 (Differential Hotfix Assessment, 2026-10-01): parseTimeRange()
+ * used to match straight against the raw query, so `message:"last 1h"` had
+ * its quoted literal read as a real relative-time window — the quoted text
+ * vanished from the filter and an unrelated 1-hour clock window got injected
+ * in its place.
+ */
+export function maskQuotedLiterals(s: string): string {
+  let out = "";
+  let inQ: string | null = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (!inQ && (c === '"' || c === "'")) { inQ = c; out += c; }
+    else if (inQ && c === inQ && s[i - 1] !== "\\") { inQ = null; out += c; }
+    else if (inQ) out += " ";
+    else out += c;
+  }
+  return out;
+}
+
+/** Remove a regex match found against a MASKED copy from the real string, by position. */
+function stripMatchByPosition(real: string, m: RegExpMatchArray): string {
+  const idx = m.index ?? real.indexOf(m[0]);
+  return (real.slice(0, idx) + real.slice(idx + m[0].length)).trim();
+}
+
+export function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: string } {
   let start: Date | undefined;
   let end: Date | undefined;
   let cleaned = query;
 
   // Named ranges: today, yesterday, this week, this month, this year, last week, last month, last quarter, last year
-  const namedMatch = cleaned.match(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/i);
+  const namedMatch = maskQuotedLiterals(cleaned).match(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/i);
   if (namedMatch) {
     const now = new Date();
     const name = namedMatch[1].toLowerCase().replace(/\s+/g, " ");
@@ -809,12 +846,12 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
       start = new Date(now.getFullYear() - 1, 0, 1);
       end = new Date(now.getFullYear(), 0, 1);
     }
-    cleaned = cleaned.replace(namedMatch[0], "").trim();
+    cleaned = stripMatchByPosition(cleaned, namedMatch);
   }
 
   // "last Nh" / "last Nd" / "last Nm" / "last Nw"
   if (!start) {
-    const lastMatch = cleaned.match(/\blast\s+(\d+)\s*(h|hr|hour|hours|d|day|days|m|min|minute|minutes|w|week|weeks)\b/i);
+    const lastMatch = maskQuotedLiterals(cleaned).match(/\blast\s+(\d+)\s*(h|hr|hour|hours|d|day|days|m|min|minute|minutes|w|week|weeks)\b/i);
     if (lastMatch) {
       const n = parseInt(lastMatch[1]);
       if (n <= 0 || n > 10000) throw new Error(`Invalid time range value: ${n}. Must be between 1 and 10000.`);
@@ -822,57 +859,57 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
       const ms = unit === "h" ? n * 3600000 : unit === "d" ? n * 86400000 : unit === "w" ? n * 604800000 : n * 60000;
       start = new Date(Date.now() - ms);
       end = new Date();   // implicit upper bound: exclude future-dated records
-      cleaned = cleaned.replace(lastMatch[0], "").trim();
+      cleaned = stripMatchByPosition(cleaned, lastMatch);
     }
   }
 
   // "from YYYY-MM-DD to YYYY-MM-DD" / "from YYYY-MM-DD"
   if (!start) {
-    const fromToMatch = cleaned.match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+to\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+    const fromToMatch = maskQuotedLiterals(cleaned).match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+to\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
     if (fromToMatch) {
       const ds = new Date(fromToMatch[1].replace(" ", "T"));
       const de = new Date(fromToMatch[2].replace(" ", "T") + (fromToMatch[2].length === 10 ? "T23:59:59Z" : ""));
       if (!isNaN(ds.getTime())) start = ds;
       if (!isNaN(de.getTime())) end = de;
-      cleaned = cleaned.replace(fromToMatch[0], "").trim();
+      cleaned = stripMatchByPosition(cleaned, fromToMatch);
     } else {
-      const fromMatch = cleaned.match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+      const fromMatch = maskQuotedLiterals(cleaned).match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
       if (fromMatch) {
         const d = new Date(fromMatch[1].replace(" ", "T"));
         if (!isNaN(d.getTime())) start = d;
-        cleaned = cleaned.replace(fromMatch[0], "").trim();
+        cleaned = stripMatchByPosition(cleaned, fromMatch);
       }
     }
   }
 
   // "since YYYY-MM-DD[T...]"
   if (!start) {
-    const sinceMatch = cleaned.match(/\bsince\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+    const sinceMatch = maskQuotedLiterals(cleaned).match(/\bsince\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
     if (sinceMatch) {
       const d = new Date(sinceMatch[1].replace(" ", "T"));
       if (!isNaN(d.getTime())) start = d;
-      cleaned = cleaned.replace(sinceMatch[0], "").trim();
+      cleaned = stripMatchByPosition(cleaned, sinceMatch);
     }
   }
 
   // "after YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
-  const afterMatch = cleaned.match(/\bafter\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+  const afterMatch = maskQuotedLiterals(cleaned).match(/\bafter\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (afterMatch) {
     const d = new Date(afterMatch[1].replace(" ", "T"));
     if (!isNaN(d.getTime())) start = d;
-    cleaned = cleaned.replace(afterMatch[0], "").trim();
+    cleaned = stripMatchByPosition(cleaned, afterMatch);
   }
 
   // "before YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
-  const beforeMatch = cleaned.match(/\bbefore\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+  const beforeMatch = maskQuotedLiterals(cleaned).match(/\bbefore\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (beforeMatch) {
     const d = new Date(beforeMatch[1].replace(" ", "T"));
     if (!isNaN(d.getTime())) end = d;
-    cleaned = cleaned.replace(beforeMatch[0], "").trim();
+    cleaned = stripMatchByPosition(cleaned, beforeMatch);
   }
 
   // "between YYYY-MM-DD[T...] and YYYY-MM-DD[T...]"
-  const betweenMatch = cleaned.match(/\bbetween\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+and\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+  const betweenMatch = maskQuotedLiterals(cleaned).match(/\bbetween\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+and\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (betweenMatch) {
     const ds = new Date(betweenMatch[1].replace(" ", "T"));
     // Extend a bare end date to end-of-day so the range is INCLUSIVE (end is
@@ -882,10 +919,41 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
     const de = new Date(betweenMatch[2].replace(" ", "T") + (betweenMatch[2].length === 10 ? "T23:59:59Z" : ""));
     if (!isNaN(ds.getTime())) start = ds;
     if (!isNaN(de.getTime())) end = de;
-    cleaned = cleaned.replace(betweenMatch[0], "").trim();
+    cleaned = stripMatchByPosition(cleaned, betweenMatch);
   }
 
   return { start, end, cleaned };
+}
+
+/**
+ * True when the query already carries SOMETHING the engine will turn into a
+ * real time bound — everything parseTimeRange() recognizes (named range,
+ * "last Nh/d/w/m", from/since/after/before/between) PLUS the colon shortcuts
+ * `since:YYYY-MM-DD` / `before:YYYY-MM-DD` that are layered on afterward,
+ * inside the base-segment scan, not inside parseTimeRange() itself — asked
+ * the same way the engine itself would answer it (parseExQLQuery's own
+ * resolved timeRange), not by re-guessing a shorter, separately-maintained
+ * list of patterns.
+ *
+ * M-102-02 (Differential Hotfix Assessment, 2026-10-01): the route-level
+ * guard deciding whether to inject the Time Range dropdown onto a typed ExQL
+ * query recognized only a bare `after`/`before` and a numeric `last Nh/d/w/m`
+ * — not `since:YYYY-MM-DD` (the colon shortcut) or a named range
+ * (`today`, `last week`, …) — and tested the raw string, so a token sitting
+ * inside a quoted literal (`message:"last 1h"`) could also be misread as the
+ * query's own real time bound. Delegating to the full parser removes every
+ * one of those gaps at once and can never drift from what the engine
+ * actually resolves. A refused query (parseExQLQuery throws) still counts as
+ * "has its own token" — it will fail validation on its own merits, and the
+ * guard's only job is to not layer a second, unrelated bound on it.
+ */
+export function queryHasExplicitTimeToken(query: string): boolean {
+  try {
+    const { timeRange } = parseExQLQuery(query);
+    return !!(timeRange?.start || timeRange?.end);
+  } catch {
+    return true;
+  }
 }
 
 // ── Query Parser ─────────────────────────────────────────────────────────────
@@ -1431,6 +1499,51 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   };
 
   /**
+   * CC-02 / M-101-01 (Hotfix Bug Assessment, 2026-10-01): every shortcut scan
+   * below used to run against the raw `baseSegment`, with no concept of a span
+   * already claimed by another field's quoted value. `message:"source:evil"`
+   * therefore asked for ONE predicate (message contains "source:evil") and
+   * got a SECOND, uninvited one (source = evil), because the source: shortcut
+   * rescanned the literal text sitting inside message's own quotes. The same
+   * collision reaches ip:, level:, user:, category:, action: and every other
+   * colon-keyed shortcut below — whichever one isn't the value's own key.
+   *
+   * Every `key:"value"` (or `key:'value'`) token in the raw query is located
+   * once, up front. A shortcut scanning for `ownKeys` gets a copy of
+   * `baseSegment` with every OTHER key's quoted content blanked to spaces —
+   * same length, so match offsets (which `tokenNegated` reads back against
+   * the real `baseSegment` to look for a preceding "NOT ") stay valid. A
+   * shortcut's OWN quoted values are left untouched, so `source:"Windows
+   * Security"` still resolves exactly as before.
+   */
+  type QuotedKV = { key: string; contentStart: number; contentEnd: number };
+  const baseSegmentQuotedSpans: QuotedKV[] = (() => {
+    const spans: QuotedKV[] = [];
+    const re = /\b([\w.\-]+):(?:"([^"]*)"|'([^']*)')/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(baseSegment))) {
+      const dq = m[2] !== undefined;
+      const content = (dq ? m[2] : m[3]) ?? "";
+      const quoteChar = dq ? '"' : "'";
+      const quoteIdx = m[0].indexOf(quoteChar);
+      const contentStart = m.index + quoteIdx + 1;
+      spans.push({ key: m[1].toLowerCase(), contentStart, contentEnd: contentStart + content.length });
+    }
+    return spans;
+  })();
+  const maskForeignQuotedSpans = (ownKeys: readonly string[]): string => {
+    if (baseSegmentQuotedSpans.length === 0) return baseSegment;
+    const own = new Set(ownKeys.map((k) => k.toLowerCase()));
+    let masked: string | null = null;
+    for (const span of baseSegmentQuotedSpans) {
+      if (own.has(span.key)) continue;
+      masked ??= baseSegment;
+      masked = masked.slice(0, span.contentStart) + " ".repeat(span.contentEnd - span.contentStart) + masked.slice(span.contentEnd);
+    }
+    return masked ?? baseSegment;
+  };
+
+  /**
    * The single entry point that turns a declared shortcut into filters. Scans
    * every occurrence of the alias (not just the first), groups the values by
    * resolved target and polarity, and emits at most one positive and one
@@ -1443,7 +1556,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     // A fresh RegExp per call: the declared one is module-scope and a `g` regex
     // carries lastIndex between uses.
     const flags = spec.pattern.flags.includes("g") ? spec.pattern.flags : spec.pattern.flags + "g";
-    const matches = [...baseSegment.matchAll(new RegExp(spec.pattern.source, flags))];
+    const matches = [...maskForeignQuotedSpans(spec.names).matchAll(new RegExp(spec.pattern.source, flags))];
     if (matches.length === 0) return;
     if (spec.negatable === false && matches.some(tokenNegated)) {
       throw new ExQLUnsupportedNegationError(spec.names[0]);
@@ -1478,7 +1591,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // ip:X.X.X.X or ip:X.X.X.X/N (source or destination OR; CIDR if /N present)
   // Also handles IPv6: ip:2001:db8::1 or ip:fe80::1
-  const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d{1,2})?|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){1,7}(?:\/\d{1,3})?)/);
+  const ipShortcut = maskForeignQuotedSpans(["ip"]).match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d{1,2})?|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){1,7}(?:\/\d{1,3})?)/);
   if (ipShortcut) {
     const ipNegated = tokenNegated(ipShortcut);
     if (ipShortcut[1].includes("/")) {
@@ -1499,7 +1612,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // net:10.0.0.0/24 or cidr:10.0.0.0/24 — CIDR match on source or destination IP
-  const netShortcut = baseSegment.match(/\b(?:net|cidr):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/);
+  const netShortcut = maskForeignQuotedSpans(["net", "cidr"]).match(/\b(?:net|cidr):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/);
   if (netShortcut) applyShortcut("net");
 
   // Bare CIDR notation: 10.0.0.0/8 or 192.168.0.0/24 (no prefix required).
@@ -1513,7 +1626,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // user:name — supports multiple via OR: user:root OR user:admin → in filter
   // user:* matches any non-null user; user:adm* supports trailing wildcards
-  const userShortcutAll = [...baseSegment.matchAll(/\buser:([^\s()]+)/g)];
+  const userShortcutAll = [...maskForeignQuotedSpans(["user"]).matchAll(/\buser:([^\s()]+)/g)];
   // `NOT user:svc` must EXCLUDE that user (like every sibling shortcut — port/proto/
   // sev/category/level all detect the NOT prefix and flip to a negated operator).
   // Without this the block pushed a POSITIVE filter and the trailing NOT token was
@@ -1544,9 +1657,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // port:N or port:N-M (range) or port:N,M,P (comma list); multiple port:N OR port:M → IN list
   // Multiple port: shortcuts (including a mix of range and single) are all collected and merged.
   const isValidPort = (s: string) => { const n = parseInt(s, 10); return n >= 1 && n <= 65535; };
-  const portRangeMatches = [...baseSegment.matchAll(/\bport:(\d+)-(\d+)/gi)];
+  const portRangeMatches = [...maskForeignQuotedSpans(["port"]).matchAll(/\bport:(\d+)-(\d+)/gi)];
   // (?![\d-]) prevents backtracking: ensures no partial digit match before a hyphen or another digit
-  const portSingleMatches = [...baseSegment.matchAll(/\bport:([\d,]+)(?![\d-])/gi)];
+  const portSingleMatches = [...maskForeignQuotedSpans(["port"]).matchAll(/\bport:([\d,]+)(?![\d-])/gi)];
 
   /**
    * Emit the port filters for ONE polarity group.
@@ -1626,20 +1739,20 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   applyShortcut("cve");
 
   // proto:tcp/udp/http/dns — supports proto:tcp,udp (comma list) or multiple proto: entries
-  const protoShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bproto(?:col)?:([^\s()]+)/gi)];
+  const protoShortcutAll = [...maskForeignQuotedSpans(["proto", "protocol"]).matchAll(/(?:\bNOT\s+)?\bproto(?:col)?:([^\s()]+)/gi)];
   if (protoShortcutAll.length >= 1) {
     const { pos, neg } = byPolarity(protoShortcutAll, (raw) => commaList(raw).map((v) => v.toLowerCase()));
     pushPolarised("protocol", pos, neg, { one: "=", notOne: "!=", many: "in", notMany: "not_in" });
   }
 
   // severity:critical/high/medium/low (NOT sev:X negates)
-  const sevShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bsev(?:erity)?:(critical|high|medium|low|informational|info)\b/gi)];
+  const sevShortcutAll = [...maskForeignQuotedSpans(["sev", "severity"]).matchAll(/(?:\bNOT\s+)?\bsev(?:erity)?:(critical|high|medium|low|informational|info)\b/gi)];
   if (sevShortcutAll.length >= 1) {
     const { pos, neg } = byPolarity(sevShortcutAll, (raw) => [raw.toLowerCase()]);
     pushPolarised("severity", pos, neg, { one: "=", notOne: "!=", many: "in", notMany: "not_in" });
   } else {
     // Fallback: sev:X with unrecognized value still adds a filter (returns 0 rows rather than wildcard)
-    const unknownSev = baseSegment.match(/\bsev(?:erity)?:(\S+)/i);
+    const unknownSev = maskForeignQuotedSpans(["sev", "severity"]).match(/\bsev(?:erity)?:(\S+)/i);
     if (unknownSev) {
       pushWithPolarity(tokenNegated(unknownSev), "severity",
         { field: "severity", operator: "=", value: unknownSev[1].toLowerCase() });
@@ -1647,7 +1760,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // category:malware/intrusion/... (NOT category:X negates)
-  const catShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bcat(?:egory)?:([^\s()]+)/gi)];
+  const catShortcutAll = [...maskForeignQuotedSpans(["cat", "category"]).matchAll(/(?:\bNOT\s+)?\bcat(?:egory)?:([^\s()]+)/gi)];
   if (catShortcutAll.length >= 1) {
     // Category keeps partial-match semantics (cat:auth matches "authentication"),
     // so its operators are contains / or_contains rather than = / in.
@@ -1665,7 +1778,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     failed: "fail", succeeded: "success", successful: "success",
     logon_failed: "login_failed",
   };
-  const actionShortcutAll = [...baseSegment.matchAll(/\baction:(block(?:ed)?|allow(?:ed)?|deny|denied|permit(?:ted)?|drop(?:ped)?|pass(?:ed)?|reject(?:ed)?|login(?:_failed)?|logon(?:_failed)?|logoff|connect(?:ed)?|disconnect(?:ed)?|accept(?:ed)?|create(?:d)?|delete(?:d)?|modify|read|write|execute(?:d)?|scan|probe|quarantine(?:d)?|fail(?:ed)?|success(?:ful)?)\b/gi)];
+  const actionShortcutAll = [...maskForeignQuotedSpans(["action"]).matchAll(/\baction:(block(?:ed)?|allow(?:ed)?|deny|denied|permit(?:ted)?|drop(?:ped)?|pass(?:ed)?|reject(?:ed)?|login(?:_failed)?|logon(?:_failed)?|logoff|connect(?:ed)?|disconnect(?:ed)?|accept(?:ed)?|create(?:d)?|delete(?:d)?|modify|read|write|execute(?:d)?|scan|probe|quarantine(?:d)?|fail(?:ed)?|success(?:ful)?)\b/gi)];
   // `NOT action:allow` must EXCLUDE the allowed traffic (return the blocks/denies) —
   // same negation-omission bug as the user: shortcut above. Without this it pushed a
   // positive filter and returned ONLY the allowed rows.
@@ -1739,10 +1852,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   applyShortcut("sig");
 
   // score:N or score:>N or threat_score>N or threat_score:N or score>N — risk/threat score filter
-  const scoreShortcut = baseSegment.match(/\bscore:([><=!]{0,2})(\d+)/i)
-    ?? baseSegment.match(/\bthreat_?score\s*([><=!]{1,2})\s*(\d+)/i)
-    ?? baseSegment.match(/\bthreat_?score:([><=!]{0,2})(\d+)/i)
-    ?? baseSegment.match(/\bscore\s*([><=!]{1,2})\s*(\d+)/i);
+  const scoreScanSegment = maskForeignQuotedSpans(["score", "threat_score", "threatscore"]);
+  const scoreShortcut = scoreScanSegment.match(/\bscore:([><=!]{0,2})(\d+)/i)
+    ?? scoreScanSegment.match(/\bthreat_?score\s*([><=!]{1,2})\s*(\d+)/i)
+    ?? scoreScanSegment.match(/\bthreat_?score:([><=!]{0,2})(\d+)/i)
+    ?? scoreScanSegment.match(/\bscore\s*([><=!]{1,2})\s*(\d+)/i);
   if (scoreShortcut) {
     const op = (scoreShortcut[1] || ">=") as FilterOp;
     // `NOT score:>80` inverts the COMPARISON (>80 becomes <=80), not the field.
@@ -1760,7 +1874,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // level:error/warn/info/debug/critical/notice/emergency/alert — direct match on the level field
   // NOT level:X negates the filter (level != X)
-  const levelShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\blevel:(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/gi)];
+  const levelShortcutAll = [...maskForeignQuotedSpans(["level"]).matchAll(/(?:\bNOT\s+)?\blevel:(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/gi)];
   const normalizeLevel = (raw: string) => raw === "warning" ? "warn" : raw === "informational" ? "info" : raw === "err" ? "error" :
     raw === "high" ? "error" : raw === "medium" ? "warn" : raw === "low" ? "info" : raw;
   if (levelShortcutAll.length >= 1) {
@@ -1769,7 +1883,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   } else {
     // Fallback: level:X with an unrecognized value — still add an equality filter so unknown
     // level values return 0 rows instead of silently becoming a wildcard "*" query.
-    const unknownLevel = baseSegment.match(/\blevel:(\S+)/i);
+    const unknownLevel = maskForeignQuotedSpans(["level"]).match(/\blevel:(\S+)/i);
     if (unknownLevel) {
       pushWithPolarity(tokenNegated(unknownLevel), "level",
         { field: "level", operator: "=", value: unknownLevel[1].toLowerCase() });
@@ -1838,11 +1952,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   applyShortcut("bytes");
 
   // since:YYYY-MM-DD — override time range start
-  const sinceShortcut = baseSegment.match(/\bsince:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
+  const sinceShortcut = maskForeignQuotedSpans(["since"]).match(/\bsince:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
   if (sinceShortcut && !start) { const sd = new Date(sinceShortcut[1]); if (!isNaN(sd.getTime())) start = sd; }
 
   // before:YYYY-MM-DD — override time range end
-  const beforeShortcut = baseSegment.match(/\bbefore:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
+  const beforeShortcut = maskForeignQuotedSpans(["before"]).match(/\bbefore:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
   if (beforeShortcut && !end) { const ed = new Date(beforeShortcut[1]); if (!isNaN(ed.getTime())) end = ed; }
 
   // alert:name — alert name in message
@@ -1857,7 +1971,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // tenant:name — switch to tenants source and filter by name (superadmin only).
   // Declared non-negatable: it picks the SOURCE, so an inverted operator would be
   // inert. `NOT tenant:x` is refused rather than answered as `tenant:x`.
-  const tenantShortcut = baseSegment.match(/\btenant:([\w.\- ]+?)(?=\s|$|\|)/i);
+  const tenantShortcut = maskForeignQuotedSpans(["tenant"]).match(/\btenant:([\w.\- ]+?)(?=\s|$|\|)/i);
   if (tenantShortcut) {
     source = "tenants";
     applyShortcut("tenant");
@@ -1886,11 +2000,25 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // `dest_port=3389` filter the column rather than searching the message text.
   const kvKnown = (field: string): boolean => KV_ALLOWED_FIELDS.has(field) || resolveExNormField(field) !== undefined;
 
+  // M-102-01 (Differential Hotfix Assessment, 2026-10-01): every scan below —
+  // the OR-branch split, the `field op value` comparison scan, the
+  // `field contains value` text-operator scan, and the unrecognized-field
+  // `field=value` fallback — used to read straight from `baseSegment`, so a
+  // quoted literal like `message:"level = error"` or
+  // `message:"user contains admin"` had its OWN quoted text re-parsed as a
+  // second, uninvited filter (`level = error`, `user contains admin`) on top
+  // of the real `message contains "..."` one. None of these are a specific
+  // shortcut's OWN value (there is no "own key" here — any quoted span could
+  // collide), so every quoted `key:"..."` span in baseSegment is masked,
+  // exactly like `maskForeignQuotedSpans` already does for the colon
+  // shortcuts above.
+  const _kvScanSegment = maskForeignQuotedSpans([]);
+
   // If the base segment contains top-level OR, process each OR branch and collect OR filters for same field.
   // e.g. "level = error OR level = warn" → {field:"level", operator:"in", value:"error,warn"}
   const orKvMap = new Map<string, string[]>(); // normalizedField → [value, ...]
-  if (/\bOR\b/i.test(baseSegment)) {
-    const orParts = baseSegment.split(/\s+OR\s+/i);
+  if (/\bOR\b/i.test(_kvScanSegment)) {
+    const orParts = _kvScanSegment.split(/\s+OR\s+/i);
     const kvRx = /^(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))$/;
     for (const part of orParts) {
       const pm = part.trim().match(kvRx);
@@ -1908,7 +2036,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // Comparison operators: field = value, field >= value, etc. (only when no OR detected for that field)
   const kvMatches = orKvMap.size === 0
-    ? baseSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g)
+    ? _kvScanSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g)
     : ([] as RegExpMatchArray[]).values() as ReturnType<typeof baseSegment.matchAll>;
   for (const m of kvMatches) {
     const field = m[1].toLowerCase();
@@ -1941,7 +2069,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // their expression was ignored.
   // `in_referenceset` / `not_in_referenceset` sit ahead of `in` / `not_in` so
   // the alternation cannot stop at the shorter spelling.
-  const kvTextMatches = baseSegment.matchAll(/(\w+)\s+(in_referenceset|not_in_referenceset|contains|not_contains|starts_with|startswith|ends_with|endswith|not_regex|regex|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
+  const kvTextMatches = _kvScanSegment.matchAll(/(\w+)\s+(in_referenceset|not_in_referenceset|contains|not_contains|starts_with|startswith|ends_with|endswith|not_regex|regex|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
   for (const m of kvTextMatches) {
     const field = m[1].toLowerCase();
     if (kvKnown(field)) {
@@ -1955,7 +2083,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // Only fires when the field is NOT in KV_ALLOWED_FIELDS (already handled above).
   if (orKvMap.size === 0) {
     const unkKvRx = /\b([A-Za-z]\w+)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g;
-    for (const m of baseSegment.matchAll(unkKvRx)) {
+    for (const m of _kvScanSegment.matchAll(unkKvRx)) {
       const field = m[1].toLowerCase();
       if (!kvKnown(field)) {
         const val = m[2] ?? m[3] ?? m[4] ?? "";
@@ -4533,6 +4661,13 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               const subResult = await executeExQL(pipe.args.rightSource, tenantId);
               if (subResult.success) pipe.args.rightRows = subResult.rows;
             } catch { /* leave rightRows empty on sub-query failure */ }
+            // EXQL-002: resolve alerts/offenses sourceIp from log evidence — see backfillJoinSourceIp.
+            if (pipe.args.onField === "sourceIp" && pipe.args.rightRows.length > 0 && tenantId) {
+              try {
+                const rightSourceName = parseExQL(pipe.args.rightSource).source;
+                await backfillJoinSourceIp(pipe.args.rightRows, rightSourceName, tenantId);
+              } catch { /* leave rightRows as fetched on backfill failure */ }
+            }
           }
         }
         // Split computed wheres: late ones reference eventstats-computed fields and must run after eventstats
@@ -6240,6 +6375,20 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           });
         }
       }
+      // EXQL-004: pre-apply these too (same as eval/bin/risk/extract/rex above) —
+      // safe pre-aggregation since each reads an existing field, not a stats output.
+      if ((pipe.type as string) === "urldecode") { preAppliedPipes.add(pipe); result = applyUrldecode(result, pipe.args.field, pipe.args.as); }
+      if ((pipe.type as string) === "base64decode") { preAppliedPipes.add(pipe); result = applyBase64decode(result, pipe.args.field, pipe.args.as); }
+      if ((pipe.type as string) === "len") { preAppliedPipes.add(pipe); result = applyLen(result, pipe.args.field, pipe.args.as); }
+      if ((pipe.type as string) === "split") { preAppliedPipes.add(pipe); result = applySplit(result, pipe.args.field, pipe.args.delim, pipe.args.as, EXQL_MAX_MV_ROWS); }
+      if ((pipe.type as string) === "coalesce") { preAppliedPipes.add(pipe); result = applyCoalesce(result, pipe.args.fields, pipe.args.as); }
+      if ((pipe.type as string) === "concatv") { preAppliedPipes.add(pipe); result = applyConcatv(result, pipe.args.fields, pipe.args.as, pipe.args.sep); }
+      if ((pipe.type as string) === "replace") {
+        preAppliedPipes.add(pipe);
+        const { field, pattern, replacement, as: asName } = pipe.args;
+        const re = safeRegex(pattern, "gi");
+        if (re) result = applyReplace(result, field, re, replacement, asName || field);
+      }
     }
   }
 
@@ -6507,56 +6656,8 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     result = applyDedup(result);
   }
 
-  // V75-EXQL-003: capture the analysis basis BEFORE the display projections
-  // below discard level/source/category/threatScore. Any `fields` pipe (include
-  // OR exclude) and any field-listing `table` pipe can hide analytical columns,
-  // so all of them arm the capture; it is bounded (counts over at most
-  // ANALYSIS_SAMPLE_CAP rows) and runs only when a projection is actually present.
-  let _analysisBasis: ExQLAnalysisBasis | undefined;
-  if (pipes.some(p => p.type === "fields" || (p.type === "table" && p.args?.fields?.length > 0))) {
-    _analysisBasis = captureAnalysisBasis(result);
-  }
-
-  // fields (include or exclude)
-  for (const pipe of pipes) {
-    if (pipe.type === "fields") {
-      // Resolve each requested field against the row via normalizeField so a
-      // user-friendly / snake_case name (e.g. threat_score, src_ip) matches the
-      // camelCase DB key (threatScore, sourceIp). Without this, `fields
-      // threat_score` selected an always-undefined column.
-      if (pipe.args.exclude) {
-        result = result.map(r => {
-          const out = { ...r };
-          for (const f of pipe.args.fields) { delete out[f]; delete out[normalizeField(f)]; }
-          return out;
-        });
-      } else {
-        result = result.map(r => {
-          const out: any = {};
-          for (const f of pipe.args.fields) {
-            const nf = normalizeField(f);
-            out[f] = r[f] !== undefined ? r[f] : r[nf];
-          }
-          return out;
-        });
-      }
-    }
-  }
-
-  // table (field selection)
-  const tablePipe = pipes.find(p => p.type === "table");
-  if (tablePipe && tablePipe.args.fields?.length > 0) {
-    result = result.map(r => {
-      const out: any = {};
-      // Resolve via normalizeField so `table threat_score` (snake_case) maps to
-      // the camelCase DB key threatScore instead of projecting an empty column.
-      for (const f of tablePipe.args.fields) {
-        const nf = normalizeField(f);
-        out[f] = r[f] !== undefined ? r[f] : r[nf];
-      }
-      return out;
-    });
-  }
+  // EXQL-003: `fields`/`table` moved to after "Post-transform where" below —
+  // see that block's comment; it used to run here and strip fields later pipes hadn't produced yet.
 
   // timechart (bucket rows by time)
   const tcPipe = pipes.find(p => p.type === "timechart");
@@ -6649,90 +6750,53 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
 
   // replace — regex replacement in a string field
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "replace") {
+    if ((pipe.type as string) === "replace" && !preAppliedPipes.has(pipe)) {
       const { field, pattern, replacement, as: asName } = pipe.args;
       const re = safeRegex(pattern, "gi");
-      if (re) {
-        const targetField = asName || field;
-        result = result.map(r => {
-          const val = String(r[field] ?? "");
-          return { ...r, [targetField]: val.replace(re, replacement ?? "") };
-        });
-      }
+      if (re) result = applyReplace(result, field, re, replacement, asName || field);
     }
   }
 
   // coalesce — first non-null/non-empty value across fields
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "coalesce") {
-      const { fields, as: asName } = pipe.args;
-      result = result.map(r => {
-        const val = (fields as string[]).reduce((found: any, f: string) => {
-          if (found !== null && found !== undefined && found !== "") return found;
-          const v = r[f];
-          return (v !== null && v !== undefined && v !== "") ? v : null;
-        }, null);
-        return { ...r, [asName]: val };
-      });
+    if ((pipe.type as string) === "coalesce" && !preAppliedPipes.has(pipe)) {
+      result = applyCoalesce(result, pipe.args.fields, pipe.args.as);
     }
   }
 
   // concatv — concatenate multiple field values into one
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "concatv") {
-      const { fields, as: asName, sep } = pipe.args;
-      result = result.map(r => {
-        const parts2 = (fields as string[]).map((f: string) => r[f] ?? "").join(sep);
-        return { ...r, [asName]: parts2 };
-      });
+    if ((pipe.type as string) === "concatv" && !preAppliedPipes.has(pipe)) {
+      result = applyConcatv(result, pipe.args.fields, pipe.args.as, pipe.args.sep);
     }
   }
 
-  // split — split string field into an array (stored as comma-joined string)
+  // split — split string field into an array (stored as comma-joined string).
+  // Cap the array length so one huge string can't later cartesian-explode in mvexpand.
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "split") {
-      const { field, delim, as: asName } = pipe.args;
-      result = result.map(r => {
-        const val = String(r[field] ?? "");
-        // Cap the array length so one huge string can't later cartesian-explode in mvexpand.
-        return { ...r, [asName]: val.split(delim).slice(0, EXQL_MAX_MV_ROWS).map((s: string) => s.trim()) };
-      });
+    if ((pipe.type as string) === "split" && !preAppliedPipes.has(pipe)) {
+      result = applySplit(result, pipe.args.field, pipe.args.delim, pipe.args.as, EXQL_MAX_MV_ROWS);
     }
   }
 
   // urldecode — URL-decode a field
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "urldecode") {
-      const { field, as: asName } = pipe.args;
-      result = result.map(r => {
-        try {
-          return { ...r, [asName]: decodeURIComponent(String(r[field] ?? "").replace(/\+/g, " ")) };
-        } catch {
-          return { ...r, [asName]: r[field] };
-        }
-      });
+    if ((pipe.type as string) === "urldecode" && !preAppliedPipes.has(pipe)) {
+      result = applyUrldecode(result, pipe.args.field, pipe.args.as);
     }
   }
 
   // base64decode — base64-decode a field
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "base64decode") {
-      const { field, as: asName } = pipe.args;
-      result = result.map(r => {
-        try {
-          return { ...r, [asName]: Buffer.from(String(r[field] ?? ""), "base64").toString("utf8") };
-        } catch {
-          return { ...r, [asName]: null };
-        }
-      });
+    if ((pipe.type as string) === "base64decode" && !preAppliedPipes.has(pipe)) {
+      result = applyBase64decode(result, pipe.args.field, pipe.args.as);
     }
   }
 
   // len — string length of a field
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "len") {
-      const { field, as: asName } = pipe.args;
-      result = result.map(r => ({ ...r, [asName]: String(r[field] ?? "").length }));
+    if ((pipe.type as string) === "len" && !preAppliedPipes.has(pipe)) {
+      result = applyLen(result, pipe.args.field, pipe.args.as);
     }
   }
 
@@ -7087,6 +7151,57 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         }
       }
     }
+  }
+
+  // EXQL-003 fix: `fields`/`table` are display-only, so they run LAST — after every
+  // field-producing pipe (urldecode, transaction, join, ...) and every `where`.
+  //
+  // V75-EXQL-003: capture the analysis basis first — it discards level/source/
+  // category/threatScore below. Bounded, armed only when a projection is present.
+  let _analysisBasis: ExQLAnalysisBasis | undefined;
+  if (pipes.some(p => p.type === "fields" || (p.type === "table" && p.args?.fields?.length > 0))) {
+    _analysisBasis = captureAnalysisBasis(result);
+  }
+
+  // fields (include or exclude)
+  for (const pipe of pipes) {
+    if (pipe.type === "fields") {
+      // Resolve each requested field against the row via normalizeField so a
+      // user-friendly / snake_case name (e.g. threat_score, src_ip) matches the
+      // camelCase DB key (threatScore, sourceIp). Without this, `fields
+      // threat_score` selected an always-undefined column.
+      if (pipe.args.exclude) {
+        result = result.map(r => {
+          const out = { ...r };
+          for (const f of pipe.args.fields) { delete out[f]; delete out[normalizeField(f)]; }
+          return out;
+        });
+      } else {
+        result = result.map(r => {
+          const out: any = {};
+          for (const f of pipe.args.fields) {
+            const nf = normalizeField(f);
+            out[f] = r[f] !== undefined ? r[f] : r[nf];
+          }
+          return out;
+        });
+      }
+    }
+  }
+
+  // table (field selection)
+  const tablePipe = pipes.find(p => p.type === "table");
+  if (tablePipe && tablePipe.args.fields?.length > 0) {
+    result = result.map(r => {
+      const out: any = {};
+      // Resolve via normalizeField so `table threat_score` (snake_case) maps to
+      // the camelCase DB key threatScore instead of projecting an empty column.
+      for (const f of tablePipe.args.fields) {
+        const nf = normalizeField(f);
+        out[f] = r[f] !== undefined ? r[f] : r[nf];
+      }
+      return out;
+    });
   }
 
   // Ride the basis out on the returned array (non-enumerable: it must never
@@ -9606,6 +9721,8 @@ export function validateExQL(query: string): ExQLValidation {
   // segment is the base query and validation starts at the second.
   const startsWithPipeCmd = trimmed.startsWith("|") || _BARE_PIPE_START_RE.test(trimmed);
   const pipeSegs = startsWithPipeCmd ? segments : segments.slice(1);
+  // EXQL-005: a field a pipe earlier in this query computes isn't "unknown".
+  const computedFields = pipelineComputedFieldNames(parseExQL(query).pipes);
   for (const seg of pipeSegs) {
     const parts = seg.trim().split(/\s+/);
     const cmd = parts[0]?.toLowerCase();
@@ -9647,22 +9764,17 @@ export function validateExQL(query: string): ExQLValidation {
       const m = seg.match(/where\s+([\p{L}_][\p{L}\p{N}_.]*)/iu);
       if (m) {
         const raw = m[1];
-        // rp.* / np.* are computed JSONB paths (rawPayload / normalizedPayload) that
-        // the engine applies as REAL filters (see safeField / normalizeField) — they
-        // are NOT unknown. Flagging them "unknown — filter ignored" was both wrong
-        // and dangerous: an analyst would believe a filter that actually ran had been
-        // dropped (SOC audit F-09 — validation, DB mapping, and computed-path syntax
-        // were not aligned).
+        // rp.* / np.* are computed JSONB paths (rawPayload / normalizedPayload) the
+        // engine applies as REAL filters — NOT unknown. Flagging them "unknown /
+        // ignored" was both wrong and dangerous (SOC audit F-09).
         const isComputedPath = (raw.startsWith("rp.") || raw.startsWith("np.")) && JSONB_PATH_RE.test(raw.slice(3));
         const norm = normalizeField(raw);
-        // A field whose NORMALIZED form is an np.* path is equally known: the
-        // engine applies it as a real JSONB filter. Before this check, even the
-        // explicitly-aliased ECS shorthands (`where process.name = "x"`) were
-        // flagged "unknown" here while executing correctly — validation only
-        // looked at the raw spelling. Every dotted field in the built-in
-        // catalog (server/dataFieldCatalog.ts) validates through this path.
+        // Also check the NORMALIZED form — an ECS shorthand like `process.name`
+        // maps to an np.* path and is equally known, not "unknown".
         const normIsComputed = (norm.startsWith("rp.") || norm.startsWith("np.")) && JSONB_PATH_RE.test(norm.slice(3));
-        if (!isComputedPath && !normIsComputed && !ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
+        // EXQL-005: also known if an earlier pipe in this query computes it.
+        const isPipelineComputed = computedFields.has(raw) || computedFields.has(norm);
+        if (!isComputedPath && !normIsComputed && !isPipelineComputed && !ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
           unknownFields.push(raw);
           const sug = _closest(raw, FIELD_SUGGESTION_POOL);
           // A genuinely unknown field maps to no column, so the engine's in-memory

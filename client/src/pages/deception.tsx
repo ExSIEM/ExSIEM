@@ -336,6 +336,8 @@ export default function DeceptionPage() {
     onSuccess: () => {
       toast({ title: "Trap Updated" });
       queryClient.invalidateQueries({ queryKey: ["/api/deception/honeypots"] });
+      // An edit can toggle a trap active/inactive: the Active Traps card reads stats.
+      void queryClient.invalidateQueries({ queryKey: ["/api/deception/stats"] });
       setEditHoneypot(null);
     },
     onError: (err: any) => toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" }),
@@ -377,6 +379,8 @@ export default function DeceptionPage() {
     onSuccess: () => {
       toast({ title: "Token Deleted" });
       queryClient.invalidateQueries({ queryKey: ["/api/deception/honey-tokens"] });
+      // Tokens are honeypot rows too: Total Traps counts them.
+      void queryClient.invalidateQueries({ queryKey: ["/api/deception/stats"] });
     },
     onError: (err: any) => toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" }),
   });

@@ -50,7 +50,8 @@ ok(pnpmOverrides["d3-color"] === "^3.1.0",
   "pnpm pins d3-color ^3.1.0 (GHSA-36jr-mh4h-2g58 ReDoS below 3.1.0)");
 ok(pnpmOverrides["uuid@<11.1.1"] === "^11.1.1",
   "pnpm pins uuid <11.1.1 → ^11.1.1 via a range selector (GHSA-w5hq-g745-h8pq; the vulnerable copy sits two levels below @google-cloud/storage, out of reach of a parent>child selector)");
-ok(pnpmOverrides["ip-address"] === "^10.4.0", "pnpm pins ip-address ^10.4.0");
+ok(pnpmOverrides["ip-address"] === "^10.7.1",
+  "pnpm pins ip-address ^10.7.1 (SC-101-01, Hotfix Bug Assessment 2026-10-01: isInSubnet() cross-family comparison + unbounded parse-diagnostic DoS below 10.7.1)");
 ok(pnpmOverrides["postcss>nanoid"] === "^3.3.18", "pnpm pins postcss's nanoid ^3.3.18");
 ok(pnpmOverrides["form-data"] === "^4.0.6", "pnpm pins form-data ^4.0.6");
 
@@ -59,12 +60,12 @@ const npmOverrides: Record<string, any> = pkg.overrides ?? {};
 ok(npmOverrides["d3-color"] === "^3.1.0", "npm pins d3-color ^3.1.0");
 ok(npmOverrides["@google-cloud/storage"]?.uuid === "^11.1.1",
   "npm pins @google-cloud/storage's uuid subtree to ^11.1.1");
-ok(npmOverrides["ip-address"] === "^10.4.0", "npm pins ip-address ^10.4.0");
+ok(npmOverrides["ip-address"] === "^10.7.1", "npm pins ip-address ^10.7.1");
 ok(npmOverrides["postcss"]?.nanoid === "^3.3.18", "npm pins postcss's nanoid ^3.3.18");
 ok(npmOverrides["form-data"] === "^4.0.6", "npm pins form-data ^4.0.6");
 
 // Shared simple pins must not drift apart between the two blocks.
-for (const key of ["d3-color", "form-data", "ip-address", "axios", "body-parser",
+for (const key of ["d3-color", "form-data", "ip-address", "axios", "moment", "body-parser",
                    "read-cache", "is-unsafe", "electron-to-chromium"]) {
   ok(npmOverrides[key] === pnpmOverrides[key],
     `"${key}" is pinned identically by npm and pnpm (${npmOverrides[key]} vs ${pnpmOverrides[key]})`);

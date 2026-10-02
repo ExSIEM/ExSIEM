@@ -39,6 +39,7 @@ import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl, encrypt
 import { guardedFetch } from "../lib/ssrfGuard";
 import { maskModel } from "../lib/aiModelMask";
 import { storage, escapeLike } from "../storage";
+import { COMPLIANCE_FRAMEWORKS, complianceReportCsv, type ComplianceFramework, type ComplianceReport } from "../complianceReportRender";
 
 /** Upper bound on the count(*) behind paginated log lists — see /logs. */
 const LOG_COUNT_CAP = 100_000;
@@ -449,7 +450,7 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
     if (!(isSuperAdmin && viewAllTenants)) {
       conditions.push(eq(logIngestionSources.tenantId, tenantId!));
     }
-    if (search) conditions.push(ilike(logIngestionSources.name, `%${escapeLike(String(search))}%`));
+    if (search) conditions.push(or(ilike(logIngestionSources.name, `%${escapeLike(String(search))}%`), ilike(logIngestionSources.description, `%${escapeLike(String(search))}%`))!); // name OR description, as the page's search box promises
     if (sourceType) conditions.push(eq(logIngestionSources.sourceType as any, sourceType));
     if (status) conditions.push(eq(logIngestionSources.status as any, status));
 
@@ -6342,422 +6343,19 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
     const tenantId = (req as any).tenantId;
     const { framework, format } = req.body;
 
-    const VALID_FRAMEWORKS = ["SOC2", "HIPAA", "PCI_DSS", "NIST_CSF", "ISO27001"];
-    if (!framework || !VALID_FRAMEWORKS.includes(framework)) {
-      return res.status(400).json({ error: `framework must be one of: ${VALID_FRAMEWORKS.join(", ")}` });
+    if (!framework || !(COMPLIANCE_FRAMEWORKS as readonly string[]).includes(framework)) {
+      return res.status(400).json({ error: `framework must be one of: ${COMPLIANCE_FRAMEWORKS.join(", ")}` });
     }
     if (format && !["json", "csv"].includes(format)) {
       return res.status(400).json({ error: "format must be 'json' or 'csv'" });
     }
 
-    // Scope strictly to the tenant enforceTenantIsolation resolved (req.tenantId).
-    // Do NOT honor a body.tenantId override here: the isolation guard checks only
-    // `req.query.tenantId || req.body.tenantId` (first truthy wins), so a regular
-    // user who passes a matching ?tenantId=<own> alongside body.tenantId=<victim>
-    // sails past the cross-tenant check while an override would scope the report to
-    // the victim — a cross-tenant leak. A superadmin's tenant selection (header/
-    // query/body) is already folded into req.tenantId upstream, so no override is
-    // needed for the legitimate case either.
-    const effectiveTenant = tenantId;
-
-    // ── Gather evidence from DB ──────────────────────────────────────────────
-    const now = new Date();
-    const since7d  = new Date(now.getTime() - 7  * 86_400_000);
-    const since30d = new Date(now.getTime() - 30 * 86_400_000);
-    const since90d = new Date(now.getTime() - 90 * 86_400_000);
-
-    // Log event counts
-    const [logs7d]  = await db.select({ n: count() }).from(securityLogs).where(and(eq(securityLogs.tenantId, effectiveTenant), gte(securityLogs.createdAt, since7d)));
-    const [logs30d] = await db.select({ n: count() }).from(securityLogs).where(and(eq(securityLogs.tenantId, effectiveTenant), gte(securityLogs.createdAt, since30d)));
-    const [logs90d] = await db.select({ n: count() }).from(securityLogs).where(and(eq(securityLogs.tenantId, effectiveTenant), gte(securityLogs.createdAt, since90d)));
-
-    // Alert counts by severity (30d)
-    const alertsBySev = await db.select({ severity: alerts.severity, n: count() })
-      .from(alerts)
-      .where(and(eq(alerts.tenantId, effectiveTenant), gte(alerts.createdAt, since30d)))
-      .groupBy(alerts.severity);
-    const alertSevMap: Record<string, number> = {};
-    for (const r of alertsBySev) alertSevMap[r.severity] = Number(r.n ?? 0);
-
-    // Open offenses. Do NOT swallow a query error to 0 here: openOffenses===0
-    // marks the incident-response controls (SOC2 CC9.1, NIST RS.AN, ISO A.16.1.2)
-    // as PASS, so a masked DB error/timeout would emit a false-green attestation
-    // on a tenant that may actually have many unremediated incidents — an errored
-    // evidence source must be indistinguishable from neither a clean state. Let it
-    // propagate to the handler's try/catch (→ 500 / no report) instead.
-    const [openOffenses] = await db.execute(sql`
-      SELECT COUNT(*) as n FROM offenses
-       WHERE tenant_id = ${effectiveTenant}
-         AND status IN ('open', 'investigating', 'escalated')
-    `).then((r: any) => r.rows ?? r);
-
-    // Correlation rules enabled/disabled — the rules the realtime pipeline
-    // actually evaluates. This counted `detection_rules`, a table nothing
-    // evaluates against logs (zeroTrustEngine and reportGenerator say so and
-    // were fixed); every tenant is seeded with six enabled rows there, so a
-    // brand-new tenant with zero correlation rules attested SOC2 CC7.2 / HIPAA
-    // 164.312(c)(1) / NIST DE.CM as PASS. evaluateComplianceRun in this same
-    // file already reads correlationRules.isEnabled; the two must agree.
-    const drRows = await db.execute(sql`
-      SELECT is_enabled, COUNT(*) as n FROM correlation_rules
-       WHERE tenant_id = ${effectiveTenant}
-       GROUP BY is_enabled
-    `).then((r: any) => r.rows ?? []);
-    let enabledRules = 0, disabledRules = 0;
-    for (const row of drRows as any[]) {
-      if (row.is_enabled) enabledRules += Number(row.n ?? 0);
-      else disabledRules += Number(row.n ?? 0);
-    }
-
-    // Failed logins (30d)
-    const [failedLogins] = await db.select({ n: count() }).from(securityLogs)
-      .where(and(
-        eq(securityLogs.tenantId, effectiveTenant),
-        gte(securityLogs.createdAt, since30d),
-        // Parenthesize the OR group. and() joins operands with bare " and " and no
-        // per-operand parens, so an unwrapped `A OR B OR C` fragment parsed as
-        // `(tenant AND time AND A) OR B OR C` (AND binds tighter than OR) — the
-        // "authentication failure" / "bad password" branches escaped BOTH the
-        // tenant filter and the 30-day window, pulling other tenants' and older
-        // rows into this tenant's compliance attestation.
-        sql`(${securityLogs.message} ILIKE '%failed%login%' OR ${securityLogs.message} ILIKE '%authentication failure%' OR ${securityLogs.message} ILIKE '%bad password%')`,
-      ));
-
-    // Correlation rules (log source count proxy)
-    const [corrRuleCount] = await db.select({ n: count() }).from(correlationRules)
-      .where(eq(correlationRules.tenantId, effectiveTenant));
-
-    // Asset inventory — total assets vs. how many have checked in recently
-    // (via the agent's /api/agents/inventory reports) for NIST CSF ID.AM.
-    const [assetTotal] = await db.select({ n: count() }).from(networkAssets)
-      .where(eq(networkAssets.tenantId, effectiveTenant));
-    const [assetFresh] = await db.select({ n: count() }).from(networkAssets)
-      .where(and(
-        eq(networkAssets.tenantId, effectiveTenant),
-        gte(networkAssets.lastSeen, since30d),
-      ));
-
-    const evidence = {
-      logEvents7d:   Number(logs7d?.n  ?? 0),
-      logEvents30d:  Number(logs30d?.n ?? 0),
-      logEvents90d:  Number(logs90d?.n ?? 0),
-      alertsBySeverity: alertSevMap,
-      openOffenses:  Number((openOffenses as any)?.n ?? 0),
-      enabledRules,
-      disabledRules,
-      failedLogins30d: Number(failedLogins?.n ?? 0),
-      correlationRules: Number(corrRuleCount?.n ?? 0),
-      assetTotal: Number(assetTotal?.n ?? 0),
-      assetFresh30d: Number(assetFresh?.n ?? 0),
-    };
-
-    // ── Framework → controls mapping ─────────────────────────────────────────
-    type ControlStatus = "pass" | "fail" | "partial";
-    interface Control {
-      controlId: string;
-      controlName: string;
-      status: ControlStatus;
-      evidence: string;
-      recommendation: string;
-    }
-
-    function hasLogs(): ControlStatus {
-      return evidence.logEvents30d > 0 ? "pass" : "fail";
-    }
-    function hasRules(): ControlStatus {
-      return enabledRules > 0 ? "pass" : "fail";
-    }
-    function hasMonitoring(): ControlStatus {
-      // Full monitoring = logs flowing AND rules enabled → pass. Some-but-not-all
-      // → partial. But a tenant with NEITHER logs nor rules has no monitoring at
-      // all and must score "fail" (0), not "partial" (0.5) — otherwise an empty
-      // tenant gets half credit on Security Continuous Monitoring (SOC2 CC7.1,
-      // PCI 11.5, NIST DE.CM), over-reporting compliance.
-      if (evidence.logEvents30d > 0 && enabledRules > 0) return "pass";
-      if (evidence.logEvents30d === 0 && enabledRules === 0) return "fail";
-      return "partial";
-    }
-
-    // Looks up the most recent agent-reported SCA (configuration assessment)
-    // check whose title matches titlePattern. Returns null when no such
-    // check has ever run for this tenant — callers should fall back to an
-    // honest "not yet assessed" status rather than presenting a false pass.
-    async function getScaCheckResult(titlePattern: string): Promise<"pass" | "fail" | null> {
-      const [row] = await db.select({
-        result: sql<string>`${securityLogs.rawPayload}->>'result'`,
-      }).from(securityLogs)
-        .where(and(
-          eq(securityLogs.tenantId, effectiveTenant),
-          // Both spellings: rows are stored folded now (compliance_sca), but rows
-          // ingested before the writer folded still carry the agent's hyphen.
-          inArray(securityLogs.category, ["compliance_sca", "compliance-sca"]),
-          sql`${securityLogs.rawPayload}->>'title' ILIKE ${'%' + titlePattern + '%'}`,
-        ))
-        .orderBy(desc(securityLogs.createdAt))
-        .limit(1);
-      if (row?.result === "passed") return "pass";
-      if (row?.result === "failed") return "fail";
-      return null;
-    }
-
-    let controls: Control[] = [];
-
-    if (framework === "SOC2") {
-      controls = [
-        {
-          controlId: "CC6.1",
-          controlName: "Logical and Physical Access Controls",
-          // No access/auth logs at all ⇒ "fail", NOT "pass": a tenant with zero
-          // ingested logs has 0 failed logins, which used to satisfy `< 100` and
-          // attest full pass with no supporting evidence. Mirrors hasLogs().
-          status: evidence.logEvents30d === 0 ? "fail" : evidence.failedLogins30d < 100 ? "pass" : "partial",
-          evidence: `${evidence.failedLogins30d} failed login attempts in last 30 days. ${alertSevMap.critical ?? 0} critical alerts.`,
-          recommendation: evidence.logEvents30d === 0 ? "No access/authentication logs ingested — access controls cannot be attested; begin log collection." : evidence.failedLogins30d >= 100 ? "Investigate high failed-login volume; consider account lockout policies." : "Continue monitoring access attempts.",
-        },
-        {
-          controlId: "CC7.1",
-          controlName: "System Operations Monitoring",
-          status: hasMonitoring(),
-          evidence: `${evidence.logEvents30d} log events in 30 days. ${enabledRules} detection rules enabled. ${evidence.openOffenses} open incidents.`,
-          recommendation: enabledRules === 0 ? "Enable detection rules to monitor system operations." : "Maintain active monitoring with tuned detection rules.",
-        },
-        {
-          controlId: "CC7.2",
-          controlName: "Security Event Detection",
-          status: hasRules(),
-          evidence: `${enabledRules} active detection rules. ${evidence.correlationRules} correlation rules. Alerts: critical=${alertSevMap.critical ?? 0}, high=${alertSevMap.high ?? 0}.`,
-          recommendation: disabledRules > enabledRules ? "Review and re-enable disabled detection rules." : "Keep detection coverage updated.",
-        },
-        {
-          controlId: "CC9.1",
-          controlName: "Risk Mitigation Activities",
-          status: evidence.openOffenses === 0 ? "pass" : evidence.openOffenses < 5 ? "partial" : "fail",
-          evidence: `${evidence.openOffenses} open security incidents requiring resolution.`,
-          recommendation: evidence.openOffenses > 0 ? "Remediate open incidents and document response actions." : "Continue incident response processes.",
-        },
-      ];
-    } else if (framework === "HIPAA") {
-      // No shipped SCA policy currently checks TLS/transmission-security
-      // configuration, so this normally stays "partial" with honest text —
-      // it only flips to a real pass/fail once a check matching "TLS" or
-      // "encrypt" has actually run for this tenant.
-      const transmissionResult = (await getScaCheckResult("TLS")) ?? (await getScaCheckResult("encrypt"));
-      controls = [
-        {
-          controlId: "§164.312(a)(1)",
-          controlName: "Access Control",
-          status: hasLogs(),
-          evidence: `${evidence.logEvents30d} access events logged in 30 days. ${evidence.failedLogins30d} failed authentications.`,
-          recommendation: evidence.failedLogins30d > 50 ? "Review access patterns; enforce MFA for all users." : "Maintain access logging and periodic review.",
-        },
-        {
-          controlId: "§164.312(b)",
-          controlName: "Audit Controls",
-          // This measures only that audit logs are being COLLECTED (rows present
-          // in the last 90d), NOT that retention spans 90 days / 6 years — so it
-          // can't be a full "pass". Logs present → partial (collection active,
-          // retention span unverified); none → fail. Over-claiming a retention
-          // "pass" from a recency row-count is a false attestation.
-          status: evidence.logEvents90d > 0 ? "partial" : "fail",
-          evidence: `${evidence.logEvents90d} audit log entries present in the last 90 days (log collection active; retention span not verified by this check).`,
-          recommendation: evidence.logEvents90d === 0 ? "Enable and configure audit logging immediately." : "Verify the retention policy enforces the required 6-year HIPAA log retention.",
-        },
-        {
-          controlId: "§164.312(c)(1)",
-          controlName: "Integrity Controls",
-          status: hasRules(),
-          evidence: `${enabledRules} integrity monitoring rules active. ${evidence.correlationRules} correlation rules.`,
-          recommendation: enabledRules === 0 ? "Enable integrity monitoring detection rules." : "Periodically validate integrity monitoring coverage.",
-        },
-        {
-          controlId: "§164.312(e)(1)",
-          controlName: "Transmission Security",
-          status: transmissionResult ?? "partial",
-          evidence: transmissionResult
-            ? `Endpoint configuration assessment ${transmissionResult === "pass" ? "confirmed" : "flagged a failure in"} TLS/transmission-security settings.`
-            : "No endpoint configuration check for TLS/transmission security has run yet. Log transmission to ExSIEM itself uses TLS.",
-          recommendation: transmissionResult === "fail"
-            ? "Investigate and remediate the failed transmission-security check."
-            : "Enable Configuration Assessment (SCA) scanning with a policy covering TLS/transmission security.",
-        },
-      ];
-    } else if (framework === "PCI_DSS") {
-      const auditLogProtectionResult = await getScaCheckResult("log directory");
-      controls = [
-        {
-          controlId: "Req 10.2",
-          controlName: "Audit Log Implementation",
-          status: hasLogs(),
-          evidence: `${evidence.logEvents30d} events logged (30d). Log sources active with SIEM ingestion.`,
-          recommendation: evidence.logEvents30d === 0 ? "Configure log sources immediately." : "Ensure all in-scope systems send logs to SIEM.",
-        },
-        {
-          controlId: "Req 10.5",
-          controlName: "Secure Audit Logs",
-          status: auditLogProtectionResult ?? "partial",
-          evidence: auditLogProtectionResult
-            ? `Endpoint configuration assessment ${auditLogProtectionResult === "pass" ? "confirmed" : "flagged a failure in"} log directory permissions, in addition to tenant-isolated storage in ExSIEM.`
-            : "Log data stored with tenant isolation and access controls. No endpoint check on local log file permissions has run yet.",
-          recommendation: auditLogProtectionResult === "fail"
-            ? "Correct log directory permissions on the flagged host(s)."
-            : "Enable Configuration Assessment (SCA) scanning to verify log file permissions on endpoints.",
-        },
-        {
-          controlId: "Req 10.6",
-          controlName: "Review Logs and Security Events",
-          status: enabledRules > 0 ? "pass" : "fail",
-          evidence: `${enabledRules} detection rules reviewing events continuously. ${alertSevMap.high ?? 0} high alerts in 30d.`,
-          recommendation: enabledRules === 0 ? "Enable automated log review rules." : "Review all high/critical alerts within 24 hours.",
-        },
-        {
-          controlId: "Req 11.5",
-          controlName: "Change-Detection Mechanism",
-          status: hasMonitoring(),
-          evidence: `${evidence.correlationRules} correlation rules for change detection. ${evidence.openOffenses} open incidents.`,
-          recommendation: "Implement file integrity monitoring and alert on unauthorized changes.",
-        },
-      ];
-    } else if (framework === "NIST_CSF") {
-      const assetStatus: ControlStatus =
-        evidence.assetTotal === 0 ? "fail" :
-        evidence.assetFresh30d >= evidence.assetTotal ? "pass" : "partial";
-      controls = [
-        {
-          controlId: "ID.AM",
-          controlName: "Asset Management (Identify)",
-          status: assetStatus,
-          evidence: evidence.assetTotal === 0
-            ? `No assets in inventory. ${evidence.logEvents30d} log events captured in 30 days from unidentified sources.`
-            : `${evidence.assetTotal} assets in inventory, ${evidence.assetFresh30d} reporting within the last 30 days.`,
-          recommendation: evidence.assetTotal === 0
-            ? "Enable asset inventory collection on agents, or add assets manually."
-            : evidence.assetFresh30d < evidence.assetTotal
-              ? "Investigate assets that haven't reported recently — they may be offline or missing agent coverage."
-              : "Continue periodic asset inventory collection.",
-        },
-        {
-          controlId: "PR.AC",
-          controlName: "Access Control (Protect)",
-          // No access/auth logs ⇒ "fail" (see CC6.1) — 0 failed logins from an
-          // empty tenant must not satisfy `< 200` and attest a false pass.
-          status: evidence.logEvents30d === 0 ? "fail" : evidence.failedLogins30d < 200 ? "pass" : "partial",
-          evidence: `${evidence.failedLogins30d} failed authentications in 30 days. Access events logged.`,
-          recommendation: evidence.logEvents30d === 0 ? "No access/authentication logs ingested — access controls cannot be attested; begin log collection." : "Enforce least-privilege and MFA; review failed login patterns.",
-        },
-        {
-          controlId: "DE.CM",
-          controlName: "Security Continuous Monitoring (Detect)",
-          status: hasMonitoring(),
-          evidence: `${enabledRules} active rules. ${evidence.correlationRules} correlation rules. ${evidence.logEvents30d} events (30d).`,
-          recommendation: "Tune rules to reduce false-positive rate below 20%.",
-        },
-        {
-          controlId: "RS.AN",
-          controlName: "Incident Analysis (Respond)",
-          status: evidence.openOffenses < 3 ? "pass" : "partial",
-          evidence: `${evidence.openOffenses} open incidents. Alert-to-incident workflow active.`,
-          recommendation: evidence.openOffenses >= 3 ? "Prioritize closure of open incidents." : "Document response runbooks for each incident type.",
-        },
-        {
-          controlId: "RC.RP",
-          controlName: "Recovery Planning (Recover)",
-          status: "partial",
-          evidence: "Incident lifecycle tracked in SIEM. Resolution workflows configured.",
-          recommendation: "Formalize recovery playbooks; test disaster recovery procedures.",
-        },
-      ];
-    } else { // ISO27001
-      const logProtectionResult = await getScaCheckResult("log directory");
-      controls = [
-        {
-          controlId: "A.12.4.1",
-          controlName: "Event Logging",
-          // Key status on the SAME 90-day window the evidence + recommendation cite
-          // (was hasLogs(), a 30-day check — a tenant with logs 31–90d ago but none in
-          // the last 30d rendered status="fail" beside evidence attesting "N events
-          // logged in the last 90 days (event logging active)" and a retention-tweak
-          // recommendation, a self-contradictory row). Return "partial" (not "pass")
-          // for logs-present: this row measures only that events are COLLECTED, not
-          // that retention spans the required period — matching the hardened HIPAA
-          // §164.312(b) control, whose comment warns that a "pass" from a recency
-          // row-count is a false attestation.
-          status: evidence.logEvents90d > 0 ? "partial" : "fail",
-          evidence: `${evidence.logEvents90d} events logged in the last 90 days (event logging active; retention span not verified by this check).`,
-          recommendation: evidence.logEvents90d === 0 ? "Enable event logging immediately." : "Verify the retention policy enforces the required log-retention period.",
-        },
-        {
-          controlId: "A.12.4.2",
-          controlName: "Protection of Log Information",
-          status: logProtectionResult ?? "partial",
-          evidence: logProtectionResult
-            ? `Endpoint configuration assessment ${logProtectionResult === "pass" ? "confirmed" : "flagged a failure in"} log directory permissions, in addition to tenant-isolated storage in ExSIEM.`
-            : "Logs stored with tenant isolation, access controls enforced. No endpoint check on local log file permissions has run yet.",
-          recommendation: logProtectionResult === "fail"
-            ? "Correct log directory permissions on the flagged host(s)."
-            : "Enable Configuration Assessment (SCA) scanning to verify log file permissions on endpoints.",
-        },
-        {
-          controlId: "A.12.4.3",
-          controlName: "Administrator and Operator Logs",
-          status: hasLogs(),
-          evidence: `${evidence.logEvents30d} events in 30d including administrative actions.`,
-          recommendation: "Ensure privileged user sessions are fully audited.",
-        },
-        {
-          controlId: "A.12.6.1",
-          controlName: "Management of Technical Vulnerabilities",
-          status: hasRules(),
-          evidence: `${enabledRules} detection rules active. ${alertSevMap.critical ?? 0} critical alerts in 30d.`,
-          recommendation: "Integrate vulnerability scanner outputs with SIEM for correlation.",
-        },
-        {
-          controlId: "A.16.1.2",
-          controlName: "Reporting Information Security Events",
-          status: evidence.openOffenses < 5 ? "pass" : "partial",
-          evidence: `${evidence.openOffenses} open incidents. Incident detection active.`,
-          recommendation: "Define and test incident escalation procedures.",
-        },
-      ];
-    }
-
-    const passed   = controls.filter(c => c.status === "pass").length;
-    const failed   = controls.filter(c => c.status === "fail").length;
-    const partial  = controls.filter(c => c.status === "partial").length;
-    const overallScore = controls.length > 0 ? Math.round((passed + partial * 0.5) / controls.length * 100) : 0;
-
-    const report = {
-      framework,
-      generatedAt: now.toISOString(),
-      tenantId: effectiveTenant,
-      summary: {
-        totalControls: controls.length,
-        passed,
-        failed,
-        partial,
-        overallScore,
-      },
-      evidence,
-      controls,
-    };
+    const report = await buildComplianceReport(tenantId, framework as ComplianceFramework);
 
     if (format === "csv") {
-      // Quote every cell and defang spreadsheet-formula injection (=, +, -, @,
-      // tab, CR) by prefixing a tab — same helper contract the other CSV exports
-      // use. These controls are server-generated today, but routing all cells
-      // through this keeps the path safe if any tenant-supplied text is ever
-      // folded into evidence/recommendation.
-      const cell = (v: any) => {
-        let s = String(v ?? "");
-        if (/^[=+\-@\t\r]/.test(s)) s = "\t" + s;
-        return `"${s.replace(/"/g, '""')}"`;
-      };
-      const header = "controlId,controlName,status,evidence,recommendation";
-      const rows = controls.map(c =>
-        [c.controlId, c.controlName, c.status, c.evidence, c.recommendation].map(cell).join(",")
-      );
       res.setHeader("Content-Type", "text/csv");
       res.setHeader("Content-Disposition", `attachment; filename="${framework}_compliance_report.csv"`);
-      return res.send([header, ...rows].join("\n"));
+      return res.send(complianceReportCsv(report));
     }
 
     res.json(report);
@@ -6766,6 +6364,404 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
     res.status(500).json({ error: "Failed to generate compliance report" });
   }
 });
+
+/**
+ * The control attestation for one framework, from live evidence. Exported so
+ * a scheduled compliance report and the report download route render the
+ * same document the Compliance page shows (server/complianceReportRender.ts);
+ * the schedule used to email the executive briefing instead.
+ */
+export async function buildComplianceReport(tenantId: string, framework: ComplianceFramework): Promise<ComplianceReport> {
+  // Scope strictly to the tenant enforceTenantIsolation resolved (req.tenantId).
+  // Do NOT honor a body.tenantId override here: the isolation guard checks only
+  // `req.query.tenantId || req.body.tenantId` (first truthy wins), so a regular
+  // user who passes a matching ?tenantId=<own> alongside body.tenantId=<victim>
+  // sails past the cross-tenant check while an override would scope the report to
+  // the victim — a cross-tenant leak. A superadmin's tenant selection (header/
+  // query/body) is already folded into req.tenantId upstream, so no override is
+  // needed for the legitimate case either.
+  const effectiveTenant = tenantId;
+
+  // ── Gather evidence from DB ──────────────────────────────────────────────
+  const now = new Date();
+  const since7d  = new Date(now.getTime() - 7  * 86_400_000);
+  const since30d = new Date(now.getTime() - 30 * 86_400_000);
+  const since90d = new Date(now.getTime() - 90 * 86_400_000);
+
+  // Log event counts
+  const [logs7d]  = await db.select({ n: count() }).from(securityLogs).where(and(eq(securityLogs.tenantId, effectiveTenant), gte(securityLogs.createdAt, since7d)));
+  const [logs30d] = await db.select({ n: count() }).from(securityLogs).where(and(eq(securityLogs.tenantId, effectiveTenant), gte(securityLogs.createdAt, since30d)));
+  const [logs90d] = await db.select({ n: count() }).from(securityLogs).where(and(eq(securityLogs.tenantId, effectiveTenant), gte(securityLogs.createdAt, since90d)));
+
+  // Alert counts by severity (30d)
+  const alertsBySev = await db.select({ severity: alerts.severity, n: count() })
+    .from(alerts)
+    .where(and(eq(alerts.tenantId, effectiveTenant), gte(alerts.createdAt, since30d)))
+    .groupBy(alerts.severity);
+  const alertSevMap: Record<string, number> = {};
+  for (const r of alertsBySev) alertSevMap[r.severity] = Number(r.n ?? 0);
+
+  // Open offenses. Do NOT swallow a query error to 0 here: openOffenses===0
+  // marks the incident-response controls (SOC2 CC9.1, NIST RS.AN, ISO A.16.1.2)
+  // as PASS, so a masked DB error/timeout would emit a false-green attestation
+  // on a tenant that may actually have many unremediated incidents — an errored
+  // evidence source must be indistinguishable from neither a clean state. Let it
+  // propagate to the handler's try/catch (→ 500 / no report) instead.
+  const [openOffenses] = await db.execute(sql`
+    SELECT COUNT(*) as n FROM offenses
+     WHERE tenant_id = ${effectiveTenant}
+       AND status IN ('open', 'investigating', 'escalated')
+  `).then((r: any) => r.rows ?? r);
+
+  // Correlation rules enabled/disabled — the rules the realtime pipeline
+  // actually evaluates. This counted `detection_rules`, a table nothing
+  // evaluates against logs (zeroTrustEngine and reportGenerator say so and
+  // were fixed); every tenant is seeded with six enabled rows there, so a
+  // brand-new tenant with zero correlation rules attested SOC2 CC7.2 / HIPAA
+  // 164.312(c)(1) / NIST DE.CM as PASS. evaluateComplianceRun in this same
+  // file already reads correlationRules.isEnabled; the two must agree.
+  const drRows = await db.execute(sql`
+    SELECT is_enabled, COUNT(*) as n FROM correlation_rules
+     WHERE tenant_id = ${effectiveTenant}
+     GROUP BY is_enabled
+  `).then((r: any) => r.rows ?? []);
+  let enabledRules = 0, disabledRules = 0;
+  for (const row of drRows as any[]) {
+    if (row.is_enabled) enabledRules += Number(row.n ?? 0);
+    else disabledRules += Number(row.n ?? 0);
+  }
+
+  // Failed logins (30d)
+  const [failedLogins] = await db.select({ n: count() }).from(securityLogs)
+    .where(and(
+      eq(securityLogs.tenantId, effectiveTenant),
+      gte(securityLogs.createdAt, since30d),
+      // Parenthesize the OR group. and() joins operands with bare " and " and no
+      // per-operand parens, so an unwrapped `A OR B OR C` fragment parsed as
+      // `(tenant AND time AND A) OR B OR C` (AND binds tighter than OR) — the
+      // "authentication failure" / "bad password" branches escaped BOTH the
+      // tenant filter and the 30-day window, pulling other tenants' and older
+      // rows into this tenant's compliance attestation.
+      sql`(${securityLogs.message} ILIKE '%failed%login%' OR ${securityLogs.message} ILIKE '%authentication failure%' OR ${securityLogs.message} ILIKE '%bad password%')`,
+    ));
+
+  // Correlation rules (log source count proxy)
+  const [corrRuleCount] = await db.select({ n: count() }).from(correlationRules)
+    .where(eq(correlationRules.tenantId, effectiveTenant));
+
+  // Asset inventory — total assets vs. how many have checked in recently
+  // (via the agent's /api/agents/inventory reports) for NIST CSF ID.AM.
+  const [assetTotal] = await db.select({ n: count() }).from(networkAssets)
+    .where(eq(networkAssets.tenantId, effectiveTenant));
+  const [assetFresh] = await db.select({ n: count() }).from(networkAssets)
+    .where(and(
+      eq(networkAssets.tenantId, effectiveTenant),
+      gte(networkAssets.lastSeen, since30d),
+    ));
+
+  const evidence = {
+    logEvents7d:   Number(logs7d?.n  ?? 0),
+    logEvents30d:  Number(logs30d?.n ?? 0),
+    logEvents90d:  Number(logs90d?.n ?? 0),
+    alertsBySeverity: alertSevMap,
+    openOffenses:  Number((openOffenses as any)?.n ?? 0),
+    enabledRules,
+    disabledRules,
+    failedLogins30d: Number(failedLogins?.n ?? 0),
+    correlationRules: Number(corrRuleCount?.n ?? 0),
+    assetTotal: Number(assetTotal?.n ?? 0),
+    assetFresh30d: Number(assetFresh?.n ?? 0),
+  };
+
+  // ── Framework → controls mapping ─────────────────────────────────────────
+  type ControlStatus = "pass" | "fail" | "partial";
+  interface Control {
+    controlId: string;
+    controlName: string;
+    status: ControlStatus;
+    evidence: string;
+    recommendation: string;
+  }
+
+  function hasLogs(): ControlStatus {
+    return evidence.logEvents30d > 0 ? "pass" : "fail";
+  }
+  function hasRules(): ControlStatus {
+    return enabledRules > 0 ? "pass" : "fail";
+  }
+  function hasMonitoring(): ControlStatus {
+    // Full monitoring = logs flowing AND rules enabled → pass. Some-but-not-all
+    // → partial. But a tenant with NEITHER logs nor rules has no monitoring at
+    // all and must score "fail" (0), not "partial" (0.5) — otherwise an empty
+    // tenant gets half credit on Security Continuous Monitoring (SOC2 CC7.1,
+    // PCI 11.5, NIST DE.CM), over-reporting compliance.
+    if (evidence.logEvents30d > 0 && enabledRules > 0) return "pass";
+    if (evidence.logEvents30d === 0 && enabledRules === 0) return "fail";
+    return "partial";
+  }
+
+  // Looks up the most recent agent-reported SCA (configuration assessment)
+  // check whose title matches titlePattern. Returns null when no such
+  // check has ever run for this tenant — callers should fall back to an
+  // honest "not yet assessed" status rather than presenting a false pass.
+  async function getScaCheckResult(titlePattern: string): Promise<"pass" | "fail" | null> {
+    const [row] = await db.select({
+      result: sql<string>`${securityLogs.rawPayload}->>'result'`,
+    }).from(securityLogs)
+      .where(and(
+        eq(securityLogs.tenantId, effectiveTenant),
+        // Both spellings: rows are stored folded now (compliance_sca), but rows
+        // ingested before the writer folded still carry the agent's hyphen.
+        inArray(securityLogs.category, ["compliance_sca", "compliance-sca"]),
+        sql`${securityLogs.rawPayload}->>'title' ILIKE ${'%' + titlePattern + '%'}`,
+      ))
+      .orderBy(desc(securityLogs.createdAt))
+      .limit(1);
+    if (row?.result === "passed") return "pass";
+    if (row?.result === "failed") return "fail";
+    return null;
+  }
+
+  let controls: Control[];
+
+  if (framework === "SOC2") {
+    controls = [
+      {
+        controlId: "CC6.1",
+        controlName: "Logical and Physical Access Controls",
+        // No access/auth logs at all ⇒ "fail", NOT "pass": a tenant with zero
+        // ingested logs has 0 failed logins, which used to satisfy `< 100` and
+        // attest full pass with no supporting evidence. Mirrors hasLogs().
+        status: evidence.logEvents30d === 0 ? "fail" : evidence.failedLogins30d < 100 ? "pass" : "partial",
+        evidence: `${evidence.failedLogins30d} failed login attempts in last 30 days. ${alertSevMap.critical ?? 0} critical alerts.`,
+        recommendation: evidence.logEvents30d === 0 ? "No access/authentication logs ingested — access controls cannot be attested; begin log collection." : evidence.failedLogins30d >= 100 ? "Investigate high failed-login volume; consider account lockout policies." : "Continue monitoring access attempts.",
+      },
+      {
+        controlId: "CC7.1",
+        controlName: "System Operations Monitoring",
+        status: hasMonitoring(),
+        evidence: `${evidence.logEvents30d} log events in 30 days. ${enabledRules} detection rules enabled. ${evidence.openOffenses} open incidents.`,
+        recommendation: enabledRules === 0 ? "Enable detection rules to monitor system operations." : "Maintain active monitoring with tuned detection rules.",
+      },
+      {
+        controlId: "CC7.2",
+        controlName: "Security Event Detection",
+        status: hasRules(),
+        evidence: `${enabledRules} active detection rules. ${evidence.correlationRules} correlation rules. Alerts: critical=${alertSevMap.critical ?? 0}, high=${alertSevMap.high ?? 0}.`,
+        recommendation: disabledRules > enabledRules ? "Review and re-enable disabled detection rules." : "Keep detection coverage updated.",
+      },
+      {
+        controlId: "CC9.1",
+        controlName: "Risk Mitigation Activities",
+        status: evidence.openOffenses === 0 ? "pass" : evidence.openOffenses < 5 ? "partial" : "fail",
+        evidence: `${evidence.openOffenses} open security incidents requiring resolution.`,
+        recommendation: evidence.openOffenses > 0 ? "Remediate open incidents and document response actions." : "Continue incident response processes.",
+      },
+    ];
+  } else if (framework === "HIPAA") {
+    // No shipped SCA policy currently checks TLS/transmission-security
+    // configuration, so this normally stays "partial" with honest text —
+    // it only flips to a real pass/fail once a check matching "TLS" or
+    // "encrypt" has actually run for this tenant.
+    const transmissionResult = (await getScaCheckResult("TLS")) ?? (await getScaCheckResult("encrypt"));
+    controls = [
+      {
+        controlId: "§164.312(a)(1)",
+        controlName: "Access Control",
+        status: hasLogs(),
+        evidence: `${evidence.logEvents30d} access events logged in 30 days. ${evidence.failedLogins30d} failed authentications.`,
+        recommendation: evidence.failedLogins30d > 50 ? "Review access patterns; enforce MFA for all users." : "Maintain access logging and periodic review.",
+      },
+      {
+        controlId: "§164.312(b)",
+        controlName: "Audit Controls",
+        // This measures only that audit logs are being COLLECTED (rows present
+        // in the last 90d), NOT that retention spans 90 days / 6 years — so it
+        // can't be a full "pass". Logs present → partial (collection active,
+        // retention span unverified); none → fail. Over-claiming a retention
+        // "pass" from a recency row-count is a false attestation.
+        status: evidence.logEvents90d > 0 ? "partial" : "fail",
+        evidence: `${evidence.logEvents90d} audit log entries present in the last 90 days (log collection active; retention span not verified by this check).`,
+        recommendation: evidence.logEvents90d === 0 ? "Enable and configure audit logging immediately." : "Verify the retention policy enforces the required 6-year HIPAA log retention.",
+      },
+      {
+        controlId: "§164.312(c)(1)",
+        controlName: "Integrity Controls",
+        status: hasRules(),
+        evidence: `${enabledRules} integrity monitoring rules active. ${evidence.correlationRules} correlation rules.`,
+        recommendation: enabledRules === 0 ? "Enable integrity monitoring detection rules." : "Periodically validate integrity monitoring coverage.",
+      },
+      {
+        controlId: "§164.312(e)(1)",
+        controlName: "Transmission Security",
+        status: transmissionResult ?? "partial",
+        evidence: transmissionResult
+          ? `Endpoint configuration assessment ${transmissionResult === "pass" ? "confirmed" : "flagged a failure in"} TLS/transmission-security settings.`
+          : "No endpoint configuration check for TLS/transmission security has run yet. Log transmission to ExSIEM itself uses TLS.",
+        recommendation: transmissionResult === "fail"
+          ? "Investigate and remediate the failed transmission-security check."
+          : "Enable Configuration Assessment (SCA) scanning with a policy covering TLS/transmission security.",
+      },
+    ];
+  } else if (framework === "PCI_DSS") {
+    const auditLogProtectionResult = await getScaCheckResult("log directory");
+    controls = [
+      {
+        controlId: "Req 10.2",
+        controlName: "Audit Log Implementation",
+        status: hasLogs(),
+        evidence: `${evidence.logEvents30d} events logged (30d). Log sources active with SIEM ingestion.`,
+        recommendation: evidence.logEvents30d === 0 ? "Configure log sources immediately." : "Ensure all in-scope systems send logs to SIEM.",
+      },
+      {
+        controlId: "Req 10.5",
+        controlName: "Secure Audit Logs",
+        status: auditLogProtectionResult ?? "partial",
+        evidence: auditLogProtectionResult
+          ? `Endpoint configuration assessment ${auditLogProtectionResult === "pass" ? "confirmed" : "flagged a failure in"} log directory permissions, in addition to tenant-isolated storage in ExSIEM.`
+          : "Log data stored with tenant isolation and access controls. No endpoint check on local log file permissions has run yet.",
+        recommendation: auditLogProtectionResult === "fail"
+          ? "Correct log directory permissions on the flagged host(s)."
+          : "Enable Configuration Assessment (SCA) scanning to verify log file permissions on endpoints.",
+      },
+      {
+        controlId: "Req 10.6",
+        controlName: "Review Logs and Security Events",
+        status: enabledRules > 0 ? "pass" : "fail",
+        evidence: `${enabledRules} detection rules reviewing events continuously. ${alertSevMap.high ?? 0} high alerts in 30d.`,
+        recommendation: enabledRules === 0 ? "Enable automated log review rules." : "Review all high/critical alerts within 24 hours.",
+      },
+      {
+        controlId: "Req 11.5",
+        controlName: "Change-Detection Mechanism",
+        status: hasMonitoring(),
+        evidence: `${evidence.correlationRules} correlation rules for change detection. ${evidence.openOffenses} open incidents.`,
+        recommendation: "Implement file integrity monitoring and alert on unauthorized changes.",
+      },
+    ];
+  } else if (framework === "NIST_CSF") {
+    const assetStatus: ControlStatus =
+      evidence.assetTotal === 0 ? "fail" :
+      evidence.assetFresh30d >= evidence.assetTotal ? "pass" : "partial";
+    controls = [
+      {
+        controlId: "ID.AM",
+        controlName: "Asset Management (Identify)",
+        status: assetStatus,
+        evidence: evidence.assetTotal === 0
+          ? `No assets in inventory. ${evidence.logEvents30d} log events captured in 30 days from unidentified sources.`
+          : `${evidence.assetTotal} assets in inventory, ${evidence.assetFresh30d} reporting within the last 30 days.`,
+        recommendation: evidence.assetTotal === 0
+          ? "Enable asset inventory collection on agents, or add assets manually."
+          : evidence.assetFresh30d < evidence.assetTotal
+            ? "Investigate assets that haven't reported recently — they may be offline or missing agent coverage."
+            : "Continue periodic asset inventory collection.",
+      },
+      {
+        controlId: "PR.AC",
+        controlName: "Access Control (Protect)",
+        // No access/auth logs ⇒ "fail" (see CC6.1) — 0 failed logins from an
+        // empty tenant must not satisfy `< 200` and attest a false pass.
+        status: evidence.logEvents30d === 0 ? "fail" : evidence.failedLogins30d < 200 ? "pass" : "partial",
+        evidence: `${evidence.failedLogins30d} failed authentications in 30 days. Access events logged.`,
+        recommendation: evidence.logEvents30d === 0 ? "No access/authentication logs ingested — access controls cannot be attested; begin log collection." : "Enforce least-privilege and MFA; review failed login patterns.",
+      },
+      {
+        controlId: "DE.CM",
+        controlName: "Security Continuous Monitoring (Detect)",
+        status: hasMonitoring(),
+        evidence: `${enabledRules} active rules. ${evidence.correlationRules} correlation rules. ${evidence.logEvents30d} events (30d).`,
+        recommendation: "Tune rules to reduce false-positive rate below 20%.",
+      },
+      {
+        controlId: "RS.AN",
+        controlName: "Incident Analysis (Respond)",
+        status: evidence.openOffenses < 3 ? "pass" : "partial",
+        evidence: `${evidence.openOffenses} open incidents. Alert-to-incident workflow active.`,
+        recommendation: evidence.openOffenses >= 3 ? "Prioritize closure of open incidents." : "Document response runbooks for each incident type.",
+      },
+      {
+        controlId: "RC.RP",
+        controlName: "Recovery Planning (Recover)",
+        status: "partial",
+        evidence: "Incident lifecycle tracked in SIEM. Resolution workflows configured.",
+        recommendation: "Formalize recovery playbooks; test disaster recovery procedures.",
+      },
+    ];
+  } else { // ISO27001
+    const logProtectionResult = await getScaCheckResult("log directory");
+    controls = [
+      {
+        controlId: "A.12.4.1",
+        controlName: "Event Logging",
+        // Key status on the SAME 90-day window the evidence + recommendation cite
+        // (was hasLogs(), a 30-day check — a tenant with logs 31–90d ago but none in
+        // the last 30d rendered status="fail" beside evidence attesting "N events
+        // logged in the last 90 days (event logging active)" and a retention-tweak
+        // recommendation, a self-contradictory row). Return "partial" (not "pass")
+        // for logs-present: this row measures only that events are COLLECTED, not
+        // that retention spans the required period — matching the hardened HIPAA
+        // §164.312(b) control, whose comment warns that a "pass" from a recency
+        // row-count is a false attestation.
+        status: evidence.logEvents90d > 0 ? "partial" : "fail",
+        evidence: `${evidence.logEvents90d} events logged in the last 90 days (event logging active; retention span not verified by this check).`,
+        recommendation: evidence.logEvents90d === 0 ? "Enable event logging immediately." : "Verify the retention policy enforces the required log-retention period.",
+      },
+      {
+        controlId: "A.12.4.2",
+        controlName: "Protection of Log Information",
+        status: logProtectionResult ?? "partial",
+        evidence: logProtectionResult
+          ? `Endpoint configuration assessment ${logProtectionResult === "pass" ? "confirmed" : "flagged a failure in"} log directory permissions, in addition to tenant-isolated storage in ExSIEM.`
+          : "Logs stored with tenant isolation, access controls enforced. No endpoint check on local log file permissions has run yet.",
+        recommendation: logProtectionResult === "fail"
+          ? "Correct log directory permissions on the flagged host(s)."
+          : "Enable Configuration Assessment (SCA) scanning to verify log file permissions on endpoints.",
+      },
+      {
+        controlId: "A.12.4.3",
+        controlName: "Administrator and Operator Logs",
+        status: hasLogs(),
+        evidence: `${evidence.logEvents30d} events in 30d including administrative actions.`,
+        recommendation: "Ensure privileged user sessions are fully audited.",
+      },
+      {
+        controlId: "A.12.6.1",
+        controlName: "Management of Technical Vulnerabilities",
+        status: hasRules(),
+        evidence: `${enabledRules} detection rules active. ${alertSevMap.critical ?? 0} critical alerts in 30d.`,
+        recommendation: "Integrate vulnerability scanner outputs with SIEM for correlation.",
+      },
+      {
+        controlId: "A.16.1.2",
+        controlName: "Reporting Information Security Events",
+        status: evidence.openOffenses < 5 ? "pass" : "partial",
+        evidence: `${evidence.openOffenses} open incidents. Incident detection active.`,
+        recommendation: "Define and test incident escalation procedures.",
+      },
+    ];
+  }
+
+  const passed   = controls.filter(c => c.status === "pass").length;
+  const failed   = controls.filter(c => c.status === "fail").length;
+  const partial  = controls.filter(c => c.status === "partial").length;
+  const overallScore = controls.length > 0 ? Math.round((passed + partial * 0.5) / controls.length * 100) : 0;
+
+  return {
+    framework,
+    generatedAt: now.toISOString(),
+    tenantId: effectiveTenant,
+    summary: {
+      totalControls: controls.length,
+      passed,
+      failed,
+      partial,
+      overallScore,
+    },
+    evidence,
+    controls,
+  };
+}
 
 // GET /api/siem/compliance/coverage-matrix?framework=X[&format=csv]
 // The control → detection-rule coverage matrix: for each framework control that

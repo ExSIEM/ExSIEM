@@ -4057,7 +4057,28 @@ export function parsePostfix(line: string): NormalizedLog | null {
   const daemon = m[1], msg = m[2];
   const isReject = /reject:|NOQUEUE:\s+reject|status=bounced/i.test(msg);
   const ips = extractIPs(msg);
-  const emailM = msg.match(/[\w.+%-]+@[\w.-]+/);
+
+  // `user` USED TO BE "THE FIRST EMAIL ADDRESS IN THE LINE", and on a postfix
+  // delivery record the first address is the RECIPIENT. So `user` meant the sender
+  // on a qmgr line and the person being written TO on an smtp line — the same field,
+  // two opposite meanings, decided by which daemon happened to log.
+  //
+  // Measured, and this is what it cost: `High-Volume Email Sending` counts a hundred
+  // messages per `user`, so on postfix it was counting PER RECIPIENT. A compromised
+  // mailbox sending five hundred messages to five hundred different people produced
+  // five hundred buckets of one and could never fire; a newsletter sent repeatedly to
+  // one address would have fired against THAT ADDRESS, naming the person receiving
+  // the mail rather than the account sending it.
+  //
+  // `user` is the ACTOR, the way it is everywhere else in this product: the
+  // authenticated submitter if the line has one, otherwise the envelope sender. A
+  // delivery line names neither, so it sets no user at all rather than a wrong one —
+  // and the recipient is kept in `fields.destination_user`, which is where a
+  // destination belongs.
+  const saslUser = msg.match(/\bsasl_username=([^\s,;]+)/i)?.[1];
+  const envelopeFrom = msg.match(/\bfrom=<([^>]*)>/i)?.[1];
+  const recipient = msg.match(/\b(?:to|orig_to)=<([^>]*)>/i)?.[1];
+  const actor = saslUser || (envelopeFrom && envelopeFrom.includes("@") ? envelopeFrom : undefined);
   return {
     timestamp: vendorTime(extractTimestamp(line)),
     source: `postfix/${daemon}`,
@@ -4066,7 +4087,8 @@ export function parsePostfix(line: string): NormalizedLog | null {
     message: msg.substring(0, 400),
     sourceIp: safeIp(ips[0]),
     action: isReject ? "reject" : /status=sent/i.test(msg) ? "deliver" : "process",
-    user: safeUser(emailM ? emailM[0] : undefined),
+    user: safeUser(actor),
+    fields: recipient && recipient.includes("@") ? { destination_user: recipient } : undefined,
     rawLine: line,
     parserUsed: "postfix",
   };
