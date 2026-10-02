@@ -327,16 +327,62 @@ function extractHashFromHashes(raw: unknown): { sha256?: string; md5?: string; s
   return result;
 }
 
-function resolveHash(raw: Record<string, unknown>): { sha256?: string; md5?: string; sha1?: string } {
+type HashSet = { sha256?: string; md5?: string; sha1?: string };
+
+/**
+ * The hashes for ONE section. `own` is "process" or "file": the model's list
+ * for process.hash.* starts with the explicit process key and never names a
+ * file.hash.* key, and vice versa, so an explicit key reaches its own section
+ * only (XN-004). The bare spellings — sha256, md5, Sysmon's Hashes= — are in
+ * both lists on purpose: they name the image that ran, which is both the
+ * process and a file on disk (declared in EXNORM_SHARED_INGEST).
+ */
+function resolveHash(raw: Record<string, unknown>, own: "process" | "file"): HashSet {
   const fromHashes = extractHashFromHashes(pick(raw, ["Hashes"]));
-  const sha256 = str(pick(raw, I["file.hash.sha256"])) ?? fromHashes.sha256;
-  const md5 = str(pick(raw, I["file.hash.md5"])) ?? fromHashes.md5;
-  const sha1 = str(pick(raw, I["file.hash.sha1"])) ?? fromHashes.sha1;
-  const result: { sha256?: string; md5?: string; sha1?: string } = {};
+  const sha256 = str(pick(raw, I[`${own}.hash.sha256`])) ?? fromHashes.sha256;
+  const md5 = str(pick(raw, I[`${own}.hash.md5`])) ?? fromHashes.md5;
+  const sha1 = str(pick(raw, I[`${own}.hash.sha1`])) ?? fromHashes.sha1;
+  const result: HashSet = {};
   if (sha256) result.sha256 = sha256.toLowerCase();
   if (md5) result.md5 = md5.toLowerCase();
   if (sha1) result.sha1 = sha1.toLowerCase();
   return result;
+}
+
+// ── A bare `query` key (XN-002) ──────────────────────────────────────────────
+// Zeek dns.log, dnsmasq and Suricata call the DNS question `query`; pgAudit,
+// MySQL and MongoDB call the statement `query`. Reading it into both sections
+// made a SQL statement look like a DNS question. ExNorm therefore declares
+// `query` for neither field, and it is read here only when the RECORD says
+// which it is: a DNS sibling key or a hostname-shaped value makes it the
+// question; a database sibling key or a SQL-shaped value makes it the
+// statement; a record that says both, or neither, keeps it in the raw payload
+// unlifted — an empty field cannot be counted, a fabricated one is.
+const _DNS_CONTEXT_KEYS = ["qtype", "query_type", "queryType", "rrtype", "record_type", "rcode", "dns_rcode", "rrname", "dns_query",
+  "dns_name", "query_name", "queryName", "answers", "answer", "rdata", "qclass", "dns.question.name", "dns.question.type",
+  "dns.response_code", "dns.answers"];
+const _DB_CONTEXT_KEYS = ["database", "db_name", "dbName", "database_name", "db", "sql", "statement", "db_statement",
+  "sql_statement", "db_type", "db_system", "database_type", "db_engine", "db_user", "database_user", "rows_affected",
+  "database.name", "database.query", "database.statement", "database.type", "database.system"];
+const _HOSTNAME_SHAPE = /^(?=.{1,253}$)[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,62}\.)+[A-Za-z0-9-]{2,63}\.?$/;
+const _SQL_SHAPE = /^\s*(?:select|insert|update|delete|create|drop|alter|grant|revoke|truncate|exec|execute|call|with|merge|begin|commit|rollback|show|use|set|explain|describe|copy|analyze|vacuum)\b/i;
+
+function _hasAny(raw: Record<string, unknown>, keys: readonly string[]): boolean {
+  for (const k of keys) {
+    if (Object.prototype.hasOwnProperty.call(raw, k)) return true;
+    if (k.indexOf(".") !== -1 && getNestedValue(raw, k) !== undefined) return true;
+  }
+  return false;
+}
+
+export function resolveBareQuery(raw: Record<string, unknown>): { dns?: string; statement?: string } {
+  const q = str(raw.query);
+  if (!q) return {};
+  const dnsContext = _hasAny(raw, _DNS_CONTEXT_KEYS) || _HOSTNAME_SHAPE.test(q);
+  const dbContext = _hasAny(raw, _DB_CONTEXT_KEYS) || _SQL_SHAPE.test(q);
+  if (dnsContext && !dbContext) return { dns: q };
+  if (dbContext && !dnsContext) return { statement: q };
+  return {};
 }
 
 const LOGON_TYPE_NAMES: Record<number, string> = {
@@ -804,17 +850,20 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const processParentExe = str(pick(raw, ["ParentImage", "parent_process"]));
   const processParentCmd = str(pick(raw, I["process.parent.command_line"]));
   const processCwd = str(pick(raw, I["process.working_directory"]));
-  const hashes = resolveHash(raw);
+  const processHashes = resolveHash(raw, "process");
+  const processHash = Object.keys(processHashes).length > 0 ? processHashes : undefined;
 
   const fileParts = resolveFilePath(raw);
-  const fileHash = Object.keys(hashes).length > 0 ? hashes : undefined;
+  const fileHashes = resolveHash(raw, "file");
+  const fileHash = Object.keys(fileHashes).length > 0 ? fileHashes : undefined;
   const fileSize = num(pick(raw, I["file.size"]));
 
   const regKey = str(pick(raw, I["registry.key"]));
   const regValue = str(pick(raw, I["registry.data.strings"]));
   const regValueName = str(pick(raw, I["registry.value"]));
 
-  const dnsQueryName = str(pick(raw, I["dns.question.name"]));
+  const bareQuery = resolveBareQuery(raw);
+  const dnsQueryName = str(pick(raw, I["dns.question.name"])) ?? bareQuery.dns;
   const dnsQueryType = str(pick(raw, I["dns.question.type"]));
   const dnsRcode = str(pick(raw, I["dns.response_code"]));
   const dnsAnswersRaw = pick(raw, ["dns.answers", "answer", "rdata"]);
@@ -885,7 +934,11 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
 
   const hostName = str(pick(raw, I["host.name"]));
   const hostId = str(pick(raw, I["host.id"]));
-  const hostIp = str(pick(raw, I["host.ip"]));
+  // ECS host.ip is a list; a producer that sends two addresses keeps two.
+  const hostIpRaw = pick(raw, I["host.ip"]);
+  const hostIp = Array.isArray(hostIpRaw)
+    ? (hostIpRaw as unknown[]).map((v) => str(v)).filter((v): v is string => v !== undefined)
+    : (str(hostIpRaw) !== undefined ? [str(hostIpRaw)!] : undefined);
   const hostOs = str(pick(raw, I["host.os.name"]));
 
   const vulnId = str(pick(raw, I["vulnerability.id"]));
@@ -905,7 +958,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const emailMsgId = str(pick(raw, I["email.message_id"]));
 
   const dbName = str(pick(raw, I["database.name"]));
-  const dbStatement = str(pick(raw, I["database.query"]));
+  const dbStatement = str(pick(raw, I["database.query"])) ?? bareQuery.statement;
   const dbType = str(pick(raw, I["database.system"]));
 
   const syslogFacility = str(pick(raw, I["log.syslog.facility.name"]));
@@ -994,7 +1047,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     };
   }
 
-  if (processName || processPid || processCommandLine || hashes.sha256
+  if (processName || processPid || processCommandLine || processHash
       || processParentName || processParentExe || processParentPid || processParentCmd || processCwd) {
     np.process = {
       name: processName,
@@ -1005,7 +1058,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
       args: processArgs,
       args_count: processArgs?.length,
       working_directory: processCwd,
-      hash: fileHash,
+      hash: processHash,
       parent: (processParentName || processParentExe || processParentPid || processParentCmd)
         ? { name: processParentName, executable: processParentExe, pid: processParentPid, command_line: processParentCmd }
         : undefined,
@@ -1109,12 +1162,12 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     };
   }
 
-  if (hostName || hostOs || hostId || hostIp) {
+  if (hostName || hostOs || hostId || (hostIp && hostIp.length > 0)) {
     np.host = {
       name: hostName,
       hostname: hostName,
       id: hostId,
-      ip: hostIp ? [hostIp] : undefined,
+      ip: hostIp && hostIp.length > 0 ? hostIp : undefined,
       os: hostOs ? { name: hostOs } : undefined,
     };
   }

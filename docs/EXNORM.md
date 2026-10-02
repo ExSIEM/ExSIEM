@@ -12,7 +12,7 @@ already uses. It invents no second vocabulary: every canonical name in the model
 is a catalog field (or one of the typed columns of `security_logs`), with the
 catalog's own data type, and a CI gate holds it there.
 
-The model ships **15 data models**, **124 fields**, **788 spellings** and **522 ingest keys**.
+The model ships **15 data models**, **124 fields**, **788 spellings** and **536 ingest keys**.
 Those four numbers are recomputed from `shared/exnorm.ts`
 by `tests/exnorm-model.test.ts`, which also proves every spelling and every
 ingest key against the running engines — see [The gate](#the-gate).
@@ -21,6 +21,8 @@ ingest key against the running engines — see [The gate](#the-gate).
 - [How a spelling is resolved](#how-a-spelling-is-resolved)
 - [Where it applies](#where-it-applies)
 - [What it deliberately does not do](#what-it-deliberately-does-not-do)
+- [One field per raw key](#one-field-per-raw-key)
+- [External validation, 2.1355.0](#external-validation-213550)
 - [The API](#the-api)
 - [The Data Fields page](#the-data-fields-page)
 - [Adding a field or a spelling](#adding-a-field-or-a-spelling)
@@ -145,6 +147,55 @@ actually stores, and three added: `event.category`, `event.type`,
   anything at all by `np.<path>` / `rp.<path>`.
 - **It is not a storage change.** Nothing moves; the model describes where each
   value already lives.
+
+## One field per raw key
+
+A raw key is read by **one** canonical field. A value that lands in two sections
+is evidence of two event families at once — a SQL statement presented as a DNS
+question, a referring page presented as the requested one — and that is a
+plausible, false record, which is worse than an empty field.
+
+The exceptions are declared in `EXNORM_SHARED_INGEST` in `shared/exnorm.ts`,
+each with its reason, and the gate holds the model to exactly that list: a key
+read by two fields and not declared fails, and a declared key that is no longer
+shared fails too, so the list cannot rot. What is declared:
+
+| Raw key | Fields | Why it is safe |
+|---|---|---|
+| `outcome` | `event.action`, `event.outcome` | An explicit outcome is the event's result under its ECS name and, as it always was, the verdict the action column carries for sources that state nothing else. |
+| `TargetUserName` | `user.name`, `user.target.name` | On a Windows logon the target account is the account the event is about: the target by definition, and the user when no subject account outranks it. |
+| `EventCode`, `event_code`, `event.code` | `event.code`, `winlog.event_id` | Splunk's EventCode is the Windows event id; one number, two true names. |
+| `sha256`, `md5`, `sha1` and their spellings; Sysmon `Hashes=` | `process.hash.*`, `file.hash.*` | A bare hash names the image that was executed, which is both the process and a file on disk. An explicit `process.hash.*` or `file.hash.*` key reads into its own section only. |
+
+One key is handled by context rather than by a list. A bare `query` is the DNS
+question in Zeek, dnsmasq and Suricata records and the statement in pgAudit,
+MySQL and MongoDB records, so ExNorm declares it for neither field and
+`server/logNormalizer.ts` reads it only when the record says which it is: a DNS
+sibling key (`qtype`, `rcode`, `rrname`, `answers`, …) or a hostname-shaped value
+makes it `dns.question.name`; a database sibling key (`database`, `db_name`,
+`sql`, `statement`, …) or a SQL-shaped value makes it `database.query`; a record
+that says both, or neither, keeps it in the raw payload unlifted.
+
+## External validation, 2.1355.0
+
+An external focused validation of ExNorm on release 2.1355.0 confirmed the
+model, the API, the resolver, ExQL and rule-engine access, the page and the
+gates, and filed four findings about raw-key ownership. All four reproduced
+against the normalizer exactly as filed, and all four are fixed and pinned in
+section 7 of `tests/exnorm-model.test.ts`:
+
+| ID | Finding | Disposition |
+|---|---|---|
+| XN-001 (High) | A record carrying only ECS `host.ip` was stored as `source.ip` — the asset filed as the peer of its own events. `host.ip` had been in the source-address list for years; the model made the mistake visible. | Reproduced. `host.ip` reads only into `host.ip`, scalar or list (two addresses in, two stored), and never into `source.ip`. |
+| XN-002 (Medium) | A bare `query` landed in both `dns.question.name` and `database.query`. | Reproduced. Resolved by context as described above; declared for neither field. |
+| XN-003 (Medium) | `http.request.referrer` was also a fallback for `url.original`, so a referring page was stored as the requested URL with a parsed domain and path. | Reproduced. The referrer reads only as the referrer. |
+| XN-004 (Low) | An explicit `process.hash.sha256` was copied into `file.hash.sha256`, and an explicit `file.hash.sha256` into `process.hash.sha256`. | Reproduced. Explicit keys stay in their own section; bare spellings land in both, declared as such. |
+
+The validation also recorded three dual projections as deliberate rather than
+defects — `outcome`, `TargetUserName` and `EventCode` — and they are the first
+three rows of the declared list above. Its structural recommendation, that every
+shared raw key require a written rationale and a test, is the policy in this
+section.
 
 ## The API
 

@@ -216,7 +216,10 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
       aliases: ["src", "srcip", "source_ip", "sourceIp", "ip_src", "SourceAddress", "source_address", "sourceAddress",
         "SourceIP", "sourceIPAddress", "c-ip", "c_ip", "client_ip", "clientip", "clientIp", "ClientIP",
         "remote_ip", "remoteIp", "remote_addr", "remote_address", "remoteAddress", "caller_ip", "callerIp", "ip"],
-      ingest: ["src", "src_ip", "srcip", "source_ip", "sourceIp", "host.ip", "c-ip", "remote_addr",
+      // `host.ip` was in this list for years and is not any more (XN-001): an
+      // ECS record's host.ip is the asset's own address, and filing it here
+      // made an endpoint look like the remote peer of its own events.
+      ingest: ["src", "src_ip", "srcip", "source_ip", "sourceIp", "c-ip", "remote_addr",
         "ip_src", "SourceIP", "sourceIPAddress", "SourceAddress", "sourceAddress", "client_ip", "clientIp", "ClientIP",
         "remote_ip", "remoteIp", "caller_ip", "callerIp", "ip"] }),
   f("source.port", "src_port", "Source Port", "integer", ["network_traffic"],
@@ -389,15 +392,23 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
     "The command line of the parent process.",
     { aliases: ["ParentCommandLine", "parent_command_line", "parentCommandLine"],
       ingest: ["ParentCommandLine", "parent_command_line", "parentCommandLine", "process.parent.command_line"] }),
+  // Hashes (XN-004). An explicit `process.hash.*` key is read here and only
+  // here; an explicit `file.hash.*` key only under file.*. A BARE spelling —
+  // `sha256`, `md5`, Sysmon's `Hashes` — names the image that was executed,
+  // which is both the process and a file on disk, so it lands in both
+  // sections; that sharing is declared in EXNORM_SHARED_INGEST.
   f("process.hash.sha256", "process_sha256", "Process SHA-256", "string", ["endpoint"],
     "The SHA-256 of the process image.",
-    { cim: "process_hash", aliases: ["process_hash_sha256", "image_sha256", "processHashSha256"] }),
+    { cim: "process_hash", aliases: ["process_hash_sha256", "image_sha256", "processHashSha256"],
+      ingest: ["process.hash.sha256", "sha256", "sha256_hash", "hash_sha256", "SHA256", "sha256sum"] }),
   f("process.hash.md5", "process_md5", "Process MD5", "string", ["endpoint"],
     "The MD5 of the process image.",
-    { aliases: ["process_hash_md5", "image_md5"] }),
+    { aliases: ["process_hash_md5", "image_md5"],
+      ingest: ["process.hash.md5", "md5", "md5_hash", "MD5", "hash_md5"] }),
   f("process.hash.sha1", "process_sha1", "Process SHA-1", "string", ["endpoint"],
     "The SHA-1 of the process image.",
-    { aliases: ["process_hash_sha1", "image_sha1"] }),
+    { aliases: ["process_hash_sha1", "image_sha1"],
+      ingest: ["process.hash.sha1", "sha1", "SHA1", "sha1_hash", "hash_sha1"] }),
 
   // ── File ──────────────────────────────────────────────────────────────────
   f("file.path", "file_path", "File Path", "string", ["file"],
@@ -425,15 +436,15 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
     "The SHA-256 hash of the file or image the event names.",
     { cim: "file_hash",
       aliases: ["sha256_hash", "hash_sha256", "file_hash", "file_sha256", "SHA256", "sha256sum"],
-      ingest: ["sha256", "sha256_hash", "hash_sha256", "process.hash.sha256", "file.hash.sha256", "SHA256", "sha256sum"] }),
+      ingest: ["file.hash.sha256", "sha256", "sha256_hash", "hash_sha256", "SHA256", "sha256sum"] }),
   f("file.hash.md5", "md5", "MD5", "string", ["file", "endpoint"],
     "The MD5 hash of the file or image the event names.",
     { aliases: ["md5_hash", "hash_md5", "file_md5", "MD5"],
-      ingest: ["md5", "md5_hash", "MD5", "hash_md5"] }),
+      ingest: ["file.hash.md5", "md5", "md5_hash", "MD5", "hash_md5"] }),
   f("file.hash.sha1", "sha1", "SHA-1", "string", ["file", "endpoint"],
     "The SHA-1 hash of the file or image the event names.",
     { aliases: ["sha1_hash", "hash_sha1", "file_sha1", "SHA1"],
-      ingest: ["sha1", "SHA1", "sha1_hash", "hash_sha1"] }),
+      ingest: ["file.hash.sha1", "sha1", "SHA1", "sha1_hash", "hash_sha1"] }),
   f("file.owner", "file_owner", "File Owner", "string", ["file"],
     "The account that owns the file.",
     { aliases: ["FileOwner", "fileOwner"] }),
@@ -478,7 +489,9 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
     "The URL as it appeared in the event.",
     { cim: "url",
       aliases: ["uri", "request_uri", "request_url", "requestUrl", "url_original", "cs-uri-stem", "cs_uri_stem"],
-      ingest: ["url", "cs-uri-stem", "request_uri", "uri", "path", "http.request.referrer", "request_url", "requestUrl", "url.original"] }),
+      // `http.request.referrer` used to be a fallback here (XN-003); a referring
+      // page is not the requested resource, so it reads only as the referrer.
+      ingest: ["url", "cs-uri-stem", "request_uri", "uri", "path", "request_url", "requestUrl", "url.original"] }),
   f("url.full", "url_full", "Full URL", "string", ["web"],
     "The absolute URL, when the event carried one.",
     { aliases: ["full_url", "absolute_url"] }),
@@ -507,7 +520,10 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
     "The name that was looked up.",
     { cim: "query",
       aliases: ["qname", "query_name", "queryName", "dns_question_name", "dns_name", "rrname", "dnsQuery"],
-      ingest: ["dns.question.name", "query", "qname", "dns_query", "query_name", "queryName", "rrname", "dns_name"] }),
+      // A bare `query` is NOT listed (XN-002): Zeek and dnsmasq use it for the
+      // question, database audit logs for the statement. server/logNormalizer.ts
+      // reads it only when the record itself says which — see resolveBareQuery.
+      ingest: ["dns.question.name", "qname", "dns_query", "query_name", "queryName", "rrname", "dns_name"] }),
   f("dns.question.type", "dns_query_type", "DNS Query Type", "string", ["dns"],
     "The record type asked for: A, AAAA, TXT, MX.",
     { cim: "query_type", aliases: ["qtype", "query_type", "queryType", "record_type", "rrtype"],
@@ -553,7 +569,8 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("host.ip", "host_ip", "Host IP", "array", ["host"],
     "The machine's own addresses — the asset, not the peer of a connection.",
     { cim: "dvc_ip", aliases: ["hostIp", "host_ip_address", "asset_ip"],
-      ingest: ["host_ip", "hostIp"] }),
+      // An ECS list stays a list: two addresses in, two addresses stored.
+      ingest: ["host.ip", "host_ip", "hostIp"] }),
   f("host.os.name", "os_name", "Operating System", "string", ["host"],
     "The operating system name.",
     { aliases: ["osName", "OSName", "operating_system", "host_os"],
@@ -669,7 +686,8 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("database.query", "db_query", "Statement", "string", ["database"],
     "The statement that was executed.",
     { cim: "query", aliases: ["sql", "statement", "db_statement", "sql_statement", "query_text", "dbQuery"],
-      ingest: ["query", "sql", "statement", "database.statement", "db_statement", "sql_statement", "database.query"] }),
+      // `query` deliberately absent — see dns.question.name (XN-002).
+      ingest: ["sql", "statement", "database.statement", "db_statement", "sql_statement", "database.query"] }),
   f("database.system", "db_type", "Database Engine", "string", ["database"],
     "postgresql, mysql, mssql, oracle, mongodb.",
     { cim: "vendor_product", aliases: ["db_system", "database_type", "dbType", "db_engine"],
@@ -756,6 +774,41 @@ export function exnormFieldsOf(modelId: string): ExNormField[] {
 export const EXNORM_INGEST: Readonly<Record<string, readonly string[]>> = Object.freeze(
   Object.fromEntries(EXNORM_FIELDS.filter((x) => x.ingest).map((x) => [x.name, x.ingest!])),
 );
+
+/**
+ * Raw keys that MORE THAN ONE field deliberately reads, each with the reason.
+ *
+ * The rule (the 2.1355.0 external validation's XN-002/003/004): a raw spelling
+ * belongs to one canonical field, because a value that lands in two sections is
+ * evidence of two event families at once — a SQL statement presented as a DNS
+ * question, a referring page presented as the requested one. The exceptions are
+ * listed here with why they are safe, and tests/exnorm-model.test.ts holds the
+ * model to exactly this list: a key shared and not listed fails, and a key
+ * listed but no longer shared fails too, so the list cannot rot.
+ */
+export const EXNORM_SHARED_INGEST: Readonly<Record<string, { fields: readonly string[]; reason: string }>> = Object.freeze({
+  outcome: { fields: ["event.action", "event.outcome"],
+    reason: "An explicit outcome is the event's result under its ECS name and, as it always has been, the verdict the action column carries for sources that state nothing else." },
+  TargetUserName: { fields: ["user.name", "user.target.name"],
+    reason: "On a Windows logon the target account is the account the event is about: it is the target by definition, and the user when no subject account outranks it." },
+  EventCode: { fields: ["event.code", "winlog.event_id"],
+    reason: "Splunk's EventCode is the Windows event id; the same number is the source's event code and the Windows event identity." },
+  event_code: { fields: ["event.code", "winlog.event_id"], reason: "Snake-case spelling of EventCode: the Windows event id is the source's event code." },
+  "event.code": { fields: ["event.code", "winlog.event_id"], reason: "ECS spelling of EventCode: the Windows event id is the source's event code." },
+  ...Object.fromEntries((["sha256", "sha256_hash", "hash_sha256", "SHA256", "sha256sum"] as const).map((k) => [k,
+    { fields: ["process.hash.sha256", "file.hash.sha256"], reason: "A bare hash names the image that was executed, which is both the process and a file on disk; an explicit process.hash.* or file.hash.* key reads into its own section only." }])),
+  ...Object.fromEntries((["md5", "md5_hash", "MD5", "hash_md5"] as const).map((k) => [k,
+    { fields: ["process.hash.md5", "file.hash.md5"], reason: "A bare hash names the image, which is both the process and a file; see sha256." }])),
+  ...Object.fromEntries((["sha1", "SHA1", "sha1_hash", "hash_sha1"] as const).map((k) => [k,
+    { fields: ["process.hash.sha1", "file.hash.sha1"], reason: "A bare hash names the image, which is both the process and a file; see sha256." }])),
+});
+
+/** Every ingest key read by more than one field, with the fields — what EXNORM_SHARED_INGEST must account for. */
+export function exnormSharedIngestKeys(): Map<string, string[]> {
+  const owners = new Map<string, string[]>();
+  for (const f of EXNORM_FIELDS) for (const k of f.ingest ?? []) owners.set(k, [...(owners.get(k) ?? []), f.name]);
+  return new Map([...owners].filter(([, fs]) => fs.length > 1));
+}
 
 export function exnormCounts(): { models: number; fields: number; spellings: number; ingest: number } {
   let spellings = 0, ingest = 0;

@@ -33,6 +33,12 @@
  *   6. The surfaces that show the model — README, docs/EXNORM.md, the rules
  *      guide, the API reference, the Data Fields page, CI — state its counts and
  *      name its gate, recomputed here from the model itself.
+ *   7. Raw-key ownership (the 2.1355.0 external validation, XN-001..004): a raw
+ *      key is read by one field unless EXNORM_SHARED_INGEST says why not, and
+ *      the four reproduced collisions stay fixed — host.ip is the asset's
+ *      address (scalar and list), a bare `query` is lifted only with DNS or
+ *      database context, a referrer is never the request URL, an explicit
+ *      process or file hash stays in its own section.
  *
  * Shown to fail before it shipped, three ways: an alias added to a second field
  * (1 goes red), the ExNorm tier removed from normalizeField (3 goes red), an
@@ -265,6 +271,50 @@ async function main(): Promise<void> {
     ok(/from "@shared\/exnorm"/.test(stripComments(read("client/src/components/ExNormModelBrowser.tsx"))), "the model browser reads the same module the engines do");
     ok(/EXNORM_FIELDS/.test(stripComments(read("client/src/lib/ruleBuilderOptions.ts"))), "the rule builder's field picker offers the ExNorm short names");
     ok(/registerExNormRoutes\(app\)/.test(stripComments(read("server/index.ts"))), "the ExNorm routes are registered at boot");
+  }
+
+  console.log("\n=== 7. raw-key ownership: one field per key unless the model says why (XN-001..004) ===");
+  {
+    const shared: Map<string, string[]> = ex.exnormSharedIngestKeys();
+    const allow: Record<string, { fields: string[]; reason: string }> = ex.EXNORM_SHARED_INGEST;
+    okAll([...shared].filter(([k, fs]) => !allow[k] || [...fs].sort().join() !== [...allow[k].fields].sort().join())
+        .map(([k, fs]) => `${k} → ${fs.join(", ")}`),
+      "every raw key read by more than one field is declared in EXNORM_SHARED_INGEST with exactly those fields");
+    okAll(Object.keys(allow).filter((k) => !shared.has(k)), "every declared shared key is still actually shared (the list cannot rot)");
+    okAll(Object.entries(allow).filter(([, v]) => !v.reason || v.reason.length < 40).map(([k]) => k), "every shared key carries a reason");
+    const np = (raw: any) => norm.normalizeLog(raw).normalizedPayload;
+    // XN-001 — host.ip is the asset, never the peer.
+    { const r = norm.normalizeLog({ "host.ip": "198.51.100.70" });
+      ok(r.sourceIp === undefined && r.normalizedPayload.source === undefined && JSON.stringify(r.normalizedPayload.host?.ip) === JSON.stringify(["198.51.100.70"]),
+        "XN-001: an ECS record carrying only host.ip stores it at host.ip and nothing at source.ip"); }
+    ok(JSON.stringify(np({ host: { ip: ["198.51.100.70", "fd00::70"], name: "web01" } }).host?.ip) === JSON.stringify(["198.51.100.70", "fd00::70"]),
+      "XN-001: a nested ECS host.ip LIST keeps both addresses");
+    { const r = norm.normalizeLog({ "host.ip": "198.51.100.70", src_ip: "203.0.113.9" });
+      ok(r.sourceIp === "203.0.113.9" && r.normalizedPayload.host?.ip?.[0] === "198.51.100.70", "XN-001: with both present each lands in its own place"); }
+    // XN-002 — a bare `query` is lifted only with context.
+    ok(np({ query: "SELECT * FROM payment_cards" }).dns === undefined && np({ query: "SELECT * FROM payment_cards" }).database?.query === "SELECT * FROM payment_cards",
+      "XN-002: a SQL-shaped bare query is a database statement and not a DNS question");
+    ok(np({ query: "evil.example.com", qtype: "A" }).dns?.question?.name === "evil.example.com" && np({ query: "evil.example.com", qtype: "A" }).database === undefined,
+      "XN-002: a bare query beside a DNS sibling key is the DNS question and not a statement");
+    ok(np({ query: "evil.example.com" }).dns?.question?.name === "evil.example.com" && np({ query: "evil.example.com" }).database === undefined,
+      "XN-002: a hostname-shaped bare query is the DNS question");
+    ok(np({ query: "something plain" }).dns === undefined && np({ query: "something plain" }).database === undefined,
+      "XN-002: a bare query with no context is lifted into neither section");
+    // qtype alone legitimately sets dns.question.type; the question NAME is what must stay empty.
+    ok(np({ query: "SELECT 1", qtype: "A" }).dns?.question?.name === undefined && np({ query: "SELECT 1", qtype: "A" }).database === undefined,
+      "XN-002: a bare query with contradictory context is lifted into neither");
+    // XN-003 — a referrer is not the request URL.
+    { const r = np({ "http.request.referrer": "https://referrer.example/path" });
+      ok(r.url === undefined && r.http?.request?.referrer === "https://referrer.example/path", "XN-003: an ECS referrer alone yields the referrer and no url.*"); }
+    { const r = np({ url: "/index.html", referer: "https://referrer.example/path" });
+      ok(r.url?.original === "/index.html" && r.http?.request?.referrer === "https://referrer.example/path", "XN-003: with both present the two stay distinct"); }
+    // XN-004 — explicit hashes stay in their own section; bare ones name the image, which is both.
+    const H = "a".repeat(64);
+    { const r = np({ "process.hash.sha256": H }); ok(r.process?.hash?.sha256 === H && r.file === undefined, "XN-004: an explicit process hash reaches process.hash only"); }
+    { const r = np({ "file.hash.sha256": H }); ok(r.file?.hash?.sha256 === H && r.process === undefined, "XN-004: an explicit file hash reaches file.hash only"); }
+    { const r = np({ sha256: H }); ok(r.process?.hash?.sha256 === H && r.file?.hash?.sha256 === H, "XN-004: a bare sha256 names the image, which is both (declared)"); }
+    { const r = np({ Hashes: `SHA256=${H.toUpperCase()}` }); ok(r.process?.hash?.sha256 === H && r.file?.hash?.sha256 === H, "XN-004: Sysmon Hashes= still lands in both, lower-cased"); }
+    ok(/XN-001/.test(read("docs/EXNORM.md")) && /EXNORM_SHARED_INGEST/.test(read("docs/EXNORM.md")), "docs/EXNORM.md records the audit dispositions and the shared-key policy");
   }
 
   console.log(`\n${failed === 0 ? "✅" : "❌"} exnorm-model: ${passed} passed, ${failed} failed`);
