@@ -10943,6 +10943,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         const validTenants = await db.select({ id: tenantsTable.id, name: tenantsTable.name })
           .from(tenantsTable).where(inArray(tenantsTable.id, ids));
         if (validTenants.length === 0) return res.status(400).json({ message: "No matching tenants" });
+        // M-102-07 (Differential Hotfix Assessment, 2026-10-01): `WHERE id IN
+        // (...)` makes no row-order guarantee — Postgres returns these in
+        // whatever order its own scan finds them, not the order `ids` names
+        // (the client's own selection order, sent verbatim as tenantIds =
+        // Array.from(selectedTenants)). "The first swept tenant" below —
+        // the one AI translation resolves against, and tenantCounts[0] in the
+        // response — must be the SAME tenant the client's own
+        // aiAvailabilityTenantHint() names by the identical rule
+        // (Array.from(selectedTenants)[0]); otherwise the cached availability
+        // answer and the sweep's actual AI resolution can silently disagree
+        // about which tenant is "first". Re-sort to match the client's order.
+        validTenants.sort((a: { id: string }, b: { id: string }) => ids.indexOf(a.id) - ids.indexOf(b.id));
 
         // Resolve natural language to ExQL ONCE, so every tenant runs the SAME
         // query (a sweep is a controlled experiment — per-tenant translations
