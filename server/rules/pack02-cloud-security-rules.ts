@@ -1166,6 +1166,17 @@ export const RULES_PACK02: SeedRule[] = [
   {
     name: "Impossible Travel Login Detected",
     description: "An identity provider flagged a sign-in as impossible travel or failed a location-velocity check — the same account authenticating from two places no journey connects.",
+    // `New Geo-Location=POSITIVE` IS NOT IMPOSSIBLE TRAVEL, and it used to be read
+    // here. Okta publishes two different behaviours: `Velocity=POSITIVE` is the
+    // location-velocity check, which is this rule's subject, and
+    // `New Geo-Location=POSITIVE` means a country the account has not used before —
+    // one sign-in, not two places no journey connects. A salesperson's first trip
+    // to Germany was reported as physically impossible travel.
+    //
+    // Measured: that record raised this rule and nothing else, so the finding was
+    // not lost but misnamed. `First-Time Country Login for Organization` reads it
+    // now — that rule exists for exactly this and had been waiting for English
+    // instead — and the velocity branch stays here untouched.
     ruleType: "pattern_match",
     conditions: [
       // Was TWO conditions ANDed on ONE log line: "successful login" AND
@@ -1183,7 +1194,7 @@ export const RULES_PACK02: SeedRule[] = [
       // string, so the real bytes are `\\"Velocity\\":\\"POSITIVE\\"` and a
       // quote-anchored pattern misses on the backslashes. "NEGATIVE" — the
       // overwhelmingly common value — stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(impossible[ _-]?travel|geo[^\\n]{0,12}impossible|velocity[^\\n]{0,20}check[^\\n]{0,12}fail|\\bVelocity[^\\n]{0,8}POSITIVE|New Geo-Location[^\\n]{0,8}POSITIVE|login[^\\n]{0,30}different[^\\n]{0,15}country|atypical[ _-]?travel)" },
+      { field: "message", operator: "regex", value: "(?i)(impossible[ _-]?travel|geo[^\\n]{0,12}impossible|velocity[^\\n]{0,20}check[^\\n]{0,12}fail|\\bVelocity[^\\n]{0,8}POSITIVE|login[^\\n]{0,30}different[^\\n]{0,15}country|atypical[ _-]?travel)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,

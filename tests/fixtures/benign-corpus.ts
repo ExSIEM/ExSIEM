@@ -2492,6 +2492,17 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // the attack and differ only in the value, which is exactly the shape a rule
   // fires on by accident — an alert on the administrator who turned the setting
   // OFF is worse than no alert at all.
+  // The provider saying it saw nothing new, and the control that worked. A
+  // non-compliant device BLOCKED is the policy doing its job and is the commonest
+  // shape of that record by far.
+  { id: "entra-compliant-device-signin", bucket: "clean", why: "An ordinary sign-in from a managed, compliant device — which is every sign-in in a healthy estate.",
+    line: `{"category":"SignInLogs","properties":{"userPrincipalName":"jdoe{i}@corp.example","riskLevelDuringSignIn":"none","riskState":"none","status":{"errorCode":0},"deviceDetail":{"isCompliant":true,"operatingSystem":"Windows"},"ipAddress":"10.0.0.3{i}","appDisplayName":"Office 365"}}` },
+  { id: "entra-noncompliant-blocked", bucket: "clean", why: "A non-compliant device BLOCKED by Conditional Access — error 53003. The policy worked, and alerting on it would bury the sign-in that got through.",
+    line: `{"category":"SignInLogs","properties":{"userPrincipalName":"jdoe{i}@corp.example","status":{"errorCode":53003,"failureReason":"Access has been blocked by Conditional Access policies."},"deviceDetail":{"isCompliant":false,"operatingSystem":"Windows"},"ipAddress":"10.0.0.3{i}","appDisplayName":"Office 365","conditionalAccessStatus":"failure"}}` },
+  { id: "okta-behaviors-all-negative", bucket: "clean", why: "Okta's Behavior Detection reporting that it saw nothing new — same country, same device, same address.",
+    line: `{"eventType":"user.session.start","outcome":{"result":"SUCCESS"},"actor":{"alternateId":"jdoe{i}@corp.example"},"debugContext":{"debugData":{"behaviors":"{New Geo-Location=NEGATIVE, New Device=NEGATIVE, New IP=NEGATIVE}"}},"client":{"ipAddress":"10.0.0.3{i}"}}` },
+  { id: "gws-ordinary-login", bucket: "clean", why: "…and an ordinary Google Workspace sign-in, which is not an account warning.",
+    line: `{"kind":"admin#reports#activity","actor":{"email":"jdoe{i}@corp.example"},"id":{"applicationName":"login"},"events":[{"type":"login","name":"login_success"}]}` },
   // A refused submission and a bounce. Neither is a message sent, and the volume
   // rule counts messages sent.
   { id: "postfix-reject-relay-denied", bucket: "clean", why: "A relay attempt REFUSED at the door. Nothing was sent, and counting it would count the spam somebody tried to push through us.",

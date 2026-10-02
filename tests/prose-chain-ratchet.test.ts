@@ -23,7 +23,12 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch. Two left the class — the exposed-internal-service
+// The count as of this batch. Two left the class — the first-time-country rule and
+// the device-compliance rule, both rewritten from questions about HISTORY (which
+// this engine keeps none of) onto the verdict the identity provider publishes — and
+// one more prose rule was withdrawn as a duplicate of coverage that already works.
+//
+// Before that, in 2.1351.0: two left the class — the exposed-internal-service
 // rule, rewritten from `internal.*service.*exposed.*internet` onto the Kubernetes
 // audit record (once the parser stopped discarding the request spec), and the
 // personal-accounts rule, rewritten onto the app-instance tag both proxies write.
@@ -56,7 +61,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 320;
+const BASELINE = 317;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

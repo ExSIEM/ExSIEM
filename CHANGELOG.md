@@ -3,6 +3,132 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1355.0] - 2026-10-02
+
+### Fixed
+
+- **Three rules asked for state this engine does not keep.** "First time ever",
+  "dormant for ninety days", "trust score dropped" are questions about **history**, and
+  there is no first-seen store and no baseline anywhere in this pipeline — so no
+  pattern over a single record could ever answer them.
+
+  The identity providers do keep it, and they publish the answer. Okta's Behavior
+  Detection writes `New Geo-Location=POSITIVE` in debugData; Google warns the account
+  with `suspicious_login`; Entra names `unfamiliarLocation` among its risk event types;
+  Intune, Entra, Jamf and Workspace ONE publish a compliance **boolean**. Reading the
+  verdict is the whole rewrite — the same move as reading a DLP product's
+  departing-employee watchlist instead of inferring who is leaving.
+
+- **`Device Trust Score Drop Below Threshold` waited for a score nothing logs**, and
+  this product computes none of its own, so the premise did not exist on either side.
+  What the platforms publish is `deviceDetail.isCompliant: false` — and the finding is
+  not the score but that the sign-in **succeeded anyway**, which means either no
+  Conditional Access policy requires compliance or the one that does is in report-only
+  mode.
+
+  Measured against the whole library: a successful Entra sign-in from a non-compliant
+  device raised **nothing**. Not this rule; not the risky-sign-in rules, because the
+  risk level was `none` and an unmanaged laptop with the right password is not a risky
+  sign-in; not Conditional Access, which had allowed it. A machine nobody manages had
+  just read the mail. Renamed **`Non-Compliant Device Allowed to Sign In`**.
+
+  Two conditions carry their weight here and the gate now holds each to a record that
+  proves it: the sign-in must have **succeeded**, or a nightly Intune compliance report
+  — where nobody authenticated at all — would alert; and a device **quarantined** by
+  the MDM reports its own action as a success, so the negation is what separates the
+  platform protecting the estate from the estate letting someone in.
+
+- **The parser had to carry the flag first.** `isCompliant` existed only in the raw
+  document, so the fact resolved for a customer POSTing JSON to the ingest API and not
+  for one shipping the same sign-ins by syslog. It is named in the message now, and
+  **only when false** — a compliant device is the ordinary case, and tagging it on
+  every sign-in would put a token on millions of lines for nothing.
+
+- **`First-Time Country Login for Organization` reads the provider's verdict.** Its
+  four prose chains asked the log whether a country had ever been seen before. Okta's
+  own first-time-geo verdict was being taken by a different rule under a different name
+  (below), and Google's `suspicious_login` — the provider telling the customer their
+  account was accessed suspiciously — raised **nothing anywhere in the library**.
+
+  Entra's risk level is deliberately not read here: `Azure AD Risky Sign-In` and
+  `Account Compromise Confirmed - Force Reset Trigger` already fire on it, measured, and
+  a third alert on one record is a third tuning decision nobody asked for.
+
+- **A first trip to a new country was being reported as physically impossible travel.**
+  Okta publishes two different behaviours: `Velocity=POSITIVE` is the location-velocity
+  check, which is that rule's subject, and `New Geo-Location=POSITIVE` means a country
+  the account has not used before — one sign-in, not two places no journey connects. A
+  salesperson's first trip to Germany came out as impossible travel. `Impossible Travel
+  Login Detected` keeps the velocity branch; the new-country verdict goes to the rule
+  that exists for it. Both still fire when a record carries both, because those are two
+  genuinely different facts.
+
+- **`Continuous Verification Failed - Risk Score Spike` is withdrawn.** Five prose
+  chains against a numeric score nothing logs in those words, and a duplicate besides:
+  measured on a real Entra sign-in carrying `riskLevelDuringSignIn: high` and
+  `riskEventTypes_v2: [unfamiliarFeatures]`, **two** rules fired and this one did not.
+  Declared in `RETIRED_RULE_NAMES` so existing rows are withdrawn, not orphaned.
+
+### A cross-session regression this batch's merge surfaced
+
+Gate 906 went red on merging `main`, and it was right to. The ExNorm refactor
+(`d17c85f`, another session) moved the `user.name` ingest list out of
+`server/logNormalizer.ts` into `shared/exnorm.ts` and **kept all three actor
+spellings** — `actor.email`, `actor.alternateId`, `actor.user.email` — but moved them
+into the *middle* of the list, ahead of `account_name`, `suser`, `principal`, `upn` and
+`userPrincipalName`.
+
+Position was the whole point of them. They are read because Google Workspace, Okta and
+Dropbox name the person in an `actor` object and nowhere else; they were placed **last**
+so that a record carrying an explicit user field as well still prefers that one. After
+the move, a document with both `actor.email` and Entra's `userPrincipalName` would
+resolve to the actor — the record changes meaning, which is exactly what the gate
+existed to prevent.
+
+The three spellings are back at the end of the list, with the reason written beside
+them. Gate 906 was also rewritten: it had pinned a **literal string in one file**, so
+the refactor made it fail for the wrong reason — it now reads the list where it lives
+and asserts the **order**, which is the invariant. Putting the actor family back in the
+middle turns it red.
+
+### Verification
+
+Gate 920, and nine mutations shown red and restored: dropping the must-have-succeeded
+condition, dropping the blocked/quarantine negation, forgetting Intune's spelling of
+the verdict, the parser no longer carrying the compliance flag, the parser naming
+compliance on every sign-in, forgetting Google's warning, dropping the dismissal
+negation, letting the impossible-travel rule take the new-country verdict again, and
+un-declaring the withdrawal and the rename.
+
+**Four of those needed the gate taught which record each condition is really for** —
+the pattern that has caught something in every batch for a week now. The cases chosen
+first were all refused by the *positive*, so removing a negation changed nothing and
+looked like a condition that could not fail. They are pinned now on an Intune report
+(no sign-in at all), a quarantined jailbroken device (where the success is the
+remediation succeeding), a dismissed Google warning, and a **mixed** Okta verdict —
+a new country from a known device — which also guards against anyone broadening that
+negation later. One mutation was mis-aimed and re-aimed.
+
+Measured on this build: efficacy **1402/1402**; false positives **0.00%** over 92,800
+clean events from a reseeded run, with four new decoys including the non-compliant
+device that Conditional Access **blocked**; threshold-bench false positives **0** with
+its positive control firing; multiplicity **1.38** at coverage **1269**; PROVEN **761 →
+763**, UNTESTED **559 → 556**; prose chains **320 → 317**; pivot leads steady at **3**.
+`rules:verify`, `rules:collide`, `rules:deadbranch` and `rules:healthy` are clean,
+`parsers:claims` reports no parser mis-claim causing a rule to fire, and
+`tests/parser-universe.test.ts` passes 1,695 assertions against the changed Entra
+parser. The security-regression gate is at 12,363 assertions.
+
+`Account Dormancy Violation - Long Inactive Account Active` is the fourth rule in this
+class and is **left alone deliberately**: no provider publishes a per-event dormancy
+verdict the way they publish geo and compliance, so there is nothing yet to read. It
+stays on the list rather than being rewritten onto a guess.
+
+Not exercised here: Docker, a live ClickHouse and any real provider key. No live Entra,
+Okta, Intune or Google Workspace tenant was available; the records above are the
+documented shapes of those products' own events, run through this product's parsers and
+engine.
+
 ## [2.1354.0] - 2026-10-02
 
 ### Fixed

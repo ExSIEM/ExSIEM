@@ -313,9 +313,16 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
         "SubjectUserName", "subject_user_name", "suser", "sourceUserName", "src_user", "usr", "principal",
         "upn", "user_principal_name", "userPrincipalName"],
       ingest: ["user", "username", "userName", "user_name", "SubjectUserName", "TargetUserName", "account", "auth_user", "cs-username", "uid",
-        "actor.email", "actor.alternateId", "actor.user.email",
         "Username", "UserName", "User", "account_name", "accountName", "suser", "sourceUserName", "src_user", "usr", "principal",
-        "upn", "user_principal_name", "userPrincipalName"] }),
+        "upn", "user_principal_name", "userPrincipalName",
+        // THE ACTOR FAMILY GOES LAST, and the position is the whole point. Google
+        // Workspace, Okta and Dropbox name the person in an `actor` object and
+        // nowhere else, so these three have to be read — but a record carrying an
+        // EXPLICIT user field as well must still prefer that, or a document with both
+        // changes meaning. They were last when added for that reason, and the ExNorm
+        // refactor moved them to the middle of this list, ahead of `userPrincipalName`
+        // among others. Gate 906 is what caught it.
+        "actor.email", "actor.alternateId", "actor.user.email"] }),
   f("user.domain", "user_domain", "User Domain", "string", ["authentication"],
     "The directory domain of the account.",
     { cim: "user_domain", aliases: ["UserDomain", "userDomain", "account_domain", "logon_domain"],

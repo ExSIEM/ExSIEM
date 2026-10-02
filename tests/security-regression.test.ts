@@ -23587,13 +23587,23 @@ function goCaseWords(src: string, probe: string): string[] {
   // `actor.alternateId` (Okta), `actor.user.email` (Dropbox). Last in the list,
   // so a record carrying an explicit `user` still prefers it.
   {
-    const norm = read("server/logNormalizer.ts");
+    // The list moved to shared/exnorm.ts in the ExNorm refactor; this gate reads it
+    // where it lives now, and pins the ORDER rather than a literal in one file —
+    // which is what it was really protecting, and what the refactor broke.
+    const norm = read("shared/exnorm.ts");
     ok(/"actor\.email", "actor\.alternateId", "actor\.user\.email"/.test(norm),
       "906: the normaliser reads the actor object those three products name the person in");
     const i = norm.indexOf('"actor.email"');
     const j = norm.indexOf('"SubjectUserName"');
-    ok(j >= 0 && i > j,
-      "906: …and reads it AFTER the explicit user fields, so no record changes meaning");
+    ok((() => {
+      const m = /ingest: \[([^\]]*)\]/.exec(norm.slice(norm.indexOf('f("user.name"')));
+      if (!m) return false;
+      const keys = m[1].split(",").map((x) => x.trim().replace(/^"|"$/g, "")).filter((x) => /^[A-Za-z]/.test(x));
+      const firstActor = keys.findIndex((x) => x.startsWith("actor."));
+      const lastExplicit = keys.reduce((acc, x, n) => (x.startsWith("actor.") ? acc : n), -1);
+      return firstActor > 0 && firstActor > lastExplicit;
+    })(),
+      "906: …and reads it AFTER the explicit user fields, so no record changes meaning")
   }
 
   // The actor stated in prose, at the one place every parser passes through.
@@ -24639,6 +24649,120 @@ function goCaseWords(src: string, probe: string): string[] {
       "919: …and a message to a supplier is not, because the recipient is not a consumer host");
     ok(!fires("4B2D1: to=<jdoe@gmail.com>, relay=gmail-smtp-in.l.google.com[142.250.1.1]:25, delay=1.2, status=sent (250 2.0.0 OK)"),
       "919: …and postfix's delivery line stays quiet, because it names no sender and no size — there is nothing to compare, and matching it would be inventing the sender");
+  }
+}
+
+// ── 920. Three rules asked for state this engine does not keep ───────────────
+//
+// "first time ever", "dormant for 90 days", "trust score dropped" are questions
+// about HISTORY, and there is no first-seen store and no baseline in this pipeline —
+// so no pattern over a single record could ever answer them. The providers DO keep
+// it and publish the answer: Okta's Behavior Detection, Google's account warnings,
+// Intune's compliance boolean. Reading the verdict is the whole rewrite.
+{
+  const compile920 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `920: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `920: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const geo = compile920("server/rules/pack04-security-tools-abuse.ts", "First-Time Country Login for Organization");
+  const dev = compile920("server/rules/pack05-saas-cloud-application-security.ts", "Non-Compliant Device Allowed to Sign In");
+  const trav = compile920("server/rules/pack02-cloud-security-rules.ts", "Impossible Travel Login Detected");
+
+  // THE PARSER FIRST: the compliance verdict lived only in the raw document, so the
+  // fact resolved for a customer POSTing JSON and not for one shipping syslog.
+  {
+    const entra = (compliant: boolean, code = 0) => String(parseLogLine(JSON.stringify({
+      category: "SignInLogs",
+      properties: { userPrincipalName: "jdoe@corp.example", riskLevelDuringSignIn: "none", riskState: "none",
+        status: { errorCode: code }, deviceDetail: { isCompliant: compliant, operatingSystem: "Windows" },
+        ipAddress: "10.0.0.31", appDisplayName: "Office 365" },
+    }))?.message ?? "");
+    ok(/deviceCompliant=false/.test(entra(false)),
+      `920: the Entra parser carries the compliance verdict into the message  [${entra(false)}]`);
+    ok(!/deviceCompliant/.test(entra(true)),
+      `920: …and says nothing on a compliant device, which is every ordinary sign-in  [${entra(true)}]`);
+  }
+
+  for (const [line, want, why] of [
+    ["OK sign-in: jdoe@corp.example via Office 365 deviceCompliant=false", true,
+      "a sign-in that SUCCEEDED from a device answered non-compliant — the door opened anyway"],
+    ['{"complianceState":"noncompliant","result":"SUCCESS","user":"jdoe"}', true,
+      "…and Intune's own spelling of the same verdict"],
+    ["OK sign-in: jdoe@corp.example via Office 365", false,
+      "an ordinary sign-in from a compliant device"],
+    ["FAILED sign-in: jdoe@corp.example via Office 365 errorCode=53003 (Access has been blocked by Conditional Access policies.) deviceCompliant=false", false,
+      "a non-compliant device BLOCKED by Conditional Access, which is the policy working and the commonest shape of this record"],
+    // THE RECORD THE SUCCESS CONDITION IS FOR. An MDM inventory saying a device is
+    // non-compliant is not a sign-in at all — nobody authenticated — and without
+    // that condition this rule would alert on every nightly compliance report.
+    ["Intune device report: deviceId=abc123 complianceState=noncompliant lastSync=2026-10-01T02:00:00Z", false,
+      "…and a nightly compliance REPORT, where no one signed in and nothing opened"],
+    // THE RECORD THE NEGATION IS FOR: the positive matches it, because the MDM's own
+    // action succeeded, and only the negation knows that quarantining the device is
+    // the platform protecting the estate rather than letting it in.
+    ["MDM: device jailbroken=true user=jdoe action=quarantine result=success", false,
+      "…and a jailbroken device QUARANTINED, where the success is the remediation succeeding"],
+  ] as Array<[string, boolean, string]>) {
+    ok(dev.fires(line) === want, `920: the device-compliance rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE PROVIDER'S OWN FIRST-TIME-COUNTRY VERDICT.
+  for (const [line, want, why] of [
+    ["user.session.start country=Nigeria behaviors={New Geo-Location=POSITIVE, New Device=POSITIVE}", true,
+      "Okta's Behavior Detection reporting a country the account has not used before"],
+    ["suspicious_login by jdoe@corp.example", true,
+      "…and Google warning the account itself, which raised nothing anywhere before"],
+    ["user.session.start behaviors={New Geo-Location=NEGATIVE, New Device=NEGATIVE}", false,
+      "…and the same provider reporting that it saw nothing new"],
+    // A MIXED verdict is the common shape and must still fire: a new country from a
+    // known device is exactly the case this rule is for, so the negation has to stay
+    // scoped to the geo behaviour rather than to the word NEGATIVE anywhere.
+    ["user.session.start country=Nigeria behaviors={New Geo-Location=POSITIVE, New Device=NEGATIVE, New IP=NEGATIVE}", true,
+      "…while a new COUNTRY from a known device still fires, which a looser negation would have suppressed"],
+    // THE RECORD THE DISMISSAL NEGATION IS FOR: the warning is still in the line, so
+    // the positive matches, and only the negation knows an administrator has already
+    // judged it.
+    ["account_warning suspicious_login by jdoe@corp.example status=dismissed", false,
+      "…and a warning an administrator has already dismissed as a false positive"],
+    ["login_success by jdoe@corp.example", false, "an ordinary Google sign-in, which is not an account warning"],
+  ] as Array<[string, boolean, string]>) {
+    ok(geo.fires(line) === want, `920: the first-time-country rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // Entra's risk level is left to the two rules that already fire on it, measured.
+  ok(!geo.pos.some((r) => /riskLevel/i.test(r.source)),
+    "920: …and it does not read Entra's risk level, which `Azure AD Risky Sign-In` already owns");
+
+  // A FIRST TRIP TO A NEW COUNTRY IS NOT PHYSICALLY IMPOSSIBLE TRAVEL.
+  ok(!trav.fires("user.session.start country=Nigeria behaviors={New Geo-Location=POSITIVE, New Device=POSITIVE}"),
+    "920: the impossible-travel rule no longer claims a first-time country — one sign-in is not two places no journey connects");
+  ok(trav.fires("user.session.start country=Nigeria behaviors={New Geo-Location=POSITIVE, Velocity=POSITIVE}"),
+    "920: …but it still fires when the provider's VELOCITY check is positive, which is its actual subject");
+  ok(trav.fires("Impossible travel detected for jdoe@corp.example"),
+    "920: …and on a provider that names impossible travel outright");
+
+  {
+    const rules = stripComments(readRuleSource());
+    const oob = read("server/outOfBoxRules.ts");
+    ok(!rules.includes('name: "Continuous Verification Failed - Risk Score Spike"'),
+      "920: the risk-score rule is withdrawn — a numeric score nothing logs, and a duplicate of the Entra risk rules");
+    ok(/"Continuous Verification Failed - Risk Score Spike":\s*null/.test(oob),
+      "920: …and declared, so its rows are withdrawn rather than orphaned");
+    ok(/"Device Trust Score Drop Below Threshold": "Non-Compliant Device Allowed to Sign In"/.test(oob),
+      "920: …and the device rule is declared as a RENAME, so the row keeps its id and its alert history");
+    ok(!rules.includes('name: "Device Trust Score Drop Below Threshold"'),
+      "920: …with the old name gone from the packs");
+    const bl = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(bl !== null && Number(bl[1]) <= 317,
+      `920: …and the prose-chain baseline came down with this batch  [${bl?.[1] ?? "absent"}]`);
   }
 }
 

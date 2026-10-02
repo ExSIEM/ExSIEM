@@ -119,17 +119,40 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTechniqueIds: ["T1021"],
   },
   {
-    name: "Device Trust Score Drop Below Threshold",
-    description: "Detects when a device's trust score in a Zero Trust framework drops significantly, indicating potential compromise.",
+    name: "Non-Compliant Device Allowed to Sign In",
+    description:
+      "A sign-in SUCCEEDED from a device the management platform has answered as non-compliant — unmanaged, unpatched, unencrypted or jailbroken. The point is not the device's score, which nothing logs; it is that the door opened anyway, which means either no Conditional Access policy requires compliance or the one that does is in report-only mode. Entra states it as `deviceDetail.isCompliant: false`, Intune as `complianceState: noncompliant`, Jamf and Workspace ONE in their own words.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(device.*trust.*score.*low|compliance.*score.*drop|device.*posture.*fail|endpoint.*trust.*revoked|ZTA.*device.*score.*critical)" },
+      // WHAT THIS REPLACED, and why the rename. Five prose chains —
+      // `device.*trust.*score.*low`, `ZTA.*device.*score.*critical` — waiting for a
+      // numeric trust score to appear in a log with the word "low" beside it.
+      // NOTHING publishes that: Entra, Intune, Jamf and Workspace ONE all publish a
+      // BOOLEAN, and this product computes no score of its own, so the rule's
+      // premise did not exist on either side.
+      //
+      // MEASURED against the whole library: an Entra sign-in that succeeded with
+      // `deviceDetail.isCompliant: false` raised NOTHING. Not this rule, not the
+      // risky-sign-in rules (the risk level was `none` — an unmanaged laptop with
+      // the right password is not a risky sign-in), not Conditional Access (the
+      // sign-in was allowed). A machine nobody manages had just read the mail.
+      //
+      // The parser had to carry the flag first: it lived only in the raw document,
+      // so the fact resolved for a customer POSTing JSON and not for one shipping
+      // the same sign-ins by syslog.
+      //
+      // IT MUST HAVE SUCCEEDED. A non-compliant device that Conditional Access
+      // BLOCKED is the control working, and that is the commonest shape of this
+      // record by far — alerting on it would bury the one that got through.
+      { field: "message", operator: "regex", value: "(?i)(deviceCompliant[\"':=\\s]{1,4}\"?false|isCompliant[\"':=\\s]{1,4}\"?false|complianceState[\"':=\\s]{1,4}\"?(?:noncompliant|non_compliant|not_?compliant)|device[\\s_-]?(?:compliance|posture)[\"':=\\s]{1,4}\"?(?:fail|failed|noncompliant)|\\bjailbroken[\"':=\\s]{1,4}\"?true|\\brooted[\"':=\\s]{1,4}\"?true)" },
+      { field: "message", operator: "regex", value: "(?i)(^OK sign-in|sign[\\s_-]?in[\\s_-]?success|\\bsucceeded\\b|\\bSUCCESS\\b|logged[\\s_-]?in|\\bgranted\\b|conditionalAccessStatus[\"':=\\s]{1,4}\"?success)" },
+      { field: "message", operator: "not_regex", value: "(?i)(^FAILED sign-in|\\bblocked\\b|\\bdenied\\b|errorCode[\"':=\\s]{1,4}\"?53003|conditionalAccessStatus[\"':=\\s]{1,4}\"?failure|\\bremediat|\\bquarantin)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
     outputSeverity: "high",
     outputCategory: "Policy Violation",
-    alertTitle: "Device Trust Score Below Threshold",
+    alertTitle: "Non-Compliant Device Signed In Successfully",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078"],
   },

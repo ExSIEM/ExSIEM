@@ -1671,21 +1671,19 @@ export const RULES_PACK06: SeedRule[] = [
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1599"],
   },
-  {
-    name: "Continuous Verification Failed - Risk Score Spike",
-    description: "Detects spike in user risk scores from continuous verification systems (UEBA).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(UEBA.*risk.*score.*spike|user.*risk.*high.*threshold|continuous.*verification.*fail|adaptive.*auth.*risk.*score.*critical|behavioral.*risk.*score.*elevated)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "UEBA Risk Score Critical Spike Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
+  // WITHDRAWN: "Continuous Verification Failed - Risk Score Spike". Five prose
+  // chains — `UEBA.*risk.*score.*spike`, `adaptive.*auth.*risk.*score.*critical`,
+  // `continuous.*verification.*fail` — against a numeric score nothing in a
+  // customer's estate logs in those words, and which this product does not compute.
+  //
+  // It was also a duplicate of coverage that already works. Measured on a real
+  // Entra sign-in carrying `riskLevelDuringSignIn: high` and
+  // `riskEventTypes_v2: [unfamiliarFeatures]`, TWO rules fired — `Azure AD Risky
+  // Sign-In` and `Account Compromise Confirmed - Force Reset Trigger` — and this
+  // one did not. The provider's risk verdict is read; a third rule claiming the
+  // same record would be a third alert and a third tuning decision.
+  //
+  // Declared in RETIRED_RULE_NAMES so existing rows are withdrawn, not orphaned.
 
   // ── Threat Emulation & Red Team Detection ─────────────────────────────────
   {

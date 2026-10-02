@@ -2108,4 +2108,10 @@ export const SCENARIOS: Scenario[] = [
   // recipient — so on postfix it counted per recipient and could never fire.
   { technique: "T1048", desc: "An authenticated submission, which is where the sending account is named", line: "<22>Oct  1 09:00:00 mail1 postfix/smtpd[1234]: 4B2C1: client=ws07.corp.example[10.0.0.5], sasl_method=PLAIN, sasl_username=jdoe@corp.example" },
   { technique: "T1048", desc: "…and the queue entry, which names the envelope sender and the size", line: "<22>Oct  1 09:00:01 mail1 postfix/qmgr[1235]: 4B2C1: from=<jdoe@corp.example>, size=8388608, nrcpt=1 (queue active)" },
+
+  // The provider did the baselining and said so. This engine keeps no history, so
+  // reading the verdict is the only way these can work at all.
+  { technique: "T1078.004", desc: "Google warning that an account was accessed suspiciously, which raised nothing", line: "{\"kind\":\"admin#reports#activity\",\"actor\":{\"email\":\"jdoe@corp.example\"},\"id\":{\"applicationName\":\"login\"},\"events\":[{\"type\":\"account_warning\",\"name\":\"suspicious_login\"}]}" },
+  { technique: "T1078.004", desc: "…and Okta's own first-time-country verdict, which was being reported as impossible travel", line: "{\"eventType\":\"user.session.start\",\"outcome\":{\"result\":\"SUCCESS\"},\"actor\":{\"alternateId\":\"jdoe@corp.example\"},\"debugContext\":{\"debugData\":{\"behaviors\":\"{New Geo-Location=POSITIVE, New Device=POSITIVE}\"}},\"client\":{\"ipAddress\":\"203.0.113.9\",\"geographicalContext\":{\"country\":\"Nigeria\"}}}" },
+  { technique: "T1078", desc: "…and a sign-in that SUCCEEDED from a device Intune answered non-compliant", line: "{\"category\":\"SignInLogs\",\"properties\":{\"userPrincipalName\":\"jdoe@corp.example\",\"riskLevelDuringSignIn\":\"none\",\"riskState\":\"none\",\"status\":{\"errorCode\":0},\"deviceDetail\":{\"isCompliant\":false,\"operatingSystem\":\"Windows\"},\"ipAddress\":\"10.0.0.31\",\"appDisplayName\":\"Office 365\",\"conditionalAccessStatus\":\"success\"}}" },
 ];

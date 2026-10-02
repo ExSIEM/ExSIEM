@@ -779,7 +779,31 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects authentication from a country that has never been a source of logins for the organization, indicating potential compromise or traveler.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(login.*new.*country.*first.*time|authentication.*never.*seen.*country|geolocation.*first.*access.*country|org.*first.*login.*from)" },
+      // WHAT THIS REPLACED: four prose chains — `login.*new.*country.*first.*time`,
+      // `authentication.*never.*seen.*country` — asking the log whether a country
+      // had ever been seen before. That is a question about HISTORY, and this
+      // engine keeps none: there is no first-seen store and no baseline in the
+      // pipeline, so no pattern over a single record could ever answer it.
+      //
+      // THE PROVIDERS DO KEEP IT, and they publish the answer. Okta's Behavior
+      // Detection writes `New Geo-Location=POSITIVE` in debugData; Google warns
+      // the account with `suspicious_login`; Entra names `unfamiliarLocation` among
+      // its risk event types. Reading the verdict is the whole rewrite — the same
+      // move as reading a DLP product's departing-employee watchlist rather than
+      // inferring who is leaving.
+      //
+      // MEASURED: Okta's own first-time-geo verdict raised only `Impossible Travel
+      // Login Detected`, which is a different finding (two sign-ins too far apart
+      // to be one person, not a country never used before), and Google's
+      // `suspicious_login` raised NOTHING anywhere in the library.
+      //
+      // Entra's `riskLevel` is deliberately NOT read here: `Azure AD Risky Sign-In`
+      // and `Account Compromise Confirmed - Force Reset Trigger` already fire on
+      // it, measured, and a third alert on one record is two tuning decisions
+      // nobody asked for. Only the location-specific risk type is taken.
+      { field: "message", operator: "regex", value: "(?i)(New[\\s_-]?Geo-?Location[\\s_=:\"']{1,4}POSITIVE|suspicious_login|unfamiliarLocation|new[\\s_-]?country[\\s_-]?(?:detected|login|sign[\\s_-]?in)|first[\\s_-]?(?:time|seen)[\\s_-]?(?:country|geo)\\w{0,8})" },
+      // The provider saying it did NOT see anything new is the ordinary case.
+      { field: "message", operator: "not_regex", value: "(?i)(New[\\s_-]?Geo-?Location[\\s_=:\"']{1,4}NEGATIVE|\\blogin_success\\b|\\bdismissed\\b|falsePositive)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

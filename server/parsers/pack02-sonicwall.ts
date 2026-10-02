@@ -2429,6 +2429,19 @@ export function parseAzureADSignIn(obj: any): NormalizedLog | null {
     ? ` risk=${riskLevelAgg || riskLevelDuring || riskState}${riskEventTypes.length ? `(${riskEventTypes.slice(0,3).join(",")})` : ""}`
     : "";
 
+  // THE DEVICE VERDICT, which Entra states and this parser was dropping.
+  // `deviceDetail.isCompliant` is Intune's answer to "is this machine managed and
+  // healthy", and a sign-in that SUCCEEDS from a device answered `false` is the
+  // whole of what a device-trust rule has to see. Measured: that record raised
+  // nothing anywhere in the library, because the only place the flag existed was
+  // the raw document — so it resolved for a customer POSTing JSON to the ingest
+  // API and not for one shipping the same sign-ins by syslog.
+  //
+  // Stated only when it is false: a compliant device is the ordinary case and
+  // naming it on every sign-in would put a token on millions of lines for nothing.
+  const deviceCompliant = p.deviceDetail?.isCompliant;
+  const complianceTag = deviceCompliant === false ? " deviceCompliant=false" : "";
+
   return {
     timestamp: p.createdDateTime ? vendorTime(p.createdDateTime) : obj.time ? vendorTime(obj.time) : new Date(),
     source: "azure-ad",
@@ -2443,7 +2456,7 @@ export function parseAzureADSignIn(obj: any): NormalizedLog | null {
     message: `${failed ? "FAILED" : "OK"} sign-in: ${user || "unknown"} via ${p.appDisplayName || "unknown"}`
       + (clientApp ? ` clientApp=${clientApp}` : "")
       + (failed ? ` errorCode=${errCode ?? "?"}${failureReason ? ` (${failureReason})` : ""}` : "")
-      + riskTag,
+      + riskTag + complianceTag,
     sourceIp: safeIp(p.ipAddress), user, hostname: p.deviceDetail?.displayName,
     action: hasHighRisk || hasMedRisk
       ? (riskEventTypes[0] ?? `risky_sign_in_${riskLevelAgg || riskLevelDuring || riskState}`)

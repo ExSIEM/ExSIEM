@@ -136,6 +136,18 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1355.0 ─────────────────────────────────────────────────────────────
+  // "Continuous Verification Failed - Risk Score Spike" — WITHDRAWN. A numeric
+  // risk score nothing logs in those words and this product does not compute, and
+  // a duplicate besides: measured on a real high-risk Entra sign-in, `Azure AD
+  // Risky Sign-In` and `Account Compromise Confirmed - Force Reset Trigger` both
+  // fired and this rule did not.
+  "Continuous Verification Failed - Risk Score Spike": null,
+  // RENAMED. "Device Trust Score Drop Below Threshold" waited for a trust score to
+  // drop; Entra, Intune, Jamf and Workspace ONE all publish a BOOLEAN instead, and
+  // the finding is not the score but that a sign-in from a device answered
+  // non-compliant SUCCEEDED anyway.
+  "Device Trust Score Drop Below Threshold": "Non-Compliant Device Allowed to Sign In",
   // ── 2.1349.0 ─────────────────────────────────────────────────────────────
   // RENAMED, twice over, because both old names claimed knowledge the log does not
   // carry and both fired on nothing.
