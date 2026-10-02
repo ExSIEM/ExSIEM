@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1354.0] - 2026-10-02
+
+### Fixed
+- **A regex over text cannot see a key's parent, so ECS lost nine detection fields.** `_extractDetectionFields` finds a field whose leaf key is distinctive (`command_line`, `CommandLine`, `method`, `status_code`) and misses every field where ECS puts a generic leaf under a meaningful parent. Measured over seventeen real shapes: Sysmon's flat keys all arrived, ECS's nested ones mostly did not — `process.name`, `process.parent.name`, `event.code`, `http.response.status_code`, `url.full`, `user_agent.original`, `file.name`, `file.path` and `user.target.name` were all lost. More alternations would not have closed it: `name` under `process` is a process and `name` under `user` is a principal, so a pattern matching a bare `"name":` would file one as the other. These keys are not decoration — logNormalizer's alias map turns each one into the ECS tree every search, pivot and rule runs on, so an ECS record naming `powershell.exe` reached storage with `process.name` empty. Now read from the paths ECS specifies, in both the generic JSON reader and `parseElasticECS`.
+- **`parseElasticECS` set no structured fields at all.** The parser named for this schema, fed by a first-class shipper, spends the record's substance on the message string — `process= image= file= hash=` — which an analyst can read and nothing can filter, group or match a rule against. Eight of the twelve detection fields a realistic Elastic Agent process record states were lost outright; the three that survived did so by accident, through the text regex finding a leaf key it happened to know.
+- **`file.path` resolved to a bare basename, and `file.directory` was empty.** All four of `file.path`, `file.name`, `file.directory` and `file.extension` are derived from ONE value, and the alias list has `filename` ahead of `file_path` — so any parser stating both lost the directory, which is exactly what a staging- or exfil-location rule groups by. Resolved on the value rather than by reordering the list: a value with a path separator outranks a bare name, and where the qualified value is the containing directory (how CrowdStrike Falcon, CrowdStrike LogScale and Defender XDR all spell `FilePath`) the two are joined, so the file keeps its name and extension. Where the two values name different files the bare name stands, because splicing them would invent a path that exists nowhere.
+
+### Refused, deliberately
+- ECS `event.id` is a unique event GUID and is **not** read as the Windows event code rules match on; `event.outcome: unknown` is the product saying it does not know, not a failure; a status outside 100–599, a technique id that is not one, and a whole request line in place of a method are all declined. A wrong value in one of these columns is worse than an empty one — an empty column cannot be counted, while a GUID sitting in EventID is believed.
+
+### Testing
+- `tests/an-ecs-record-keeps-its-detection-fields.test.ts` — 61 assertions. All 14 nested shapes arrive with exact values, the 5 flat Sysmon shapes still arrive, `parseElasticECS` emits the 12 fields, and each is followed **past** `fields` into the normalized ECS tree, because a field that stops at the parser's return value is not yet searchable. `file.path` is resolved three ways, and no wrong type at any of the 8 ECS parents or 5 nested children throws. Shown to fail six ways, each reintroduced alone.
+- Six realistic ECS corpus fixtures; `parser-corpus` 3,244 → 3,250 cases, all passing. Blast radius: 11 records changed, every one in the intended direction, nothing outside the known ingest-stamped noise floor.
+
 ## [2.1353.0] - 2026-10-01
 
 ### Fixed
