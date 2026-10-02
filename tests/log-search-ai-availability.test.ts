@@ -166,8 +166,10 @@ async function main() {
         "the route is tenant-isolated and requires auth");
       ok(/aiModelProvider\.getClientForTask\(tenantId, "log_search", \{ userId \}\)/.test(aiModelRoutes),
         "…and asks the SAME resolver a real Ask AI call would use, for the 'log_search' task");
-      ok(/const available = client !== null && !\(await isOverBudget\(tenantId\)\);/.test(aiModelRoutes),
+      ok(/const available = client !== null && !unhealthy && !\(await isOverBudget\(tenantId\)\);/.test(aiModelRoutes),
         "CC-03: a resolvable client is not enough — the tenant's monthly AI budget (the same one aiModelProvider.chat() enforces on every real call) is checked too");
+      ok(/unhealthy = modelStatus\?\.status === "error";/.test(aiModelRoutes),
+        "M-102-06: nor is a resolvable client a HEALTHY one — a model's own recorded ai_model_status is consulted too");
     }
 
     console.log("\n=== 6. CC-03 (health-blind): an exhausted monthly AI budget reports unavailable, even with a usable enabled model ===");
@@ -242,6 +244,38 @@ async function main() {
       const hinted = await available(superadminId, tenantA);
       ok(hinted.body?.available === true,
         `the SAME superadmin, hinted at tenantA, sees tenantA's own model → available  [${JSON.stringify(hinted.body)}]`);
+    }
+
+    console.log("\n=== 10. M-102-06: a model with a recorded FAILED test reports unavailable, though it still resolves a client ===");
+    {
+      // Baseline: tenantA's model is enabled (section 3 restored it) and has
+      // never been tested — no ai_model_status row at all. Never-tested must
+      // NOT read as unhealthy (the column defaults to 'inactive', not 'error';
+      // only an actual failed test should flip availability).
+      const untested = await available(analystA);
+      ok(untested.body?.available === true,
+        `a model with no recorded status at all still reads available (never-tested is not failed)  [${JSON.stringify(untested.body)}]`);
+
+      // Exactly what POST /api/ai-models/:id/test writes on a failed test
+      // (server/routes/aiModels.ts) — status: "error".
+      await pool.query(
+        `INSERT INTO ai_model_status (id, model_id, status, last_error)
+         VALUES ($1,$2,'error','connection refused')
+         ON CONFLICT (model_id) DO UPDATE SET status = 'error', last_error = 'connection refused'`,
+        [randomUUID(), modelId]);
+      const failed = await available(analystA);
+      ok(failed.body?.available === false,
+        `available:false once the model's own test is recorded as failed, though getClientForTask would still resolve it  [${JSON.stringify(failed.body)}]`);
+
+      // A later passing test (the admin fixed the key, or the endpoint came
+      // back) must restore availability — this reads LIVE status, not a
+      // cached verdict.
+      await pool.query(`UPDATE ai_model_status SET status = 'active' WHERE model_id = $1`, [modelId]);
+      const recovered = await available(analystA);
+      ok(recovered.body?.available === true,
+        `available:true again once the model's test is recorded as passing  [${JSON.stringify(recovered.body)}]`);
+
+      await pool.query(`DELETE FROM ai_model_status WHERE model_id = $1`, [modelId]);
     }
   } finally {
     await cleanup();

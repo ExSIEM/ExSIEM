@@ -433,12 +433,29 @@ app.get("/api/ai-models", isAuthenticated, apiLimiter, enforceTenantIsolation, a
 // the dumb heuristic translator). This check never consulted that budget, so
 // a tenant that had already burned through its quota kept seeing "Ask AI"
 // lit — every search would silently downgrade with no indication why.
+//
+// M-102-06 (Differential Hotfix Assessment, 2026-10-01, severity High) — nor
+// is a resolvable client a HEALTHY one. An admin's POST /api/ai-models/:id/test
+// records the outcome on that model's own ai_model_status row (status: "active"
+// | "error") — the only thing that ever writes it — and this check never read
+// it: a model that had just FAILED its connectivity test still resolved a
+// client here and lit "Ask AI", which then silently downgraded to the
+// heuristic translator on every real query. Reusing the resolved client's own
+// modelId (present only for a tenant-stored model — the environment-key
+// fallback has no status row to consult) closes that gap without re-running
+// the assignment/ACL resolution a second time.
 app.get("/api/logs/ai-search-available", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req as any).user?.id ?? (req as any).user?.claims?.sub; // per-user ACL, same extraction as /api/logs/ai-search
     const client = await aiModelProvider.getClientForTask(tenantId, "log_search", { userId });
-    const available = client !== null && !(await isOverBudget(tenantId));
+    let unhealthy = false;
+    if (client?.modelId) {
+      const statuses = await storage.getAiModelStatuses();
+      const modelStatus = statuses.find((st: any) => st.modelId === client.modelId);
+      unhealthy = modelStatus?.status === "error";
+    }
+    const available = client !== null && !unhealthy && !(await isOverBudget(tenantId));
     res.json({ available });
   } catch (error: any) {
     routeLog.error(`AI search availability check failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
