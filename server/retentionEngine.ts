@@ -622,7 +622,27 @@ export async function pruneAgentActivity(): Promise<number> {
   // "created_at" does not exist on agent_activity — the column is "timestamp"
   // (shared/schema.ts). The allow-list rejection below always fired first, so
   // this was never reached against a real database until both were fixed together.
-  return batchedDelete("agent_activity", sql`"timestamp" < NOW() - make_interval(days => ${AGENT_ACTIVITY_RETENTION_DAYS})`);
+  //
+  // H-102-01 (Differential Hotfix Assessment, 2026-10-01): agent_activity has no
+  // tenant_id of its own — it reaches a tenant only transitively, via agent_id ->
+  // agents.id -> agents.tenant_id — and this ran as one unconditional global
+  // delete with no policy check at all, ahead of (and independent from)
+  // runRetentionEnforcement's own per-tenant legal-hold / auto-delete gate
+  // below. A tenant under legal hold, or one that never opted into auto-delete,
+  // still had its agents' activity rows deleted every cycle regardless. Scope
+  // the delete to agents owned by a tenant purgeableTenantIds() currently
+  // allows — the same shared gate purgeAllowedForPolicy() backs for every other
+  // engine — so a held or opted-out tenant's rows are left alone exactly like
+  // every other table this engine touches.
+  const allowedTenants = await purgeableTenantIds();
+  if (allowedTenants.length === 0) return 0;
+  return batchedDelete("agent_activity", sql`
+    "timestamp" < NOW() - make_interval(days => ${AGENT_ACTIVITY_RETENTION_DAYS})
+    AND agent_id IN (
+      SELECT id FROM agents
+      WHERE tenant_id IN (SELECT value FROM json_array_elements_text(${JSON.stringify(allowedTenants)}::json))
+    )
+  `);
 }
 
 export const DELETION_ARCHIVE_RETENTION_DAYS = Math.max(1, Number(process.env.DELETION_ARCHIVE_RETENTION_DAYS) || 90);
