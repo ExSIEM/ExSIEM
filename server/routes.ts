@@ -543,7 +543,13 @@ async function performAiLogSearch(query: string, filters: {
     if (_hasExplicitDates) {
       if (filters.startDate) _bounds.push(`after ${filters.startDate}`);
       if (filters.endDate) _bounds.push(`before ${filters.endDate}`);
-    } else if (filters.timeRange && filters.timeRange !== "custom") {
+    } else if (filters.timeRange && filters.timeRange !== "custom" && filters.timeRange !== "all") {
+      // L-102-01 (Differential Hotfix Assessment, 2026-10-01): "all" is an
+      // explicit no-bound sentinel, the same way category/source/level treat
+      // "all"/"any" above — inject nothing. It used to fall through to
+      // `last ${timeRange}`, producing the malformed `last all` token; harmless
+      // only by accident (the time parser doesn't recognize it as a range, so
+      // the query stayed unbounded regardless), not by design.
       _bounds.push(filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`);
     }
     if (_bounds.length) {
@@ -864,6 +870,12 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
       // Custom date range from UI date pickers
       if (filters.startDate) parts.push(`after ${filters.startDate}`);
       if (filters.endDate)   parts.push(`before ${filters.endDate}`);
+    } else if (filters.timeRange === "all") {
+      // L-102-01: the same no-bound sentinel as the ExQL injection guard above
+      // — inject nothing, leaving the translated query genuinely unbounded,
+      // rather than the malformed `last all` token this used to produce (or a
+      // silent `last 24h` default, which would narrow what the analyst asked
+      // for).
     } else if (filters.timeRange && filters.timeRange !== "custom") {
       // Handle timeRange that already includes "last " prefix (e.g. "last 1h") or bare (e.g. "1h")
       const tr = filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`;
