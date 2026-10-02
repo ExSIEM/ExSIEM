@@ -430,6 +430,17 @@ async function performAiLogSearch(query: string, filters: {
   source?: string;
   tenantId?: string | null;
   userId?: string | null;
+  // H-102-02 (Differential Hotfix Assessment, 2026-10-01): the page's "Search"
+  // tab promises "exact ExQL syntax, never a model" — but this function used
+  // to decide AI-vs-not from looksLikeExQL(query) alone, with no way for a
+  // caller to say which tab the request came from. Prose typed into that tab
+  // (anything that doesn't happen to match the ExQL heuristics) still called
+  // generateExQL() whenever the tenant had a model configured, silently
+  // breaking the tab's own promise. 'deterministic' refuses the AI branch
+  // outright, regardless of how the input looks; omitted/'interpreted'
+  // preserves the prior auto-detect behavior for every existing caller
+  // (the Ask AI tab, the API, sweeps) that never set it.
+  executionMode?: "deterministic" | "interpreted";
 }) {
   const startTime = Date.now();
   // null = superadmin (no tenant filter); empty string falls back to null too
@@ -446,7 +457,8 @@ async function performAiLogSearch(query: string, filters: {
   let exqlQuery: string;
   let aiGenerated: ExqlGenResult | null = null;
   const isExQL = looksLikeExQL(query);
-  if (!isExQL && tenantId) {
+  const aiAllowed = filters.executionMode !== "deterministic";
+  if (!isExQL && aiAllowed && tenantId) {
     try { aiGenerated = await generateExQL(query, tenantId, filters.userId); } catch { /* fall back */ }
   }
   if (isExQL) {
@@ -10788,6 +10800,11 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/logs/ai-search", searchRateLimiter, isAuthenticated, apiLimiter, exqlInFlightCap, requireAnalyst, enforceTenantIsolation, async (req, res) => {
     try {
       const { query, timeRange, startDate, endDate, logLevel, category, source, tenantId } = req.body;
+      // H-102-02: the "Search" tab sends this explicitly to refuse the AI
+      // branch outright — any other value (or its absence) leaves the
+      // existing auto-detect behavior untouched for every other caller.
+      const executionMode: "deterministic" | "interpreted" | undefined =
+        req.body?.executionMode === "deterministic" ? "deterministic" : undefined;
 
       if (!query || typeof query !== "string") {
         return res.status(400).json({ message: "Search query is required" });
@@ -10917,9 +10934,29 @@ Be specific, actionable, and concise. Use security terminology.`;
         const sweepStart = Date.now();
         const sweepUserId = (req as any).user?.id ?? (req as any).user?.claims?.sub;
         let sweepQuery = query.trim();
-        if (!looksLikeExQL(sweepQuery)) {
+        // H-102-02: a sweep launched from the deterministic Search tab must
+        // honor that tab's "never a model" promise exactly like the
+        // single-tenant path below — skip generateExQL entirely and go
+        // straight to the same heuristic translator used on AI failure.
+        if (!looksLikeExQL(sweepQuery) && executionMode === "deterministic") {
+          sweepQuery = translateNaturalLanguageToExQL(sweepQuery, { timeRange, logLevel });
+        } else if (!looksLikeExQL(sweepQuery)) {
           try {
-            const gen = await generateExQL(sweepQuery, (req as any).tenantId ?? validTenants[0].id, sweepUserId);
+            // H-102-02 follow-on (found while gating this fix): this used to
+            // read `(req as any).tenantId ?? validTenants[0].id`. For a
+            // superadmin — the only caller who reaches a multi-tenant sweep
+            // without per-tenant grants — enforceTenantIsolation resolves
+            // req.tenantId to the shared DEFAULT tenant, never null (null is
+            // reserved for the explicit "All tenants" selector). That default
+            // is truthy, so the `??` fallback never ran: every superadmin NL
+            // sweep resolved its AI model against the unrelated default
+            // tenant's configuration instead of any tenant actually being
+            // swept, silently falling back to the heuristic translator unless
+            // that default tenant happened to have its own model configured.
+            // The swept set has no single "owner" tenant to defer to — always
+            // resolve against the first swept tenant, the same one every
+            // other per-tenant receipt already treats as representative.
+            const gen = await generateExQL(sweepQuery, validTenants[0].id, sweepUserId);
             if (gen) sweepQuery = gen.exql;
             else sweepQuery = translateNaturalLanguageToExQL(sweepQuery, { timeRange, logLevel });
           } catch {
@@ -10938,6 +10975,7 @@ Be specific, actionable, and concise. Use security terminology.`;
               source: typeof source === "string" ? source : undefined,
               tenantId: t.id,
               userId: sweepUserId,
+              executionMode,
             });
             return { tenant: t, result: r, error: null as string | null };
           } catch (e: any) {
@@ -11028,6 +11066,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         source:   typeof source   === "string" ? source   : undefined,
         tenantId: effectiveSearchTenantId, // enforced tenant ID, or null when a verified superadmin asked for the aggregate view
         userId: (req as any).user?.id ?? (req as any).user?.claims?.sub, // per-user model ACL
+        executionMode,
       });
 
       res.json(searchResult);

@@ -165,6 +165,15 @@ interface SearchRunFields {
   source?: string;
   scopeAll?: boolean;
   tenantIds?: string[];
+  /**
+   * H-102-02 (Differential Hotfix Assessment, 2026-10-01): the Search tab's
+   * "exact ExQL, never a model" promise was only ever true by accident — the
+   * server decided AI-vs-not from looksLikeExQL(query) alone, so prose typed
+   * into that tab still reached generateExQL() whenever a model was
+   * configured. 'deterministic' tells the server to refuse the AI branch
+   * outright for this request, whatever the query text looks like.
+   */
+  executionMode: "deterministic" | "interpreted";
 }
 
 /**
@@ -750,7 +759,7 @@ export default function LogSearchPage() {
    * category and source filters, so the rows that came back were not the rows
    * the analyst had just been looking at.
    */
-  const currentSearchFields = (query: string) => ({
+  const currentSearchFields = (query: string): SearchRunFields => ({
     query,
     timeRange,
     startDate: timeRange === "custom" ? localInputToIso(customStartDate) : undefined,
@@ -758,6 +767,10 @@ export default function LogSearchPage() {
     logLevel: logLevel === "all" ? "" : logLevel,
     category: categoryFilter === "all" ? undefined : categoryFilter,
     source: sourceFilter === "all" ? undefined : sourceFilter,
+    // H-102-02: only the Ask AI tab may invoke a model. Search mode (the
+    // default, and whatever the bar compiles to when it's empty) is always
+    // deterministic, regardless of what the query text happens to look like.
+    executionMode: searchMode === "ai" ? "interpreted" : "deterministic",
     ...tenantScopeFields(),
   });
 
@@ -778,6 +791,7 @@ export default function LogSearchPage() {
       source?: string;
       scopeAll?: boolean;
       tenantIds?: string[];
+      executionMode?: "deterministic" | "interpreted";
     }) => {
       return apiJson<SearchResult>("/api/logs/ai-search", "POST", searchData);
     },
@@ -876,6 +890,10 @@ export default function LogSearchPage() {
       logLevel: view.level,
       category: view.category || undefined,
       source: view.source || undefined,
+      // H-102-02: a restored deep link must honor the mode it was run under —
+      // an "ai" link stays interpreted, everything else (including a stale/
+      // unrecognized mode) is deterministic, same default as a fresh search.
+      executionMode: view.mode === "ai" ? "interpreted" : "deterministic",
       ...(view.scope === "all" ? { scopeAll: true }
         : view.scope === "custom" && tenants.length > 0 ? { tenantIds: tenants }
         : {}),
