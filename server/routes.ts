@@ -11029,13 +11029,28 @@ Be specific, actionable, and concise. Use security terminology.`;
         // Sweep-level reliability is the WORST case across tenants, never a
         // hardcoded "direct" — a reader of only the top-line summary must not be
         // told a sweep containing a fallback or unverified-zero tenant is clean.
-        // unverified-zero (no risk conclusion possible for those rows) outranks
-        // fallback (rows are evidence-store substitutes) outranks direct.
-        const RELIABILITY_RANK: Record<string, number> = { "unverified-zero": 2, fallback: 1, direct: 0 };
-        let sweepReliability: "direct" | "fallback" | "unverified-zero" = "direct";
+        // "partial" (a tenant leg never ran at all) outranks unverified-zero
+        // (no risk conclusion possible for those rows) outranks fallback (rows
+        // are evidence-store substitutes) outranks direct.
+        //
+        // M-102-04 (Differential Hotfix Assessment, 2026-10-01): a thrown
+        // tenant leg becomes `{ result: null, error }`, so `t.reliability` is
+        // null for it — and `if (t.reliability && …)` is false for null,
+        // which SKIPPED that tenant in this ranking entirely. A sweep where
+        // one tenant errored out (auth failure, a refused query, a timeout)
+        // and every other tenant was a clean direct hit rolled up as
+        // sweep-level "direct": the one tenant that was never actually
+        // searched was invisible to the only signal a reader of the top-line
+        // summary sees. An errored leg now ranks as "partial" — ahead of
+        // every other state, since "some tenant wasn't searched" is a worse
+        // guarantee than "every tenant was searched but some result needs
+        // scrutiny".
+        const RELIABILITY_RANK: Record<string, number> = { partial: 3, "unverified-zero": 2, fallback: 1, direct: 0 };
+        let sweepReliability: "direct" | "fallback" | "unverified-zero" | "partial" = "direct";
         for (const t of tenantCounts) {
-          if (t.reliability && (RELIABILITY_RANK[t.reliability] ?? 0) > RELIABILITY_RANK[sweepReliability]) {
-            sweepReliability = t.reliability as typeof sweepReliability;
+          const rank = t.error ? "partial" : t.reliability;
+          if (rank && (RELIABILITY_RANK[rank] ?? 0) > RELIABILITY_RANK[sweepReliability]) {
+            sweepReliability = rank as typeof sweepReliability;
           }
         }
         const sweepHotStoreFallback = tenantCounts.some((t) => t.hotStoreFallback);

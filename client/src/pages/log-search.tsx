@@ -137,9 +137,13 @@ interface SearchResult {
    * "direct" — the executed query's own results; "fallback" — rows replaced by
    * evidence-store matches; "unverified-zero" — an AGGREGATE query returned 0
    * while matching raw evidence exists: a query fault, never a low-risk
-   * conclusion. This page must render unverified-zero as loudly as an error.
+   * conclusion. "partial" (sweep only, M-102-04) — at least one tenant leg
+   * never ran at all (it threw), ranked above every other state: a tenant
+   * that was never searched is a worse guarantee than one whose result needs
+   * scrutiny. This page must render unverified-zero and partial as loudly as
+   * an error.
    */
-  reliability?: "direct" | "fallback" | "unverified-zero";
+  reliability?: "direct" | "fallback" | "unverified-zero" | "partial";
   /** The matching raw evidence behind an unverified-zero aggregate. */
   aggregateFallbackEvidence?: { total: number; rows: LogEntry[] };
 }
@@ -810,8 +814,13 @@ export default function LogSearchPage() {
       // aggregateFallbackEvidence to quote a count from, so the toast must not
       // claim one (it used to silently read "0 matching event(s) exist" via the
       // `?? 0` default, which is the opposite of what the state means).
+      //
+      // M-102-04: a tenant leg that THREW (t.error set) has reliability null —
+      // this filter used to miss it entirely, so a sweep where one tenant was
+      // never actually searched could toast a plain "Sweep Completed" with no
+      // caveat at all. Count error legs alongside fallback/unverified-zero.
       const sweepCaveatTenants = data?.sweep
-        ? ((data.tenantCounts ?? []) as any[]).filter((t) => t.reliability === "unverified-zero" || t.hotStoreFallback)
+        ? ((data.tenantCounts ?? []) as any[]).filter((t) => t.reliability === "unverified-zero" || t.hotStoreFallback || t.error)
         : [];
       toast({
         title: data?.sweep
@@ -819,7 +828,7 @@ export default function LogSearchPage() {
           : data?.reliability === "unverified-zero" ? "Query matched 0 — but matching evidence exists" : "Search Completed",
         description: data?.sweep
           ? (sweepCaveatTenants.length > 0
-              ? `${sweepCaveatTenants.length} of ${data.tenantCounts?.length ?? 0} tenant(s) returned fallback or unverified results — see the amber-marked badges.`
+              ? `${sweepCaveatTenants.length} of ${data.tenantCounts?.length ?? 0} tenant(s) returned fallback, unverified or failed results — see the marked badges.`
               : `Found ${data.totalCount} matching logs across ${data.tenantCounts?.length ?? 0} tenant(s) in ${data.executionTime}ms`)
           : data?.reliability === "unverified-zero"
           ? `The executed query found nothing, yet ${data.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist — review the evidence and refine the query.`
@@ -1186,7 +1195,7 @@ export default function LogSearchPage() {
   // hairline rather than its own box. Each row keeps its original condition,
   // text and data-testid — this only changes what wraps them.
   const resultStripTone: "red" | "amber" | "blue" | "emerald" | null = !searchResults ? null
-    : searchResults.reliability === "unverified-zero" ? "red"
+    : searchResults.reliability === "unverified-zero" || searchResults.reliability === "partial" ? "red"
     : (searchResults.warnings && searchResults.warnings.length > 0) || (searchResults.queryOrigin === "heuristic" && searchResults.naturalLanguage) ? "amber"
     : searchResults.hotStoreFallback || searchResults.queryOrigin === "ai" || searchResults.queryOrigin === "learned-cache" ? "blue"
     : !searchResults.naturalLanguage ? "emerald"
@@ -1894,6 +1903,31 @@ export default function LogSearchPage() {
                               onClick={() => { setExqlText(searchResults.query); setSearchMode("search"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
                               edit it as ExQL
                             </Button>.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* M-102-04 (Differential Hotfix Assessment, 2026-10-01): a
+                      sweep where at least one tenant leg THREW — never
+                      actually ran — used to roll up as plain "direct"
+                      reliability, the same as a clean sweep. That tenant is
+                      not a zero result; it is no result at all. Rendered as
+                      loudly as the unverified-zero case, pointed at the
+                      red-marked (not amber) tenant badges that already show
+                      the per-tenant error. */}
+                  {searchResults.reliability === "partial" && (
+                    <div className="px-4 py-3" data-testid="sweep-partial-banner">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="h-5 w-5 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
+                        <div className="text-sm space-y-1">
+                          <p className="font-semibold text-red-800 dark:text-red-300">
+                            One or more tenants in this sweep could not be searched at all. See the
+                            red-marked tenant(s) above for which ones and why.
+                          </p>
+                          <p className="text-red-700 dark:text-red-400">
+                            Their counts below are <strong>not zero results — they are no result</strong>. Do not treat this sweep as complete until those tenants are retried.
                           </p>
                         </div>
                       </div>
