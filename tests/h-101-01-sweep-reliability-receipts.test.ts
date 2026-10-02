@@ -204,4 +204,4 @@ async function main() {
   process.exit(0);
 }
 
-main().catch((err) => { console.error(err); cleanup().finally(() => process.exit(1)); });
+void main().catch((err) => { console.error(err); void cleanup().finally(() => process.exit(1)); });
