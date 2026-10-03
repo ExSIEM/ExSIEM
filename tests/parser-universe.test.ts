@@ -4775,7 +4775,7 @@ const covered = new Set<string>();
   // already documents as unambiguous, and the identity that depended on it is
   // direction-aware: sender outbound, recipient inbound.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 530;    // may only grow
+  const FIXED_FLOOR = 532;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5245,7 +5245,7 @@ const covered = new Set<string>();
     source_user: "ACME\\jrivera", destination: "personal-gmail.example", channel: "Email",
     file_name: "cardholder_export.xlsx", matched_rule: "Credit Card Number", match_count: 4210,
     source_ip: "10.4.2.19" }));
-  ok(/^(?:block|quarantine)/i.test(String(fp?.action ?? "")) && fp?.user === "ACME\\jrivera",
+  ok(/^(?:block|quarantine)/i.test(String(fp?.action ?? "")) && fp?.user === "jrivera" && fp?.fields?.userDomain === "ACME",
     `3bh: Forcepoint — a blocked exfiltration has a verdict and a subject (action=${fp?.action} user=${fp?.user})`);
   ok(/matches=4210/.test(String(fp?.message ?? "")) && /Credit Card Number/.test(String(fp?.message ?? "")),
     `3bh: Forcepoint — the rule and the match count say what left (got ${fp?.message})`);
@@ -5324,7 +5324,7 @@ const covered = new Set<string>();
   ok(/cyberark/i.test(String(epm?.source ?? "")),
     `3bj: a CyberArk EPM block is not filed as a Jamf MDM event (got ${epm?.source})`);
   ok(/^(?:block|quarantine)/i.test(String(epm?.action ?? "")) && epm?.hostname === "WIN-WKS-0442"
-    && epm?.user === "ACME\\jrivera",
+    && epm?.user === "jrivera" && epm?.fields?.userDomain === "ACME",
     `3bj: CyberArk EPM — the verdict, the workstation and the user all survive (action=${epm?.action} host=${epm?.hostname})`);
   ok(/mimikatz\.exe/.test(String(epm?.message ?? "")),
     `3bj: CyberArk EPM — the binary that was blocked is named (got ${epm?.message})`);
@@ -5385,7 +5385,7 @@ const covered = new Set<string>();
     ErrorMessage: "Repository immutability period modified", InitiatedBy: "ACME\\svc_backup" }));
   ok(vee?.level === "error",
     `3bk: Veeam — PascalCase Severity is read, so a failed job is not info (got ${vee?.level})`);
-  ok(/immutability period modified/.test(String(vee?.message ?? "")) && vee?.user === "ACME\\svc_backup",
+  ok(/immutability period modified/.test(String(vee?.message ?? "")) && vee?.user === "svc_backup" && vee?.fields?.userDomain === "ACME",
     `3bk: Veeam — the failure reason and the initiator survive (got ${vee?.message})`);
 
   // Two records that reached no parser at all.
@@ -6731,7 +6731,7 @@ const covered = new Set<string>();
   // vCenter writes its audit trail as a bracketed sequence and none of it was
   // read: `message` was the raw line and `user` stayed empty.
   const vc: any = parseLogLine('<166>2026-08-20T14:02:00.114Z vcsa01 vpxd 2261 - -  Event [1234567] [1-1] [2026-08-20T14:02:00.114Z] [vim.event.PermissionAddedEvent] [info] [VSPHERE.LOCAL\\svc-backup] [Datacenter-DC1] [1234567] [Permission created for VSPHERE.LOCAL\\svc-backup on Datacenter-DC1, role Administrator, propagating true]');
-  ok(vc?.user === "VSPHERE.LOCAL\\svc-backup",
+  ok(vc?.user === "svc-backup" && vc?.fields?.userDomain === "VSPHERE.LOCAL",
     `3ce: vCenter names the principal who acted (got ${vc?.user})`);
   ok(vc?.fields?.operation === "PermissionAddedEvent" && vc?.fields?.targetObject === "Datacenter-DC1",
     `3ce: the event type and the object are columns (got ${JSON.stringify(vc?.fields)})`);
@@ -6739,7 +6739,7 @@ const covered = new Set<string>();
     `3ce: granting Administrator on a datacenter is not routine (got ${vc?.level})`);
   // An ordinary vpxd event stays at info.
   const vcQuiet: any = parseLogLine('<166>2026-08-20T14:03:00.114Z vcsa01 vpxd 2261 - -  Event [1234568] [1-1] [2026-08-20T14:03:00.114Z] [vim.event.VmPoweredOnEvent] [info] [VSPHERE.LOCAL\\ops] [prod-web-01] [1234568] [prod-web-01 on host esx-04 in DC1 is powered on]');
-  ok(vcQuiet?.level === "info" && vcQuiet?.user === "VSPHERE.LOCAL\\ops",
+  ok(vcQuiet?.level === "info" && vcQuiet?.user === "ops" && vcQuiet?.fields?.userDomain === "VSPHERE.LOCAL",
     `3ce: powering on a VM is not a permission change (got ${vcQuiet?.level})`);
 
   // kafka.authorizer.logger writes one fixed sentence and nothing spoke it —
@@ -6791,7 +6791,7 @@ const covered = new Set<string>();
   // The shared actor/verdict extractors did not treat `|` as a delimiter, and
   // a great many products are pipe-delimited with no surrounding spaces.
   const tan: any = parseLogLine("<134>Aug 20 14:48:00 tanium1 Tanium: TaniumAudit|user=ACME\\jrivera|action=Blocked|object=Get Process Details|source_ip=10.4.9.31|result=Success");
-  ok(tan?.user === "ACME\\jrivera",
+  ok(tan?.user === "jrivera" && tan?.fields?.userDomain === "ACME",
     `3cf: a pipe ends the username (got ${tan?.user})`);
   // …and this is the sharper half: with no `|` terminator the verdict capture
   // could not end at the pipe, so it skipped the real `action=Blocked` and
@@ -7811,7 +7811,7 @@ const covered = new Set<string>();
     action: "BLOCKED", host_name: "SRV-APP-03", user_name: "acme\\svc_iis",
     local_ip: "10.4.3.3", remote_ip: "203.0.113.150",
     detection_timestamp: 1787654400000, mitre_tactic_id_and_name: ["TA0002 - Execution"] }));
-  ok(cx?.user === "acme\\svc_iis" && !/user=\?/.test(String(cx?.message)),
+  ok(cx?.user === "svc_iis" && cx?.fields?.userDomain === "acme" && !/user=\?/.test(String(cx?.message)),
     `3cq: the account the blocked process ran as (got ${cx?.user})`);
   ok(cx?.action === "block",
     `3cq: Cortex says whether it blocked or only watched (got ${cx?.action})`);
@@ -7831,7 +7831,7 @@ const covered = new Set<string>();
     MachineId: "m-77", ComputerDnsName: "WKS-22.acme.local",
     AlertCreationTime: "2026-08-25T08:20:00Z",
     RelatedUser: { userName: "jdoe", domainName: "CORP" } }));
-  ok(df?.user === "CORP\\jdoe",
+  ok(df?.user === "jdoe" && df?.fields?.userDomain === "CORP",
     `3cq: the account the alert is about (got ${df?.user})`);
   ok(df?.hostname === "WKS-22.acme.local",
     `3cq: the machine it happened on (got ${df?.hostname})`);
@@ -8244,7 +8244,7 @@ const covered = new Set<string>();
   ok(amsi?.fields?.threatName === "Trojan:PowerShell/Powersploit.A"
      && amsi?.fields?.detectionSource === "AMSI",
     `3cv: what was found and what found it (got ${JSON.stringify(amsi?.fields)})`);
-  ok(amsi?.hostname === "FIN-WS-07.corp.local" && amsi?.user === "CORP\\jdoe",
+  ok(amsi?.hostname === "FIN-WS-07.corp.local" && amsi?.user === "jdoe" && amsi?.fields?.userDomain === "CORP",
     `3cv: which machine and whose session (got ${amsi?.hostname}/${amsi?.user})`);
 
   // AppLocker BLOCKED mimikatz. 8004 is an enforcement id; 8003 is audit-only
@@ -8349,7 +8349,7 @@ const covered = new Set<string>();
     `3cv: 4104 still belongs to the PowerShell parser (got ${ps?.parserUsed})`);
   // …and that parser now reads the channel's own `UserId` casing, instead of
   // rendering the literal `user=?` beside a record that names the account.
-  ok(ps?.user === "CORP\\jdoe" && !/user=\?/.test(String(ps?.message)),
+  ok(ps?.user === "jdoe" && ps?.fields?.userDomain === "CORP" && !/user=\?/.test(String(ps?.message)),
     `3cv: the PowerShell record names who ran it (got ${ps?.user}/${ps?.message})`);
 }
 
@@ -8406,7 +8406,7 @@ const covered = new Set<string>();
   ok(Array.isArray(wf?.iocs) && wf.iocs[0].startsWith("sha256:")
      && wf.iocs[0].length === 71,
     `3cw: the whole digest becomes an indicator (got ${JSON.stringify(wf?.iocs)})`);
-  ok(wf?.user === "corp\\jdoe" && wf?.sourceIp === "10.4.9.7",
+  ok(wf?.user === "jdoe" && wf?.fields?.userDomain === "corp" && wf?.sourceIp === "10.4.9.7",
     `3cw: who downloaded it and from which host (got ${wf?.user}/${wf?.sourceIp})`);
   // WildFire is a SANDBOX — it returns a verdict; the firewall acts, and that
   // is a different record.
@@ -8469,7 +8469,7 @@ const covered = new Set<string>();
   // matching — this added an answer, it did not replace an identifier.
   ok(/%%2313/.test(String(bad?.message)),
     `3cx: the code survives for anything already keyed on it (got ${bad?.message})`);
-  ok(bad?.user === "CORP\\amcguire" && bad?.sourceIp === "10.44.2.117",
+  ok(bad?.user === "amcguire" && bad?.fields?.userDomain === "CORP" && bad?.sourceIp === "10.44.2.117",
     `3cx: the sprayed account and its source (got ${bad?.user}/${bad?.sourceIp})`);
   const locked: any = parseLogLine(JSON.stringify({ EventID: 4625, Computer: "dc-01",
     TargetUserName: "svc", TargetDomainName: "CORP", LogonType: "3",
@@ -9571,14 +9571,14 @@ const covered = new Set<string>();
     "CEF:0|Palo Alto Networks|Cortex XDR|3.0|Behavioral Threat|Behavioral Threat detected|9|"
     + "externalId=305122 rt=1687900000000 shost=WIN10-ENG-05 suser=acme\\\\rgreen "
     + "deviceProcessName=excel.exe cs1Label=action cs1=Blocked");
-  ok(cef?.user === "acme\\rgreen",
+  ok(cef?.user === "rgreen" && cef?.fields?.userDomain === "acme",
     `3dk: one backslash, one principal (got ${JSON.stringify(cef?.user)})`);
   // A single backslash is untouched — this collapses runs, it does not rewrite
   // a valid name.
   const single: any = parseLogLine(
     "CEF:0|Palo Alto Networks|Cortex XDR|3.0|Behavioral Threat|Behavioral Threat detected|9|"
     + "externalId=305123 shost=WIN10-ENG-06 suser=acme\\rgreen cs1Label=action cs1=Blocked");
-  ok(single?.user === "acme\\rgreen",
+  ok(single?.user === "rgreen" && single?.fields?.userDomain === "acme",
     `3dk: a valid DOMAIN\\user is unchanged (got ${JSON.stringify(single?.user)})`);
 
   // RADIUS extracted the user three ways and sent only the FIRST through
@@ -9588,7 +9588,7 @@ const covered = new Set<string>();
     "Jul  2 14:44:00 ise-psn01 CISE_Passed_Authentications 0000012345 1 0 2026-07-02 "
     + "14:44:00.221 +00:00 8891234567 5200 NOTICE Passed-Authentication: "
     + "Authentication succeeded, UserName=corp\\\\rphillips NAS-IP-Address=10.4.1.1");
-  ok(rad?.user === "corp\\rphillips",
+  ok(rad?.user === "rphillips" && rad?.fields?.userDomain === "corp",
     `3dk: RADIUS normalises too (got ${JSON.stringify(rad?.user)})`);
   // …and the fallback branch must now reject a placeholder rather than file it.
   const radPlaceholder: any = parseLogLine(
@@ -11179,8 +11179,14 @@ const covered = new Set<string>();
   const cef: any = parseLogLine(cefLine);
   ok(cef?.fields?.filePath === "C:\\Downloads\\setup.exe",
     `3ec: a CEF filePath is stored unescaped (got ${JSON.stringify(cef?.fields?.filePath)})`);
-  ok(cef?.user === "DOMAIN\\amiller",
-    `3ec: …and so is a CEF suser (got ${JSON.stringify(cef?.user)})`);
+  // The unescaping is what this pins, and the principal split downstream makes
+  // it a STRONGER pin rather than a weaker one: the split regex accepts exactly
+  // one backslash, so it fires only on the decoded `DOMAIN\amiller`. Had the
+  // extension kept its wire form, `DOMAIN\\amiller` would carry two and the
+  // value would still be sitting there doubled.
+  ok(cef?.user === "amiller" && cef?.fields?.userDomain === "DOMAIN",
+    `3ec: …and a CEF suser is unescaped, then split into the principal and its domain `
+    + `(got ${JSON.stringify(cef?.user)} / ${JSON.stringify(cef?.fields?.userDomain)})`);
   // What arrived is still what is stored.
   ok(String(cef?.rawLine).includes("C:\\\\Downloads\\\\setup.exe"),
     `3ec: …while rawLine keeps the escaped form as received`);

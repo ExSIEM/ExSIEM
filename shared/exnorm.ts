@@ -346,7 +346,7 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("user.target.domain", "target_domain", "Target User Domain", "string", ["authentication"],
     "The directory domain of the target account.",
     { aliases: ["TargetDomainName", "target_user_domain"],
-      ingest: ["TargetDomainName", "target_domain", "user.target.domain"] }),
+      ingest: ["TargetDomainName", "target_domain", "targetDomain", "user.target.domain"] }),
   f("user.effective.name", "effective_user", "Effective User", "string", ["authentication"],
     "The account whose privileges were used, when it differs from the actor.",
     { aliases: ["subject_user", "effective_user_name", "effectiveUser"] }),

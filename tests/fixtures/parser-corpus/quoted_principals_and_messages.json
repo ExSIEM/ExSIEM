@@ -15,7 +15,8 @@
     "wantFields": {
       "parserUsed": "watchguard",
       "source": "watchguard",
-      "user": "CORP\\Jane Roe",
+      "user": "Jane Roe",
+      "userDomain": "CORP",
       "hostname": "wgfw"
     }
   },

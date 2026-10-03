@@ -14328,7 +14328,11 @@ function goCaseWords(src: string, probe: string): string[] {
     "…across every identity field a rule can group by");
   ok(/let out = v\.replace\(\/\^\[\\s'"`\(\\\[\{<\]\+\/, ""\);/.test(lp)
      && /const last = out\[out\.length - 1\];[\s\S]{0,400}\.test\(last\)\) \{ out = out\.slice\(0, -1\); continue; \}/.test(lp),
-    "…and only the EDGES, so CORP\\\\bob and bob@corp.com survive intact");
+    // The edge-stripper touches no interior character, which is what this pins.
+    // A `DOMAIN\bob` is split into the principal and its domain by the step
+    // AFTER this one (see the identity-hygiene block), not by stripEdges — so
+    // the example here is the one that still survives whole: an email.
+    "…and only the EDGES, so bob@corp.com and s-1-5-21-… survive intact");
 
   const ob = stripComments(readRuleSource());
   // Reading an admin share is what every Windows backup product, SCCM push and
@@ -22067,8 +22071,10 @@ function goCaseWords(src: string, probe: string): string[] {
     }
     // The pairing the original branch existed for must survive.
     const okPair: any = parseLogLine("<134>Sep 24 09:30:05 esxi01 Hostd: Event 46 : User CORP" + BS + "amcguire@203.0.113.99 logged in");
-    ok(okPair?.user === "CORP" + BS + "amcguire" && okPair?.sourceIp === "203.0.113.99",
-      "893: …and the user/IP split on a successful login still yields both halves separately");
+    ok(okPair?.user === "amcguire" && okPair?.fields?.userDomain === "CORP"
+        && okPair?.sourceIp === "203.0.113.99",
+      "893: …and the user/IP split on a successful login still yields both halves separately "
+      + "(the principal, its directory and the address — three values from one token)");
   }
 
   // Volumetric by design: one rejected login is a typo.
