@@ -665,7 +665,8 @@
   "wantFields": {
    "category": "*",
    "action": "*",
-   "user": "CORP\\kwilson"
+   "user": "kwilson",
+   "userDomain": "CORP"
   }
  },
  {

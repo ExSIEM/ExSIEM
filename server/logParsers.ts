@@ -19,13 +19,14 @@
 import { foldLogCategory } from "@shared/logCategory";
 import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _parseRfc3164Utc, extractIPs, extractTimestamp, vendorTime, _OPENVPN_CLIENT_PREFIX,
-  normalizeAction, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort, 
+  _deriveOutcome, normalizeAction, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort, 
   _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO,
 } from "./parsers/common";
 import { _detectCsvHeader, _parseCsvRowWithHeader } from "./parsers/csvHeaderRows";
 import { _parseKvGenericFallback, harvestKvBackfill } from "./parsers/kvGenericFallback";
 import { parseJSON } from "./parsers/jsonDispatch";
 import { _ng3, _ng3Json } from "./parsers/common";
+import { applyIdentityHygiene } from "./parsers/identityHygiene";
 import {
   parseAuditd, parseAuthLog, AUTH_PROGRAM_RE, parseCEF, parseCiscoSyslog, 
   parseDHCPLog, parseDNSLog, parseDatabaseLog, parseFortinet, parseHAProxyLog,
@@ -9977,53 +9978,10 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   recordParseCost(sourceKey, performance.now() - _t0);
   if (result.action != null) result.action = normalizeAction(result.action);
   // ── Identity hygiene ──────────────────────────────────────────────────────
-  // Vendors wrap the principal in punctuation — "(user=svc_backup)",
-  // "user='bob',", 'user="alice";' — and the extraction sites across ~900
-  // parsers use char classes that happily swallow the closing delimiter. That
-  // produced usernames like `svc_backup)`, measured live by
-  // tools/bench-threshold-false-positives.ts.
-  //
-  // This is not cosmetic. `user` is a GROUPING entity: a threshold rule counting
-  // "N events for one account" splits `bob` and `bob)` into two groups, so a
-  // source that emits both spellings never reaches the threshold and the rule
-  // silently fails to fire — the same detection-loss shape as the case-folding
-  // bug already fixed in resolveGroupKey. Normalising once here fixes every
-  // parser at once, and a parser added tomorrow inherits it.
-  const stripEdges = (v: unknown): string | undefined => {
-    if (typeof v !== "string") return v as undefined;
-    // Leading/trailing quotes, brackets and separators only. Interior characters
-    // are never touched: "CORP\\bob", "bob@corp.com" and "s-1-5-21-…" are all
-    // legitimate principals and must survive intact.
-    let out = v.replace(/^[\s'"`(\[{<]+/, "");
-    // Trailing junk comes off one character at a time so a closer that BALANCES
-    // an opener still inside the value survives. GitHub principals are literally
-    // `dependabot[bot]`, `github-actions[bot]`, `renovate[bot]`, and blindly
-    // stripping the `]` produced `dependabot[bot` — a different grouping key
-    // from the one every other system uses, which is precisely the threshold-
-    // splitting failure this normalisation exists to prevent.
-    const OPENER: Record<string, string> = { ")": "(", "]": "[", "}": "{", ">": "<" };
-    for (;;) {
-      const last = out[out.length - 1];
-      if (last === undefined) break;
-      const opener = OPENER[last];
-      if (opener !== undefined) {
-        if (out.includes(opener)) break;   // balanced — part of the name
-        out = out.slice(0, -1);
-        continue;
-      }
-      if (/[\s'"`,;:.]/.test(last)) { out = out.slice(0, -1); continue; }
-      break;
-    }
-    return out.length ? out : undefined;
-  };
-  for (const k of ["user", "targetUser", "hostname"] as const) {
-    const v = (result as any)[k];
-    if (typeof v === "string") {
-      const cleaned = stripEdges(v);
-      if (cleaned === undefined) delete (result as any)[k];
-      else if (cleaned !== v) (result as any)[k] = cleaned;
-    }
-  }
+  // Moved to server/parsers/identityHygiene.ts: one principal is one grouping
+  // key, and the reasoning is long enough to deserve its own file. Called at
+  // the END of this function (see below), because three later steps supply the
+  // identity it normalises.
   // ── Fallback key=value harvest ────────────────────────────────────────────
   // Measured by tools/parser-verification-ledger.mjs: 482 parsers returned a
   // tidy `message` and NO field a correlation rule can key on, while the line
@@ -10227,6 +10185,22 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     // filed one of those there, so `outcome=failure` skipped every unresolved
     // finding and the column could not be grouped.
     result.fields = normalizeOutcomeFields(result.fields);
+    // …and where the record stated the outcome in its ACTION and nowhere else,
+    // put it in the column that answers "did it work". See _deriveOutcome for
+    // the two tiers and what they refuse: 145 of the corpus's 175
+    // authentication records had no outcome while their own action said
+    // `sign_in_failure`, `login_success` or `user_denied`.
+    // No `fields` map yet is the common case for the parsers that state the
+    // verdict in `action` and extract nothing else, so the map is created
+    // rather than required — requiring it dropped 83 of the 124 records this
+    // was measured to fix.
+    if (!result.fields?.outcome) {
+      const derived = _deriveOutcome(result.action, result.category);
+      if (derived) {
+        result.fields = result.fields ?? {};
+        result.fields.outcome = derived;
+      }
+    }
   }
   // `hostname` is a GROUPING ENTITY — asset views, "which machine", every
   // correlation that keys on host — and 2791 corpus records reach here without
@@ -10287,6 +10261,9 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     const folded = foldLogCategory(result.category);
     if (folded && folded !== result.category) result.category = folded;
   }
+  // Last, so it sees every identity this function supplies — the parser's own,
+  // the key=value harvest's, the actor fallback's and the header backfill's.
+  applyIdentityHygiene(result);
   return result;
 }
 

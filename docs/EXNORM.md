@@ -12,7 +12,7 @@ already uses. It invents no second vocabulary: every canonical name in the model
 is a catalog field (or one of the typed columns of `security_logs`), with the
 catalog's own data type, and a CI gate holds it there.
 
-The model ships **15 data models**, **124 fields**, **788 spellings** and **564 ingest keys**.
+The model ships **15 data models**, **124 fields**, **788 spellings** and **565 ingest keys**.
 Those four numbers are recomputed from `shared/exnorm.ts`
 by `tests/exnorm-model.test.ts`, which also proves every spelling and every
 ingest key against the running engines — see [The gate](#the-gate).
@@ -230,7 +230,7 @@ findings, all live-reproduced on the audited snapshot, and their disposition:
 
 | ID | Finding | Disposition |
 |---|---|---|
-| XNF-001 (High) | The generic `/api/logs/ingest` route built its row from the raw item without the normalizer, filled `source_ip` from `host.ip` and then from the requester's own address, dropped the destination, and stored no normalized payload. | Reproduced. The route's JSON branch now builds its row with the same `server/lib/pushIngestRow.ts` the push and webhook routes use: the normalizer reads the record, typed columns come from it, nothing is derived from `host.*` or from the requester's address. The parser's reading of the message still takes precedence afterwards, as it always did. One precedence change rides along: a string `source` now names the product ahead of `host.name`, as on the other two routes. |
+| XNF-001 (High) | The generic `/api/logs/ingest` route built its row from the raw item without the normalizer, filled `source_ip` from `host.ip` and then from the requester's own address, dropped the destination, and stored no normalized payload. | Reproduced. The route's JSON branch now builds its row with the same `server/lib/pushIngestRow.ts` the push and webhook routes use: the normalizer reads the record, typed columns come from it, nothing is derived from `host.*` or from the requester's address. One precedence change rides along: a string `source` now names the product ahead of `host.name`, as on the other two routes. (The normalized payload's own precedence — ExNorm vs. the gate's later text re-parse — was corrected afterwards; see XN103-001 below. The claim that the gate's parse "still takes precedence" was itself wrong.) |
 | XNF-002 (High) | The webhook envelope declared `source` as a string, so every nested ECS record — where `source` is an object — was refused with "No valid log entries provided". | Reproduced. The envelope validates transport shape only: `source` may be a string (the product) or an object (the ECS family), `timestamp` and `level` may be numbers, and a refused payload answers with the field and reason. |
 | XNF-003 (High) | Flat canonical `"source.ip"` / `"destination.ip"` keys were accepted by the webhook and dropped. | Reproduced on the audited snapshot; already fixed by the retest change that put every field's canonical name in its ingest list, and now pinned through the exact row the webhook stores. |
 | XNF-004 (Medium) | Only 64 of the 124 fields read their own canonical name at ingest; the rest were output-only without saying so. | Reproduced. The contract is now complete and uniform: **every field accepts its own canonical ECS name as raw input, flat or nested.** Fields with ingest lists are read by every spelling they declare; the rest are read by a canonical passthrough (`EXNORM_PASSTHROUGH_FIELDS`, typed by the model, never over a value another reader set); the column-only fields (`message`, `source`, `category`, `@timestamp`, `log.level`) are read under those names by the row helper. The gate proves all 124, flat and nested. |
@@ -240,6 +240,26 @@ every transport — is met for the three JSON routes it tested, which now share
 one row function. HEC, OTLP, Beats, the agent and syslog have transport-specific
 parsers ahead of the normalizer and were mapped but not exercised by the
 assessment; they are not covered by this gate either.
+
+## Live Retest, 2.1358.0: the generic route's gate-stage merge
+
+XNF-001 above fixed how the generic route's row is *built* — by `pushedLogRow`,
+like the other two JSON routes. But a second, later stage of the same route —
+the security-event gate that classifies and scores the message text — builds
+the row that is actually *persisted*, and it replaced `normalizedPayload`
+wholesale with its own re-parse of the message rather than filling gaps in the
+ExNorm tree `pushedLogRow` had already built. XNF-001's own disposition claimed
+the opposite ("the parser's reading of the message still takes precedence
+afterwards, as it always did") — that claim was wrong on exactly this route.
+
+| ID | Finding | Disposition |
+|---|---|---|
+| XN103-001 (High) | The generic route's gate stage overwrote `normalizedPayload` with the gate's own re-parse of the message, discarding every ExNorm leaf (`host`, `process`, `url`, …) a structured JSON sender had provided. A live event kept its typed `source_ip` column (a healthy-looking 200) but stored empty `host`/`process`/`url` fields and was invisible to `logs \| where host.name = "…"`, while the identical payload sent through the per-source and webhook routes — which never run this second gate stage — stayed fully searchable. | Reproduced. `mergeNormalizedPayload()` (`server/lib/pushIngestRow.ts`) recursively merges the two trees instead of one replacing the other: every ExNorm leaf is retained, and the gate's parse fills in only what the structured payload left empty. Pinned end-to-end (real route, real Postgres, real ExQL search) by `tests/xn103-001-generic-ingest-exnorm-survives-gate.test.ts`. |
+| XN103-002 (Low) | The existing model gate (`tests/exnorm-model.test.ts`, DB-free) only checked that the JSON branch *calls* `pushedLogRow` — never that the result survives the later gate-stage merge — so a 103-assertion green gate missed XN103-001 entirely. | Fixed by XN103-001's own gate: a live HTTP/Postgres/ExQL regression, since the gate-stage merge is a live-pipeline behaviour the DB-free model gate cannot exercise. |
+
+The per-source and webhook routes (`server/routes/productionSiem.ts`) never ran
+this second gate stage at all, so they were never affected — only the generic
+route's own separate pipeline had it.
 
 ## The API
 
