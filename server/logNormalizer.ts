@@ -261,7 +261,15 @@ function pick(obj: Record<string, unknown>, keys: readonly string[] | undefined)
   if (!keys) return undefined;
   for (const k of keys) {
     const val = getNestedValue(obj, k);
-    if (val !== undefined && val !== null && val !== "") return val;
+    if (val === undefined || val === null || val === "") continue;
+    // A plain OBJECT is never a value: `{ process: { name: "x" } }` carries the
+    // process under a key this list also names (`process`), and taking the
+    // object here turned it into the string "[object Object]" and shadowed the
+    // canonical `process.name` further down the list (XNR-003). Arrays stay —
+    // host.ip, email addresses and registry data are lists by definition and
+    // their readers handle them.
+    if (typeof val === "object" && !Array.isArray(val)) continue;
+    return val;
   }
   return undefined;
 }
@@ -286,8 +294,22 @@ function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
 
 function str(v: unknown): string | undefined {
   if (v === null || v === undefined) return undefined;
+  // Only a scalar has a text form. An object or array stringified is a
+  // fabricated value — "[object Object]", "a,b" — that reads as evidence
+  // (XNR-003); a reader that wants a list takes it from pick() itself.
+  if (typeof v === "object") return undefined;
   const s = String(v).trim();
   return s === "" ? undefined : s;
+}
+
+/** A string or a list of strings — ECS writes host.ip, email addresses and registry data as lists. */
+function strList(v: unknown): string[] | undefined {
+  if (Array.isArray(v)) {
+    const out = v.map((x) => str(x)).filter((x): x is string => x !== undefined);
+    return out.length > 0 ? out : undefined;
+  }
+  const s = str(v);
+  return s !== undefined ? [s] : undefined;
 }
 
 function num(v: unknown): number | undefined {
@@ -859,7 +881,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const fileSize = num(pick(raw, I["file.size"]));
 
   const regKey = str(pick(raw, I["registry.key"]));
-  const regValue = str(pick(raw, I["registry.data.strings"]));
+  const regValue = strList(pick(raw, I["registry.data.strings"]));
   const regValueName = str(pick(raw, I["registry.value"]));
 
   const bareQuery = resolveBareQuery(raw);
@@ -935,10 +957,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const hostName = str(pick(raw, I["host.name"]));
   const hostId = str(pick(raw, I["host.id"]));
   // ECS host.ip is a list; a producer that sends two addresses keeps two.
-  const hostIpRaw = pick(raw, I["host.ip"]);
-  const hostIp = Array.isArray(hostIpRaw)
-    ? (hostIpRaw as unknown[]).map((v) => str(v)).filter((v): v is string => v !== undefined)
-    : (str(hostIpRaw) !== undefined ? [str(hostIpRaw)!] : undefined);
+  const hostIp = strList(pick(raw, I["host.ip"]));
   const hostOs = str(pick(raw, I["host.os.name"]));
 
   const vulnId = str(pick(raw, I["vulnerability.id"]));
@@ -952,8 +971,8 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const eventId = str(eventIdRaw);
   const eventCode = str(pick(raw, I["event.code"]));
 
-  const emailFrom = str(pick(raw, I["email.from.address"]));
-  const emailTo = str(pick(raw, I["email.to.address"]));
+  const emailFrom = strList(pick(raw, I["email.from.address"]));
+  const emailTo = strList(pick(raw, I["email.to.address"]));
   const emailSubject = str(pick(raw, I["email.subject"]));
   const emailMsgId = str(pick(raw, I["email.message_id"]));
 
@@ -1080,7 +1099,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
       path: regKey,
       hive,
       value: regValueName,
-      data: regValue ? { strings: [regValue] } : undefined,
+      data: regValue ? { strings: regValue } : undefined,
     };
   }
 
@@ -1162,12 +1181,12 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     };
   }
 
-  if (hostName || hostOs || hostId || (hostIp && hostIp.length > 0)) {
+  if (hostName || hostOs || hostId || hostIp) {
     np.host = {
       name: hostName,
       hostname: hostName,
       id: hostId,
-      ip: hostIp && hostIp.length > 0 ? hostIp : undefined,
+      ip: hostIp,
       os: hostOs ? { name: hostOs } : undefined,
     };
   }
@@ -1182,8 +1201,8 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
 
   if (emailFrom || emailTo || emailSubject || emailMsgId) {
     np.email = {
-      from: emailFrom ? { address: [emailFrom] } : undefined,
-      to: emailTo ? { address: [emailTo] } : undefined,
+      from: emailFrom ? { address: emailFrom } : undefined,
+      to: emailTo ? { address: emailTo } : undefined,
       subject: emailSubject,
       message_id: emailMsgId,
     };

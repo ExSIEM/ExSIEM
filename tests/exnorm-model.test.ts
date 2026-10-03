@@ -39,6 +39,12 @@
  *      address (scalar and list), a bare `query` is lifted only with DNS or
  *      database context, a referrer is never the request URL, an explicit
  *      process or file hash stays in its own section.
+ *   8. Nested ECS and the direct-ingest contract (the retest, XNR-001..003):
+ *      every ingest list reads its own canonical name, so a nested ECS object
+ *      — { source: { ip } } — lands; no object is ever stringified into a
+ *      field ("[object Object]"); and the row the two push routes store,
+ *      server/lib/pushIngestRow.ts, executed over the retest's own payloads,
+ *      takes typed columns from the normalizer only, never from host.*.
  *
  * Shown to fail before it shipped, three ways: an alias added to a second field
  * (1 goes red), the ExNorm tier removed from normalizeField (3 goes red), an
@@ -315,6 +321,76 @@ async function main(): Promise<void> {
     { const r = np({ sha256: H }); ok(r.process?.hash?.sha256 === H && r.file?.hash?.sha256 === H, "XN-004: a bare sha256 names the image, which is both (declared)"); }
     { const r = np({ Hashes: `SHA256=${H.toUpperCase()}` }); ok(r.process?.hash?.sha256 === H && r.file?.hash?.sha256 === H, "XN-004: Sysmon Hashes= still lands in both, lower-cased"); }
     ok(/XN-001/.test(read("docs/EXNORM.md")) && /EXNORM_SHARED_INGEST/.test(read("docs/EXNORM.md")), "docs/EXNORM.md records the audit dispositions and the shared-key policy");
+  }
+
+  console.log("\n=== 8. nested ECS objects and the direct-ingest row (XNR-001..003) ===");
+  {
+    const push: any = await import("../server/lib/pushIngestRow");
+    const np = (raw: any) => norm.normalizeLog(raw).normalizedPayload;
+    const nest = (path: string, value: unknown): any => {
+      const out: any = {}; const segs = path.split("."); let node = out;
+      for (let i = 0; i < segs.length - 1; i++) node = node[segs[i]] = {};
+      node[segs[segs.length - 1]] = value; return out;
+    };
+    okAll(fields.filter((f) => f.ingest && !f.ingest.includes(f.name)).map((f) => f.name),
+      "every ingest list reads the field's own canonical ECS name (a nested ECS object is reached only through it)");
+    const nested: string[] = [];
+    for (const f of fields) {
+      if (!f.ingest || !f.name.includes(".")) continue;
+      const value = f.type === "ip" ? "203.0.113.9" : (f.type === "integer" || f.type === "float" || f.type === "duration") ? "4625" : PROBE;
+      const ctx = f.name === "winlog.record_id" || f.name === "winlog.activity_id" ? { EventID: "4624" } : {};
+      const raw = { some_marker_zz: "m", ...ctx, ...nest(f.name, value) };
+      const r = norm.normalizeLog(raw);
+      let got = getByPath(r.normalizedPayload, f.name);
+      if (Array.isArray(got)) got = got[0];
+      if (String(got) !== value) nested.push(`${f.name} → ${JSON.stringify(got)}`);
+      if (f.column && f.column !== "timestamp" && String(r[f.column]) !== value) nested.push(`${f.name} column → ${JSON.stringify(r[f.column])}`);
+    }
+    okAll(nested, "every ingest field also lands when sent as a NESTED ECS object (and fills its typed column)");
+    // XNR-002: the retest's exact payload.
+    { const r = norm.normalizeLog({ message: "EXNORM_CANONICAL_NESTED_NETWORK", source: { ip: "203.0.113.9" }, destination: { ip: "203.0.113.10" } });
+      ok(r.sourceIp === "203.0.113.9" && r.destinationIp === "203.0.113.10" && r.normalizedPayload.source?.ip === "203.0.113.9" && r.normalizedPayload.destination?.ip === "203.0.113.10",
+        "XNR-002: nested canonical source.ip and destination.ip each keep their own direction, typed columns included"); }
+    // XNR-003: the retest's object matrix — no field ever holds "[object Object]".
+    const matrix: Array<[string, any, (p: any) => boolean]> = [
+      ["process", { process: { name: "powershell.exe" } }, (p) => p.process?.name === "powershell.exe"],
+      ["file", { file: { path: "C:\\Temp\\agent.exe" } }, (p) => p.file?.path === "C:\\Temp\\agent.exe"],
+      ["url.full", { url: { full: "https://example.test/download" } }, (p) => p.url?.original === "https://example.test/download"],
+      ["url.original", { url: { original: "https://example.test/download" } }, (p) => p.url?.original === "https://example.test/download"],
+      ["user", { user: { name: "alice" } }, (p) => p.user?.name === "alice"],
+      ["host", { host: { ip: "198.51.100.71" } }, (p) => p.host?.ip?.[0] === "198.51.100.71" && p.host?.name === undefined],
+      ["email", { email: { from: { address: ["a@x.test"] }, to: { address: ["b@x.test", "c@x.test"] } } }, (p) => p.email?.from?.address?.[0] === "a@x.test" && p.email?.to?.address?.length === 2],
+    ];
+    const coerced: string[] = [];
+    for (const [label, raw, check] of matrix) {
+      const p = np(raw);
+      if (JSON.stringify(p).includes("[object Object]")) coerced.push(`${label}: [object Object]`);
+      else if (!check(p)) coerced.push(`${label}: ${JSON.stringify(p)}`);
+    }
+    okAll(coerced, "XNR-003: a nested object is read by its path, never stringified into a field");
+    // The direct-ingest row: the retest's payloads through the exact function both push routes use.
+    const now = new Date("2026-10-03T00:00:00Z");
+    const row = (raw: any) => push.pushedLogRow(raw, norm.normalizeLog(raw), { now, sourceName: "Push Source" });
+    { const r = row({ message: "EXNORM_RETEST_NESTED_HOST_001", host: { ip: ["198.51.100.70", "fd00::70"] } });
+      ok(r.sourceIp === undefined && r.destinationIp === undefined && JSON.stringify(r.normalizedPayload.host?.ip) === JSON.stringify(["198.51.100.70", "fd00::70"]),
+        "XNR-001: a host-only ECS record stores NO source_ip and keeps both host addresses");
+      ok(r.source === "Push Source" && !JSON.stringify(r).includes("[object Object]"), "XNR-001: …and a nested host object is never stringified into the source column"); }
+    { const r = row({ message: "x", host: { name: "web01" } }); ok(r.source === "web01", "a nested host.name still names the source, as a scalar"); }
+    { const r = row({ message: "x", source_ip: "203.0.113.5", destinationIp: "203.0.113.6" });
+      ok(r.sourceIp === "203.0.113.5" && r.destinationIp === "203.0.113.6", "the legacy flat spellings the routes always accepted still fill the typed columns"); }
+    { const r = row({ message: "x", source_ip: { nested: true }, hostname: { nested: true }, category: { nested: true } });
+      ok(r.sourceIp === undefined && r.source === "Push Source" && r.category === "ingested" && !JSON.stringify(r).includes("[object Object]"),
+        "an object where a scalar belongs is ignored, never stringified"); }
+    { const r = row({ message: 42, level: "CRIT", timestamp: 1704067200 });
+      ok(r.message === "42" && r.level === "error" && r.timestamp.toISOString() === "2024-01-01T00:00:00.000Z",
+        "a numeric message is text, CRIT is error, and an epoch-seconds timestamp is not filed in 1970"); }
+    { const r = row({ message: "x".repeat(70000) }); ok(r.message.length < 70000 && /truncated 4464 chars/.test(r.message), "an oversized message is cut and says so"); }
+    // The routes themselves: both push handlers use the helper and keep no fallback of their own.
+    const routes = stripComments(read("server/routes/productionSiem.ts"));
+    ok((routes.match(/pushedLogRow\(obj, normalizeLog\(obj\)/g) ?? []).length === 2, "both push handlers build their row with pushedLogRow");
+    ok(!/host\?\.ip|host\.ip|obj\.host\?\.name|obj\.source_ip|obj\.dest_ip/.test(routes), "productionSiem.ts keeps no raw-object fallback of its own for the typed columns");
+    ok(!/host\?\.ip|host\.ip/.test(stripComments(read("server/lib/pushIngestRow.ts"))), "the row helper never reads host.ip");
+    ok(/XNR-001/.test(read("docs/EXNORM.md")), "docs/EXNORM.md records the retest dispositions");
   }
 
   console.log(`\n${failed === 0 ? "✅" : "❌"} exnorm-model: ${passed} passed, ${failed} failed`);

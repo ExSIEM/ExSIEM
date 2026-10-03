@@ -1,0 +1,121 @@
+/**
+ * The row a pushed JSON record becomes — the direct-ingest routes' contract.
+ *
+ * WHY THIS IS ITS OWN MODULE. The two push endpoints in
+ * server/routes/productionSiem.ts (the webhook receiver and
+ * /api/siem/log-sources/:id/ingest) each assembled their security_logs row
+ * inline, and each applied its own raw-object fallbacks AFTER the normalizer
+ * had run. The 2.1355.0 ExNorm retest showed what that buys: the model had
+ * just been corrected so that `host.ip` is the asset's own address, and the
+ * route's `?? obj.host?.ip` fallback put it straight back into the typed
+ * source_ip column (XNR-001); `obj.host?.name` was read without a type check,
+ * so a nested host object became the literal source "[object Object]"
+ * (XNR-003). A gate that imports the normalizer could not see any of it,
+ * because the defect lived in the route.
+ *
+ * So the assembly is one pure function the gate executes directly, and the
+ * rules are stated here once:
+ *
+ *   - The typed network columns come from the normalizer, which reads the
+ *     ExNorm model. The only fallbacks are the exact legacy flat spellings
+ *     this route has always accepted, and only as SCALARS. Nothing is ever
+ *     derived from host.*: an asset's address is not a connection's peer.
+ *   - Every column that takes text is filled by scalarText(), which refuses
+ *     objects and arrays. A nested object is never stringified.
+ *   - A numeric timestamp between 1e9 and 1e12 is epoch SECONDS; the Date
+ *     constructor would read it as milliseconds and file the event in 1970,
+ *     past every retention cutoff.
+ *
+ * tests/exnorm-model.test.ts (section 8) runs this over the retest's own
+ * payloads and over the source of productionSiem.ts, so the route cannot grow
+ * a fallback of its own again without the gate noticing.
+ */
+import type { NormalizedLogResult } from "../logNormalizer";
+
+/** Past this many characters a message is cut and says so; a 64 KB row is a blob, not a line. */
+export const MAX_PUSHED_MESSAGE_LEN = 65536;
+
+export type PushedLevel = "error" | "warn" | "info" | "debug";
+
+/** The security_logs level enum, from any spelling either push route ever accepted. */
+export function normalizePushedLevel(v: unknown): PushedLevel {
+  const s = (typeof v === "string" ? v : typeof v === "number" ? String(v) : "").toLowerCase();
+  if (["emergency", "alert", "critical", "crit", "error", "err", "fatal", "severe"].includes(s)) return "error";
+  if (["warn", "warning", "notice"].includes(s)) return "warn";
+  if (["debug", "trace", "verbose"].includes(s)) return "debug";
+  return "info";
+}
+
+/** A string or a finite number, trimmed. Never an object, an array, a boolean or an empty string. */
+export function scalarText(v: unknown): string | undefined {
+  if (typeof v === "number") return Number.isFinite(v) ? String(v) : undefined;
+  if (typeof v !== "string") return undefined;
+  const s = v.trim();
+  return s === "" ? undefined : s;
+}
+
+/** The event time, or `now` when the record carries none the Date constructor can read. */
+export function pushedTimestamp(raw: unknown, now: Date): Date {
+  if (raw === null || raw === undefined || raw === "") return now;
+  let input: unknown = raw;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (Number.isFinite(n) && n > 1e9 && n < 1e12) input = n * 1000; // epoch seconds → ms
+  const d = new Date(input as string | number);
+  return isNaN(d.getTime()) ? now : d;
+}
+
+export interface PushedLogRow {
+  message: string;
+  level: PushedLevel;
+  source: string;
+  category: string;
+  timestamp: Date;
+  sourceIp?: string;
+  destinationIp?: string;
+  port?: number;
+  protocol?: string;
+  action?: string;
+  user?: string;
+  threatScore?: number;
+  iocs?: string[];
+  rawPayload: Record<string, unknown>;
+  normalizedPayload: NormalizedLogResult["normalizedPayload"];
+}
+
+/**
+ * The row for one pushed record. `obj` is the record as received; `norm` is
+ * the normalizer's reading of it; `sourceName` is the configured source's own
+ * name, used when the record names no product.
+ */
+export function pushedLogRow(
+  obj: Record<string, unknown>,
+  norm: NormalizedLogResult,
+  opts: { now: Date; sourceName: string },
+): PushedLogRow {
+  const log = obj.log as Record<string, unknown> | undefined;
+  const host = obj.host as Record<string, unknown> | undefined;
+  let message = scalarText(obj.message) ?? scalarText(obj.msg) ?? scalarText(log?.message) ?? JSON.stringify(obj);
+  if (message.length > MAX_PUSHED_MESSAGE_LEN) {
+    message = message.slice(0, MAX_PUSHED_MESSAGE_LEN) + ` …[truncated ${message.length - MAX_PUSHED_MESSAGE_LEN} chars]`;
+  }
+  return {
+    message,
+    level: normalizePushedLevel(obj.level ?? obj.severity ?? log?.level),
+    source: scalarText(obj.source) ?? scalarText(host?.name) ?? scalarText(obj.hostname) ?? opts.sourceName,
+    category: scalarText(obj.category) ?? scalarText(obj.type) ?? scalarText(log?.logger) ?? "ingested",
+    timestamp: pushedTimestamp(obj.timestamp ?? obj["@timestamp"], opts.now),
+    // The normalizer first; then the legacy flat spellings, as scalars only.
+    // Never host.ip (XNR-001).
+    sourceIp: norm.sourceIp ?? scalarText(obj.sourceIp) ?? scalarText(obj.source_ip),
+    destinationIp: norm.destinationIp ?? scalarText(obj.destinationIp) ?? scalarText(obj.destination_ip)
+      ?? scalarText(obj.destIp) ?? scalarText(obj.dest_ip),
+    port: norm.port,
+    protocol: norm.protocol,
+    action: norm.action,
+    user: norm.user,
+    threatScore: norm.threatScore,
+    iocs: norm.iocs && norm.iocs.length > 0 ? norm.iocs : undefined,
+    rawPayload: norm.rawPayload,
+    normalizedPayload: norm.normalizedPayload,
+  };
+}

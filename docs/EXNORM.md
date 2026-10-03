@@ -12,7 +12,7 @@ already uses. It invents no second vocabulary: every canonical name in the model
 is a catalog field (or one of the typed columns of `security_logs`), with the
 catalog's own data type, and a CI gate holds it there.
 
-The model ships **15 data models**, **124 fields**, **788 spellings** and **536 ingest keys**.
+The model ships **15 data models**, **124 fields**, **788 spellings** and **564 ingest keys**.
 Those four numbers are recomputed from `shared/exnorm.ts`
 by `tests/exnorm-model.test.ts`, which also proves every spelling and every
 ingest key against the running engines — see [The gate](#the-gate).
@@ -23,6 +23,7 @@ ingest key against the running engines — see [The gate](#the-gate).
 - [What it deliberately does not do](#what-it-deliberately-does-not-do)
 - [One field per raw key](#one-field-per-raw-key)
 - [External validation, 2.1355.0](#external-validation-213550)
+- [Retest, 2.1355.0: nested ECS and the direct-ingest route](#retest-213550-nested-ecs-and-the-direct-ingest-route)
 - [The API](#the-api)
 - [The Data Fields page](#the-data-fields-page)
 - [Adding a field or a spelling](#adding-a-field-or-a-spelling)
@@ -109,7 +110,10 @@ member only under its canonical name.
 Each list begins with exactly the spellings, in exactly the order, the
 normalizer read before the model existed — so behaviour is unchanged by
 construction for any record that carries one of them — and the spellings after
-those are additions, appended so they never outrank an existing key. The
+those are additions, appended so they never outrank an existing key. Every list
+includes the field's own canonical ECS name, which is how a nested ECS object
+(`"source": { "ip": … }`) is reached; a key is read by dotted-literal first and
+nested path second, and an object is never taken as a value. The
 normalizer also now writes a handful of paths it used to drop:
 `event.outcome` (an explicit outcome), `source.domain` / `destination.domain`
 (beside the `hostname` spellings it always wrote), `process.working_directory`,
@@ -196,6 +200,26 @@ defects — `outcome`, `TargetUserName` and `EventCode` — and they are the fir
 three rows of the declared list above. Its structural recommendation, that every
 shared raw key require a written rationale and a test, is the policy in this
 section.
+
+## Retest, 2.1355.0: nested ECS and the direct-ingest route
+
+A retest of the fixes above confirmed them through the live
+`/api/siem/log-sources/:id/ingest` route and filed three more findings, all
+about records sent as **nested** ECS JSON to that route. All three reproduced
+and are fixed, pinned in section 8 of `tests/exnorm-model.test.ts`:
+
+| ID | Finding | Disposition |
+|---|---|---|
+| XNR-001 (High) | The push route fell back to `obj.host?.ip` when filling the typed `source_ip` column, putting an asset's own address back where XN-001 had just removed it; `obj.host?.name` was read without a type check, so a nested host became the source `"[object Object]"`. | Reproduced. The row both push routes store is now one pure function, `server/lib/pushIngestRow.ts`: typed columns come from the normalizer, the only fallbacks are the legacy flat spellings as scalars, nothing is derived from `host.*`, and no text column ever takes an object. The gate executes it over the retest's own payloads, and reads the route's source to make sure no fallback grows back. |
+| XNR-002 (High) | A nested canonical `{ "source": { "ip" } }` / `{ "destination": { "ip" } }` was discarded: the ingest lists carried every vendor spelling but not the ECS name itself. | Reproduced. Every ingest list now reads the field's own canonical name (a rule the gate enforces), and every ingest field is proven to land when sent as a nested object. |
+| XNR-003 (Medium) | `{ "process": { "name" } }`, `{ "file": { "path" } }` and `{ "url": { "full" } }` were stored as `"[object Object]"`: a prefix key with an object value was taken as the value and stringified. | Reproduced. The normalizer never takes an object as a value — a prefix key whose value is an object is skipped so the canonical path further down the list is read — and lists (`host.ip`, email addresses, registry data) are read as lists. |
+
+What this means for a producer: a record may be flat (`"source.ip"`), dotted,
+nested (`"source": { "ip" }`) or spelled the vendor's way, and lands in the same
+place; an object where a scalar belongs is ignored rather than invented. The
+retest's recommendation of an HTTP-level contract test against the built server
+is not covered here — the gate runs the exact row function the routes call and
+checks their source, but it does not boot a server or write a database row.
 
 ## The API
 

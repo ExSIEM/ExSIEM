@@ -34,6 +34,7 @@ import { isValidIp } from "../activeResponse";
 import { ALL_AI_SECURITY_RULES, aiRuleCoverage } from "../aiSecurityRules";
 import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
+import { pushedLogRow } from "../lib/pushIngestRow";
 import { CacheService } from "../cacheService";
 import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl, encryptPollCredentials, decryptPollCredentials, mergePollCredentialSecrets } from "../cloudApiPoller";
 import { guardedFetch } from "../lib/ssrfGuard";
@@ -996,38 +997,15 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
     const batchId = `batch-${Date.now()}-${randomBytes(4).toString('hex')}`;
     const now = new Date();
 
-    // Enqueue all logs into the batch writer (non-blocking, high-throughput)
+    // Enqueue all logs into the batch writer (non-blocking, high-throughput).
+    // The row itself is server/lib/pushIngestRow.ts — one contract for both
+    // push routes, executed by the ExNorm gate: typed columns come from the
+    // normalizer, text columns only from scalars, nothing from host.*.
     const entries = validatedLogs.map((log: any) => {
-      const norm = normalizeLog(typeof log === 'object' && log !== null ? log : { message: String(log) });
-      const rawTs = log.timestamp ?? log['@timestamp'];
-      const parsedTs = rawTs ? new Date(rawTs) : null;
-      const safeTs = parsedTs && !isNaN(parsedTs.getTime()) ? parsedTs : now;
+      const obj: Record<string, unknown> = typeof log === 'object' && log !== null ? log : { message: String(log) };
       return {
         tenantId:          source.tenantId,
-        message:           log.message ?? log.msg ?? JSON.stringify(log),
-        // Normalize to the security_logs enum (error/warn/info/debug) — matches the
-        // /ingest endpoint. Storing "critical" verbatim put the most severe events
-        // outside every `level = 'error'` view and into the LOW-priority lane.
-        level:             (() => {
-          const s = String(log.level ?? log.severity ?? 'info').toLowerCase();
-          if (['emergency','alert','critical','crit','error','err','fatal','severe'].includes(s)) return 'error';
-          if (['warn','warning','notice'].includes(s)) return 'warn';
-          if (['debug','trace','verbose'].includes(s)) return 'debug';
-          return 'info';
-        })() as any,
-        source:            log.source ?? source.name,
-        category:          log.category ?? 'ingested',
-        timestamp:         safeTs,
-        sourceIp:          norm.sourceIp ?? log.sourceIp ?? log.source_ip ?? undefined,
-        destinationIp:     norm.destinationIp ?? (typeof log.destinationIp === 'string' ? log.destinationIp : undefined) ?? log.destination_ip ?? log.destIp ?? log.dest_ip,
-        port:              norm.port,
-        protocol:          norm.protocol,
-        action:            norm.action,
-        user:              norm.user,
-        threatScore:       norm.threatScore,
-        iocs:              norm.iocs && norm.iocs.length > 0 ? norm.iocs : undefined,
-        rawPayload:        norm.rawPayload,
-        normalizedPayload: norm.normalizedPayload as any,
+        ...pushedLogRow(obj, normalizeLog(obj), { now, sourceName: source.name }),
         sourceAgentType:   source.sourceType as any,
         sourceAgentId:     sourceId,
         ingestBatchId:     batchId,
@@ -1178,57 +1156,20 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
       });
     }
 
-    const normalizeLevel = (v: unknown): "error" | "warn" | "info" | "debug" => {
-      const s = (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '').toLowerCase();
-      if (['emergency','alert','critical','error','fatal','severe'].includes(s)) return 'error';
-      if (['warn','warning','notice'].includes(s)) return 'warn';
-      if (['debug','trace','verbose'].includes(s)) return 'debug';
-      return 'info';
-    };
-
     // Filter out non-object items (null, numbers, booleans) gracefully
     const validItems = rawItems.filter((item: any) => item !== null && item !== undefined);
 
-    const MAX_MSG_LEN = 65536; // 64 KB per message
+    // The row itself is server/lib/pushIngestRow.ts — one contract for both
+    // push routes, executed by the ExNorm gate. The `?? obj.host?.ip` fallback
+    // that used to sit here is the reason (XNR-001): it put an asset's own
+    // address back into source_ip after the model had stopped doing so.
     const entries = validItems.map((item: any) => {
-      const obj: Record<string, any> = (item !== null && typeof item === 'object' && !Array.isArray(item))
+      const obj: Record<string, unknown> = (item !== null && typeof item === 'object' && !Array.isArray(item))
         ? item
         : { message: JSON.stringify(item) };
-      const norm = normalizeLog(obj);
-      let msg: string = obj.message ?? obj.msg ?? obj.log?.message ?? JSON.stringify(obj);
-      if (typeof msg !== 'string') msg = String(msg);
-      if (msg.length > MAX_MSG_LEN) msg = msg.slice(0, MAX_MSG_LEN) + ` …[truncated ${msg.length - MAX_MSG_LEN} chars]`;
-      const rawTs = obj.timestamp ?? obj['@timestamp'];
-      // A numeric timestamp may be epoch SECONDS (very common for log shippers).
-      // new Date(1704067200) treats it as milliseconds → 1970-01-20, which is a
-      // *valid* Date so the isNaN guard passes and the event lands in 1970 —
-      // instantly past every hot/warm/cold cutoff and stripped on the next
-      // tiering pass. Disambiguate seconds vs ms before constructing the Date,
-      // mirroring logParsers.extractTimestamp.
-      let tsInput: any = rawTs;
-      if (rawTs != null) {
-        const n = typeof rawTs === 'number' ? rawTs : Number(rawTs);
-        if (Number.isFinite(n) && n > 1e9 && n < 1e12) tsInput = n * 1000; // epoch seconds → ms
-      }
-      const parsedTs = rawTs != null ? new Date(tsInput) : null;
-      const safeTs = (parsedTs && !isNaN(parsedTs.getTime())) ? parsedTs : now;
       return {
         tenantId:          source.tenantId,
-        message:           msg,
-        level:             normalizeLevel(obj.level ?? obj.severity ?? obj.log?.level ?? 'info') as any,
-        source:            (typeof obj.source === 'string' ? obj.source : null) ?? obj.host?.name ?? obj.hostname ?? source.name,
-        category:          (typeof obj.category === 'string' ? obj.category : null) ?? obj.type ?? obj.log?.logger ?? 'ingested',
-        timestamp:         safeTs,
-        sourceIp:          norm.sourceIp ?? (typeof obj.sourceIp === 'string' ? obj.sourceIp : undefined) ?? obj.source_ip ?? obj.host?.ip,
-        destinationIp:     norm.destinationIp ?? (typeof obj.destinationIp === 'string' ? obj.destinationIp : undefined) ?? obj.destination_ip ?? obj.destIp ?? obj.dest_ip,
-        port:              norm.port,
-        protocol:          norm.protocol,
-        action:            norm.action,
-        user:              norm.user,
-        threatScore:       norm.threatScore,
-        iocs:              norm.iocs && norm.iocs.length > 0 ? norm.iocs : undefined,
-        rawPayload:        norm.rawPayload,
-        normalizedPayload: norm.normalizedPayload as any,
+        ...pushedLogRow(obj, normalizeLog(obj), { now, sourceName: source.name }),
         sourceAgentType:   source.sourceType as any,
         sourceAgentId:     sourceId,
         ingestBatchId:     batchId,
