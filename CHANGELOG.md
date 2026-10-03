@@ -3,6 +3,84 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1357.0] - 2026-10-03
+
+### Fixed
+
+- **Nine real DLP records from six vendors were probed against the whole library, and
+  the library got all nine wrong.** Three of them — Microsoft 365 blocking card data
+  out of Exchange, a Trellix endpoint incident, and an administrator **overriding** a
+  DLP block — were read by exactly one rule, `Slack DLP: Sensitive Data Shared`. Two
+  more reached nothing at all. One reached a generic exfiltration rule with the policy
+  name discarded by the parser. One was correct. And the rule actually named for this
+  — `DLP Policy Triggered - Credit Card Numbers in Email` — fired on **none** of them.
+
+- **A rule named for Slack was claiming every vendor's DLP verdict.** Two of its
+  branches, `credit.*card.*DLP` and a bare `type.*dlp_violation`, name no product at
+  all, and "credit card" sits beside "dlp" in most DLP verdicts ever written. So card
+  numbers blocked leaving Exchange were reported to a responder as **sensitive data
+  shared in a Slack channel**, and an administrator bypassing a DLP block was reported
+  the same way. It now requires Slack, and the records go to the rules that name them.
+
+- **`Credit Card Data in Unencrypted Email` required a mail word, and that was wrong
+  in both directions.** A Trellix endpoint record — `ViolatedRuleName: "Credit Card
+  Numbers", Action: "Block"` — carries no mail word anywhere and was **missed**; an
+  endpoint DLP block is not a lesser finding than a mail one. Meanwhile a Google
+  **Drive** external-sharing block matched the mail condition on the four letters in
+  `"actor":{"email":` and was reported as data in an email.
+
+  The second condition now asks what actually separates a finding from a log line:
+  **was a card policy matched on data in motion**. Every product says so in a word —
+  `BlockAccess` (Microsoft 365), `Action=Block` (Trellix), `BLOCK_EXTERNAL_SHARING`
+  (Google), `action=blocked` (Forcepoint), `action=hold` (Mimecast),
+  `disposition=quarantine` (Proofpoint) — and all six now land on it, where one did
+  before. Renamed **`Payment Card Data Matched by DLP`**, because the channel is in
+  the event and the old name promised one the evidence does not carry.
+
+  **A block-only version of that condition was too narrow, and the efficacy corpus
+  caught it rather than a guess.** A real Symantec record reads `DLP policy PCI
+  cardholder data MATCHED on outbound smtp … TLS=none, attachment cards.csv` — the
+  product matched and did **not** stop it, so the cards left in cleartext to a
+  consumer mailbox. Monitor mode is a larger finding than a block, not a smaller one;
+  `match`, `triggered`, `violat` and `incident` are read too, and the alert title no
+  longer promises which of the two happened.
+
+- **`DLP Policy Triggered - Credit Card Numbers in Email` is rewritten as the finding
+  nobody owned.** Five wildcard prose chains, fired on nothing. Rewriting it as a card
+  rule would have duplicated the rule above, so it was moved onto the one record in
+  the corpus no rule read correctly: the DLP block a human **undoes**. Microsoft 365
+  writes a separate operation for it, `DlpRuleUndo` with `Actions: ["Override"]`;
+  Mimecast releases the held message; Forcepoint logs `action=released`; a proxy's own
+  block page, clicked through, writes `override=accepted` beside `action=blocked`.
+  After that the matching "stopped" alert is no longer true, which is why a responder
+  has to see it. Renamed **`DLP Block Overridden by a User`**.
+
+- **The Forcepoint parser was composing away the only fact in the record.** A blocked
+  card upload arrived as `[forcepoint] user=jdoe@… url= cat= action=blocked` — the
+  policy name, the transaction and the destination all dropped, so what was stopped
+  and why survived only in the raw line, and the record reached no card rule, because
+  `policy=` precedes `PCI` in the text and the ordered pattern had nothing to match.
+
+### Measured
+
+Efficacy **1409/1409**. False positives **0.00%** over 93,300 clean events;
+threshold-bench FPs **0**; multiplicity **1.38** at coverage **1277**. Prose chains
+**317 → 316**. New gate **921**, and **ten** mutations shown red and restored — three
+of them only after the gate itself was fixed, because the first pass found three
+claims whose test records were being stopped by a *different* condition and would have
+passed with the condition under test deleted.
+
+### Said plainly
+
+Two things this release does not do. A DLP in **monitor mode** that matches a card
+policy and lets the message go now raises `Payment Card Data Matched by DLP`, which is
+correct but reads as one alert for two very different outcomes — whether the transfer
+was stopped is in the event, not in the title, and splitting it needs a second rule
+and its own evidence. And the Forcepoint block still raises **two** alerts, this rule
+and the generic `Data Exfiltration Detected`; the generic one is right about the
+category and says nothing about cards, and merging them is a judgement about the
+generic rule, not this one.
+
 ## [2.1356.0] - 2026-10-03
 
 ### Fixed
