@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1358.0] - 2026-10-03
+
+### Fixed
+- **A domain-qualified principal was a second grouping key for the same person.** parseLogLine already normalises identities centrally, and `safeUser` already collapses the transport-doubled `CORP\\jdoe` — both for the stated reason that "the same person lands in storage under two identities". Both stopped one step short of the domain prefix, which is not a vendor's slip but half the products in an estate reporting the directory while the other half do not. Of 2,042 corpus records carrying a user, 66 were domain-qualified and **eleven principals appeared both ways**; 82 shipped rules group by `user` and 4 more count distinct users. Normalised at ingest rather than in the group-key resolver, because the threshold path narrows its candidate fetch in SQL and counts in memory — transforming only the in-memory key would make the narrow exclude the rows the count needs. The domain moves to `fields.userDomain` / `fields.targetDomain` and reaches ECS `user.domain` / `user.target.domain`.
+- **The central identity normalisation ran before the steps that supply the identity.** Its comment claims it "fixes every parser at once"; in fact the key=value harvest (which fills `user` for ~482 parsers), the "…changed by CORP\user" actor fallback and the syslog-header backfill (858 records across 783 parsers) all ran after it. A Veeam line whose user the harvest supplied as `user='bob',` reached storage as `'bob'`; a WatchGuard ProxyDeny kept `CORP\Jane Roe`; and the actor fallback *requires* a domain separator, so every principal it recovered was qualified and none were ever normalised. It now runs last, and a FortiGate record's backfilled hostname `FG:` lost its trailing colon as a result.
+
+### Refused, deliberately
+- A UPN is left whole: the corpus carries `mallory@corp.com` **and** `mallory@contoso.com`, so collapsing that form would merge two people — and a wrong merge attributes one person's activity to another, while a split is at least visible as two groups. A forward-slash identity is left whole (Conjur's `host/app/frontend`; an AWS ARN's tail can be a role), and a two-separator value is refused because nothing says which part is the directory. The remaining debt is pinned as numbers, not rounded off: 18 principals still split by an email spelling, 2 by a path spelling.
+
+### Testing
+- `tests/one-person-is-one-grouping-key.test.ts` — 33 assertions, including a corpus-wide sweep with a ceiling of **zero** on the `DOMAIN\user` form and recorded ceilings on the two refusals. Shown to fail six ways, each reintroduced alone.
+- Seventeen assertions across `parser-universe` and `security-regression` pinned the qualified form; each is re-pointed to the canonical one, now also asserts the domain, and was confirmed to still go red when the split is removed.
+- Blast radius: 48 records, all identity fields, every user change verified mechanically as a clean split or an edge strip. `user.domain` populated on 66 records against 11 before.
+- The normalisation moved to `server/parsers/identityHygiene.ts`: `logParsers.ts` 12,567 → 12,441, back under its ratchet baseline.
+
 ## [2.1357.0] - 2026-10-03
 
 ### Fixed
