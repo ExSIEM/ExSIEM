@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1356.0] - 2026-10-03
+
+### Fixed
+- **The CEF lane spent its detection extensions on prose.** `deviceProcessName` and `fname` were appended to the message string (`process=excel.exe file=setup.exe`) and set nowhere structured; `request`, `requestMethod`, `requestClientApplication`, `duser` and `sproc` were not read at all. Ten of the twelve ArcSight dictionary extensions for the house's detection columns reached no column a filter, a grouping or a rule can use — the same defect as `parseElasticECS` one release ago, in the other encoding lane. Now read under the dictionary's own names.
+- **`application` held a wire protocol or a browser build string.** The dictionary defines `app` as the application-layer protocol and `requestClientApplication` as the User-Agent; four of the five corpus CEF records populating that column held `HTTPS`, `HTTPS`, `http` or `Mozilla/5.0`. Resolved on the value, because vendors use `app` both ways — McAfee sends `app=chrome.exe`, which is a program and stays. The User-Agent moved to `fields.userAgent`, and `deviceProcessName` to `fields.processName`.
+- **`url.domain` was a hostname that exists nowhere.** A schemeless value was turned into `http://placeholder${value}`, which only works when the value starts with `/`; a WAF states the request as host plus path, so Incapsula's `www.example.com/login.php` became `placeholderwww.example.com`. Two corpus records were already storing one. A leading `/` now gets the placeholder host, a hostname-shaped first segment a bare `http://`, and anything else derives nothing at all.
+- **LEEF's `srcUserName` / `dstUserName` were read by neither chain**, so a LEEF record naming the actor in the spec's own source-user attribute had no user — while the CEF parser in the same file has always read `suser`/`duser`. Appended rather than reordered, so a record carrying `usrName` is unaffected.
+
+### Refused, deliberately
+- `externalId` is not the event code — the dictionary calls it the originating device's own id, and the three real corpus values are vendor record ids. `dproc` is not `processName`: no column means "the process acted upon". `oldFilePath` is where the file was before the event. And `duser` is the target only when a source user is also named — Imperva and FortiGate both send it alone, where it is the actor.
+
+### Testing
+- `tests/the-cef-lane-keeps-what-the-record-states.test.ts` — 74 assertions across the dictionary's extensions, the four refusals, the `application` column, the LEEF principals, eight URL shapes and an end-to-end WAF record followed into the normalized tree. Shown to fail five ways, each reintroduced alone.
+- Five realistic CEF/LEEF corpus fixtures; `parser-corpus` 3,250 → 3,255. Blast radius: 9 records, each inspected, every change an improvement, nothing outside the known noise floor.
+
 ## [2.1355.0] - 2026-10-02
 
 ### Fixed
