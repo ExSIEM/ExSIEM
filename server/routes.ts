@@ -19870,15 +19870,6 @@ Be specific, actionable, and concise. Use security terminology.`;
       const contentType = req.headers["content-type"] ?? "";
       const batchId = randomUUID();
 
-      // Normalize any level string to the valid enum values
-      const normalizeLevel = (v: string): "error" | "warn" | "info" | "debug" => {
-        const s = (v ?? "").toLowerCase();
-        if (["emergency","alert","critical","error","fatal","severe"].includes(s)) return "error";
-        if (["warn","warning","notice"].includes(s)) return "warn";
-        if (["debug","trace","verbose"].includes(s)) return "debug";
-        return "info";
-      };
-
       // Map RFC syslog priority to valid level
       const syslogLevel = (pri: number): "error" | "warn" | "info" | "debug" => {
         const sev = pri % 8;
