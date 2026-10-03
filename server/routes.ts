@@ -223,6 +223,8 @@ import { registerSystemSecurityRoutes } from './routes/systemSecurity';
 import { registerWebhookRoutes } from './routes/webhooks';
 import { registerReportTemplateRoutes } from './routes/reportTemplates';
 import { registerGeoipRoutes } from './routes/geoip';
+import { normalizeLog } from './logNormalizer';
+import { pushedLogRow } from './lib/pushIngestRow';
 import { registerForwarderLegacyWindowRoutes } from './routes/forwarderLegacyWindow';
 // Shared route helpers (upload config + SSRF guards) — moved to
 // server/routes/shared.ts so the extracted domain modules can use them too.
@@ -19888,7 +19890,8 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       type LogEntry = {
         timestamp: Date; source: string; level: "error"|"warn"|"info"|"debug";
-        category: string; message: string; rawPayload: any; sourceIp?: string;
+        category: string; message: string; rawPayload: any; sourceIp?: string; destinationIp?: string;
+        port?: number; protocol?: string; action?: string; user?: string; normalizedPayload?: any;
       };
       let logs: LogEntry[] = [];
       // Normalize an untrusted timestamp to a valid Date — a malformed value
@@ -19912,26 +19915,16 @@ Be specific, actionable, and concise. Use security terminology.`;
             message: `Too many log entries (${items.length}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller batches.`,
           });
         }
+        // One row contract for every JSON ingress — the same server/lib/pushIngestRow.ts
+        // the push and webhook routes use (XNF-001): the ExNorm normalizer reads the
+        // record, typed columns come from it, text columns only from scalars, and
+        // nothing is derived from host.* or from the requester's own address. The
+        // gate's parse of the message still takes precedence in processIngestedLogs.
+        const now = new Date();
         logs = items.map((item: any): LogEntry => {
-          // The message field is untrusted (any JSON shape). gateLog() → raw.trim()
-          // throws TypeError on a non-string, which rejects the whole Promise.all
-          // and 500s the request, silently dropping every other log in the batch.
-          // Coerce to a string, mirroring the /api/agents/logs sibling endpoint.
-          const rawMsg = item.message ?? item.msg ?? item.log?.message;
-          const message = typeof rawMsg === "string"
-            ? rawMsg
-            : (rawMsg == null
-                ? JSON.stringify(item)
-                : (() => { try { return typeof rawMsg === "object" ? JSON.stringify(rawMsg) : String(rawMsg); } catch { return String(rawMsg); } })());
-          return {
-            timestamp: safeDate(item.timestamp ?? item["@timestamp"]),
-            source: item.host?.name ?? item.hostname ?? item.source ?? item.host ?? "http-ingest",
-            level: normalizeLevel(item.level ?? item.severity ?? item.log?.level ?? ""),
-            category: item.log?.logger ?? item.type ?? item.category ?? "ingested",
-            message,
-            rawPayload: item,
-            sourceIp: item.host?.ip ?? item.source_ip ?? req.ip,
-          };
+          const obj: Record<string, unknown> = item !== null && typeof item === "object" && !Array.isArray(item) ? item : { message: String(item) };
+          const row = pushedLogRow(obj, normalizeLog(obj), { now, sourceName: "http-ingest" });
+          return { ...row, rawPayload: item };
         });
       } else {
         // Plain text / syslog lines

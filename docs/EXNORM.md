@@ -24,6 +24,7 @@ ingest key against the running engines — see [The gate](#the-gate).
 - [One field per raw key](#one-field-per-raw-key)
 - [External validation, 2.1355.0](#external-validation-213550)
 - [Retest, 2.1355.0: nested ECS and the direct-ingest route](#retest-213550-nested-ecs-and-the-direct-ingest-route)
+- [Follow-on, 2.1355.0: the other JSON routes and the canonical-input contract](#follow-on-213550-the-other-json-routes-and-the-canonical-input-contract)
 - [The API](#the-api)
 - [The Data Fields page](#the-data-fields-page)
 - [Adding a field or a spelling](#adding-a-field-or-a-spelling)
@@ -220,6 +221,25 @@ place; an object where a scalar belongs is ignored rather than invented. The
 retest's recommendation of an HTTP-level contract test against the built server
 is not covered here — the gate runs the exact row function the routes call and
 checks their source, but it does not boot a server or write a database row.
+
+## Follow-on, 2.1355.0: the other JSON routes and the canonical-input contract
+
+A follow-on assessment sent the same nested ECS event to the three JSON
+ingestion routes and found that each did something different. Its four
+findings, all live-reproduced on the audited snapshot, and their disposition:
+
+| ID | Finding | Disposition |
+|---|---|---|
+| XNF-001 (High) | The generic `/api/logs/ingest` route built its row from the raw item without the normalizer, filled `source_ip` from `host.ip` and then from the requester's own address, dropped the destination, and stored no normalized payload. | Reproduced. The route's JSON branch now builds its row with the same `server/lib/pushIngestRow.ts` the push and webhook routes use: the normalizer reads the record, typed columns come from it, nothing is derived from `host.*` or from the requester's address. The parser's reading of the message still takes precedence afterwards, as it always did. One precedence change rides along: a string `source` now names the product ahead of `host.name`, as on the other two routes. |
+| XNF-002 (High) | The webhook envelope declared `source` as a string, so every nested ECS record — where `source` is an object — was refused with "No valid log entries provided". | Reproduced. The envelope validates transport shape only: `source` may be a string (the product) or an object (the ECS family), `timestamp` and `level` may be numbers, and a refused payload answers with the field and reason. |
+| XNF-003 (High) | Flat canonical `"source.ip"` / `"destination.ip"` keys were accepted by the webhook and dropped. | Reproduced on the audited snapshot; already fixed by the retest change that put every field's canonical name in its ingest list, and now pinned through the exact row the webhook stores. |
+| XNF-004 (Medium) | Only 64 of the 124 fields read their own canonical name at ingest; the rest were output-only without saying so. | Reproduced. The contract is now complete and uniform: **every field accepts its own canonical ECS name as raw input, flat or nested.** Fields with ingest lists are read by every spelling they declare; the rest are read by a canonical passthrough (`EXNORM_PASSTHROUGH_FIELDS`, typed by the model, never over a value another reader set); the column-only fields (`message`, `source`, `category`, `@timestamp`, `log.level`) are read under those names by the row helper. The gate proves all 124, flat and nested. |
+
+The assessment's structural recommendation — one normalization boundary for
+every transport — is met for the three JSON routes it tested, which now share
+one row function. HEC, OTLP, Beats, the agent and syslog have transport-specific
+parsers ahead of the normalizer and were mapped but not exercised by the
+assessment; they are not covered by this gate either.
 
 ## The API
 

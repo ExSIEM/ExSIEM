@@ -4,7 +4,7 @@
 // the dependency-free ExNorm model (shared/exnorm.ts) — the same one logParsers.ts
 // already loads @shared/logCategory through — which is where this file's key
 // lists now live, so a spelling added to the model is read at ingest too.
-import { EXNORM_INGEST as I } from "@shared/exnorm";
+import { EXNORM_INGEST as I, EXNORM_PASSTHROUGH_FIELDS } from "@shared/exnorm";
 
 const normLog = { warn: (msg: string, meta?: unknown) => console.warn(`[logNormalizer] ${msg}`, meta ?? "") };
 
@@ -395,6 +395,59 @@ function _hasAny(raw: Record<string, unknown>, keys: readonly string[]): boolean
     if (k.indexOf(".") !== -1 && getNestedValue(raw, k) !== undefined) return true;
   }
   return false;
+}
+
+// ── Canonical passthrough (XNF-004) ──────────────────────────────────────────
+// Every ExNorm field accepts its own canonical ECS name as raw input. The
+// fields with ingest lists are read above by every spelling they declare; the
+// rest — url.path, file.extension, user.email, event.dataset, tags, … — are read
+// here by their canonical name only, flat (`"url.path"`) or nested
+// (`{ url: { path } }`), typed by the model, and never over a value a reader
+// above already set. An object where a scalar belongs is skipped, not invented.
+function coerceForField(v: unknown, type: string): unknown {
+  switch (type) {
+    case "integer": return toInt(v);
+    case "float": case "duration": return num(v);
+    case "boolean": return typeof v === "boolean" ? v : v === "true" ? true : v === "false" ? false : undefined;
+    case "array": return strList(v);
+    case "object": {
+      if (v === null || typeof v !== "object" || Array.isArray(v)) return undefined;
+      const out: Record<string, string> = {};
+      for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+        if (_DANGEROUS_KEYS.has(k)) continue;
+        const sx = str(x);
+        if (sx !== undefined) out[k] = sx;
+      }
+      return Object.keys(out).length > 0 ? out : undefined;
+    }
+    default: return str(v);
+  }
+}
+
+function setPathIfUnset(np: Record<string, unknown>, path: string, value: unknown): void {
+  const segs = path.split(".");
+  let node: Record<string, unknown> = np;
+  for (let i = 0; i < segs.length - 1; i++) {
+    const seg = segs[i];
+    if (_DANGEROUS_KEYS.has(seg)) return;
+    const next = node[seg];
+    if (next === undefined) { const o: Record<string, unknown> = {}; node[seg] = o; node = o; }
+    else if (next !== null && typeof next === "object" && !Array.isArray(next)) node = next as Record<string, unknown>;
+    else return; // a scalar sits where the family would go — a reader above owns it
+  }
+  const leaf = segs[segs.length - 1];
+  if (_DANGEROUS_KEYS.has(leaf) || node[leaf] !== undefined) return;
+  node[leaf] = value;
+}
+
+function applyCanonicalPassthrough(raw: Record<string, unknown>, np: Record<string, unknown>): void {
+  for (const f of EXNORM_PASSTHROUGH_FIELDS) {
+    const v = getNestedValue(raw, f.name);
+    if (v === undefined || v === null || v === "") continue;
+    const typed = coerceForField(v, f.type);
+    if (typed === undefined) continue;
+    setPathIfUnset(np, f.name, typed);
+  }
 }
 
 export function resolveBareQuery(raw: Record<string, unknown>): { dns?: string; statement?: string } {
@@ -1227,6 +1280,9 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
       },
     };
   }
+
+  // Whatever the readers above did not fill, by canonical ECS name (XNF-004).
+  applyCanonicalPassthrough(raw, np as unknown as Record<string, unknown>);
 
   const resolvedAction = inference?.action ?? actionRaw;
   const resolvedUser = targetUserName ?? userRaw;

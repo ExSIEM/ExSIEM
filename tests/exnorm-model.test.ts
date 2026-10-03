@@ -39,6 +39,13 @@
  *      address (scalar and list), a bare `query` is lifted only with DNS or
  *      database context, a referrer is never the request URL, an explicit
  *      process or file hash stays in its own section.
+ *   9. The other JSON ingress routes and the canonical-input contract (the
+ *      follow-on, XNF-001..004): the generic /api/logs/ingest JSON branch builds
+ *      its row with the same helper and never derives source_ip from host.ip or
+ *      the requester's address; the webhook envelope accepts an ECS source
+ *      object and a numeric timestamp and says why it refused a payload; flat
+ *      canonical network keys survive the webhook; and EVERY model field — all
+ *      124 — accepts its own canonical name as raw input, flat and nested.
  *   8. Nested ECS and the direct-ingest contract (the retest, XNR-001..003):
  *      every ingest list reads its own canonical name, so a nested ECS object
  *      — { source: { ip } } — lands; no object is ever stringified into a
@@ -391,6 +398,75 @@ async function main(): Promise<void> {
     ok(!/host\?\.ip|host\.ip|obj\.host\?\.name|obj\.source_ip|obj\.dest_ip/.test(routes), "productionSiem.ts keeps no raw-object fallback of its own for the typed columns");
     ok(!/host\?\.ip|host\.ip/.test(stripComments(read("server/lib/pushIngestRow.ts"))), "the row helper never reads host.ip");
     ok(/XNR-001/.test(read("docs/EXNORM.md")), "docs/EXNORM.md records the retest dispositions");
+  }
+
+  console.log("\n=== 9. the other JSON ingress routes and the canonical-input contract (XNF-001..004) ===");
+  {
+    const push: any = await import("../server/lib/pushIngestRow");
+    const now = new Date("2026-10-03T00:00:00Z");
+    const row = (raw: any) => push.pushedLogRow(raw, norm.normalizeLog(raw), { now, sourceName: "http-ingest" });
+    const nest = (path: string, value: unknown): any => {
+      const out: any = {}; const segs = path.split("."); let node = out;
+      for (let i = 0; i < segs.length - 1; i++) node = node[segs[i]] = {};
+      node[segs[segs.length - 1]] = value; return out;
+    };
+    // XNF-001 — the follow-on's generic-API payload, through the row every JSON ingress now builds.
+    { const r = row({ message: "EXNORM_FOLLOW_ON_GENERIC", host: { ip: ["198.51.100.81", "fd00::81"], name: "endpoint-generic" },
+        source: { ip: "203.0.113.81" }, destination: { ip: "203.0.113.82" }, process: { name: "cmd.exe" }, file: { path: "/tmp/x" }, url: { full: "https://e.test/d" } });
+      ok(r.sourceIp === "203.0.113.81" && r.destinationIp === "203.0.113.82" && JSON.stringify(r.normalizedPayload.host?.ip) === JSON.stringify(["198.51.100.81", "fd00::81"]),
+        "XNF-001: nested source and destination fill the typed columns; host.ip stays the host's");
+      ok(r.source === "endpoint-generic" && r.normalizedPayload.process?.name === "cmd.exe" && r.normalizedPayload.url?.original === "https://e.test/d" && !JSON.stringify(r).includes("[object Object]"),
+        "XNF-001: …the normalized payload is populated and nothing is stringified"); }
+    { const r = row({ message: "host only", host: { ip: ["198.51.100.81"] } });
+      ok(r.sourceIp === undefined, "XNF-001: a host-only record stores no source_ip — not the host's address, not the requester's"); }
+    const routes = stripComments(read("server/routes.ts"));
+    const jsonStart = routes.indexOf('contentType.includes("application/json")');
+    const jsonBranch = routes.slice(jsonStart, routes.indexOf('const text = typeof req.body === "string"', jsonStart));
+    ok(jsonBranch.length > 0 && /pushedLogRow\(obj, normalizeLog\(obj\)/.test(jsonBranch), "the generic /api/logs/ingest JSON branch builds its row with pushedLogRow");
+    ok(!/host\?\.ip|host\.ip|req\.ip/.test(jsonBranch), "…and derives source_ip neither from host.ip nor from the requester's address");
+    // XNF-002 — the webhook envelope.
+    const { webhookLogSchema } = await import("../server/routes/productionSiem");
+    ok(webhookLogSchema.safeParse({ message: "x", source: { ip: "203.0.113.9" }, destination: { ip: "203.0.113.10" } }).success,
+      "XNF-002: the webhook envelope accepts a nested ECS source object");
+    ok(webhookLogSchema.safeParse({ message: "x", source: "nginx", timestamp: 1704067200, level: 3 }).success,
+      "XNF-002: …and a string source, a numeric timestamp and a numeric level");
+    ok(!webhookLogSchema.safeParse({ message: "x".repeat(10001) }).success, "XNF-002: a transport limit is still a transport limit (message over 10 000 chars)");
+    ok(/details: firstRejection/.test(stripComments(read("server/routes/productionSiem.ts"))), "XNF-002: a refused webhook payload says which field failed");
+    // XNF-003 — the follow-on's flat payload through the row helper the webhook uses.
+    { const r = row({ "source.ip": "203.0.113.93", "destination.ip": "203.0.113.94", "process.name": "cmd.exe", message: "flat" });
+      ok(r.sourceIp === "203.0.113.93" && r.destinationIp === "203.0.113.94" && r.normalizedPayload.source?.ip === "203.0.113.93" && r.normalizedPayload.destination?.ip === "203.0.113.94" && r.normalizedPayload.process?.name === "cmd.exe",
+        "XNF-003: flat canonical source.ip and destination.ip survive alongside process.name"); }
+    // XNF-004 — every field accepts its own canonical name as raw input, flat and nested.
+    const sample = (f: any): unknown => f.type === "ip" ? "203.0.113.9" : f.type === "integer" ? "4625" : f.type === "float" || f.type === "duration" ? "7.5"
+      : f.type === "boolean" ? true : f.type === "array" ? ["x-one", "x-two"] : f.type === "object" ? { k: "v" } : f.type === "datetime" ? "2026-01-01T00:00:00Z" : PROBE;
+    const same = (got: unknown, want: unknown) => JSON.stringify(got) === JSON.stringify(want) || String(got) === String(want);
+    const flatMiss: string[] = [], nestMiss: string[] = [];
+    let accepted = 0;
+    for (const f of fields) {
+      const want = sample(f);
+      const ctx = f.name === "winlog.record_id" || f.name === "winlog.activity_id" ? { EventID: "4624" } : {};
+      if (f.column) {
+        // Column-only fields are the row helper's: message, source, category, timestamp, level.
+        const r = row({ ...ctx, [f.name]: want });
+        const col = f.column === "timestamp" ? r.timestamp?.toISOString?.() : (r as any)[f.column];
+        const expect = f.column === "timestamp" ? "2026-01-01T00:00:00.000Z" : f.column === "level" ? "error" : want;
+        const probeWant = f.column === "level" ? "error" : want;
+        const rr = row({ ...ctx, [f.name]: probeWant });
+        const colv = f.column === "timestamp" ? rr.timestamp?.toISOString?.() : (rr as any)[f.column];
+        if (!same(colv, expect)) flatMiss.push(`${f.name} → column ${f.column}=${JSON.stringify(colv)}`); else accepted++;
+        continue;
+      }
+      let got = getByPath(norm.normalizeLog({ some_marker_zz: "m", ...ctx, [f.name]: want }).normalizedPayload, f.name);
+      if (!same(got, want)) flatMiss.push(`${f.name} → ${JSON.stringify(got)}`); else accepted++;
+      if (f.name.includes(".")) {
+        got = getByPath(norm.normalizeLog({ some_marker_zz: "m", ...ctx, ...nest(f.name, want) }).normalizedPayload, f.name);
+        if (!same(got, want)) nestMiss.push(`${f.name} → ${JSON.stringify(got)}`);
+      }
+    }
+    okAll(flatMiss, `every field accepts its own canonical name as raw input  [${accepted} of ${fields.length}]`);
+    okAll(nestMiss, "…and as a nested ECS object");
+    ok(accepted === fields.length, `the canonical-input contract covers all ${fields.length} fields (the follow-on counted 64)`);
+    ok(/XNF-001/.test(read("docs/EXNORM.md")) && /EXNORM_PASSTHROUGH_FIELDS|canonical passthrough/i.test(read("docs/EXNORM.md")), "docs/EXNORM.md records the follow-on dispositions and the canonical-input contract");
   }
 
   console.log(`\n${failed === 0 ? "✅" : "❌"} exnorm-model: ${passed} passed, ${failed} failed`);

@@ -100,7 +100,7 @@ export function pushedLogRow(
   }
   return {
     message,
-    level: normalizePushedLevel(obj.level ?? obj.severity ?? log?.level),
+    level: normalizePushedLevel(obj.level ?? obj.severity ?? log?.level ?? obj["log.level"]),
     source: scalarText(obj.source) ?? scalarText(host?.name) ?? scalarText(obj.hostname) ?? opts.sourceName,
     category: scalarText(obj.category) ?? scalarText(obj.type) ?? scalarText(log?.logger) ?? "ingested",
     timestamp: pushedTimestamp(obj.timestamp ?? obj["@timestamp"], opts.now),

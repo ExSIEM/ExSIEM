@@ -347,15 +347,20 @@ const slaConfigSchema = z.object({
   isDefault: z.boolean().optional().default(false),
 });
 
-const webhookLogSchema = z.object({
-  timestamp: z.string().optional(),
+// The webhook envelope validates TRANSPORT shape only; what a field means is the
+// normalizer's job (shared/exnorm.ts). `source` used to be `z.string()`, which
+// rejected every nested ECS record outright — ECS `source` is an object carrying
+// source.ip — with the unhelpful "No valid log entries provided" (XNF-002).
+// A string source is still the product name; an object is the ECS family.
+export const webhookLogSchema = z.object({
+  timestamp: z.union([z.string(), z.number()]).optional(),
   message: z.string().max(10000).optional(),
   // Accept any level string; the handler normalizes it to the security_logs enum.
   // The old strict enum both rejected common aliases outright ("warning"/"notice"/
   // "fatal" → whole event dropped) and accepted "critical", which was then stored
   // verbatim (out of the level enum) and routed to the LOW-priority lane.
-  level: z.string().max(20).optional(),
-  source: z.string().max(255).optional(),
+  level: z.union([z.string().max(20), z.number()]).optional(),
+  source: z.union([z.string().max(255), z.record(z.unknown())]).optional(),
   metadata: z.record(z.unknown()).optional()
 }).passthrough();
 
@@ -982,16 +987,21 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
       return res.status(413).json({ error: `Batch too large: ${rawLogs.length} items exceeds max ${MAX_BATCH}. Split into smaller batches.`, maxAllowed: MAX_BATCH });
     }
     const validatedLogs: any[] = [];
+    let firstRejection: unknown;
 
     for (const log of rawLogs) {
       const validation = webhookLogSchema.safeParse(log);
       if (validation.success) {
         validatedLogs.push(validation.data);
+      } else if (firstRejection === undefined) {
+        firstRejection = validation.error.issues.slice(0, 5).map((i) => ({ path: i.path.join("."), message: i.message }));
       }
     }
 
     if (validatedLogs.length === 0) {
-      return res.status(400).json({ error: "No valid log entries provided" });
+      // Say which field failed and why, so a producer can fix its envelope
+      // instead of guessing (XNF-002).
+      return res.status(400).json({ error: "No valid log entries provided", details: firstRejection ?? [] });
     }
 
     const batchId = `batch-${Date.now()}-${randomBytes(4).toString('hex')}`;

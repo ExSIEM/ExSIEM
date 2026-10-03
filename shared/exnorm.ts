@@ -814,6 +814,17 @@ export function exnormSharedIngestKeys(): Map<string, string[]> {
   return new Map([...owners].filter(([, fs]) => fs.length > 1));
 }
 
+/**
+ * Fields the normalizer reads ONLY by their canonical ECS name — the ones with
+ * no ingest list and no typed column (url.path, file.extension, user.email,
+ * event.dataset, …). server/logNormalizer.ts's canonical passthrough reads each
+ * of these from a raw record, flat or nested, typed by the model, so every
+ * ExNorm field accepts its own canonical name as raw input (XNF-004). The
+ * column-only fields (message, source, category, @timestamp, log.level) are
+ * read by the ingest routes' row helper under those same names.
+ */
+export const EXNORM_PASSTHROUGH_FIELDS: readonly ExNormField[] = EXNORM_FIELDS.filter((x) => !x.ingest && !x.column);
+
 export function exnormCounts(): { models: number; fields: number; spellings: number; ingest: number } {
   let spellings = 0, ingest = 0;
   for (const x of EXNORM_FIELDS) {
