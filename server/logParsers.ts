@@ -19,7 +19,7 @@
 import { foldLogCategory } from "@shared/logCategory";
 import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _parseRfc3164Utc, extractIPs, extractTimestamp, vendorTime, _OPENVPN_CLIENT_PREFIX,
-  normalizeAction, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort, 
+  _deriveOutcome, normalizeAction, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort, 
   _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO,
 } from "./parsers/common";
 import { _detectCsvHeader, _parseCsvRowWithHeader } from "./parsers/csvHeaderRows";
@@ -10185,6 +10185,22 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     // filed one of those there, so `outcome=failure` skipped every unresolved
     // finding and the column could not be grouped.
     result.fields = normalizeOutcomeFields(result.fields);
+    // …and where the record stated the outcome in its ACTION and nowhere else,
+    // put it in the column that answers "did it work". See _deriveOutcome for
+    // the two tiers and what they refuse: 145 of the corpus's 175
+    // authentication records had no outcome while their own action said
+    // `sign_in_failure`, `login_success` or `user_denied`.
+    // No `fields` map yet is the common case for the parsers that state the
+    // verdict in `action` and extract nothing else, so the map is created
+    // rather than required — requiring it dropped 83 of the 124 records this
+    // was measured to fix.
+    if (!result.fields?.outcome) {
+      const derived = _deriveOutcome(result.action, result.category);
+      if (derived) {
+        result.fields = result.fields ?? {};
+        result.fields.outcome = derived;
+      }
+    }
   }
   // `hostname` is a GROUPING ENTITY — asset views, "which machine", every
   // correlation that keys on host — and 2791 corpus records reach here without

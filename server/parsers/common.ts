@@ -663,6 +663,67 @@ export function normalizeOutcomeFields(fields: Record<string, any> | undefined):
   return fields;
 }
 
+/**
+ * The outcome the record already stated in its ACTION, for the records that
+ * state it there and nowhere else.
+ *
+ * `outcome` is the field that answers "did it work" — ECS `event.outcome`, a
+ * three-value vocabulary (success / failure / unknown), and the only
+ * vendor-neutral way to ask for failed authentication. Measured over the
+ * corpus: 175 records are category=authentication and 145 of them carry NO
+ * outcome, while their own action says `sign_in_failure`, `login_success`,
+ * `login_failed`, `user_approved`, `user_denied`, `fail` or `block`. The
+ * verdict was parsed, normalised and stored one column away from the question
+ * anyone asks of it.
+ *
+ * What this costs today, measured rather than asserted: 134 corpus records
+ * state an authentication failure, and the shipped brute-force rules match a
+ * message regex — `(?i)(\bfailed|\binvalid|\bincorrect)\s+(\blogin|\blogon|
+ * \bauth|\bpassword)` — that matches NINE of them. Azure AD writes "FAILED
+ * sign-in", Okta "INVALID_CREDENTIALS", Keycloak "LOGIN_ERROR", Duo "Duo
+ * denied", radiusd "Login incorrect"; none of those is `failed login`. Filling
+ * this column does not change those rules — a rule change needs the
+ * false-positive bench, which needs a live database this container does not
+ * have — but it is the prerequisite for a rule that asks the structured
+ * question instead of guessing at a vendor's English.
+ *
+ * TWO TIERS, because the words differ in how much they claim.
+ *
+ *   1. The action NAMES the outcome: `fail`, `login_failed`, or any action
+ *      carrying a `success`/`succeeded`/`failure`/`failed` token. Those words
+ *      are the outcome whatever the event was about, so no category guard is
+ *      needed — a `quarantine_failed` is a failed quarantine.
+ *
+ *   2. The allow/deny family — `allow`, `block` and the spellings
+ *      normalizeAction folds into them — ONLY for an authentication record.
+ *      There, "the authentication was denied" is unambiguously a failed
+ *      authentication. Outside it the same word is a control decision and not
+ *      an outcome: a firewall that blocks a packet performed its job
+ *      successfully AND the connection failed, and ECS does not say which one
+ *      `event.outcome` means. Recording either would be inventing an answer, so
+ *      a firewall deny still carries no outcome.
+ *
+ * REFUSED: `challenge` (an MFA prompt is not a terminal outcome — the
+ * authentication has not finished), `detect`, `quarantine`, `deliver` and
+ * `teardown`. And a stated outcome is never overwritten: this fills an empty
+ * column, it does not re-decide one the product answered itself.
+ */
+const _ACTION_STATES_SUCCESS = /(?:^|[_.\s-])(?:success|succeeded|successful)(?:$|[_.\s-])/i;
+const _ACTION_STATES_FAILURE = /(?:^|[_.\s-])(?:failure|failed|fail)(?:$|[_.\s-])/i;
+const _AUTH_ALLOW = /^(?:allow|accept|accepted|permit|permitted|granted|approved|user_approved)$/i;
+const _AUTH_DENY = /^(?:block|deny|denied|reject|rejected|invalid|unauthorized|lockout|locked|user_denied)$/i;
+export function _deriveOutcome(action: unknown, category: unknown): "success" | "failure" | undefined {
+  const a = typeof action === "string" ? action.trim() : "";
+  if (!a) return undefined;
+  if (a === "login_failed") return "failure";
+  if (_ACTION_STATES_FAILURE.test(a)) return "failure";
+  if (_ACTION_STATES_SUCCESS.test(a)) return "success";
+  if (category !== "authentication") return undefined;
+  if (_AUTH_DENY.test(a)) return "failure";
+  if (_AUTH_ALLOW.test(a)) return "success";
+  return undefined;
+}
+
 export function normalizeAction(action: unknown): string | undefined {
   if (action === null || action === undefined || action === "") return undefined;
   // `action` is typed string but nothing enforces it: ~900 parsers assign it
