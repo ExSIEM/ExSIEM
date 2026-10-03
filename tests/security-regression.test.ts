@@ -4670,11 +4670,16 @@ function goCaseWords(src: string, probe: string): string[] {
 {
   const rt = readRouteSource();
   // new Date("bad") → Invalid Date → RangeError at the DB insert → 500 + poisoned
-  // batch flush. Both the JSON and RFC3164 branches must route through safeDate.
+  // batch flush. The RFC3164 branch routes through safeDate; the JSON branch now
+  // builds its row with server/lib/pushIngestRow.ts (XNF-001), whose
+  // pushedTimestamp applies the same guard (isNaN → now) and is executed by
+  // tests/exnorm-model.test.ts over a malformed timestamp.
+  const pushRow = stripComments(read("server/lib/pushIngestRow.ts"));
   ok(/const safeDate = \(v\?: any\): Date =>/.test(rt) &&
-     /timestamp: safeDate\(item\.timestamp \?\? item\["@timestamp"\]\)/.test(rt) &&
+     /pushedLogRow\(obj, normalizeLog\(obj\)/.test(rt) &&
+     /return isNaN\(d\.getTime\(\)\) \? now : d;/.test(pushRow) &&
      /timestamp: safeDate\(`\$\{rfc3164\[2\]\} \$\{new Date\(\)\.getFullYear\(\)\}`\)/.test(rt),
-    "routes.ts /api/logs/ingest: JSON and RFC3164 timestamps must go through safeDate (isNaN → now), not raw new Date()");
+    "routes.ts /api/logs/ingest: JSON timestamps go through pushedTimestamp and RFC3164 timestamps through safeDate (isNaN → now), never raw new Date()");
 }
 
 // ── 314. Cluster update delivery must fail closed in production without an allowlist ─

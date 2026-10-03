@@ -392,6 +392,8 @@ async function main(): Promise<void> {
       ok(r.message === "42" && r.level === "error" && r.timestamp.toISOString() === "2024-01-01T00:00:00.000Z",
         "a numeric message is text, CRIT is error, and an epoch-seconds timestamp is not filed in 1970"); }
     { const r = row({ message: "x".repeat(70000) }); ok(r.message.length < 70000 && /truncated 4464 chars/.test(r.message), "an oversized message is cut and says so"); }
+    { const r = row({ message: "x", timestamp: "bad" }); const r2 = row({ message: "x", "@timestamp": "not a date" });
+      ok(r.timestamp.getTime() === now.getTime() && r2.timestamp.getTime() === now.getTime(), "a malformed timestamp becomes the receive time, never an Invalid Date that would 500 the insert"); }
     // The routes themselves: both push handlers use the helper and keep no fallback of their own.
     const routes = stripComments(read("server/routes/productionSiem.ts"));
     ok((routes.match(/pushedLogRow\(obj, normalizeLog\(obj\)/g) ?? []).length === 2, "both push handlers build their row with pushedLogRow");
