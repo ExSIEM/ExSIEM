@@ -961,6 +961,21 @@ export const RULES_PACK14: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(DLP.*violation.*slack|slack.*dlp|credit.*card.*DLP|SSN.*shared.*channel|slack.*PII.*sensitive|dlp_violation.*slack|type.*dlp_violation)" },
+      // THE RULE IS NAMED FOR SLACK AND WAS CLAIMING EVERY VENDOR'S DLP RECORD.
+      // Two of its branches — `credit.*card.*DLP` and the bare `type.*dlp_violation`
+      // — name no product at all, and `credit card` sits beside `dlp` in most DLP
+      // verdicts ever written. Measured, this rule was the only thing that fired on:
+      //
+      //   Microsoft 365  DlpRuleMatch … policy=PCI DSS rule=Credit Card Number
+      //   Trellix DLP    ViolatedRuleName=Credit Card Numbers Action=Block
+      //   Microsoft 365  DlpRuleUndo … Actions=[Override]   (a BYPASS, not a share)
+      //
+      // So card numbers blocked leaving Exchange were reported to a responder as
+      // sensitive data shared in Slack, and an administrator overriding a DLP block
+      // was reported the same way. Requiring Slack is the fix; the records above go
+      // to the rules that name them — `Payment Card Data Matched by DLP` and
+      // `DLP Block Overridden by a User`, both in this release.
+      { field: "message", operator: "regex", value: "(?i)(\\bslack\\b|slack\\.com|\\bchannel_id\\b|\\bworkspace_id\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

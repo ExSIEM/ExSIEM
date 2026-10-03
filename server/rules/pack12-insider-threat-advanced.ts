@@ -1065,8 +1065,8 @@ export const RULES_PACK12: SeedRule[] = [
 
   // ── Data Loss Prevention (DLP) Advanced ──────────────────────────────────────
   {
-    name: "Credit Card Data in Unencrypted Email",
-    description: "Detects credit card numbers or PCI data sent via unencrypted email, violating PCI DSS requirements.",
+    name: "Payment Card Data Matched by DLP",
+    description: "A data-loss-prevention product matched a payment-card policy on data in motion. It may have stopped the transfer — blocked, held, quarantined, refused — or it may have been in monitor mode and only recorded it, in which case the cards LEFT; the record says which, and that is the first thing to read. Mail gateways, endpoint DLP, web proxies and the cloud suites all write this verdict, and the channel is in the event. A scan that matched nothing, a transfer the product allowed under no policy, a quarantine's own lifecycle records and an administrator editing the policy are all excluded.",
     ruleType: "pattern_match",
     conditions: [
       // Rewritten on real evidence, as three conditions. A DLP engine names the policy
@@ -1080,15 +1080,79 @@ export const RULES_PACK12: SeedRule[] = [
       // message and logs each scan, so a scan that matched NOTHING must not read as
       // a finding. Fixed here on the same evidence rather than waiting for it to be
       // demonstrated twice.
-      { field: "message", operator: "regex", value: "(?i)((\\bDLP\\b|data[\\s_-]?loss|content[\\s_-]?filter)[^\\n]{0,60}(\\bPAN\\b|\\bPCI\\b|credit[\\s_-]?card|cardholder)|(\\bPAN\\b|\\bPCI\\b|credit[\\s_-]?card|cardholder)[^\\n]{0,60}(\\bDLP\\b|polic|violation|match)|\\b(4[0-9]{3}|5[1-5][0-9]{2})[\\s-]?[0-9]{4}[\\s-]?[0-9]{4}[\\s-]?[0-9]{4}\\b)" },
-      { field: "message", operator: "regex", value: "(?i)(\\bsmtp\\b|\\bemail\\b|\\bmail\\b|message[\\s_-]?id|recipient|attachment|outbound[\\s_-]?mail)" },
-      { field: "message", operator: "not_regex", value: "(?i)(no[\\s_-]polic\\w{0,4}[\\s_-]?match|no[\\s_-]violation|nothing[\\s_-]?match|scan[\\s_-]?complet\\w{0,3}[^\\n]{0,40}\\bno\\b|permitted and delivered|\\bdelivered\\b[^\\n]{0,20}\\bclean\\b)" },
+      // WIDENED to the field names the DLP products use for their own verdict, not
+      // just the English words. Measured: of six real DLP records naming a card
+      // policy, this rule read ONE (Mimecast's). Microsoft 365 writes
+      // `SensitiveInformationTypeName: "Credit Card Number"`, Trellix
+      // `ViolatedRuleName`, Google a `rule_name` parameter, Proofpoint `dlp rule=`.
+      // Each of those is the product having found card data and said so, which is
+      // stronger evidence than any phrase a rule could hope for — and the records
+      // that carried them were being reported as Slack sharing.
+      // `polic\\w{0,2}["'=:\\s]` added to the lead-in for the same reason: Forcepoint
+      // writes `policy="PCI - Credit Card Numbers"`, where the product word comes
+      // BEFORE the card words and the reversed clause below could not reach it.
+      { field: "message", operator: "regex", value: "(?i)((\\bDLP\\b|data[\\s_-]?loss|content[\\s_-]?filter|SensitiveInformationTypeName|ViolatedRuleName|rule_name|DlpRuleMatch|polic\\w{0,2}[\"'=:\\s])[^\\n]{0,80}(\\bPAN\\b|\\bPCI\\b|credit[\\s_-]?card|cardholder)|(\\bPAN\\b|\\bPCI\\b|credit[\\s_-]?card|cardholder)[^\\n]{0,80}(\\bDLP\\b|polic|violation|match|ViolatedRuleName|SensitiveInformationType)|\\b(4[0-9]{3}|5[1-5][0-9]{2})[\\s-]?[0-9]{4}[\\s-]?[0-9]{4}[\\s-]?[0-9]{4}\\b)" },
+      // WAS a mail-context condition — `smtp|email|mail|recipient|sender|…`. Two
+      // things were measured wrong with it, in opposite directions:
+      //
+      //   Trellix DLP  {"ViolatedRuleName":"Credit Card Numbers","Action":"Block"}
+      //     — a card policy enforced, with no mail word anywhere, so it MISSED. An
+      //       endpoint DLP block is not a lesser finding than a mail one.
+      //   Google Drive DRIVE_DLP_RULE_TRIGGERED rule_name="Credit cards"
+      //     — matched the mail condition on the four letters in `"actor":{"email":`
+      //       and was reported to the responder as data in an EMAIL. It is a Drive
+      //       external-sharing block.
+      //
+      // So the second condition now asks the question that actually distinguishes a
+      // finding from a log line: did the product STOP it. Every vendor says so in a
+      // word — BlockAccess (M365), Action=Block (Trellix), BLOCK_EXTERNAL_SHARING
+      // (Google), action=blocked (Forcepoint), action=hold (Mimecast),
+      // disposition=quarantine (Proofpoint) — and the two records that must stay
+      // quiet, `action=permitted` and `action=none result=no policy match`, carry
+      // none of them. The rule was renamed to match what it now detects; the
+      // channel is in the event, not in the alert title.
+      //
+      // AND THEN A BLOCK-ONLY LIST TURNED OUT TO BE TOO NARROW, which the efficacy
+      // corpus caught rather than a guess: a real Symantec record reads `DLP policy
+      // PCI cardholder data MATCHED on outbound smtp message id 9f2b to gmail.com,
+      // TLS=none, attachment cards.csv`. The product matched and did not stop it —
+      // monitor mode — so the cards LEFT, in cleartext, to a consumer mailbox. That
+      // is a larger finding than a block, and a rule scoped to blocks had just
+      // dropped it. `match`, `triggered`, `violat` and `incident` are therefore read
+      // too, and the title no longer promises which of the two happened.
+      //
+      // What this condition still carries, and the gate pins: the records where a
+      // card policy is NAMED and nothing was in motion. An administrator running
+      // `Set-DlpCompliancePolicy -Identity "PCI DSS"` names the policy and the card
+      // words and sent nothing at all.
+      { field: "message", operator: "regex", value: "(?i)(\\bblock|\\bquarantin|\\bhold\\b|\\bprevent|\\bden(?:y|ied|ies)\\b|\\breject|\\bdiscard|\\bremediat|force[\\s_-]?encrypt|\\bstripp?ed\\b|\\bmatch\\w{0,2}\\b|\\btriggered\\b|\\bviolat|\\bincident)" },
+      // Last clause added with the action condition: a DLP BLOCK that a human then
+      // waved through is not this finding, it is the control being bypassed, and it
+      // belongs to `DLP Block Overridden by a User`. Without this, one incident
+      // would raise both alerts and the responder would read the override as a
+      // second block. Scoped to the override HAVING HAPPENED — `DlpRuleUndo`,
+      // `Action=Override` — and not to the word appearing: `override=denied` is a
+      // block that held, and this rule is still the right alert for it, while
+      // `override=accepted` beside `action=blocked` — the shape a proxy writes when a
+      // user clicks through its own block page — is the bypass, and only the second
+      // clause separates those two. The first mutation pass showed that: deleting the
+      // override clauses left the gate GREEN, because the record it was tested on
+      // (`DlpRuleUndo`, carrying no action word at all) was being stopped by the
+      // action condition instead, and the real both-words-present shape went untested.
+      //
+      // The last four clauses were added after the decoys were probed, not guessed:
+      // `\bquarantin` in the action condition is satisfied by every record in a
+      // quarantine's LIFECYCLE, so the daily `quarantine digest`, a message
+      // `quarantine expired … action=auto-delete` and a pending release request all
+      // raised this CRITICAL a second and third time for one block that had already
+      // alerted. None of them is a new transfer being stopped.
+      { field: "message", operator: "not_regex", value: "(?i)(no[\\s_-]polic\\w{0,4}[\\s_-]?match|no[\\s_-]violation|nothing[\\s_-]?match|scan[\\s_-]?complet\\w{0,3}[^\\n]{0,40}\\bno\\b|permitted and delivered|\\bdelivered\\b[^\\n]{0,20}\\bclean\\b|DlpRuleUndo|\\boverr(?:idden|ode)\\b|action[\"':=\\s]{1,4}\"?overr|overr\\w{0,4}[\\s_=:\"'-]{0,3}(?:accept|allow|approv|grant|success)|\\bdigest\\b|\\bexpire[sd]?\\b|auto[\\s_-]?delet|releas\\w{0,2}[\\s_=:\"'-]{0,3}(?:request|pending))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Compliance",
-    alertTitle: "Credit Card Data in Unencrypted Email",
+    alertTitle: "Payment Card Data Caught Leaving by DLP",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1048"],
   },

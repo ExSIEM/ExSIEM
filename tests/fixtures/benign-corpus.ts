@@ -2617,4 +2617,18 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"eventtype": "authentication", "factor": "duo_push", "result": "success", "reason": "user_approved", "username": "user{i}", "access_device": {"ip": "10.0.0.{i}"}}` },
   { id: "mail-list-dkim-fail-spf-pass", bucket: "clean", why: "A MAILING LIST rewrites the body so DKIM breaks, while its own SPF passes. DMARC can fail here on perfectly ordinary mail.",
     line: `<22>Oct 02 09:19:30 mx1 postfix/cleanup[221{i}]: 4B2C3: Authentication-Results: mx.contoso.com; spf=pass smtp.mailfrom=bounces@lists.example; dkim=fail header.d=contoso.com; dmarc=fail action=none header.from=contoso.com` },
+  // DLP inspects everything and logs every inspection. The verdict is the finding;
+  // the inspection is not. These five are what a DLP product writes all day.
+  { id: "dlp-forcepoint-upload-permitted", bucket: "clean", why: "An upload the DLP product PERMITTED, matching no policy. The card rule now requires the product to have stopped the transfer, and this is the record that says it did not.",
+    line: `<13>Oct 03 09:1{i}:00 fp1 forcepoint: user=bnorm{i}@corp.example action=permitted policy="none" severity=info destination=sharepoint transaction=upload incidents=0` },
+  { id: "dlp-mimecast-scan-no-match", bucket: "clean", why: "A completed DLP scan that matched NOTHING, which still names the policy it checked against — the card policy among them.",
+    line: `<13>Oct 03 09:1{i}:00 mim1 mimecast: DLP scan complete policy="Credit Card" action=none sender=bnorm{i}@corp.example result=no policy match` },
+  { id: "dlp-release-digest", bucket: "clean", why: "The daily quarantine DIGEST, which OFFERS release and performs none. `release` appears in it, so the override rule must read the action and not the noun.",
+    line: `<13>Oct 03 09:2{i}:00 mim1 mimecast: DLP quarantine digest sent to bnorm{i}@corp.example messages=3 release request pending policy="Credit Card"` },
+  { id: "dlp-quarantine-expired", bucket: "clean", why: "A held message EXPIRING out of quarantine. The data did not move, which is the opposite of an override.",
+    line: `<13>Oct 03 09:3{i}:00 mim1 mimecast: DLP quarantine expired messageId=<exp{i}@corp> policy="Credit Card" action=auto-delete sender=bnorm{i}@corp.example` },
+  { id: "dlp-policy-configured", bucket: "clean", why: "An administrator CONFIGURING the card DLP policy. It names the policy and the card words and nothing was sent — found by mutating the card rule's action condition away and watching which records had been passing for the wrong reason.",
+    line: `<14>Oct 03 09:5{i}:00 exo01 audit: Set-DlpCompliancePolicy -Identity "PCI DSS" -Mode Enable by admin{i}@corp.example` },
+  { id: "dlp-override-denied", bucket: "policy", why: "A user asking to override a DLP block and being REFUSED. `Payment Card Data Matched by DLP` fires here BY DESIGN — card data really was stopped — which is why this sits in the policy bucket. What must not fire is `DLP Block Overridden by a User`: the control held, and reporting a refused override as a bypass would alert on the policy working.",
+    line: `<13>Oct 03 09:4{i}:00 fp1 forcepoint: DLP user=bnorm{i}@corp.example action=blocked policy="PCI - Credit Card Numbers" override=denied severity=high transaction=upload incidents=1` },
 ];

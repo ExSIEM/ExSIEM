@@ -24769,6 +24769,180 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 921. Six vendors stop card data; the library read one of them ────────────
+//
+// Nine real DLP records from six products were probed against the whole library
+// BEFORE any edit. The result, in full:
+//
+//   M365 DlpRuleMatch, PCI policy, BlockAccess  → "Slack DLP: Sensitive Data Shared"
+//   Trellix ViolatedRuleName=Credit Card Numbers → "Slack DLP: Sensitive Data Shared"
+//   M365 DlpRuleUndo, Actions=["Override"]       → "Slack DLP: Sensitive Data Shared"
+//   Google DRIVE_DLP_RULE_TRIGGERED              → nothing
+//   Proofpoint dlp rule="PCI" quarantine         → nothing
+//   Forcepoint action=blocked policy="PCI …"     → a generic exfiltration rule
+//   Mimecast action=hold policy="Credit Card"    → the card rule (the one correct hit)
+//   "DLP Policy Triggered - Credit Card Numbers in Email"  → fired on none of them
+//
+// Three defects, and each is gated below: a rule named for Slack claiming every
+// vendor's DLP verdict, a card rule that required a mail word (so endpoint DLP
+// missed and a Drive share matched on the letters in `"actor":{"email":`), and a
+// five-chain prose rule covering the one finding nobody owned — the block a human
+// UNDOES, after which the "stopped" alert is no longer true.
+{
+  const compile921 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `921: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `921: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const card = compile921("server/rules/pack12-insider-threat-advanced.ts", "Payment Card Data Matched by DLP");
+  const undo = compile921("server/rules/pack06-supply-chain-third-party-risk.ts", "DLP Block Overridden by a User");
+  const slack = compile921("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts", "Slack DLP: Sensitive Data Shared");
+
+  // THE PARSER FIRST. Forcepoint's record is nothing BUT its policy name, and the
+  // message template was composing it away: `[forcepoint] user=… url= cat=
+  // action=blocked` reached the responder with no mention of what was stopped.
+  {
+    const fp = read("server/parsers/pack17-batch-15-json-parsers.ts");
+    const at = fp.indexOf("export function parseForcepointWeb");
+    const blk = fp.slice(at, fp.indexOf("export function", at + 40));
+    ok(/policy="\$\{policy\}"/.test(blk) || /policy=\$\{/.test(blk),
+      "921: the Forcepoint parser carries the POLICY NAME into the message it composes");
+    ok(/dlpBits/.test(blk) && /message: `\[forcepoint\][^`]*dlpBits/.test(blk),
+      "921: …and the message template actually appends it, rather than computing it and dropping it");
+  }
+
+  // EVERY VENDOR'S WAY OF SAYING IT STOPPED CARD DATA.
+  for (const [line, want, why] of [
+    ['{"Operation":"DlpRuleMatch","Workload":"Exchange","PolicyDetails":[{"PolicyName":"PCI DSS","Rules":[{"RuleName":"Credit Card Number","Actions":["BlockAccess"]}]}]}', true,
+      "Microsoft 365 blocking card data out of Exchange"],
+    ['{"IncidentId":9931,"ViolatedRuleName":"Credit Card Numbers","UserName":"jdoe","Action":"Block","ProductName":"Trellix DLP"}', true,
+      "…and Trellix ENDPOINT DLP, whose record carries no mail word at all and was therefore missed"],
+    ['{"name":"DRIVE_DLP_RULE_TRIGGERED","parameters":[{"name":"rule_name","value":"Credit cards"},{"name":"triggered_actions","value":"BLOCK_EXTERNAL_SHARING"}]}', true,
+      "…and Google Drive refusing the external share"],
+    ['[forcepoint] user=jdoe@corp.example action=blocked policy="PCI - Credit Card Numbers" transaction=upload', true,
+      "…and Forcepoint, where `policy=` precedes the card words so only the lead-in clause can reach it"],
+    ['proofpoint: dlp rule="PCI" disposition=quarantine sender=jdoe@corp.example rcpt=buyer@vendor.example', true,
+      "…and Proofpoint quarantining the message"],
+    ['mimecast: DLP policy="Credit Card" action=hold sender=jdoe@corp.example recipient=buyer@vendor.example', true,
+      "…and Mimecast holding it"],
+    // THE RECORD THAT CAUGHT A BLOCK-ONLY RULE BEING TOO NARROW, and the efficacy
+    // corpus caught it rather than a guess: the product MATCHED and did not stop it,
+    // so the cards left in cleartext to a consumer mailbox. Monitor mode is a larger
+    // finding than a block, and a rule scoped to blocks had just dropped it.
+    ["symantec: DLP policy PCI cardholder data matched on outbound smtp message id 9f2b to gmail.com, TLS=none, attachment cards.csv", true,
+      "…and a DLP in MONITOR mode, which matched the card policy and let the message go"],
+    // THE RECORDS THE ACTION CONDITION IS FOR. DLP inspects everything and logs every
+    // inspection; without this condition the rule reports each inspection as a loss.
+    ['[forcepoint] user=bnorm@corp.example action=permitted policy="none" transaction=upload incidents=0', false,
+      "an upload the product PERMITTED, which matched no policy"],
+    ['mimecast: DLP scan complete policy="Credit Card" action=none result=no policy match', false,
+      "…and a completed scan that matched NOTHING, which still names the card policy it checked"],
+    // THE RECORDS THE LIFECYCLE CLAUSES ARE FOR, all three measured firing before
+    // they were added: `\\bquarantin` is in every record a quarantine ever writes.
+    ['mimecast: DLP quarantine digest sent to bnorm@corp.example messages=3 release request pending policy="Credit Card"', false,
+      "…and the daily quarantine DIGEST, which performs nothing"],
+    ['mimecast: DLP quarantine expired messageId=<x@corp> policy="Credit Card" action=auto-delete', false,
+      "…and a held message expiring, where the data never moved"],
+    // THE RECORD THE ACTION CONDITION IS REALLY FOR, after the first mutation pass
+    // showed the two above were being stopped by the first condition and the negation
+    // instead. An administrator EDITING the card DLP policy names the policy and the
+    // card words and nothing was stopped, because nothing was sent.
+    ['Set-DlpCompliancePolicy -Identity "PCI DSS" -Mode Enable by admin@corp.example', false,
+      "…and an administrator configuring the card DLP policy, where nothing was sent at all"],
+    // THE RECORD THE OVERRIDE CLAUSE IS FOR: one incident, two alerts, and the second
+    // one saying "stopped" about a transfer that went through. It has to carry BOTH
+    // words — the block and the override — or the action condition stops it first and
+    // the clause under test is never exercised. A proxy's own block page, clicked
+    // through, is exactly that shape.
+    ['forcepoint: DLP user=jdoe@corp.example action=blocked policy="PCI - Credit Card Numbers" override=accepted user_justification="business need"', false,
+      "…and a block the user clicked through, which belongs to the override rule and is not a second block"],
+    ['{"Operation":"DlpRuleUndo","Workload":"Exchange","PolicyDetails":[{"PolicyName":"PCI DSS","Rules":[{"RuleName":"Credit Card Number","Actions":["Override"]}]}]}', false,
+      "…and Microsoft's own undo operation, which carries no action word and is stopped twice over"],
+    // AND THE OTHER DIRECTION: a REFUSED override is a block that held, so this rule
+    // is still the right alert for it. A negation on the word alone would lose it.
+    ['forcepoint: DLP user=jdoe@corp.example action=blocked policy="PCI - Credit Card Numbers" override=denied incidents=1', true,
+      "…while a REFUSED override still fires, because card data really was stopped"],
+  ] as Array<[string, boolean, string]>) {
+    ok(card.fires(line) === want, `921: the card-DLP rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE CONTROL BEING BYPASSED — the finding the corpus showed nobody owned.
+  for (const [line, want, why] of [
+    ['{"Operation":"DlpRuleUndo","Workload":"Exchange","UserId":"admin@corp.example","PolicyDetails":[{"PolicyName":"PCI DSS","Rules":[{"Actions":["Override"]}]}]}', true,
+      "Microsoft 365's own operation for an overridden DLP block"],
+    ['mimecast: DLP policy="Credit Card" action=release released by admin@corp.example reason="false positive reported"', true,
+      "…and a held message released from quarantine by an administrator"],
+    ['forcepoint: DLP incident=9931 user=jdoe@corp.example action=released user_justification="business need"', true,
+      "…and a user typing a justification at the prompt and going ahead"],
+    ['forcepoint: DLP user=jdoe@corp.example action=blocked policy="PCI - Credit Card Numbers" override=accepted user_justification="business need"', true,
+      "…and a proxy block page the user clicked through, which is the same event from the other side"],
+    // THE RECORD THE UNDOING CONDITION IS FOR, and the first mutation pass found this
+    // one missing: every quiet case above is stopped by the negation or by the DLP
+    // context, so deleting the undoing condition outright left the gate GREEN. An
+    // ordinary DLP BLOCK is the record that distinguishes it — the control working is
+    // not the control being bypassed, and it has its own alert.
+    ['mimecast: DLP policy="Credit Card" action=hold sender=jdoe@corp.example recipient=buyer@vendor.example', false,
+      "an ordinary DLP block, which is the control working and belongs to the card rule"],
+    // THE RECORDS THE NEGATION IS FOR. Mimecast uses `release` for the action AND for
+    // the digest that merely offers it, so the positive matches all three of these.
+    ['mimecast: DLP quarantine digest sent to bnorm@corp.example messages=3 release request pending', false,
+      "the digest that OFFERS a release and performs none"],
+    ['mimecast: DLP quarantine expired messageId=<x@corp> policy="Credit Card" action=auto-delete', false,
+      "…and a quarantine expiring, where nothing was released"],
+    ['forcepoint: DLP user=jdoe@corp.example action=blocked policy="PCI - Credit Card Numbers" override=denied', false,
+      "…and an override the product REFUSED, which is the control holding"],
+    // The DLP context is required in its own condition: `override` and `release` on
+    // their own belong to half the software ever written.
+    ["Set-Mailbox -Identity jdoe@contoso.com -ForwardingSmtpAddress smtp:archive@contoso.com by admin", false,
+      "an ordinary administrative change with no DLP context"],
+    ["kubectl rollout undo deployment/web -n prod by jdoe", false,
+      "…and a deployment rollback, which is an `undo` and nothing to do with data loss"],
+  ] as Array<[string, boolean, string]>) {
+    ok(undo.fires(line) === want, `921: the DLP-override rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // AND THE RULE NAMED FOR SLACK STOPS CLAIMING OTHER PRODUCTS' RECORDS. Two of its
+  // branches — `credit.*card.*DLP` and a bare `type.*dlp_violation` — name no
+  // product, and `credit card` sits beside `dlp` in most DLP verdicts ever written.
+  ok(slack.fires('slack: type=dlp_violation channel_id=C123 user=jdoe file=cards.csv rule="Credit Card"'),
+    "921: the Slack DLP rule still fires on a SLACK DLP violation, which is its subject");
+  for (const [line, why] of [
+    ['{"Operation":"DlpRuleMatch","Workload":"Exchange","PolicyDetails":[{"PolicyName":"PCI DSS","Rules":[{"RuleName":"Credit Card Number","Actions":["BlockAccess"]}]}]}',
+      "an Exchange DLP block, which it was reporting as sensitive data shared in a Slack channel"],
+    ['{"IncidentId":9931,"ViolatedRuleName":"Credit Card Numbers","UserName":"jdoe","Action":"Block","ProductName":"Trellix DLP"}',
+      "…and a Trellix endpoint incident"],
+    ['{"Operation":"DlpRuleUndo","Workload":"Exchange","PolicyDetails":[{"PolicyName":"PCI DSS","Rules":[{"Actions":["Override"]}]}]}',
+      "…and an administrator overriding an Exchange block, which is a bypass and not a share"],
+  ] as Array<[string, string]>) {
+    ok(!slack.fires(line), `921: …and stays quiet on ${why}`);
+  }
+
+  // Both renames are DECLARED, so the existing rows keep their ids and their alert
+  // history instead of being orphaned.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    ok(/"Credit Card Data in Unencrypted Email": "Payment Card Data Matched by DLP"/.test(oob),
+      "921: the card rule's rename is declared in RETIRED_RULE_NAMES");
+    ok(/"DLP Policy Triggered - Credit Card Numbers in Email": "DLP Block Overridden by a User"/.test(oob),
+      "921: …and so is the prose rule's rename onto the override finding");
+    ok(!rules.includes('name: "Credit Card Data in Unencrypted Email"')
+      && !rules.includes('name: "DLP Policy Triggered - Credit Card Numbers in Email"'),
+      "921: …with both old names gone from the packs");
+    const bl = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
+    ok(bl !== null && Number(bl[1]) <= 316,
+      `921: …and the prose-chain baseline came down, because the five-chain rule left the class  [${bl?.[1] ?? "absent"}]`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

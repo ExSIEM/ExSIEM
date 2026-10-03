@@ -23,7 +23,13 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch. Two left the class — the first-time-country rule and
+// The count as of this batch. One left the class — "DLP Policy Triggered - Credit
+// Card Numbers in Email", five wildcard chains that fired on none of nine real DLP
+// records from six vendors. It was not rewritten as a card rule, which would have
+// duplicated one that works; it was moved onto the finding the same corpus showed
+// nobody owned — the DLP block a human UNDOES.
+//
+// Before that, in 2.1355.0: two left the class — the first-time-country rule and
 // the device-compliance rule, both rewritten from questions about HISTORY (which
 // this engine keeps none of) onto the verdict the identity provider publishes — and
 // one more prose rule was withdrawn as a duplicate of coverage that already works.
@@ -61,7 +67,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 317;
+const BASELINE = 316;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

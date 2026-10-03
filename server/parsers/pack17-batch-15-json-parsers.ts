@@ -1272,12 +1272,34 @@ export function parseForcepointWeb(line: string): NormalizedLog | null {
   const cat = line.match(/\bcategory="?([^"\s,]+)"?/i)?.[1];
   const action = line.match(/\baction=(\S+)/i)?.[1];
   const isDeny = /denied|blocked|quarantine/i.test(action || "");
+  // The POLICY NAME is the whole content of a Forcepoint DLP record and this
+  // template was dropping it. Measured on a real blocked upload —
+  //   forcepoint: user=jdoe@… action=blocked policy="PCI - Credit Card Numbers"
+  //   severity=high destination=webmail transaction=upload incidents=1
+  // — the composed message read `[forcepoint] user=jdoe@… url= cat= action=blocked`,
+  // so the one fact a responder needs (what was stopped, and why) survived only in
+  // the raw line, and the record reached no card rule: `policy=` precedes `PCI` in
+  // the text, and the card rule's ordered pattern had nothing to match. Carrying the
+  // policy and the transaction forward costs nothing and makes the alert readable.
+  // `_kvq` and nothing else: it takes a quoted value whole and a bare one to the
+  // next whitespace, and a hand-rolled `([^\s,]+)` fallback beside it is the exact
+  // defect gate 3dx exists for — `policy="PCI - Credit Card Numbers"` captured as
+  // `"PCI`, which is not a shortened policy name but a different one. The gate
+  // caught the fallback the moment it was written.
+  const policy = _kvq(line, "policy");
+  const transaction = _kvq(line, "transaction");
+  const destination = _kvq(line, "destination");
+  const dlpBits = [
+    policy && policy.toLowerCase() !== "none" ? `policy="${policy}"` : "",
+    transaction ? `transaction=${transaction}` : "",
+    destination ? `destination=${destination}` : "",
+  ].filter(Boolean).join(" ");
   return {
     timestamp: new Date(),
     source: "forcepoint",
     level: isDeny ? "warn" : "info",
     category: "web-security",
-    message: `[forcepoint] user=${user || ""} url=${url || ""} cat=${cat || ""} action=${action || ""}`,
+    message: `[forcepoint] user=${user || ""} url=${url || ""} cat=${cat || ""} action=${action || ""}${dlpBits ? " " + dlpBits : ""}`,
     user: safeUser(user),
     action: isDeny ? "deny" : "allow",
     rawLine: line,

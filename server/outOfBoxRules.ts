@@ -136,6 +136,29 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1356.0 ─────────────────────────────────────────────────────────────
+  // RENAMED, both of them, after nine real DLP records from six vendors were probed
+  // against the whole library and the library got all nine wrong.
+  //
+  // "Credit Card Data in Unencrypted Email" required a mail word. It therefore MISSED
+  // a Trellix endpoint record whose only text is `ViolatedRuleName=Credit Card
+  // Numbers, Action=Block`, and it matched a Google DRIVE record on the four letters
+  // in `"actor":{"email":` — reporting a Drive sharing block as data in an email. The
+  // rule now asks whether a card policy was MATCHED on data in motion — which every
+  // vendor states, and which a permitted transfer under no policy, a quarantine's
+  // lifecycle records and an administrator editing the policy do not — and the name no
+  // longer promises a channel the evidence does not carry. Nor does it promise a
+  // block: a real Symantec record matches the card policy and lets the message go,
+  // which is the worse outcome of the two.
+  "Credit Card Data in Unencrypted Email": "Payment Card Data Matched by DLP",
+  // "DLP Policy Triggered - Credit Card Numbers in Email" was five wildcard prose
+  // chains and fired on none of the nine. Rewriting it as a card rule would have
+  // duplicated the rule above, so it was moved onto the finding the corpus showed
+  // nobody owned: the DLP block a human UNDID. Microsoft 365 writes `DlpRuleUndo`
+  // with `Actions:["Override"]`, Mimecast releases the held message, Forcepoint logs
+  // `action=released` — and before this release the only rule that read any of them
+  // was the Slack DLP rule, which called an Exchange override a Slack channel share.
+  "DLP Policy Triggered - Credit Card Numbers in Email": "DLP Block Overridden by a User",
   // ── 2.1355.0 ─────────────────────────────────────────────────────────────
   // "Continuous Verification Failed - Risk Score Spike" — WITHDRAWN. A numeric
   // risk score nothing logs in those words and this product does not compute, and

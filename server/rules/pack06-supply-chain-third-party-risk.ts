@@ -770,17 +770,47 @@ export const RULES_PACK06: SeedRule[] = [
     mitreTechniqueIds: ["T1213.003"],
   },
   {
-    name: "DLP Policy Triggered - Credit Card Numbers in Email",
-    description: "Detects DLP policy trigger for credit card numbers found in outbound email.",
+    name: "DLP Block Overridden by a User",
+    description: "A data-loss-prevention block was undone — overridden at the prompt, released from quarantine or hold, or reported as a false positive — so data a policy refused left anyway. This is the control being bypassed, which no other rule in the library covers, and it is the step a responder has to see because the matching block alert says 'stopped' and is no longer true.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DLP.*credit.*card.*email|PAN.*number.*email.*trigger|credit.*card.*outbound.*email.*block|DLP.*policy.*card.*number.*detect|O365.*DLP.*credit.*card)" },
+      // WHAT THIS REPLACED: `DLP.*credit.*card.*email`, `PAN.*number.*email.*trigger`,
+      // `credit.*card.*outbound.*email.*block`, `DLP.*policy.*card.*number.*detect`,
+      // `O365.*DLP.*credit.*card` — five wildcard chains, each requiring a product to
+      // write three chosen words in one chosen order. Probed against nine real DLP
+      // records from six vendors, this rule fired on none of them, and the card-policy
+      // records it was meant for are read by `Payment Card Data Matched by DLP`, so
+      // rewriting it as a card rule would have duplicated a rule that works.
+      //
+      // The unowned finding in the same corpus is the OVERRIDE. Microsoft 365 writes a
+      // separate operation for it:
+      //
+      //   {"Operation":"DlpRuleUndo","Workload":"Exchange","UserId":"admin@corp.example",
+      //    "PolicyDetails":[{"PolicyName":"PCI DSS","Rules":[{"Actions":["Override"]}]}]}
+      //
+      // — and nothing in the library read it except the Slack DLP rule, which called it
+      // sensitive data shared in a Slack channel. The other products name it too:
+      // Mimecast releases a held message, Forcepoint logs `action=released`, Symantec
+      // and Zscaler write a justification the user typed at the prompt.
+      //
+      // Both conditions are required: the DLP context AND the undoing. `release` and
+      // `override` on their own belong to half the software ever written.
+      { field: "message", operator: "regex", value: "(?i)(\\bDLP\\b|DlpRule|data[\\s_-]?loss|ViolatedRuleName|SensitiveInformationType|content[\\s_-]?filter|\\bquarantine\\b|\\bpolicy[\\s_-]?violation|\\bincident[\\s_-]?id)" },
+      { field: "message", operator: "regex", value: "(?i)(DlpRuleUndo|\\boverr(?:ide|idden|ode)\\b|\\bbypass(?:ed)?\\b|user[\\s_-]?justification|\\bjustification[\"':=\\s]|false[\\s_-]?positive[\\s_-]?(?:report|submit)|action[\"':=\\s]{1,4}\"?releas|\\breleased[\\s_-]?(?:by|from)\\b|releas\\w{0,2}[\\s_-]?from[\\s_-]?(?:quarantine|hold)|\\bundo\\b)" },
+      // A quarantine EXPIRING, a scheduled digest and an administrator deleting the
+      // held copy are not an override — the data did not move. Measured on Mimecast's
+      // own vocabulary, which uses `release` for both the action and the daily digest
+      // that merely offers it.
+      // The separator class matters and was measured: a product writes
+      // `override=denied`, not `override denied`, and a not_regex that only allowed
+      // whitespace would have let a REFUSED override through as a bypass.
+      { field: "message", operator: "not_regex", value: "(?i)(releas\\w{0,2}[\\s_=:\"'-]{0,3}(?:request|digest|pending|denied|refus)|\\bexpire|auto[\\s_-]?delet|\\bnot[\\s_-]?releas|overr\\w{0,4}[\\s_=:\"'-]{0,3}(?:denied|refus|not[\\s_-]?permitted|disabled|unavailable|false))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Exfiltration",
-    alertTitle: "DLP - Credit Card Numbers Detected in Outbound Email",
+    alertTitle: "DLP Block Overridden — Data Left Anyway",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1048"],
   },
