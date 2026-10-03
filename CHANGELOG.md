@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1359.0] - 2026-10-03
+
+### Fixed
+- **The outcome column was empty on records whose own action stated the verdict.** 145 of the corpus's 175 authentication records carried no `outcome` while their action said `sign_in_failure`, `sign_in_success`, `login_success`, `login_failed`, `user_approved`, `user_denied`, `fail` or `block`. Derived centrally now, in two tiers: an action that **names** the outcome (a `success`/`failure`/`failed` token, `fail`, `login_failed`) needs no category guard, because those words are the outcome whatever the event was about; the allow/deny family applies **only** to an authentication record, where "the authentication was denied" is unambiguously a failed authentication. ECS `event.outcome` goes from 219 records to 351, and authentication records without an outcome from 145 of 175 to 38.
+
+### Refused, deliberately
+- `challenge`, because an MFA prompt is not terminal — the authentication has not finished. `detect`, `quarantine`, `deliver` and `teardown`, which describe what the product *did*. An operation name (`UserLoggedIn`, `FileDownloaded`, `POST`). A risk signal (`risky_sign_in_atrisk` — a risky sign-in that succeeded is still a success). And the allow/deny family outside authentication: a firewall that blocks a packet performed its job successfully **and** the connection failed, and ECS does not say which one `event.outcome` means, so a firewall deny still carries none. A stated outcome is never re-decided.
+
+### Measured, not fixed
+- The shipped brute-force and password-spray rules match a message regex — `(?i)(\bfailed|\binvalid|\bincorrect)\s+(\blogin|\blogon|\bauth|\bpassword)` — that requires those words adjacent and in that order. Of the 134 corpus records that state an authentication failure, it matches **nine**: Azure AD writes "FAILED sign-in", Okta "INVALID_CREDENTIALS", Keycloak "LOGIN_ERROR", Duo "Duo denied", radiusd "Login incorrect". 118 of those 134 now carry `outcome=failure`, so the structured question is answerable — but changing a shipped threshold rule's conditions requires `tools/bench-threshold-false-positives.ts`, which writes real `security_logs` rows and needs a live database. Both numbers are pinned in the gate so the gap cannot widen quietly.
+
+### Testing
+- `tests/the-verdict-reaches-the-column-that-answers-did-it-work.test.ts` — 58 assertions across both tiers, the refusals (including the firewall half, which is the important one), the no-overwrite guard, two end-to-end records, and a corpus sweep that checks **every** derived outcome against the words in its own message: zero contradictions. Shown to fail five ways, each reintroduced alone.
+- Blast radius: 124 records, every one an absent value becoming `success` (37) or `failure` (87); nothing overwritten and no other field touched.
+
 ## [2.1358.0] - 2026-10-03
 
 ### Fixed
