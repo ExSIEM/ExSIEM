@@ -588,16 +588,39 @@ function resolveUrl(raw: Record<string, unknown>): NormalizedPayload["url"] {
   const original = str(pick(raw, I["url.original"]));
   if (!original) return undefined;
   if (original.length > 8000) return { original: original.slice(0, 8000) };
+  // A schemeless value was turned into `http://placeholder${original}` so that
+  // `new URL()` would accept it and the fake host could be recognised and
+  // dropped. That only works when the value starts with `/`. A WAF states the
+  // request as HOST plus path — Incapsula sends `www.example.com/login.php` —
+  // and concatenation then produced the host `placeholderwww.example.com`,
+  // which went into `url.domain`: a hostname that exists nowhere, in the column
+  // a domain blocklist, a threat-intel lookup and every "requests to <domain>"
+  // rule reads. A fabricated domain is worse than an absent one, because a
+  // lookup against it silently finds nothing instead of nothing being asked.
+  //
+  // Separate the two shapes instead of papering over both. A leading `/` is a
+  // path and gets the placeholder host; a hostname-shaped first segment is a
+  // host and gets a bare `http://`; anything else — a Windows path misfiled as
+  // a URL, a bare token — derives nothing at all rather than a guess.
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(original);
+  const looksHostFirst = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?(?::\d{1,5})?(?:[/?#]|$)/.test(original)
+    && /^[^/?#]*\./.test(original);
+  const base = hasScheme ? original
+    : original.startsWith("/") ? `http://placeholder${original}`
+    : looksHostFirst ? `http://${original}`
+    : undefined;
+  if (!base) return { original };
   try {
-    const base = original.startsWith("http") ? original : `http://placeholder${original}`;
     const parsed = new URL(base);
     return {
       original,
-      full: original.startsWith("http") ? original : undefined,
+      // `full` and `scheme` say what the RECORD stated, so neither is invented
+      // for a value that named no scheme.
+      full: hasScheme ? original : undefined,
       domain: parsed.hostname !== "placeholder" ? parsed.hostname : undefined,
       path: parsed.pathname !== "/" ? parsed.pathname : undefined,
       query: parsed.search ? parsed.search.slice(1) : undefined,
-      scheme: original.startsWith("http") ? parsed.protocol.replace(":", "") : undefined,
+      scheme: hasScheme ? parsed.protocol.replace(":", "") : undefined,
       port: parsed.port ? parseInt(parsed.port, 10) : undefined,
     };
   } catch {

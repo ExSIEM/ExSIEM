@@ -17,6 +17,31 @@ import { _houseCategory } from "./pack18-pingone";
 import { canonicalObjectIdentity } from "../lib/objectIdentity";
 
 
+/**
+ * Application-layer protocol names, which CEF's `app=` extension is DEFINED to
+ * carry ("Application level protocol, example values are HTTP, HTTPS, SSHv2,
+ * Telnet, POP, IMAP, IMAPS") and which vendors also use it against — McAfee
+ * Endpoint Security sends `app=chrome.exe`.
+ *
+ * A pass-list of protocols rather than a guess at what a program looks like: a
+ * value IN this set is certainly not an installed program, and everything else
+ * is left alone. That direction matters — a new protocol nobody listed here
+ * lands in `application` as it does today, which is the behaviour being
+ * narrowed, not a new way to be wrong.
+ */
+const _CEF_APP_PROTOCOLS = new Set([
+  "http", "https", "http/2", "h2", "quic", "ftp", "ftps", "sftp", "tftp", "ssh", "sshv2",
+  "telnet", "smtp", "smtps", "pop", "pop3", "pop3s", "imap", "imaps", "ldap", "ldaps",
+  "dns", "dhcp", "ntp", "snmp", "smb", "smb2", "cifs", "nfs", "rdp", "vnc", "sip", "rtp",
+  "mysql", "mssql", "oracle", "postgres", "postgresql", "redis", "mongodb", "kerberos",
+  "radius", "tacacs", "icmp", "tcp", "udp", "tls", "ssl", "ipsec", "pptp", "l2tp",
+]);
+function _cefProgram(v: string | undefined): string | undefined {
+  const s = typeof v === "string" ? v.trim() : "";
+  if (!s) return undefined;
+  return _CEF_APP_PROTOCOLS.has(s.toLowerCase()) ? undefined : s;
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // 1. CEF (Common Event Format)
 //    CEF:Version|Device Vendor|Device Product|Device Version|Signature ID|Name|Severity|Extension
@@ -73,6 +98,59 @@ export function parseCEF(line: string): NormalizedLog | null {
   const cefFilePath = cefFilePathRaw && /^(?:[A-Za-z]:[\\/]|[\\/]{1,2}|\.{1,2}[\\/])/.test(cefFilePathRaw)
     ? cefFilePathRaw
     : undefined;
+
+  // The rest of CEF's detection surface, which this lane spent on prose.
+  //
+  // `deviceProcessName` and `fname` were appended to the MESSAGE STRING
+  // (`process=excel.exe file=setup.exe`) and set nowhere structured, and
+  // `request`, `requestMethod`, `requestClientApplication` and `duser` were not
+  // read at all — so of the twelve detection extensions the ArcSight dictionary
+  // defines for these fields, ten reached no column a filter, a grouping or a
+  // rule can use. Same defect as parseElasticECS one release ago, in the other
+  // encoding lane: the substance in a sentence an analyst can read and nothing
+  // can match.
+  //
+  // Each key below is the dictionary's own name for that field, so this is
+  // reading a specification rather than guessing spellings. What the corpus
+  // actually carries, measured over its 26 CEF lines: fname 5 (all file names),
+  // request 3, requestMethod 3, requestClientApplication 1 ("Mozilla/5.0"),
+  // deviceProcessName 1 ("excel.exe"), duser 3.
+  //
+  // REFUSED, with the corpus as the evidence rather than a reading of the spec:
+  //   - `externalId` is NOT read as eventId. The dictionary calls it "the ID
+  //     used by the originating device", and the three real values are 305122,
+  //     123456 and 98 — vendor record ids, not the Windows event codes rules
+  //     match on. A record id in EventID is a confident wrong value in a column
+  //     with a small known vocabulary.
+  //   - `dproc` (destination process) is not read either. There is no column
+  //     that means "the process acted upon", and filing it as processName would
+  //     name the wrong process on exactly the records that carry both.
+  const cefSrcUser = extensions.suser ?? extensions.sourceUserName;
+  const cefDstUser = extensions.duser ?? extensions.destinationUserName;
+  const cefDetection: Record<string, string | number> = {};
+  const cefPut = (k: string, v: string | undefined, cap: number): void => {
+    const s = typeof v === "string" ? v.trim() : undefined;
+    if (s) cefDetection[k] = s.slice(0, cap);
+  };
+  // `deviceProcessName` is the dictionary's "process name associated with the
+  // event" and `sproc` the source process. Neither is filed as `application`
+  // as well: the producing program and the process a rule matches on are two
+  // columns, and one value cannot honestly fill both.
+  cefPut("processName", extensions.deviceProcessName ?? extensions.sproc, 300);
+  cefPut("fileName", extensions.fname ?? extensions.fileName, 128);
+  cefPut("requestUrl", extensions.request ?? extensions.requestUrl, 500);
+  cefPut("userAgent", extensions.requestClientApplication, 300);
+  // `duser` is the TARGET only when the record also names a source user. Three
+  // real records settle it: Imperva sends `duser=SVC_REPORTING` with no suser
+  // and FortiGate `duser=jdoe` with none — there the destination user is the
+  // actor, and it already feeds the `user` column. Forcepoint DLP sends
+  // `suser=hthomas@example.com duser=partner@vendor.example`, where duser is
+  // the recipient the data went to. Filing duser as the target unconditionally
+  // would state the actor twice and leave the first two records with a
+  // "target" that is simply themselves.
+  if (cefSrcUser) cefPut("targetUser", cefDstUser, 128);
+  const cefMethod = extensions.requestMethod?.trim();
+  if (cefMethod && /^[A-Za-z]{3,10}$/.test(cefMethod)) cefDetection.httpMethod = cefMethod.toUpperCase();
 
   // Collect any file hashes that the device emits as named CEF extensions.
   // Different vendors use different keys: fileHash (Palo Alto), oldFileHash,
@@ -165,8 +243,8 @@ export function parseCEF(line: string): NormalizedLog | null {
     // The parser is the only place that holds the unescaped form, and parser
     // fields win the merge — so without this the correct value existed for one
     // function call and was then overwritten by the doubled one.
-    fields: (m[5] || cefFilePath)
-      ? { ...(m[5] ? { signatureId: m[5] } : {}), ...(cefFilePath ? { filePath: cefFilePath } : {}) }
+    fields: (m[5] || cefFilePath || Object.keys(cefDetection).length)
+      ? { ...cefDetection, ...(m[5] ? { signatureId: m[5] } : {}), ...(cefFilePath ? { filePath: cefFilePath } : {}) }
       : undefined,
     // v13 QA #2: CEF Name (m[6]) is a SHORT label like "Traffic" or "Threat".
     // The actual evidence — "C2 beaconing detected to 1.2.3.4" — lives in
@@ -221,9 +299,25 @@ export function parseCEF(line: string): NormalizedLog | null {
       || extensions.dhost || extensions.destinationHostName
       || extensions.dvchost || extensions.deviceHostName
       || extensions.ahost || extensions.agentHostName,
-    // app: the producing application (browser/process). Some CEF emitters
-    // use requestClientApplication for the same concept (User-Agent).
-    application: extensions.app || extensions.requestClientApplication,
+    // `application` means the producing PROGRAM, and this chain held neither
+    // thing it was filled with. The dictionary defines `app` as the
+    // "application level protocol" — its own examples are HTTP, HTTPS, SSHv2,
+    // Telnet, POP, IMAP — and `requestClientApplication` as the User-Agent. Of
+    // the five corpus CEF records that populated this column, four held one of
+    // those two: `HTTPS` twice, `http` once and `Mozilla/5.0` once. Grouping by
+    // application showed a wire protocol and a browser build string as if they
+    // were installed programs, and the one record that did name a program —
+    // Cortex XDR's `deviceProcessName=excel.exe` — left the column empty while
+    // spending the value on the message.
+    //
+    // Resolved on the VALUE, because vendors use `app` both ways and the fourth
+    // corpus record proves it: McAfee Endpoint Security sends `app=chrome.exe`,
+    // which is a program and stays. A value that names an application-layer
+    // protocol does not. The User-Agent moves to `fields.userAgent`, which is
+    // the column that means it, and `deviceProcessName` goes to
+    // `fields.processName` rather than here — see the note above on why one
+    // value does not fill two columns.
+    application: _cefProgram(extensions.app),
     iocs: cefIocs.length ? cefIocs : undefined,
     rawLine: line,
     parserUsed: "cef",
@@ -331,6 +425,14 @@ export function parseLEEF(line: string): NormalizedLog | null {
     fields: {
       ...(eventId ? { eventId } : {}),
       ...(extensions.cat ? { vendorCategory: extensions.cat } : {}),
+      // Same rule as the CEF lane: the destination user is the TARGET only when
+      // the record also names a source user. Without that condition the two
+      // records where `dstUserName` is the actor would state it twice, once as
+      // the user and once as its own target. No corpus LEEF line carries either
+      // attribute, so this is the policy made consistent across the lanes
+      // rather than a measured loss — the gate exercises it directly.
+      ...(extensions.srcUserName && extensions.dstUserName
+        ? { targetUser: extensions.dstUserName.trim().slice(0, 128) } : {}),
     },
     // Surface msg= alongside the EventID label so the scorer sees the
     // threat description (mirrors the CEF Bug #2 fix).
@@ -372,7 +474,17 @@ export function parseLEEF(line: string): NormalizedLog | null {
     // identity event that carried identSrc without usrName wrote the IP into the
     // username field, poisoning user-keyed UEBA / identity correlation / allowlist
     // matching with an address. usrName (or a bare `user=`) is the only real name here.
-    user: safeUser(extensions.usrName || extensions.user),
+    //
+    // `srcUserName` and `dstUserName` are LEEF's own attributes for the same
+    // thing and were read by NEITHER chain, so a record naming the actor in the
+    // spec's source-user attribute had no user at all — while the CEF lane one
+    // function over has always read `suser`/`sourceUserName` and
+    // `duser`/`destinationUserName` into this column. The same logical field,
+    // two encodings, one of them answering. Appended rather than reordered, so
+    // a record carrying `usrName` is unaffected, and in the CEF chain's order:
+    // the source user, then the destination user.
+    user: safeUser(extensions.usrName || extensions.user
+      || extensions.srcUserName || extensions.dstUserName),
     // identHostName/hostname are the LEEF-standard endpoint identifiers;
     // Cortex XDR emits the agent host in resource=.
     hostname: extensions.devName || extensions.identHostName || extensions.hostname || extensions.resource,

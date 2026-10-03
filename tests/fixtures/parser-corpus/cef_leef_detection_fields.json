@@ -1,0 +1,60 @@
+[
+  {
+    "label": "cef-waf-sql-injection-states-the-request",
+    "line": "CEF:0|Imperva Inc.|SecureSphere|14.7.0|Web Application Worm|SQL Injection|High|act=block src=198.51.100.22 dst=10.0.0.60 dpt=443 dhost=www.example.com app=HTTPS request=www.example.com/login.php requestMethod=POST requestClientApplication=Mozilla/5.0 (X11; Linux x86_64) suser=anonymous outcome=Failure msg=SQL injection signature matched in POST body",
+    "wantParser": "cef",
+    "wantFields": {
+      "requestUrl": "www.example.com/login.php",
+      "httpMethod": "POST",
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64)",
+      "outcome": "failure",
+      "sourceIp": "198.51.100.22",
+      "destinationIp": "10.0.0.60",
+      "port": "443"
+    }
+  },
+  {
+    "label": "cef-dlp-block-names-the-recipient-as-the-target",
+    "line": "Jul  2 15:01:00 fp-dlp01 CEF:0|Forcepoint|DLP|8.9.0|1001|Data Loss Prevention|7|act=Blocked suser=hthomas@example.com duser=partner@vendor.example fname=customer_export.xlsx filePath=C:\\\\Users\\\\hthomas\\\\Documents\\\\customer_export.xlsx deviceProcessName=OUTLOOK.EXE outcome=Failure msg=Credit card data in outbound attachment",
+    "wantParser": "cef",
+    "wantFields": {
+      "user": "hthomas@example.com",
+      "targetUser": "partner@vendor.example",
+      "fileName": "customer_export.xlsx",
+      "filePath": "C:\\Users\\hthomas\\Documents\\customer_export.xlsx",
+      "processName": "OUTLOOK.EXE",
+      "action": "block"
+    }
+  },
+  {
+    "label": "cef-edr-behavioral-threat-names-the-process",
+    "line": "CEF:0|Palo Alto Networks|Cortex XDR|3.0|Behavioral Threat|Behavioral Threat detected|9|externalId=408871 dvchost=WIN10-FIN-04 suser=amcguire deviceProcessName=excel.exe sproc=excel.exe fname=invoice_q3.xlsm cs1Label=action cs1=Blocked msg=Office process spawned a script interpreter",
+    "wantParser": "cef",
+    "wantFields": {
+      "processName": "excel.exe",
+      "fileName": "invoice_q3.xlsm",
+      "user": "amcguire",
+      "hostname": "WIN10-FIN-04"
+    }
+  },
+  {
+    "label": "cef-firewall-app-is-a-program-not-a-protocol",
+    "line": "CEF:0|McAfee|Endpoint Security|10.7.0|34060|Firewall traffic blocked|5|dvchost=DESK-ENS-08 src=10.4.5.6 dst=8.8.8.8 spt=52001 dpt=53 proto=UDP app=chrome.exe act=blocked msg=Outbound DNS blocked by firewall rule",
+    "wantParser": "cef",
+    "wantFields": {
+      "application": "chrome.exe",
+      "action": "block",
+      "destinationIp": "8.8.8.8"
+    }
+  },
+  {
+    "label": "leef-group-change-names-both-principals",
+    "line": "LEEF:2.0|IBM|Security Verify|10.0|GroupMembershipAdded|\tcat=Account Management\tdevTime=Jul 02 2026 11:14:08\tsrc=10.20.30.44\tsrcUserName=helpdesk1\tdstUserName=svc_backup\taction=added\tmsg=svc_backup added to Domain Admins",
+    "wantParser": "leef",
+    "wantFields": {
+      "user": "helpdesk1",
+      "targetUser": "svc_backup",
+      "sourceIp": "10.20.30.44"
+    }
+  }
+]
