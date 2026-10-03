@@ -64,6 +64,45 @@ export function pushedTimestamp(raw: unknown, now: Date): Date {
   return isNaN(d.getTime()) ? now : d;
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * XN103-001 (ExNorm Live Retest, 2026-10-03) — the generic JSON ingest route
+ * (POST /api/logs/ingest) built its row's normalizedPayload from `pushedLogRow`
+ * (the ExNorm tree: host, process, url, …), then LATER replaced it wholesale
+ * with the gate's own re-parse of the message (`normalizedPayload:
+ * gate.normalizedPayload`), discarding every ExNorm leaf the structured JSON
+ * carried. A live event kept its typed source_ip column but stored empty
+ * host/process/url fields and was invisible to `logs | where host.name = …`,
+ * while the identical shape sent through the per-source and webhook routes
+ * (which never overwrite the ExNorm tree) stayed searchable.
+ *
+ * Merge, don't replace — and recursively: a shallow `{...gate, ...exnorm}` (or
+ * the reverse) still loses data the moment both sides set the SAME nested
+ * family (e.g. `host`) with different leaves, because one object replaces the
+ * other outright instead of combining their fields.
+ *
+ * Precedence: every ExNorm leaf is retained. The gate's parse of the message
+ * fills in only what the structured payload left empty — a value ExNorm never
+ * carried (text-only extraction, IOCs pulled from an unstructured message) —
+ * never the reverse, since the whole point of sending structured JSON is that
+ * it is the more authoritative source for the fields it actually sets.
+ */
+export function mergeNormalizedPayload(parserPayload: unknown, exnormPayload: unknown): Record<string, unknown> {
+  if (!isPlainObject(exnormPayload)) return isPlainObject(parserPayload) ? parserPayload : {};
+  if (!isPlainObject(parserPayload)) return exnormPayload;
+  const out: Record<string, unknown> = { ...parserPayload };
+  for (const key of Object.keys(exnormPayload)) {
+    const ev = exnormPayload[key];
+    if (ev === undefined) continue;
+    const pv = out[key];
+    out[key] = isPlainObject(pv) && isPlainObject(ev) ? mergeNormalizedPayload(pv, ev) : ev;
+  }
+  return out;
+}
+
 export interface PushedLogRow {
   message: string;
   level: PushedLevel;

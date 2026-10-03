@@ -224,7 +224,7 @@ import { registerWebhookRoutes } from './routes/webhooks';
 import { registerReportTemplateRoutes } from './routes/reportTemplates';
 import { registerGeoipRoutes } from './routes/geoip';
 import { normalizeLog } from './logNormalizer';
-import { pushedLogRow } from './lib/pushIngestRow';
+import { pushedLogRow, mergeNormalizedPayload } from './lib/pushIngestRow';
 import { registerForwarderLegacyWindowRoutes } from './routes/forwarderLegacyWindow';
 // Shared route helpers (upload config + SSRF guards) — moved to
 // server/routes/shared.ts so the extracted domain modules can use them too.
@@ -20024,8 +20024,13 @@ Be specific, actionable, and concise. Use security terminology.`;
           sourceAgentType: "direct_api",
           ingestBatchId:   batchId,
           rawPayload:      rp,
-          // ECS tree from the gate's parse (universal normalization).
-          normalizedPayload: gate.normalizedPayload,
+          // XN103-001: the pre-gate ExNorm tree (log.normalizedPayload, set by
+          // pushedLogRow for structured JSON) is MERGED with the gate's own
+          // re-parse, never replaced by it — a plain `gate.normalizedPayload`
+          // here silently discarded every host/process/url leaf a structured
+          // sender provided. See mergeNormalizedPayload's own doc for the
+          // recursive-merge rationale and precedence.
+          normalizedPayload: mergeNormalizedPayload(gate.normalizedPayload, log.normalizedPayload),
         };
         if (useQueue) {
           queueRows.push(entry);
