@@ -12,7 +12,7 @@ already uses. It invents no second vocabulary: every canonical name in the model
 is a catalog field (or one of the typed columns of `security_logs`), with the
 catalog's own data type, and a CI gate holds it there.
 
-The model ships **15 data models**, **124 fields**, **788 spellings** and **564 ingest keys**.
+The model ships **15 data models**, **124 fields**, **788 spellings** and **565 ingest keys**.
 Those four numbers are recomputed from `shared/exnorm.ts`
 by `tests/exnorm-model.test.ts`, which also proves every spelling and every
 ingest key against the running engines — see [The gate](#the-gate).
