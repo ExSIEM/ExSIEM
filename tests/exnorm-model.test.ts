@@ -449,10 +449,8 @@ async function main(): Promise<void> {
       const ctx = f.name === "winlog.record_id" || f.name === "winlog.activity_id" ? { EventID: "4624" } : {};
       if (f.column) {
         // Column-only fields are the row helper's: message, source, category, timestamp, level.
-        const r = row({ ...ctx, [f.name]: want });
-        const col = f.column === "timestamp" ? r.timestamp?.toISOString?.() : (r as any)[f.column];
-        const expect = f.column === "timestamp" ? "2026-01-01T00:00:00.000Z" : f.column === "level" ? "error" : want;
         const probeWant = f.column === "level" ? "error" : want;
+        const expect = f.column === "timestamp" ? "2026-01-01T00:00:00.000Z" : probeWant;
         const rr = row({ ...ctx, [f.name]: probeWant });
         const colv = f.column === "timestamp" ? rr.timestamp?.toISOString?.() : (rr as any)[f.column];
         if (!same(colv, expect)) flatMiss.push(`${f.name} → column ${f.column}=${JSON.stringify(colv)}`); else accepted++;
