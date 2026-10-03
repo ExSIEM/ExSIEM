@@ -21,6 +21,7 @@ import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseLogLine } from "../server/logParsers";
 import { normalizeAction } from "../server/parsers/common";
 import { isSafeRegexShape } from "../server/customParserEngine";
+import { _pgAuditSplit } from "../server/parsers/pack14-more-endpoint-email-security";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -24940,6 +24941,163 @@ function goCaseWords(src: string, probe: string): string[] {
     const bl = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
     ok(bl !== null && Number(bl[1]) <= 316,
       `921: …and the prose-chain baseline came down, because the five-chain rule left the class  [${bl?.[1] ?? "absent"}]`);
+  }
+}
+
+// ── 922. The fraud button, and the table nobody named ────────────────────────
+//
+// Two corpora probed against the whole library before any edit.
+//
+// MFA: Duo's fraud record fired, from both its Admin API and its syslog form — so
+// the rule worked, and the defect was that it was named for one vendor. Okta's own
+// verdict that a sign-in came from a PHISHING SITE reached NOTHING, Entra's
+// fraud-alert activity reached nothing, and Okta's `User rejected Duo push` reached
+// nothing at all — not even the push-bombing COUNT, because the fatigue rule read
+// one word order and Okta writes the other.
+//
+// Cards: five real bulk-card records. `Payment Card Data Accessed in Bulk` — five
+// prose chains, critical — fired on NONE of them, while two other rules read four
+// each; it is withdrawn. The record all three missed is postgres writing a card
+// table to a file, which is the plainest exfiltration line the server emits. And
+// the pgaudit parser was composing away the two fields that say what was read.
+{
+  const compile922 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `922: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `922: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const fraud = compile922("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts", "MFA Request Reported as Fraud");
+  const fatigue = compile922("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts", "MFA Bypass or OTP Fatigue Attack");
+  const pci = compile922("server/rules/pack02-cloud-security-rules.ts", "PCI DSS Cardholder Data Environment Anomaly");
+  const bulk = compile922("server/rules/pack02-cloud-security-rules.ts", "Database Bulk Data Export");
+
+  // THE PARSER FIRST, twice. pgaudit's record is nine CSV fields and the two that
+  // name what was touched were both discarded.
+  {
+    const p = read("server/parsers/pack14-more-endpoint-email-security.ts");
+    const at = p.indexOf("export function parsePostgreSQLAudit");
+    const blk = p.slice(at, p.indexOf("export function", at + 40));
+    ok(/_pgAuditSplit\(/.test(blk),
+      "922: the pgaudit parser splits its record on pgaudit's own quoting, not on bare commas");
+    ok(/auditObject/.test(blk) && /auditStatement/.test(blk),
+      "922: …and reads the OBJECT_NAME and the STATEMENT, which say what was read");
+    ok(/object=\$\{auditObject\}/.test(blk) && /query=\$\{auditStatement/.test(blk),
+      "922: …and names both in the message, so the alert says which table and which query");
+    // The old composition labelled pgaudit's COMMAND `object=`, so the alert read
+    // `object=SELECT` and the table never appeared anywhere.
+    ok(!/object=\$\{auditM\[3\]\}/.test(blk),
+      "922: …and no longer reports the COMMAND as the object, which named no table at all");
+    // The window is anchored WITHOUT a trailing space, and the index is checked.
+    // The first version searched for "[MySQL Audit] " — which the fixed composition
+    // no longer contains, since the token moved inside a joined array — so indexOf
+    // returned -1, the slice landed at the top of the file, and the assertion passed
+    // against text that could not contain the defect. The mutation pass found it:
+    // restoring `user=@` left the gate green.
+    const my = p.indexOf("[MySQL Audit]");
+    ok(my >= 0, "922: the MySQL audit parser's message composition was located");
+    // Asserted as the GUARD, not as the absence of a substring: the fixed
+    // composition still contains `user=${user || ""}@${host || ""}` — it is the
+    // `user || host ?` in front of it that does the work, and a gate that merely
+    // forbade the substring failed against the fix it was written for.
+    ok(/user \|\| host \? `user=/.test(p.slice(my - 600, my + 400)),
+      "922: the MySQL parser emits its `user=…@…` token only when a half of it exists");
+  }
+  // And the split itself, so the contract survives a refactor of the caller.
+  {
+    const f = _pgAuditSplit('SESSION,14,1,READ,SELECT,TABLE,public.cardholder_data,"SELECT pan, exp FROM cardholder_data LIMIT 20000",<none>');
+    ok(Array.isArray(f) && f[6] === "public.cardholder_data",
+      `922: …and the OBJECT_NAME survives the commas inside the statement  [${JSON.stringify(f?.[6])}]`);
+    ok(Array.isArray(f) && /LIMIT 20000$/.test(String(f[7])),
+      `922: …and the quoted STATEMENT is taken whole  [${JSON.stringify(f?.[7])}]`);
+    ok(_pgAuditSplit("SESSION,14,1") === null,
+      "922: …and a short tail is refused rather than read with the fields off by one");
+  }
+
+  // A PERSON PRESSED THE BUTTON THAT SAYS FRAUD.
+  for (const [line, want, why] of [
+    ['{"event_type":"authentication","result":"fraud","reason":"user_marked_fraud","factor":"duo_push","username":"jdoe"}', true,
+      "Duo's fraud button, which the vendor-locked rule already read"],
+    ["duo: result=FRAUD factor=push username=jdoe integration=\"Microsoft 365\" reason=user_marked_fraud", true,
+      "…and the same thing in Duo's syslog form"],
+    ['{"eventType":"user.authentication.auth_via_mfa","outcome":{"result":"FAILURE","reason":"FastPass declined phishing attempt"}}', true,
+      "…and Okta stating the sign-in came from a phishing site, which raised nothing anywhere before"],
+    ['{"category":"AuditLogs","properties":{"activityDisplayName":"Fraud reported - user is blocked for MFA","initiatedBy":{"user":{"userPrincipalName":"jdoe@corp.example"}}}}', true,
+      "…and Entra's fraud alert in the variant that blocked the account"],
+    // The variant with no authentication word in it at all — and the more urgent of
+    // the two, since nobody acted. It fired only after `userPrincipalName` and
+    // `initiatedBy` were accepted as the identity context.
+    ['{"category":"AuditLogs","properties":{"activityDisplayName":"Fraud reported - no action taken","initiatedBy":{"user":{"userPrincipalName":"jdoe@corp.example"}}}}', true,
+      "…and the variant nobody acted on, whose record carries no authentication word"],
+    // THE RECORDS THE SECOND CONDITION IS FOR: `fraud` belongs to half the software a
+    // business runs, and a product whose subject is fraud writes the word on every line.
+    ["fraudguard: fraud_engine=v4 fraud_score=2 result=clean transaction=inv-5512 user=bnorm@corp.example", false,
+      "a payment anti-fraud product describing its own configuration"],
+    ["asterisk: toll fraud detected destination=+22890000000 channel=SIP/3002 duration=1800 cost=412.00", false,
+      "…and toll fraud on a phone system, which has its own rule and is not an MFA prompt"],
+    // THE RECORD THE AUTH-CONTEXT CONDITION IS REALLY FOR, after the mutation pass
+    // showed the two above were being stopped by the NEGATION instead: a helpdesk
+    // ticket about invoice fraud carries the phrase and nothing to do with a login.
+    ["freshdesk: ticket #4412 status=closed subject=\"Invoice fraud reported by vendor\" agent=bnorm", false,
+      "…and a support ticket about invoice fraud, which names no authentication at all"],
+    // AND THE RECORD THE NEGATION IS REALLY FOR: a card network reporting fraud on a
+    // payment that WAS authenticated, so the auth-context condition is satisfied and
+    // only the negation knows this is money, not a login.
+    ["stripe-radar: charge=ch_3Q9 reason=\"fraud reported by issuer\" authentication=3ds2 card_fraud=true amount=120.00", false,
+      "…and a card-fraud chargeback on a 3-D Secure authenticated payment, which the auth context alone would have let through"],
+    ['{"event_type":"authentication","result":"success","reason":"user_approved","factor":"duo_push","username":"jdoe"}', false,
+      "…and a push the user APPROVED, where both fields are present and neither says fraud"],
+    // A DECLINED prompt is not a report of fraud: people decline their own prompts by
+    // mistake, and the next record is their successful sign-in, which one event cannot see.
+    ["FAILED sign-in: jdoe@corp.example errorCode=500121 (MFA denied; user declined the authentication)", false,
+      "…and Entra's declined prompt, which belongs to the push-bombing count and not here"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fraud.fires(line) === want, `922: the MFA-fraud rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // AND THE PUSH-BOMBING COUNT CAN SEE OKTA NOW. This is a threshold rule at 5 in 15
+  // minutes; what is pinned here is that the record REACHES it, which it did not.
+  ok(fatigue.fires('{"eventType":"user.authentication.auth_via_mfa","outcome":{"result":"FAILURE","reason":"User rejected Duo push"}}'),
+    "922: the fatigue rule counts Okta's rejected push, which reached nothing at all before — `rejected` precedes `push`");
+  ok(fatigue.fires("FAILED sign-in: jdoe@corp.example errorCode=500121 (MFA denied; user declined the authentication)"),
+    "922: …and still counts Entra's declined prompt, which is what it already read");
+  ok(!fatigue.fires('{"event_type":"authentication","result":"success","reason":"user_approved","factor":"duo_push"}'),
+    "922: …and does not count an approved push, which is eight ordinary logins in ten minutes");
+
+  // THE SERVER WRITING A CARD TABLE TO A FILE.
+  const copyCards = "[PostgreSQL] duration: 4211.882 ms statement: COPY (SELECT card_number, cvv_encrypted FROM payments) TO '/tmp/out.csv' WITH CSV";
+  ok(bulk.fires(copyCards),
+    "922: the bulk-export rule reads `COPY … TO '<path>'`, the plainest exfiltration line postgres writes");
+  ok(pci.fires(copyCards),
+    "922: …and so does the PCI rule, whose bulk condition wanted a row count the record does not carry");
+  // STDOUT is deliberately excluded: `\copy` in psql compiles to it and an
+  // administrator running a report writes that all day.
+  ok(!bulk.fires("[PostgreSQL] statement: COPY (SELECT order_id, total FROM orders) TO STDOUT WITH CSV"),
+    "922: …while `COPY … TO STDOUT` stays quiet, because that is what `\\copy` in psql compiles to");
+  ok(pci.fires('[PostgreSQL] audit=SESSION type=READ command=SELECT object=public.cardholder_data query=SELECT pan, exp_month FROM cardholder_data LIMIT 20000 user=jdoe'),
+    "922: …and a pgaudit read of twenty thousand cardholder rows is counted, off the message the parser now composes");
+  ok(!pci.fires('[PostgreSQL] audit=SESSION type=READ command=SELECT object=public.cardholder_data query=SELECT pan FROM cardholder_data WHERE id = 4471 user=jdoe'),
+    "922: …and a single-row lookup by primary key is not, which is what the table is for");
+
+  // The withdrawal is declared, and the rule is gone from the packs.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    ok(/"Payment Card Data Accessed in Bulk":\s*null/.test(oob),
+      "922: the withdrawn card rule is declared, so its rows are withdrawn rather than orphaned");
+    ok(!rules.includes('name: "Payment Card Data Accessed in Bulk"'),
+      "922: …and it is gone from the packs");
+    ok(/"Duo MFA Bypass or Fraud Detected": "MFA Request Reported as Fraud"/.test(oob),
+      "922: …and the MFA rule's rename is declared, so the row keeps its id and its alert history");
+    ok(!rules.includes('name: "Duo MFA Bypass or Fraud Detected"'),
+      "922: …with the old vendor-locked name gone");
   }
 }
 

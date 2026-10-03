@@ -4505,7 +4505,11 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "identity_response",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["MFA Fatigue Attack Detected", "MFA Fraud or Bypass", "SIM Swap", "OTP Brute Force", "MFA Disabled"],
+      // "MFA Fraud or Bypass" was a binding to an alert title that stopped existing
+      // when the Duo-specific rule was renamed for the finding rather than the vendor.
+      // Gate 868 caught it: a binding that names a title nothing produces is a
+      // playbook that never runs, and nothing else would have said so.
+      ruleNames: ["MFA Fatigue Attack Detected", "An MFA Prompt They Did Not Request", "SIM Swap", "OTP Brute Force", "MFA Disabled"],
       alertSeverities: ["critical", "high"],
     },
     priority: 9,

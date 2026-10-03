@@ -476,17 +476,56 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTechniqueIds: ["T1078"],
   },
   {
-    name: "Duo MFA Bypass or Fraud Detected",
-    description: "Detects Duo MFA fraud events where users have marked authentication as fraudulent.",
+    name: "MFA Request Reported as Fraud",
+    description: "A person told their identity provider that an authentication prompt was not theirs — Duo's fraud button, Entra's fraud alert, Okta FastPass refusing a phishing site. Somebody has the password and is standing at the second factor right now, and the account holder has said so in as many words. This is the least ambiguous signal in the whole library and it is worth waking somebody for: reset the credential before the attacker finds a factor that does not ask.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(result.*FRAUD|user_marked_fraud|duo.*fraud|duo.*bypass|duo.*push.*fraud|FRAUD.*duo|duo.*denied.*fraud)" },
+      // WHAT THIS REPLACED: `result.*FRAUD`, `user_marked_fraud`, `duo.*fraud`,
+      // `duo.*bypass`, `duo.*push.*fraud`, `FRAUD.*duo`, `duo.*denied.*fraud` — and
+      // unusually for this library, it WORKED. Probed against Duo's Admin API record
+      // and its syslog form, both fired.
+      //
+      // The defect was the vendor lock. The same finding, from the two providers a
+      // small business is more likely to actually have, reached NOTHING:
+      //
+      //   Okta  {"eventType":"user.authentication.auth_via_mfa","outcome":
+      //          {"result":"FAILURE","reason":"FastPass declined phishing attempt"}}
+      //     — Okta's own verdict that the sign-in came from a PHISHING SITE, which is
+      //       stronger evidence than any phrase a rule could hope for, and no rule in
+      //       the library read a word of it.
+      //   Entra audit  `Fraud reported - user is blocked for MFA`
+      //     — the fraud-alert feature's own activity name.
+      //
+      // Measured on the Entra SIGN-IN side, `MFA denied; user declined the
+      // authentication` reaches `MFA Bypass or OTP Fatigue Attack`, which is a
+      // THRESHOLD rule at 5 in 15 minutes — correct for push bombing, and it stays
+      // there. A declined prompt is not a fraud REPORT: users decline their own
+      // prompts by mistake, and the record that follows is their successful sign-in
+      // seconds later, which a single-event rule cannot see. The three spellings read
+      // here are the ones where a human pressed a button that says fraud, or a
+      // provider stated phishing outright.
+      { field: "message", operator: "regex", value: "(?i)(user_marked_fraud|\\bfraud\\b[^\\n]{0,30}(report|marked|flag|alert|button)|(report|marked|flag)\\w{0,3}[^\\n]{0,20}\\bas[\\s_-]?fraud\\b|\\bfraud[\\s_-]?report|result[\"':=\\s]{1,4}\"?fraud\\b|declined[\\s_-]?phishing|phishing[\\s_-]?attempt)" },
+      // The authentication context, required in its own condition. `fraud` without it
+      // belongs to half the software a business runs: card fraud, invoice fraud, the
+      // toll-fraud rule two packs over, and every anti-fraud product's own name.
+      //
+      // `userPrincipalName` and `initiatedBy` are in the list because Entra writes
+      // the SECOND half of its fraud alert with no authentication word at all —
+      // `Fraud reported - no action taken`, where the first variant says `- user is
+      // blocked for MFA`. Measured: the blocked variant fired and the no-action one
+      // did not, which is backwards, since a reported fraud nobody acted on is the
+      // more urgent of the two. Those two keys are an identity provider's audit
+      // record saying so about a named person, which is the context the rule needs.
+      { field: "message", operator: "regex", value: "(?i)(\\bmfa\\b|\\bduo\\b|\\bokta\\b|FastPass|multi.?factor|strong.?auth|\\bpush\\b|\\bfactor\\b|authenticat|\\bverification\\b|\\botp\\b|\\b2fa\\b|sign.?in|userPrincipalName|initiatedBy)" },
+      // A product whose SUBJECT is fraud detection writes the word on every line it
+      // emits, including the ones that found nothing. Read the verdict, not the vendor.
+      { field: "message", operator: "not_regex", value: "(?i)(fraud[\\s_-]?(?:engine|score|model|detection[\\s_-]?(?:enabled|disabled|service)|rules?[\\s_-]?updated)|no[\\s_-]?fraud|fraud[\\s_-]?report\\w{0,3}[\\s_-]?(?:disabled|not[\\s_-]?enabled)|toll[\\s_-]?fraud|card[\\s_-]?fraud|payment[\\s_-]?fraud|\\bchargeback)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Authentication",
-    alertTitle: "Duo MFA Fraud or Bypass Detected",
+    alertTitle: "A User Reported an MFA Prompt They Did Not Request",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1621"],
   },

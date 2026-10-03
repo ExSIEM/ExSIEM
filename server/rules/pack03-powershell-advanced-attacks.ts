@@ -560,21 +560,17 @@ export const RULES_PACK03: SeedRule[] = [
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1078"],
   },
-  {
-    name: "Payment Card Data Accessed in Bulk",
-    description: "Detects bulk queries or exports of payment card data from POS systems, payment processors, or card databases.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(credit.*card.*bulk.*query|payment.*card.*export|PAN.*data.*mass.*access|card.*number.*retrieve.*[0-9]{4,}|POS.*card.*dump)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
-    timeWindowMinutes: 15,
-    outputSeverity: "critical",
-    outputCategory: "Exfiltration",
-    alertTitle: "Bulk Payment Card Data Access",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
+  // "Payment Card Data Accessed in Bulk" was WITHDRAWN here. Five wildcard prose
+  // chains — `credit.*card.*bulk.*query`, `payment.*card.*export`,
+  // `PAN.*data.*mass.*access`, `card.*number.*retrieve.*[0-9]{4,}`, `POS.*card.*dump`
+  // — and a duplicate besides. Probed against five real bulk-card records (a pgaudit
+  // SELECT of twenty thousand rows from a cardholder table, a postgres COPY of card
+  // numbers to a file, a MySQL query with LIMIT 50000, an RDS audit record, and an
+  // Oracle MICROS "Credit Card Batch Detail" report of 18,422 rows), this rule fired
+  // on NONE of them, while `PCI DSS Cardholder Data Environment Anomaly` and
+  // `Database Bulk Data Export` read four each. Declared in RETIRED_RULE_NAMES so the
+  // existing rows are withdrawn rather than orphaned. The gap those two rules DID have
+  // — the COPY-to-a-file record — is fixed in them, where the coverage already works.
 
   // ── Threat Hunting Enablement ──────────────────────────────────────────────
   {

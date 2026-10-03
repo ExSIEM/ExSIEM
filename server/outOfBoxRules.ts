@@ -136,6 +136,24 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1358.0 ─────────────────────────────────────────────────────────────
+  // RENAMED. "Duo MFA Bypass or Fraud Detected" worked — probed against Duo's Admin
+  // API record and its syslog form, both fired. What it could not do is read anybody
+  // else: Okta's own verdict that a sign-in came from a phishing site
+  // (`FastPass declined phishing attempt`) reached NOTHING anywhere in the library,
+  // and neither did Entra's fraud-alert activity `Fraud reported - user is blocked
+  // for MFA`. A person pressing the fraud button is the same finding whoever sells
+  // the prompt, so the rule is named for the finding now.
+  "Duo MFA Bypass or Fraud Detected": "MFA Request Reported as Fraud",
+  // WITHDRAWN. "Payment Card Data Accessed in Bulk" was five wildcard prose chains
+  // and a duplicate. Probed against five real bulk-card records — a pgaudit SELECT of
+  // twenty thousand rows from a cardholder table, a postgres COPY of card numbers to
+  // a file, a MySQL query with LIMIT 50000, an RDS audit record, and an Oracle MICROS
+  // "Credit Card Batch Detail" report of 18,422 rows — it fired on NONE of them,
+  // while `PCI DSS Cardholder Data Environment Anomaly` and `Database Bulk Data
+  // Export` read four each. The one record all three missed (the COPY to a file) is
+  // read by those two now.
+  "Payment Card Data Accessed in Bulk": null,
   // ── 2.1356.0 ─────────────────────────────────────────────────────────────
   // RENAMED, both of them, after nine real DLP records from six vendors were probed
   // against the whole library and the library got all nine wrong.

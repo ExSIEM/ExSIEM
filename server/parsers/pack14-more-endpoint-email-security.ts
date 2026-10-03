@@ -341,7 +341,15 @@ export function parseMySQLAudit(line: string): NormalizedLog | null {
     source: "mysql",
     level: /\[Error\]|FAILED/i.test(line) ? "error" : isFailure ? "warn" : "info",
     category: "database",
-    message: `[MySQL Audit] user=${user || ""}@${host || ""} ${query ? 'query="' + query + '"' : line.substring(0, 200)}`,
+    // `user=@` was being composed on every record that names neither — MySQL's
+    // general query log carries the account on the CONNECT line only, not on each
+    // query — and an empty identity asserted in the message is worse than none: it
+    // reads as a field that was collected and found blank. Named only when a half of
+    // it actually exists.
+    message: [`[MySQL Audit]`,
+              user || host ? `user=${user || ""}@${host || ""}` : "",
+              query ? `query="${query}"` : line.substring(0, 200)]
+             .filter(Boolean).join(" "),
     user: safeUser(user),
     // The client was already being read and then rendered into the message
     // ONLY, so a connection from an outside address reached no typed column:
@@ -426,6 +434,37 @@ export function parsePostgreSQLCsvlog(line: string): NormalizedLog | null {
   };
 }
 
+// pgaudit writes its record as nine CSV fields after `AUDIT: `:
+//   AUDIT_TYPE,STATEMENT_ID,SUBSTATEMENT_ID,CLASS,COMMAND,OBJECT_TYPE,OBJECT_NAME,
+//   STATEMENT,PARAMETER
+// and the last two routinely contain commas and doubled quotes, so splitting on ","
+// corrupts exactly the field worth reading. This is `_pgCsvSplit`'s quoting rule with
+// csvlog's column count replaced by pgaudit's; the two are deliberately separate
+// functions, because loosening the csvlog guard would let pgaudit lines be mis-read
+// as csvlog rows.
+export function _pgAuditSplit(tail: string): string[] | null {
+  const out: string[] = [];
+  let cur = "", i = 0, quoted = false;
+  while (i < tail.length) {
+    const c = tail[i];
+    if (quoted) {
+      if (c === '"') {
+        if (tail[i + 1] === '"') { cur += '"'; i += 2; continue; }
+        quoted = false; i++; continue;
+      }
+      cur += c; i++; continue;
+    }
+    if (c === '"') { quoted = true; i++; continue; }
+    if (c === ",") { out.push(cur); cur = ""; i++; continue; }
+    cur += c; i++;
+  }
+  out.push(cur);
+  // Seven is AUDIT_TYPE through OBJECT_NAME: enough to name what was touched. A
+  // shorter split is not a pgaudit record and must fall through to the old path
+  // rather than be read with the fields off by one.
+  return out.length >= 7 ? out : null;
+}
+
 export function parsePostgreSQLAudit(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   const csv = parsePostgreSQLCsvlog(line);
@@ -436,13 +475,32 @@ export function parsePostgreSQLAudit(line: string): NormalizedLog | null {
   const user = line.match(/\buser[=:\s]+([^\s@,;]+)/i)?.[1] || line.match(/session_user\s*=\s*([^\s,;]+)/i)?.[1];
   const db = line.match(/\bdatabase[=:\s]+([^\s,;]+)/i)?.[1];
   const stmt = line.match(/STATEMENT:\s+(.{0,200})/i)?.[1];
+  // THE TWO FIELDS THAT SAY WHAT WAS READ were both being thrown away. The old
+  // message was composed as `audit=SESSION type=READ object=SELECT`, where `object`
+  // held pgaudit's COMMAND — so the OBJECT_NAME (`public.cardholder_data`) and the
+  // STATEMENT (the SQL itself) never reached the record. Measured on a real pgaudit
+  // line reading twenty thousand rows out of a cardholder table, the composed message
+  // named no table and no query: two rules fired, both off the raw line, and the alert
+  // a responder opened said a SELECT had happened somewhere. `STATEMENT:` is a
+  // different postgres log line entirely, which is why the old `stmt` read found
+  // nothing here.
+  const auditFields = auditM ? _pgAuditSplit(line.slice(line.toUpperCase().indexOf("AUDIT:") + 6).trim()) : null;
+  const auditClass = auditFields?.[3]?.trim() || undefined;
+  const auditCommand = auditFields?.[4]?.trim() || undefined;
+  const auditObject = auditFields?.[6]?.trim() || auditFields?.[5]?.trim() || undefined;
+  const auditStatement = auditFields?.[7]?.trim() || undefined;
   const isError = /FATAL|ERROR|FAILED|authentication failed/i.test(line);
   return {
     timestamp: new Date(),
     source: "postgresql",
     level: isError ? "error" : /WARNING/i.test(line) ? "warn" : "info",
     category: "database",
-    message: `[PostgreSQL] ${auditM ? `audit=${auditM[1]} type=${auditM[2]} object=${auditM[3]}` : stmt || line.substring(0, 200)} user=${user || ""}`,
+    message: `[PostgreSQL] ${auditM
+      ? [`audit=${auditM[1]}`, `type=${auditClass || auditM[2]}`,
+         `command=${auditCommand || auditM[3]}`,
+         auditObject ? `object=${auditObject}` : "",
+         auditStatement ? `query=${auditStatement.substring(0, 300)}` : ""].filter(Boolean).join(" ")
+      : stmt || line.substring(0, 200)} user=${user || ""}`,
     user: safeUser(user),
     action: isError ? "deny" : "allow",
     rawLine: line,
