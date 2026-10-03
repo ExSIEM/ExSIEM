@@ -1703,6 +1703,8 @@ jobs:
         run: npx tsx tests/a-vpn-log-names-who-got-in.test.ts
       - name: A field survives its own spelling (the JSON fallback read source_ip but not sourceIp, user_name but not userName)
         run: npx tsx tests/a-field-survives-its-own-spelling.test.ts
+      - name: The verdict reaches the column that answers did it work (145 of 175 authentication records had no outcome while their own action said sign_in_failure)
+        run: npx tsx tests/the-verdict-reaches-the-column-that-answers-did-it-work.test.ts
       - name: One person is one grouping key (CORP\mallory and mallory were two groups, so 82 user-keyed rules counted each of eleven principals twice)
         run: npx tsx tests/one-person-is-one-grouping-key.test.ts
       - name: The CEF lane keeps what the record states (ten detection extensions spent on prose, and `application` holding a wire protocol or a browser build string)
