@@ -2068,6 +2068,55 @@ export function _iocUrl(raw: unknown): string | undefined {
   return u;
 }
 
+/**
+ * The CVE ids the RECORD names, for records whose message does not repeat them.
+ *
+ * The two post-parse sweeps disagree about what they read.
+ * _extractDetectionFields is handed `line || result.rawLine` and reads the raw
+ * record first; _extractIOCsFromMessage is handed `result.message` and sees
+ * only the sentence the parser composed. So an indicator the parser did not put
+ * into its message is invisible to the IOC column, which is the column
+ * threat-intel enrichment and IOC-blocklist matching run on.
+ *
+ * Measured: 24 corpus records name a CVE in their raw line and TEN did not
+ * carry it in `iocs` — a PAN-OS CEF threat record, Nuclei (twice), a Jira
+ * issue, Trivy, Grype, Anchore, Snyk (twice) and Tenable, including
+ * CVE-2021-44228. On a vulnerability finding the CVE *is* the indicator, and a
+ * finding whose CVE is not in that column cannot be joined to a CVE watchlist.
+ *
+ * WHY ONLY CVEs, and not the whole sweep re-run over the raw line. Because the
+ * raw line is full of things that LOOK like indicators and are not, and the
+ * message is what filters them out today. Measured over the same corpus: 73
+ * URL-shaped and 29 hash-shaped strings in raw lines are already correctly
+ * absent from `iocs` — XML namespace URIs (`http://schemas.microsoft.com/…`,
+ * `http://schemas.xmlsoap.org/…`, `http://schemas.dmtf.org/…`), a tenant's own
+ * SharePoint and Key Vault URLs, S3 bucket-owner canonical ids, a GuardDuty
+ * detector id and Docker image digests, all 32 or 64 hex characters wide and
+ * none of them a file hash. Sweeping the raw line for those would fill the
+ * column with strings that can never match anything, which is worse than
+ * leaving it short: an IOC column full of noise makes every real hit harder to
+ * see and every blocklist join slower.
+ *
+ * A CVE id has no such twin. `CVE-\d{4}-\d{4,7}` is not a container digest, a
+ * namespace, a bucket owner or a hostname — nothing else in a log line is
+ * shaped like it. That is the whole reason this is CVE-only and stays that way.
+ */
+export function _mergeRawCveIocs(iocs: unknown, raw: string): string[] | undefined {
+  if (!raw || raw.length < 13) return undefined;
+  const existing = Array.isArray(iocs) ? iocs.map(String) : [];
+  if (existing.length >= _IOC_MAX) return undefined;
+  _IOC_CVE.lastIndex = 0;
+  const have = new Set(existing.map((s) => s.toUpperCase()));
+  const add: string[] = [];
+  for (let m = _IOC_CVE.exec(raw); m; m = _IOC_CVE.exec(raw)) {
+    const tag = `cve:${m[0].toUpperCase()}`;
+    if (have.has(tag.toUpperCase()) || add.includes(tag)) continue;
+    add.push(tag);
+    if (existing.length + add.length >= _IOC_MAX) break;
+  }
+  return add.length ? [...existing, ...add] : undefined;
+}
+
 export function _extractIOCsFromMessage(text: string): string[] | undefined {
   if (!text || text.length < 32) return undefined;
   if (!_IOC_TRIGGER.test(text)) return undefined;

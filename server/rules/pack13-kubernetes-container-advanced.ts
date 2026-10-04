@@ -123,7 +123,34 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects exploitation of SMBGhost vulnerability in SMBv3 compression for remote code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SMBGhost.*exploit|CVE-2020-0796.*SMB|SMBv3.*compression.*exploit|SMBGhost.*RCE|SMBGhost.*worm|SMB.*compression.*overflow.*exploit)" },
+      // WHAT THIS REPLACED: six wildcard chains, five of which needed the product to
+      // print the researcher's NICKNAME for the bug — `SMBGhost.*exploit`,
+      // `SMBGhost.*RCE`, `SMBGhost.*worm` — and the sixth needed `SMB` to appear
+      // AFTER the CVE id. Probed against the two records a small business would
+      // actually have:
+      //
+      //   suricata  [1:2029593:2] ET EXPLOIT SMBv3 Compression Transform Header RCE
+      //             Attempt (CVE-2020-0796) … 203.0.113.9:51222 -> 10.0.0.20:445
+      //     → read by `CVE Exploit Attempt`, and NOT by this rule.
+      //   Defender  ThreatName="Exploit:Win32/CVE-2020-0796.A" Action=Quarantine
+      //     → fired this rule ONLY because the sample on disk happened to be called
+      //       `smbghost.exe`. Re-probed with the same detection on a file named
+      //       `invoice.exe`, which is what a real one is called, the rule went silent.
+      //       It was matching the attacker's choice of filename.
+      //
+      // The CVE identifier is the evidence. It is vendor-neutral, every IDS rule and
+      // every endpoint signature for this bug carries it, and nothing else in a log
+      // looks like it — so the rule reads the id, plus Microsoft's signature family
+      // and the protocol description an IDS writes when it has no id to hand.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2020-0796|\\bSMBGhost\\b|(?:Exploit|Backdoor|Trojan)[:\\/][A-Za-z0-9]{0,12}[\\/.]?SMBGhost|SMBv3[^\\n]{0,40}compress\\w{0,4}[^\\n]{0,40}(RCE|overflow|exploit|transform[\\s_-]?header)|SMB[\\s_-]?compression[^\\n]{0,30}(overflow|underflow|integer))" },
+      // A SCANNER SAYING A HOST IS VULNERABLE IS NOT AN EXPLOITATION, and the CVE id
+      // appears in both. Measured, the OpenVAS finding
+      // (`nvt="… (CVE-2020-0796)" severity=10.0 result=vulnerable`) is read by
+      // `Critical Vulnerability Detected`, which is the right rule for it — a patching
+      // decision, not an incident. Without this clause, reading the id would have
+      // turned every vulnerability report into a critical exploitation alert, and a
+      // scan runs across the whole estate at once.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bnvt=|\\bplugin[\\s_-]?(id|name)=|\\bqid=|result=vulnerable|\\bvuln(erabilit\\w{0,3})?[\\s_-]?(scan|report|found|detected|assessment)|\\bcvss|\\bopenvas\\b|\\bnessus\\b|\\bqualys\\b|\\btenable\\b|patch[\\s_-]?(available|missing|required)|\\bKB\\d{6,7}\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

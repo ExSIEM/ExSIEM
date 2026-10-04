@@ -752,7 +752,31 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects exploit kit landing pages and traffic patterns from Suricata or Snort signatures.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ET\\s+EXPLOIT_KIT|EXPLOIT_KIT.*Landing|exploit.*kit.*landing.*page|angler.*exploit.*kit|Fallout.*EK|Spelevo.*exploit|nuclear.*pack.*exploit|ET.*EXPLOIT)" },
+      // THE LAST BRANCH WAS `ET.*EXPLOIT`, AND IT WAS NOT A TYPO SO MUCH AS TWO
+      // DEFECTS IN FOUR CHARACTERS.
+      //
+      // Emerging Threats ships `ET EXPLOIT_KIT` for the kit class and `ET EXPLOIT`
+      // for exploits in general — SMB, Log4j, Exchange, everything — so even read as
+      // intended the branch claimed every IDS exploit alert ever written as
+      // "Exploit Kit Traffic Detected", critical, under T1189 Drive-by Compromise.
+      // An exploit kit is a browser landing page; an SMB overflow against port 445 is
+      // not one, and the responder opens the wrong playbook.
+      //
+      // Worse, `ET` has no word boundary and `.` crosses anything. Measured on a
+      // Windows Defender record:
+      //
+      //   [EventID 1116] Defender detected malware … threat="Exploit:Win32/CVE-2020-0796.A"
+      //
+      // the `et` in "detected" satisfied `ET`, and `Exploit` forty characters later
+      // satisfied the rest. So the rule fired on an ENDPOINT quarantine, with no IDS
+      // involved at all. Any message containing the letters "et" followed anywhere by
+      // "exploit" raised it.
+      //
+      // Generic IDS exploit alerts are already read by `CVE Exploit Attempt`, measured
+      // on the same Suricata record, so nothing is lost by this rule minding its own
+      // subject. The kit families keep their branches, each tied to the kit vocabulary
+      // rather than standing alone as a word.
+      { field: "message", operator: "regex", value: "(?i)(\\bET\\s+EXPLOIT_KIT\\b|EXPLOIT_KIT[^\\n]{0,40}(landing|gate|redirect)|exploit[\\s_-]?kit[^\\n]{0,30}(landing|gate|redirect|page)|\\b(angler|rig|fallout|spelevo|magnitude|underminer|purplefox|grandsoft)\\b[^\\n]{0,24}(\\bEK\\b|exploit[\\s_-]?kit)|\\bEK[\\s_-]?(landing|gate)\\b|nuclear[\\s_-]?pack[^\\n]{0,20}exploit)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

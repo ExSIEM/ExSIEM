@@ -137,21 +137,22 @@ export const RULES_PACK11: SeedRule[] = [
   },
 
   // ── Quantum Computing Threat Preparedness ─────────────────────────────────────
-  {
-    name: "Harvest Now Decrypt Later (HNDL) Exfiltration",
-    description: "Detects large-scale encrypted traffic capture indicating harvest-now-decrypt-later quantum threat operations.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HNDL.*traffic.*capture|harvest.*now.*decrypt.*later|quantum.*threat.*traffic.*record|encrypted.*bulk.*capture.*quantum|large.*scale.*TLS.*capture|nation.*state.*traffic.*harvest)" },
-    ],
-    ruleLogic: { threshold: 100 },
-    timeWindowMinutes: 60,
-    outputSeverity: "critical",
-    outputCategory: "Exfiltration",
-    alertTitle: "Harvest-Now-Decrypt-Later Operation Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1040"],
-  },
+  // "Harvest Now Decrypt Later (HNDL) Exfiltration" was WITHDRAWN here. Six wildcard
+  // prose chains at critical severity, every one of which required a log to announce
+  // an adversary's INTENTION and its time horizon: `harvest.*now.*decrypt.*later`,
+  // `quantum.*threat.*traffic.*record`, `nation.*state.*traffic.*harvest`. Nothing
+  // emits those words, and nothing could: whether captured ciphertext is being stored
+  // against a future cryptanalytic break is not a property of any event. The threshold
+  // said 100 in sixty minutes, which is 100 of a record that does not exist.
+  //
+  // The observable part — somebody copying traffic — is real, and it is two other
+  // rules' job. Both were measured in this release and both were failing at it:
+  // `Unauthorized Network Tap Detected` asked the switch to call its own mirror
+  // session unauthorised, and `Network Sniffer or Packet Capture Running` described a
+  // capture by its side effects instead of its command line. A rule for the motive
+  // cannot be fixed; those two could be, and were.
+  //
+  // Declared in RETIRED_RULE_NAMES so the existing rows are withdrawn, not orphaned.
   {
     name: "Weak Cryptography Downgrade for Future Decryption",
     description: "Detects forced downgrade to weak cryptographic algorithms susceptible to quantum decryption.",

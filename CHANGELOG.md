@@ -3,6 +3,214 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1364.0] - 2026-10-04
+
+### Fixed
+
+- **Somebody copying the traffic reached no rule at all.** Four records, four
+  different sensors, probed against the whole library before any edit:
+
+  ```
+  %SPANSESSION-5-CONFIGURED: monitor session 1 source interface Gi1/0/1 both
+    destination interface Gi1/0/24 configured by admin from 10.0.0.31   → nothing
+  erspan-id 101 source interface Gi1/0/5 destination ip 10.0.0.99        → nothing
+  type=EXECVE a0="tcpdump" a1="-i" a2="eth0" a3="-w" a4="/tmp/cap.pcap"  → nothing
+  CommandLine: pktmon start --etw -f C:\Users\Public\trace.etl           → nothing
+  ```
+
+- **`Unauthorized Network Tap Detected` was asking the switch to agree its own
+  configuration was wrong.** Every mirror branch required `unauthorised`,
+  `unapproved`, `unexpected`, `no change ticket` or `out-of-band` within seventy
+  characters of the session. No switch writes any of those about itself, so the
+  promiscuous-mode branch was carrying the entire rule and the mirror half detected
+  nothing — including ERSPAN, where the copy is sent to an address off the box.
+
+  The qualifier is gone: a mirror session being **created** is the finding, and
+  whether it was approved is the customer's tuning decision. What stays excluded is
+  everything that is not a new mirror — a session being removed (which is the
+  remediation, and reporting it would call the fix an attack), the `show` output an
+  engineer reads, a nightly configuration archive that contains every session and
+  changes none, and an interface *leaving* promiscuous mode.
+
+  **This moved an existing decoy from `clean` to `policy`, and the old decoy's own
+  note is why.** It read "the rule needs an unauthorised verdict or a missing change
+  record" — true, and precisely the defect. That record alerts now, deliberately.
+
+- **`Network Sniffer or Packet Capture Running` described a capture by its side
+  effects.** Three of its five branches waited for words no product writes
+  ("unauthorised", "sniffer detected"); the other two wanted promiscuous mode, which
+  an auditd EXECVE record for a capture never mentions — and which is already owned
+  by the tap rule. It now reads the **tool plus an argument that means it is really
+  capturing**, including `pktmon` and `netsh trace`, which ship with Windows: an
+  attacker on a modern estate does not need to bring a sniffer, and a rule that only
+  knows the third-party tools misses the ones already there. `tcpdump --version`,
+  installing the package, and a capture that failed because the tool is absent all
+  stay quiet.
+
+- **`SMBGhost (CVE-2020-0796) Exploitation` was matching the attacker's choice of
+  filename.** Five of its six chains needed the product to print the researcher's
+  nickname for the bug. Measured: a Suricata alert naming the CVE was read by
+  `CVE Exploit Attempt` and **not** by this rule, and the Windows Defender detection
+  `Exploit:Win32/CVE-2020-0796.A` fired it only because the sample on disk happened
+  to be called `smbghost.exe`. Re-probed with the same detection on a file named
+  `invoice.exe` — which is what a real one is called — the rule went silent.
+
+  The CVE identifier is the evidence: vendor-neutral, carried by every IDS rule and
+  endpoint signature for this bug, and nothing else in a log looks like it. A
+  vulnerability **scan** finding carries the same id and is excluded, because a host
+  being unpatched is a patching decision rather than an incident — and one scan
+  covers the whole estate at once.
+
+- **`ET.*EXPLOIT` was two defects in four characters.** Emerging Threats ships
+  `ET EXPLOIT_KIT` for the kit class and `ET EXPLOIT` for exploits in general, so
+  even read as intended that branch claimed every IDS exploit signature ever written
+  as "Exploit Kit Traffic Detected", critical, under T1189 Drive-by Compromise — an
+  SMB overflow against port 445 is not a browser landing page, and the responder
+  opens the wrong playbook. And `ET` had no word boundary while `.` crosses anything,
+  so on `[EventID 1116] Defender detected malware … threat="Exploit:Win32/…"` the
+  **`et` inside "detected"** satisfied it: an endpoint quarantine, with no IDS
+  involved, raised an exploit-kit alert. Any message with the letters "et" followed
+  anywhere by "exploit" did.
+
+- **`Harvest Now Decrypt Later (HNDL) Exfiltration` is withdrawn.** Six prose chains
+  at critical severity, each requiring a log to announce an adversary's *intention*
+  and its time horizon — whether captured ciphertext is being stored against a future
+  cryptanalytic break is not a property of any event, and the threshold of 100 counted
+  a record that does not exist. The observable part is the two rules above, which this
+  release fixed. A rule for the motive cannot be fixed. Declared in
+  `RETIRED_RULE_NAMES`.
+
+### Measured
+
+Efficacy 1416 → **1423/1423**. False positives **0.00%** over 94,700 clean events —
+by way of 0.11%, which the bench caught and which is recorded above. Threshold-bench
+FPs **0**; multiplicity **1.38** at coverage **1290**. Critical UNTESTED **20 → 18**.
+
+New gate **924**, and **eight** mutations shown red and restored — two only after the
+gate was corrected. Both of those were negation deletions whose test records were
+being stopped by the *positive* instead: the switch's real removal event names both
+interfaces while it happens, and `tcpdump --version` carries no capture flag at all.
+A negation can only be proven by a record the positive matches.
+
+## [2.1363.0] - 2026-10-04
+
+### Fixed
+- **The Kerberos half of a failed logon was not in the event-id table.** 4625 (NTLM) mapped to `authentication` + `failure`; 4771, 4772, 4773 and 4777 fell to the `default` branch — `category: ["host"]`, no outcome — so a Kerberos brute force normalised as a generic host event. All four exist *only* for the failure case, so the outcome is in the id itself. 4768 and 4769 fire for both outcomes and only their result code says which, so they still state none.
+- **Nine more ids were sitting on that placeholder** with well-known meanings: 4634/4647 (logoff), 4672 (special privileges assigned — the administrative-logon signal), 4697 (service installed, the Security-log sibling of the already-mapped 7045), 4698/4699 (scheduled task — where persistence lands), 4728/4729 and 4756/4757 (global and universal group membership, while the local pair 4732/4733 was mapped), 4740 (account locked out) and 5157 (a Windows Filtering Platform denial).
+- **`parseAzureADSignIn` read the error code and spent it on prose.** It computes `failed` from `status.errorCode` — Entra's authoritative answer — and wrote it into the message with no `fields` at all. When the sign-in is risky the action becomes the risk label, so the outcome was lost on exactly the records an analyst triages first: `risky_sign_in_high` on a message reading "FAILED sign-in".
+
+### Refused, deliberately
+- **No inferred action on any new entry.** `resolveAction` prefers the inference over the source, so an action added here *overwrites* the parser's — and the parser's is the house verdict vocabulary rules match on. The first cut gave 5157 `wfp-connection-blocked` and the blast radius caught it replacing `block`, which would have stopped a rule keyed on `action=block` from matching a WFP denial.
+- A lockout carries no outcome: the lockout succeeded, and what failed were the logon attempts, which are their own events. A logoff carries none. 5157 carries none — the block succeeded and the connection failed, and ECS does not say which one `event.outcome` means. And an Entra error code is not filed as `eventId`, the same refusal CEF's `externalId` got.
+
+### Measured, not fixed
+- 21 corpus event ids still answer the placeholder. Some have no unambiguous home in this table's vocabulary (4719, 6145, 7036, 8004, 13003, Defender's 1011/1116/1117, PowerShell's 4104). The rest are **Sysmon ids the table already knows** — 1, 3, 5, 6, 7, 13, 22 — which reach the Windows branch because `isSysmon` is decided from the channel and these records carry none the normalizer recognises: the classification exists and the record cannot reach it. Deciding Sysmon from the event id alone would claim every `EventID: 1` in an estate is a process creation.
+
+### Testing
+- `tests/a-failed-logon-is-classified-as-one-in-both-protocols.test.ts` — 69 assertions through the normalizer's own entry point, covering both protocols, the two events that must stay undecided, every newly-mapped id, the no-inferred-action refusal shown on the record that would have lost by it, the Entra sign-in in four states, and a corpus sweep with a ceiling of zero on known-but-unclassified ids. Shown to fail five ways, each reintroduced alone.
+- Blast radius: 14 records; the only replaced values are the placeholder itself.
+
+## [2.1362.0] - 2026-10-04
+
+### Fixed
+
+- **Three critical AI rules, checked against the code that writes their records —
+  and all three were wrong.** These rules do not read a vendor's log. They read
+  events ExSIEM composes itself: `normalizeChat` in `complianceApiIngest.ts` for a
+  Claude Enterprise conversation, `emitDecision` in `agentIdentityService.ts` for an
+  agent-identity decision. That makes them checkable exactly, which is how these
+  were found — by driving the real emitters rather than by reading the patterns.
+
+- **A credential the MODEL produced was being reported as a credential the USER
+  pasted.** `normalizeChat` writes both sides' findings into one message, the user
+  side first:
+
+  ```
+  … dlpDirection=user dlp=ssn dlpDetail="ssn(1):*******6789"
+    dlpDirection=assistant dlp=aws_access_key dlpDetail="aws_access_key(1):…"
+  ```
+
+  `Credential or Key Material Pasted Into an AI Chat` looked for `dlpDirection=user`
+  and then any `dlp=<secret>` within eighty characters. Measured, the assistant's
+  `dlp=` sits **63** characters after `dlpDirection=user` — so on a conversation
+  where someone pasted an SSN and the model handed back an AWS key, the rule fired
+  at **critical**, titled "Credential pasted into an AI chat", about a key nobody
+  had pasted.
+
+  That is the one mistake this pair of rules exists to avoid, and the rule next door
+  says so in its own description: the two are separate because a person putting a
+  secret in is an incident about a person and a model handing one back is an
+  incident about a system — most often a retrieval corpus that holds secrets it
+  should not. The remediation differs. A responder was being sent to the wrong one:
+  told to talk to someone about a paste that never happened, while the runbook with
+  the live key in it went unmentioned.
+
+  Each window is now a bounded walk that stops at the next direction token, so a
+  rule can only ever see its own side's findings. All five attribution cases were
+  re-measured through the emitter afterwards.
+
+- **The other two direction windows are tempered too, and that part is preventive —
+  worth saying plainly rather than dressing up as a second finding.** The same
+  untempered window is on `Regulated Personal Data Pasted Into an AI Chat` and on
+  the assistant-side rule, and neither could cross today: the gap is 63 characters
+  when the user side is an SSN and **94** when it is an AWS key, the regulated rule
+  needs a secret on the user side before there is anything to misattribute, and the
+  assistant side is written last so nothing follows it. Both depend on a field order
+  and a redaction length nobody promised. Because no behavioural case can fail for
+  them, the gate pins those two in **source** instead — a gate that cannot fail is
+  not protection.
+
+- **`Revoked AI Agent Continued to Act` was blind to the revocation scope that
+  matters most.** `livenessDenial` returns three revocation reasons — `instance
+  revoked`, `agent type revoked`, and `owning principal revoked`. The rule read the
+  first two. So a request from an agent whose **owner** had been revoked was denied
+  and raised nothing at all.
+
+  That scope is, in that module's own words, the compromised-account scope: you
+  revoke the human's principal when their account is taken over, and every agent
+  they own must stop. One still acting afterwards means either the kill signal is
+  not being honoured or somebody else is holding the agent's key — the rule's whole
+  subject, arriving by the route that implies an attacker rather than a cleanup.
+  `identity expired` stays excluded: a clock is not a containment decision.
+
+  The gate harvests the scopes **from the service's source** rather than pinning a
+  copy, so a fourth scope cannot be added without this rule learning about it —
+  demonstrated by adding one and watching the gate go red.
+
+- **Every AI rule's pattern is now held to the ReDoS shape gate.** A pattern the
+  gate rejects does not throw and does not warn: the rule is silently skipped, which
+  is how a critical detection becomes decoration. The tempered windows are the first
+  lookaheads in this library, so this is checked rather than assumed — 94 patterns,
+  all accepted.
+
+### Said plainly
+
+These three rules remain **UNTESTED** in the verification ledger, and that is a
+property of the corpus rather than of the rules. The efficacy corpus feeds raw lines
+through `parseLogLine`; neither of these records has a parser or a syslog form, so no
+scenario line can produce the `ai-platform` category they require. The corpus cannot
+reach them. Gate 923 can, and does, by building the records with the emitters
+themselves — which is better evidence than a scenario would have been, because it
+fails when the emitter's format changes.
+
+The first version of that probe reported every rule quiet on every case and looked
+like a clean bill of health. `textOf` takes content **blocks**, and a plain string
+scans as empty — so the harness was measuring nothing. It is noted here because the
+same mistake would make any future probe of this path read as a pass.
+
+## [2.1361.0] - 2026-10-04
+
+### Fixed
+- **A CVE the record named did not reach `iocs`.** The detection-field sweep reads `line || rawLine`; the IOC sweep reads `message`. An indicator the parser did not repeat in its composed message was therefore invisible to the column threat-intel enrichment and IOC-blocklist matching run on. 24 corpus records name a CVE in their raw line and **ten** did not carry it — PAN-OS CEF, Nuclei (×2), a Jira issue, Trivy, Grype, Anchore, Snyk (×2), Tenable — so a vulnerability finding could not be joined to a CVE watchlist. Now swept from the raw line, **CVE-only**.
+- **Trellix ATD reported three digests of the sample and published two.** `parseTrellixATDJson` read `Subject.md5` and `Subject.sha256` and never `Subject.sha1`; since that parser relies on the sweep reading its message, the sample's SHA-1 reached neither the message nor `iocs`. A blocklist distributed by sha1 — most of what MISP and VirusTotal feeds carry for older samples — could not match a detonation the product had already identified by all three.
+
+### Refused, deliberately
+- The raw-line sweep is CVE-only and stays that way. Over the same corpus, 122 URL-shaped and 29 hash-shaped raw-line strings are correctly absent from `iocs`: XML namespace URIs (`schemas.microsoft.com`, `schemas.xmlsoap.org`, `schemas.dmtf.org`), a tenant's own SharePoint and Key Vault URLs, S3 bucket-owner canonical ids, a GuardDuty detector id, Docker image digests 32 and 64 hex wide, and Suricata's JA3 fingerprint. An IOC column full of strings that can never match is worse than one that is short. A CVE id has no such twin — nothing else in a log line is shaped like `CVE-dddd-dddd`.
+
+### Testing
+- `tests/an-indicator-the-record-names-reaches-the-ioc-column.test.ts` — 31 assertions: four realistic CVE-naming records, the four lookalikes that must **not** become indicators, the merge's dedupe, cap and type-safety, all three ATD digests, and a corpus sweep with a ceiling of zero on named-but-absent CVEs plus **floors** on the URL- and hex-shaped strings that must stay out, so a future widening shows up as a number moving. Shown to fail four ways, each reintroduced alone.
+- Blast radius: 10 records, every change additive — zero indicators removed or altered, checked mechanically.
+
 ## [2.1360.0] - 2026-10-03
 
 ### Fixed

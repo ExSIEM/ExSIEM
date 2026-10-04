@@ -19,7 +19,7 @@
 import { foldLogCategory } from "@shared/logCategory";
 import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _parseRfc3164Utc, extractIPs, extractTimestamp, vendorTime, _OPENVPN_CLIENT_PREFIX,
-  _deriveOutcome, normalizeAction, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort, 
+  _deriveOutcome, _mergeRawCveIocs, normalizeAction, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort, 
   _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO,
 } from "./parsers/common";
 import { _detectCsvHeader, _parseCsvRowWithHeader } from "./parsers/csvHeaderRows";
@@ -10148,6 +10148,12 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       }
       result.iocs = merged;
     }
+    // …and the CVE ids the RECORD names, which the message sweep above cannot
+    // see because it is handed the composed message. CVE-only on purpose: see
+    // _mergeRawCveIocs for the 73 URL-shaped and 29 hash-shaped strings in raw
+    // lines that are correctly absent from this column and must stay absent.
+    const withRawCves = _mergeRawCveIocs(result.iocs, line || result.rawLine || "");
+    if (withRawCves) result.iocs = withRawCves;
   }
   // Post-parse detection-engineering field sweep — gives every parser a
   // uniform `fields` map (eventId, processName, commandLine, parentProcess,

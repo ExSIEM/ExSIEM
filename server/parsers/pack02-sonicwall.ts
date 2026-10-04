@@ -2461,6 +2461,14 @@ export function parseAzureADSignIn(obj: any): NormalizedLog | null {
     action: hasHighRisk || hasMedRisk
       ? (riskEventTypes[0] ?? `risky_sign_in_${riskLevelAgg || riskLevelDuring || riskState}`)
       : (failed ? "sign_in_failure" : "sign_in_success"),
+    // `failed` is read from `status.errorCode` — Entra's authoritative,
+    // machine-readable answer to whether the sign-in worked — and it was spent
+    // on the word FAILED in the message and nowhere else. When the sign-in is
+    // RISKY the action above becomes the risk label, so the outcome was lost
+    // altogether: `risky_sign_in_high` on a message reading "FAILED sign-in"
+    // left the column that answers "did it work" empty on exactly the records
+    // an analyst triages first. State it where it is asked for.
+    fields: { outcome: failed ? "failure" : "success" },
     application: p.appDisplayName,
     rawLine: JSON.stringify(obj),
     parserUsed: "azure-ad",

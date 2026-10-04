@@ -136,6 +136,17 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1363.0 ─────────────────────────────────────────────────────────────
+  // WITHDRAWN. "Harvest Now Decrypt Later (HNDL) Exfiltration" asked a log to
+  // announce an adversary's intention and its time horizon — whether captured
+  // ciphertext is being stored against a future cryptanalytic break is not a property
+  // of any event, and its threshold of 100 counted a record that does not exist. The
+  // observable part, somebody copying traffic, belongs to the two rules this release
+  // fixed instead: the mirror-session half of `Unauthorized Network Tap Detected`,
+  // which had been asking the switch to agree its own configuration was unauthorised,
+  // and `Network Sniffer or Packet Capture Running`, which described a capture by its
+  // side effects rather than its command line.
+  "Harvest Now Decrypt Later (HNDL) Exfiltration": null,
   // ── 2.1358.0 ─────────────────────────────────────────────────────────────
   // RENAMED. "Duo MFA Bypass or Fraud Detected" worked — probed against Duo's Admin
   // API record and its syslog form, both fired. What it could not do is read anybody

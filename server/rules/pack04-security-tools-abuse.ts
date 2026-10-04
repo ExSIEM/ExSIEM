@@ -46,7 +46,32 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects unauthorized network sniffers or packet capture tools running on endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(tcpdump.*promiscuous|tshark.*capture.*interface|wireshark.*live.*capture.*unauthori[sz]ed|packet.*sniffer.*detected|interface.*promiscuous.*mode)" },
+      // WHAT THIS REPLACED: `tcpdump.*promiscuous`, `tshark.*capture.*interface`,
+      // `wireshark.*live.*capture.*unauthori[sz]ed`, `packet.*sniffer.*detected`,
+      // `interface.*promiscuous.*mode`. Three of those five wait for a word no
+      // product writes ("unauthorised", "sniffer detected"), and the other two
+      // describe a process by its SIDE EFFECTS rather than by its command line. An
+      // auditd EXECVE record for a capture does not mention promiscuous mode and does
+      // not use the word capture:
+      //
+      //   type=EXECVE argc=6 a0="tcpdump" a1="-i" a2="eth0" a3="-w" a4="/tmp/cap.pcap"
+      //   Process Create: CommandLine: pktmon start --etw -f C:\Users\Public\trace.etl
+      //
+      // Measured, both reached NOTHING anywhere in the library. The promiscuous
+      // artefact, which is real, is already owned by `Unauthorized Network Tap
+      // Detected` — so this rule now reads what it is named for: the TOOL, with an
+      // argument that means it is actually capturing.
+      //
+      // `pktmon` and `netsh trace` are in the list because they ship WITH Windows:
+      // an attacker on a modern Windows estate does not need to bring a sniffer, and
+      // a rule that only knows the third-party tools misses the ones already there.
+      { field: "message", operator: "regex", value: "(?i)((\\btcpdump|\\btshark|\\bdumpcap|\\bwindump|\\braw[\\s_-]?cap|\\bnetsniff|\\bngrep)[^\\n]{0,120}(-w\\s|--write|-i\\s|--interface|\\bport\\b|\\bhost\\b|\\bsrc\\b|\\bdst\\b)|\\bpktmon[\\s_-]+(start|filter)|netsh[\\s_-]+trace[\\s_-]+start|\\bWinPcap\\b|\\bnpcap\\b[^\\n]{0,40}(install|load)|\\bwireshark\\b[^\\n]{0,60}(-k\\b|--capture|-i\\s))" },
+      // The records that are the tool being ASKED ABOUT rather than run. `tcpdump
+      // --version` is what a configuration-management run and every build script
+      // does, and it satisfied the clause above on the tool name alone before this
+      // was added. A capture that writes nowhere and reads no interface is not a
+      // capture.
+      { field: "message", operator: "not_regex", value: "(?i)(--version|\\bversion\\b[^\\n]{0,10}$|\\s-h\\b|--help|\\bwhich\\s|\\bwhereis\\s|\\bapt[\\s_-]?(get[\\s_-]?)?install|\\byum[\\s_-]install|\\bdpkg[\\s_-]|\\brpm[\\s_-]-q|man[\\s_-]tcpdump|\\bnot[\\s_-]found)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
