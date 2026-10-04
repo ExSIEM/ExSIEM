@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1365.0] - 2026-10-04
+
+### Fixed
+- **The Sysmon branch of the event-id table was unreachable for most Sysmon records.** `isSysmon` was decided from the channel alone, so of ten corpus records on a Sysmon-range id, the eight whose parser had already identified them as Sysmon normalised as `category: ["host"], dataset: windows.security` — the "no idea" placeholder — because none carried a channel. The parser's identification is now a second witness, travelling as an option rather than as a field of the event. A provider name (`Microsoft-Windows-Sysmon`) is a witness too.
+- **Eleven more Sysmon ids**, from Sysmon's own documentation: 2 (file creation time changed — timestomping), 5 (process terminated), 6 (driver loaded), 7 (image loaded), 8 (CreateRemoteThread), **10 (ProcessAccess — how LSASS credential theft looks)**, 14 (registry key renamed), 15 (alternate data stream created), 23/26 (file deleted), 25 (process tampering).
+- **A provider-name read that never fired.** `winlog.provider_name` is defined in ExNorm *without* an ingest list, so `EXNORM_INGEST` has no entry for it and reading through it returned undefined every time. It now reads `event.provider`, the catalogued name whose ingest list actually carries those spellings, and the duplicate read further down reuses it.
+
+### Refused, deliberately
+- Sysmon is **not** decided from the event id. OneLogin events 5 and 6 sit squarely in the Sysmon id range and are not Sysmon; the id alone would have called them a process termination and a driver load. Events 6 and 7 get `type: ["info"]` rather than a guess — ECS has a `library` category for a module load and this table has never emitted that value, the same decision the previous release declined for `configuration`.
+
+### Testing
+- `tests/a-sysmon-record-reaches-the-sysmon-table.test.ts` — 79 assertions: the parser witness across three parser spellings, the refusal on six non-Sysmon parsers sharing those ids, the provider and channel witnesses, all eleven new ids, and a corpus sweep asserting both that no Sysmon-parsed record is still a generic host event *and* that every record merely sharing those ids stayed off the Sysmon table. Shown to fail four ways, each reintroduced alone.
+- Blast radius: 6 records. The four that replaced a real value all collapse the parser's underscored action into the table's canonical spelling (`process_create` → `process-created`), which merges two grouping keys for one event; the gate reads the whole rule library and asserts nothing keys on the old spelling.
+
 ## [2.1364.0] - 2026-10-04
 
 ### Fixed
