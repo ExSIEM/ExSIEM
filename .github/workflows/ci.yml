@@ -1703,6 +1703,8 @@ jobs:
         run: npx tsx tests/a-vpn-log-names-who-got-in.test.ts
       - name: A field survives its own spelling (the JSON fallback read source_ip but not sourceIp, user_name but not userName)
         run: npx tsx tests/a-field-survives-its-own-spelling.test.ts
+      - name: A Sysmon record reaches the Sysmon table (eight of ten Sysmon-parsed records normalised as generic host events because isSysmon read only the channel)
+        run: npx tsx tests/a-sysmon-record-reaches-the-sysmon-table.test.ts
       - name: A failed logon is classified as one in both protocols (4771 normalised as a generic host event while 4625 was an authentication failure)
         run: npx tsx tests/a-failed-logon-is-classified-as-one-in-both-protocols.test.ts
       - name: An indicator the record names reaches the IOC column (ten CVEs, CVE-2021-44228 among them, were in the record and not in iocs)
