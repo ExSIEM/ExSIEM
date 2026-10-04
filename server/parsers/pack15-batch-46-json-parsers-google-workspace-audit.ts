@@ -1532,6 +1532,13 @@ export function parseTrellixATDJson(obj: any): NormalizedLog | null {
   const name = subject?.Name ?? subject?.name;
   const md5 = subject?.md5;
   const sha256 = subject?.sha256;
+  // ATD reports all three digests of the sample and only two reached the
+  // searchable text, so the sha1 never reached `iocs` either — the post-parse
+  // sweep reads this message, which is the design the comment below states.
+  // A blocklist distributed by sha1, which is most of what MISP and VirusTotal
+  // feeds carry for older samples, could not match a confirmed-malicious
+  // detonation this product had already fully identified.
+  const sha1 = subject?.sha1;
   return {
     timestamp: obj?.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "trellix-atd",
@@ -1545,7 +1552,7 @@ export function parseTrellixATDJson(obj: any): NormalizedLog | null {
     // lookup and no rule — "Known Malware Hash Executed" requires
     // [a-f0-9]{32,64} — and it is worse than an absent one because it looks
     // present. The full digest goes in the searchable text.
-    message: `Trellix ATD: "${name ?? "sample"}" verdict=${desc ?? severity}${_atdMalwareName(obj) ? ` malware=${_atdMalwareName(obj)}` : ""} ${md5 ? ` md5=${md5}` : ""}${sha256 ? ` sha256=${sha256}` : ""}`,
+    message: `Trellix ATD: "${name ?? "sample"}" verdict=${desc ?? severity}${_atdMalwareName(obj) ? ` malware=${_atdMalwareName(obj)}` : ""} ${md5 ? ` md5=${md5}` : ""}${sha1 ? ` sha1=${sha1}` : ""}${sha256 ? ` sha256=${sha256}` : ""}`,
     // `Summary.Ips` is the network the detonation actually reached out to —
     // the sandbox's C2 observation, and the single most pivotable thing in an
     // ATD report. It was dropped, so a confirmed-malicious sample told the

@@ -30,6 +30,7 @@
  * payloads and over the source of productionSiem.ts, so the route cannot grow
  * a fallback of its own again without the gate noticing.
  */
+import { isIP } from "node:net";
 import type { NormalizedLogResult } from "../logNormalizer";
 
 /** Past this many characters a message is cut and says so; a 64 KB row is a blob, not a line. */
@@ -101,6 +102,29 @@ export function mergeNormalizedPayload(parserPayload: unknown, exnormPayload: un
     out[key] = isPlainObject(pv) && isPlainObject(ev) ? mergeNormalizedPayload(pv, ev) : ev;
   }
   return out;
+}
+
+/**
+ * EXSIEM-104-001 (2.1359.0 differential retest, High) — mergeNormalizedPayload
+ * fixed the normalized-payload TREE, but the generic ingest route separately
+ * assigned the typed, indexed `source_ip`/`destination_ip` columns from the
+ * gate's text re-parse of the message, falling back to the structured value
+ * only when the parser found none. A conflicting IP incidentally present in
+ * the free-text message therefore silently overrode a valid, authoritative
+ * structured IP in the one column ExQL's `sourceIp`/`destinationIp` filters
+ * actually read — an analyst searching the authoritative IP got zero rows
+ * while the incidental text IP returned the event.
+ *
+ * Structured wins whenever it is present and a well-formed IP; the parser
+ * fills in only what the structured payload left absent or malformed — never
+ * the reverse, since sending structured JSON is what makes a field
+ * authoritative in the first place. Unlike mergeNormalizedPayload, this never
+ * trusts an invalid structured value just because it is present: an adapter
+ * that puts garbage in `source.ip` must not silently blank the column when
+ * the parser found a real address in the text.
+ */
+export function preferStructuredIp(structuredIp: string | undefined, parsedIp: string | undefined): string | undefined {
+  return structuredIp !== undefined && isIP(structuredIp) !== 0 ? structuredIp : parsedIp;
 }
 
 export interface PushedLogRow {

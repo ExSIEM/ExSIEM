@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1361.0] - 2026-10-04
+
+### Fixed
+- **A CVE the record named did not reach `iocs`.** The detection-field sweep reads `line || rawLine`; the IOC sweep reads `message`. An indicator the parser did not repeat in its composed message was therefore invisible to the column threat-intel enrichment and IOC-blocklist matching run on. 24 corpus records name a CVE in their raw line and **ten** did not carry it — PAN-OS CEF, Nuclei (×2), a Jira issue, Trivy, Grype, Anchore, Snyk (×2), Tenable — so a vulnerability finding could not be joined to a CVE watchlist. Now swept from the raw line, **CVE-only**.
+- **Trellix ATD reported three digests of the sample and published two.** `parseTrellixATDJson` read `Subject.md5` and `Subject.sha256` and never `Subject.sha1`; since that parser relies on the sweep reading its message, the sample's SHA-1 reached neither the message nor `iocs`. A blocklist distributed by sha1 — most of what MISP and VirusTotal feeds carry for older samples — could not match a detonation the product had already identified by all three.
+
+### Refused, deliberately
+- The raw-line sweep is CVE-only and stays that way. Over the same corpus, 122 URL-shaped and 29 hash-shaped raw-line strings are correctly absent from `iocs`: XML namespace URIs (`schemas.microsoft.com`, `schemas.xmlsoap.org`, `schemas.dmtf.org`), a tenant's own SharePoint and Key Vault URLs, S3 bucket-owner canonical ids, a GuardDuty detector id, Docker image digests 32 and 64 hex wide, and Suricata's JA3 fingerprint. An IOC column full of strings that can never match is worse than one that is short. A CVE id has no such twin — nothing else in a log line is shaped like `CVE-dddd-dddd`.
+
+### Testing
+- `tests/an-indicator-the-record-names-reaches-the-ioc-column.test.ts` — 31 assertions: four realistic CVE-naming records, the four lookalikes that must **not** become indicators, the merge's dedupe, cap and type-safety, all three ATD digests, and a corpus sweep with a ceiling of zero on named-but-absent CVEs plus **floors** on the URL- and hex-shaped strings that must stay out, so a future widening shows up as a number moving. Shown to fail four ways, each reintroduced alone.
+- Blast radius: 10 records, every change additive — zero indicators removed or altered, checked mechanically.
+
 ## [2.1360.0] - 2026-10-03
 
 ### Fixed

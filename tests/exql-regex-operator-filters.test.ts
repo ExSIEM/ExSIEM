@@ -52,7 +52,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, "..", "server", "exqlEngine.ts"), "utf8");
 
 // ── 1. The parser alternation now carries both regex operators ──────────────
-const altLine = src.split("\n").find((l) => l.includes("const kvTextMatches = baseSegment.matchAll(")) ?? "";
+// M-102-01 (2026-10-01) renamed the scanned segment from `baseSegment` to
+// `_kvScanSegment` (quoted-literal masking, unrelated to this fix) — match on
+// the stable `const kvTextMatches = ….matchAll(` prefix so a future rename
+// doesn't make this pin stale again while a real alternation regression still
+// trips it.
+const altLine = src.split("\n").find((l) => /const kvTextMatches = \w+\.matchAll\(/.test(l)) ?? "";
 ok(altLine.length > 0, "the text-operator parser line is present");
 ok(/\bregex\b/.test(altLine), "the alternation includes `regex`");
 ok(/not_regex/.test(altLine), "the alternation includes `not_regex`");

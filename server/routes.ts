@@ -224,7 +224,7 @@ import { registerWebhookRoutes } from './routes/webhooks';
 import { registerReportTemplateRoutes } from './routes/reportTemplates';
 import { registerGeoipRoutes } from './routes/geoip';
 import { normalizeLog } from './logNormalizer';
-import { pushedLogRow, mergeNormalizedPayload } from './lib/pushIngestRow';
+import { pushedLogRow, mergeNormalizedPayload, preferStructuredIp } from './lib/pushIngestRow';
 import { registerForwarderLegacyWindowRoutes } from './routes/forwarderLegacyWindow';
 // Shared route helpers (upload config + SSRF guards) — moved to
 // server/routes/shared.ts so the extracted domain modules can use them too.
@@ -20013,13 +20013,20 @@ Be specific, actionable, and concise. Use security terminology.`;
           category:        gate.category,
           message:         gate.message,
           timestamp:       log.timestamp,
-          sourceIp:        gate.parsedFields.sourceIp ?? log.sourceIp,
-          destinationIp:   gate.parsedFields.destinationIp,
-          user:            gate.parsedFields.user,
-          action:          gate.parsedFields.action,
+          // EXSIEM-104-001: the structured event's own typed fields (log.*, set
+          // by pushedLogRow from the ExNorm normalizer) are authoritative and
+          // win over the gate's text re-parse of the message — never the
+          // reverse. A conflicting IP incidentally present in the free-text
+          // message used to silently override a valid structured source_ip in
+          // the one column ExQL's sourceIp filter actually reads. See
+          // preferStructuredIp's own doc for the validation rationale.
+          sourceIp:        preferStructuredIp(log.sourceIp, gate.parsedFields.sourceIp),
+          destinationIp:   preferStructuredIp(log.destinationIp, gate.parsedFields.destinationIp),
+          user:            log.user ?? gate.parsedFields.user,
+          action:          log.action ?? gate.parsedFields.action,
           // Carry parser port/protocol/iocs into their columns (see processIngestedLogs).
-          port:            gate.parsedFields.port,
-          protocol:        gate.parsedFields.protocol,
+          port:            log.port ?? gate.parsedFields.port,
+          protocol:        log.protocol ?? gate.parsedFields.protocol,
           iocs:            gate.parsedFields.iocs,
           sourceAgentType: "direct_api",
           ingestBatchId:   batchId,
@@ -20055,7 +20062,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           level:    gate.level,
           source:   log.source,
           category: gate.category,
-          sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
+          sourceIp: preferStructuredIp(log.sourceIp, gate.parsedFields.sourceIp),
         });
       };
       for (let _ci = 0; _ci < logs.length; _ci += INGEST_CHUNK) {

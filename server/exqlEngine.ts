@@ -3408,6 +3408,39 @@ const ALLOWED_EXQL_FIELDS = new Set([
   "agentVersion",
 ]);
 
+// EXQL-BLADE-001: per-source `where`-field allowlists for the non-`logs`
+// BLADE sources. Each source's executor (executeExQL's switch, below) builds
+// its SQL conditions from a narrow if-else chain rather than the generic
+// ExNorm-aware buildCondition the `logs` source uses — a field this chain
+// doesn't recognize is otherwise silently dropped from the filter instead of
+// erroring, so the query executes as if the `where` clause wasn't there and
+// returns the full unfiltered table. These sets are the single source of
+// truth for both the executor (which throws ExQLUnsupportedFieldError for
+// anything outside them, mirroring the pre-existing `iocs` fix,
+// FOCUSED-SEARCH-007) and validateExQL (which flags them as unknown fields
+// up front) — declared once here so the two can never drift apart.
+const ANOMALIES_WHERE_FIELDS = new Set(["severity", "sourceIp", "status", "username", "entity", "user", "message", "type", "anomalyType"]);
+const PROFILES_WHERE_FIELDS = new Set(["username", "user", "entity", "message", "severity", "riskLevel", "department", "riskScore"]);
+const IOC_WHERE_FIELDS = new Set(["message", "value", "type", "severity", "threatLevel", "source", "isActive", "confidence"]);
+const ASSETS_WHERE_FIELDS = new Set(["message", "name", "hostname", "sourceIp", "ipAddress", "status", "type", "assetType", "criticality", "department", "owner", "operatingSystem", "os", "macAddress"]);
+const RULES_WHERE_FIELDS = new Set(["message", "name", "title", "severity", "outputSeverity", "status", "isEnabled", "type", "ruleType", "category", "triggerCount", "lastTriggered"]);
+const USERS_WHERE_FIELDS = new Set(["user", "username", "message", "role", "level", "status", "mfaEnabled", "email"]);
+const PLAYBOOKS_WHERE_FIELDS = new Set(["message", "name", "title", "category", "status", "isEnabled", "type", "triggerType", "priority", "failureCount"]);
+const AGENTS_WHERE_FIELDS = new Set(["message", "name", "hostname", "sourceIp", "ipAddress", "status", "type", "lastSeen", "agentVersion"]);
+// Maps a BLADE source name to its where-field allowlist, for validateExQL's
+// per-source check. `iocs` is intentionally excluded: its executor already
+// throws ExQLUnsupportedFieldError at execution time (a harder guarantee
+// than a static warning), so re-validating it here would be redundant.
+const BLADE_SOURCE_WHERE_FIELDS: Record<string, ReadonlySet<string>> = {
+  anomalies: ANOMALIES_WHERE_FIELDS,
+  profiles: PROFILES_WHERE_FIELDS,
+  assets: ASSETS_WHERE_FIELDS,
+  rules: RULES_WHERE_FIELDS,
+  users: USERS_WHERE_FIELDS,
+  playbooks: PLAYBOOKS_WHERE_FIELDS,
+  agents: AGENTS_WHERE_FIELDS,
+};
+
 // Actual columns that exist on the security_logs table — used to distinguish computed pipe
 // outputs (riskScore from risk pipe, running_count from streamstats, etc.) from real DB columns.
 const SECURITY_LOG_DB_FIELDS = new Set([
@@ -5648,17 +5681,34 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const conditions: any[] = tenantId ? [eq(uebaAnomalies.tenantId, tenantId)] : [];
         if (parsed.timeRange?.start) conditions.push(gte(uebaAnomalies.detectedAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(uebaAnomalies.detectedAt, parsed.timeRange.end));
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "severity") conditions.push(eq(uebaAnomalies.severity, f.value));
-          else if (f.field === "sourceIp") conditions.push(eq(uebaAnomalies.sourceIp, f.value));
-          else if (f.field === "status")   conditions.push(eq(uebaAnomalies.status, f.value as any));
-          else if (f.field === "username" || f.field === "entity" || f.field === "user") {
-            conditions.push(sql`EXISTS (SELECT 1 FROM ueba_user_profiles p WHERE p.id = ${uebaAnomalies.userProfileId} AND p.username ILIKE ${"%" + escapeLike(f.value) + "%"})`);
+        // EXQL-BLADE-001: a field this executor cannot compile must be a
+        // structured error, never silently dropped — mirrors the `iocs`
+        // allowlist (FOCUSED-SEARCH-007). The engine's own documented example
+        // `blade:anomalies | where anomalyType contains login` used to return
+        // every anomaly: the parser emits field "anomalyType", but this loop
+        // only ever checked "type".
+        for (const f of collectQueryFilters(parsed)) {
+          if (!ANOMALIES_WHERE_FIELDS.has(f.field)) {
+            const supported = ["severity", "sourceIp", "status", "username", "message", "type", "anomalyType"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the anomalies source. Supported fields: ${supported.join(", ")}.`,
+              "anomalies", supported);
           }
-          else if (f.field === "message") conditions.push(ilike(uebaAnomalies.description, `%${escapeLike(f.value)}%`));
-          else if (f.field === "type")    conditions.push(ilike(uebaAnomalies.anomalyType, `%${escapeLike(f.value)}%`));
         }
-        applyWhereOr(parsed.pipes, uebaAnomalies, conditions);
+        const compileAnomaliesFilter = (f: Filter): any => {
+          if (f.field === "severity") return eq(uebaAnomalies.severity, f.value);
+          if (f.field === "sourceIp") return eq(uebaAnomalies.sourceIp, f.value);
+          if (f.field === "status")   return eq(uebaAnomalies.status, f.value as any);
+          if (f.field === "username" || f.field === "entity" || f.field === "user") {
+            return sql`EXISTS (SELECT 1 FROM ueba_user_profiles p WHERE p.id = ${uebaAnomalies.userProfileId} AND p.username ILIKE ${"%" + escapeLike(f.value) + "%"})`;
+          }
+          if (f.field === "message") return ilike(uebaAnomalies.description, `%${escapeLike(f.value)}%`);
+          return ilike(uebaAnomalies.anomalyType, `%${escapeLike(f.value)}%`); // type | anomalyType
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          conditions.push(compileAnomaliesFilter(f));
+        }
+        applyWhereOrWith(parsed.pipes, compileAnomaliesFilter, conditions);
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, uebaAnomalies, where, aggPipe, t0, parsed.pipes);
@@ -5676,24 +5726,39 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── UEBA PROFILES ─────────────────────────────────────────────────────
       case "profiles": {
         const conditions: any[] = tenantId ? [eq(uebaUserProfiles.tenantId, tenantId)] : [];
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "username" || f.field === "user" || f.field === "entity" || f.field === "message") {
-            conditions.push(ilike(uebaUserProfiles.username, `%${escapeLike(f.value)}%`));
-          }
-          else if (f.field === "severity" || f.field === "riskLevel") conditions.push(eq(uebaUserProfiles.riskLevel, f.value));
-          else if (f.field === "department") conditions.push(ilike(uebaUserProfiles.department, `%${escapeLike(f.value)}%`));
-          else if (f.field === "riskScore") {
-            const val = parseFloat(f.value);
-            if (!isNaN(val)) {
-              if (f.operator === ">")  conditions.push(sql`${uebaUserProfiles.riskScore} > ${val}`);
-              else if (f.operator === ">=") conditions.push(sql`${uebaUserProfiles.riskScore} >= ${val}`);
-              else if (f.operator === "<")  conditions.push(sql`${uebaUserProfiles.riskScore} < ${val}`);
-              else if (f.operator === "<=") conditions.push(sql`${uebaUserProfiles.riskScore} <= ${val}`);
-              else conditions.push(eq(uebaUserProfiles.riskScore, val));
-            }
+        // EXQL-BLADE-001: fail closed on a field this executor cannot
+        // compile, same as `iocs`/`anomalies` — a silently-dropped filter
+        // reads as "everything matched" to an analyst.
+        for (const f of collectQueryFilters(parsed)) {
+          if (!PROFILES_WHERE_FIELDS.has(f.field)) {
+            const supported = ["username", "message", "riskLevel", "department", "riskScore"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the profiles source. Supported fields: ${supported.join(", ")}.`,
+              "profiles", supported);
           }
         }
-        applyWhereOr(parsed.pipes, uebaUserProfiles, conditions);
+        const compileProfilesFilter = (f: Filter): any => {
+          if (f.field === "username" || f.field === "user" || f.field === "entity" || f.field === "message") {
+            return ilike(uebaUserProfiles.username, `%${escapeLike(f.value)}%`);
+          }
+          if (f.field === "severity" || f.field === "riskLevel") return eq(uebaUserProfiles.riskLevel, f.value);
+          if (f.field === "department") return ilike(uebaUserProfiles.department, `%${escapeLike(f.value)}%`);
+          if (f.field === "riskScore") {
+            const val = parseFloat(f.value);
+            if (isNaN(val)) return undefined;
+            if (f.operator === ">")  return sql`${uebaUserProfiles.riskScore} > ${val}`;
+            if (f.operator === ">=") return sql`${uebaUserProfiles.riskScore} >= ${val}`;
+            if (f.operator === "<")  return sql`${uebaUserProfiles.riskScore} < ${val}`;
+            if (f.operator === "<=") return sql`${uebaUserProfiles.riskScore} <= ${val}`;
+            return eq(uebaUserProfiles.riskScore, val);
+          }
+          return undefined;
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          const c = compileProfilesFilter(f);
+          if (c) conditions.push(c);
+        }
+        applyWhereOrWith(parsed.pipes, compileProfilesFilter, conditions);
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(uebaUserProfiles.riskScore) : desc(uebaUserProfiles.riskScore);
@@ -5722,9 +5787,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // a low-risk summary — a hunt for a missing indicator reads as
         // "everything matched". The allowlist mirrors exactly the branches in
         // the loop below; extending IOC filtering means adding to both.
-        const IOC_FIELDS = new Set(["message", "value", "type", "severity", "threatLevel", "source", "isActive", "confidence"]);
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (!IOC_FIELDS.has(f.field)) {
+        for (const f of collectQueryFilters(parsed)) {
+          if (!IOC_WHERE_FIELDS.has(f.field)) {
             // The parser's tag:/cat: shortcuts resolve to `category`, which
             // IOC entries do not carry — name the shortcut so the analyst
             // recognizes what they typed.
@@ -5735,24 +5799,28 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               "iocs", supported);
           }
         }
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "message" || f.field === "value") conditions.push(ilike(iocEntries.value, `%${escapeLike(f.value)}%`));
-          else if (f.field === "type")   conditions.push(eq(iocEntries.type, f.value as any));
-          else if (f.field === "severity" || f.field === "threatLevel") conditions.push(eq(iocEntries.threatLevel, f.value as any));
-          else if (f.field === "source") conditions.push(ilike(iocEntries.source, `%${escapeLike(f.value)}%`));
-          else if (f.field === "isActive") conditions.push(eq(iocEntries.isActive, f.value === "true" || f.value === "1"));
-          else if (f.field === "confidence") {
+        const compileIocFilter = (f: Filter): any => {
+          if (f.field === "message" || f.field === "value") return ilike(iocEntries.value, `%${escapeLike(f.value)}%`);
+          if (f.field === "type")   return eq(iocEntries.type, f.value as any);
+          if (f.field === "severity" || f.field === "threatLevel") return eq(iocEntries.threatLevel, f.value as any);
+          if (f.field === "source") return ilike(iocEntries.source, `%${escapeLike(f.value)}%`);
+          if (f.field === "isActive") return eq(iocEntries.isActive, f.value === "true" || f.value === "1");
+          if (f.field === "confidence") {
             const val = parseInt(f.value);
-            if (!isNaN(val)) {
-              if (f.operator === ">")  conditions.push(sql`${iocEntries.confidence} > ${val}`);
-              else if (f.operator === ">=") conditions.push(sql`${iocEntries.confidence} >= ${val}`);
-              else if (f.operator === "<")  conditions.push(sql`${iocEntries.confidence} < ${val}`);
-              else if (f.operator === "<=") conditions.push(sql`${iocEntries.confidence} <= ${val}`);
-              else conditions.push(eq(iocEntries.confidence, val));
-            }
+            if (isNaN(val)) return undefined;
+            if (f.operator === ">")  return sql`${iocEntries.confidence} > ${val}`;
+            if (f.operator === ">=") return sql`${iocEntries.confidence} >= ${val}`;
+            if (f.operator === "<")  return sql`${iocEntries.confidence} < ${val}`;
+            if (f.operator === "<=") return sql`${iocEntries.confidence} <= ${val}`;
+            return eq(iocEntries.confidence, val);
           }
+          return undefined;
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          const c = compileIocFilter(f);
+          if (c) conditions.push(c);
         }
-        applyWhereOr(parsed.pipes, iocEntries, conditions);
+        applyWhereOrWith(parsed.pipes, compileIocFilter, conditions);
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, iocEntries, where, aggPipe, t0, parsed.pipes);
@@ -5772,18 +5840,34 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── ASSETS ────────────────────────────────────────────────────────────
       case "assets": {
         const conditions: any[] = tenantId ? [eq(networkAssets.tenantId, tenantId)] : [];
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "message" || f.field === "name")   conditions.push(ilike(networkAssets.name, `%${escapeLike(f.value)}%`));
-          else if (f.field === "hostname")   conditions.push(ilike(networkAssets.hostname, `%${escapeLike(f.value)}%`));
-          else if (f.field === "sourceIp" || f.field === "ipAddress") conditions.push(eq(networkAssets.ipAddress, f.value));
-          else if (f.field === "status")     conditions.push(eq(networkAssets.status, f.value));
-          else if (f.field === "type" || f.field === "assetType") conditions.push(eq(networkAssets.assetType, f.value));
-          else if (f.field === "criticality") conditions.push(eq(networkAssets.criticality, f.value));
-          else if (f.field === "department")  conditions.push(ilike(networkAssets.department, `%${escapeLike(f.value)}%`));
-          else if (f.field === "owner")       conditions.push(ilike(networkAssets.owner, `%${escapeLike(f.value)}%`));
-          else if (f.field === "operatingSystem" || f.field === "os") conditions.push(ilike(networkAssets.operatingSystem, `%${escapeLike(f.value)}%`));
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `macAddress` is a declared ExQL field (ALLOWED_EXQL_FIELDS) that
+        // this loop never checked — `assets | where macAddress = "..."` used
+        // to silently return the full asset list.
+        for (const f of collectQueryFilters(parsed)) {
+          if (!ASSETS_WHERE_FIELDS.has(f.field)) {
+            const supported = ["name", "hostname", "ipAddress", "macAddress", "status", "assetType", "criticality", "department", "owner", "operatingSystem"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the assets source. Supported fields: ${supported.join(", ")}.`,
+              "assets", supported);
+          }
         }
-        applyWhereOr(parsed.pipes, networkAssets, conditions);
+        const compileAssetsFilter = (f: Filter): any => {
+          if (f.field === "message" || f.field === "name")   return ilike(networkAssets.name, `%${escapeLike(f.value)}%`);
+          if (f.field === "hostname")   return ilike(networkAssets.hostname, `%${escapeLike(f.value)}%`);
+          if (f.field === "sourceIp" || f.field === "ipAddress") return eq(networkAssets.ipAddress, f.value);
+          if (f.field === "status")     return eq(networkAssets.status, f.value);
+          if (f.field === "type" || f.field === "assetType") return eq(networkAssets.assetType, f.value);
+          if (f.field === "criticality") return eq(networkAssets.criticality, f.value);
+          if (f.field === "department")  return ilike(networkAssets.department, `%${escapeLike(f.value)}%`);
+          if (f.field === "owner")       return ilike(networkAssets.owner, `%${escapeLike(f.value)}%`);
+          if (f.field === "operatingSystem" || f.field === "os") return ilike(networkAssets.operatingSystem, `%${escapeLike(f.value)}%`);
+          return ilike(networkAssets.macAddress, `%${escapeLike(f.value)}%`); // macAddress
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          conditions.push(compileAssetsFilter(f));
+        }
+        applyWhereOrWith(parsed.pipes, compileAssetsFilter, conditions);
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, networkAssets, where, aggPipe, t0, parsed.pipes);
@@ -5816,24 +5900,46 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── CORRELATION RULES ─────────────────────────────────────────────────
       case "rules": {
         const conditions: any[] = tenantId ? [eq(correlationRules.tenantId, tenantId)] : [];
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "message" || f.field === "name" || f.field === "title") conditions.push(ilike(correlationRules.name, `%${escapeLike(f.value)}%`));
-          else if (f.field === "severity" || f.field === "outputSeverity") conditions.push(eq(correlationRules.outputSeverity, f.value as any));
-          else if (f.field === "status" || f.field === "isEnabled") {
-            conditions.push(eq(correlationRules.isEnabled, f.value === "true" || f.value === "enabled" || f.value === "1"));
-          }
-          else if (f.field === "type" || f.field === "ruleType") conditions.push(eq(correlationRules.ruleType, f.value as any));
-          else if (f.field === "category") conditions.push(ilike(correlationRules.outputCategory, `%${escapeLike(f.value)}%`));
-          else if (f.field === "triggerCount") {
-            const val = parseInt(f.value);
-            if (!isNaN(val)) {
-              if (f.operator === ">")  conditions.push(sql`${correlationRules.triggerCount} > ${val}`);
-              else if (f.operator === ">=") conditions.push(sql`${correlationRules.triggerCount} >= ${val}`);
-              else conditions.push(eq(correlationRules.triggerCount, val));
-            }
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `lastTriggered` is used in `table`/`sort` and in this engine's own
+        // documented example `rules | where outputSeverity = critical | table
+        // name,ruleType,triggerCount,lastTriggered`, but as a `where` field
+        // it used to be silently dropped.
+        for (const f of collectQueryFilters(parsed)) {
+          if (!RULES_WHERE_FIELDS.has(f.field)) {
+            const supported = ["name", "outputSeverity", "isEnabled", "ruleType", "category", "triggerCount", "lastTriggered"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the rules source. Supported fields: ${supported.join(", ")}.`,
+              "rules", supported);
           }
         }
-        applyWhereOr(parsed.pipes, correlationRules, conditions);
+        const compileRulesFilter = (f: Filter): any => {
+          if (f.field === "message" || f.field === "name" || f.field === "title") return ilike(correlationRules.name, `%${escapeLike(f.value)}%`);
+          if (f.field === "severity" || f.field === "outputSeverity") return eq(correlationRules.outputSeverity, f.value as any);
+          if (f.field === "status" || f.field === "isEnabled") {
+            return eq(correlationRules.isEnabled, f.value === "true" || f.value === "enabled" || f.value === "1");
+          }
+          if (f.field === "type" || f.field === "ruleType") return eq(correlationRules.ruleType, f.value as any);
+          if (f.field === "category") return ilike(correlationRules.outputCategory, `%${escapeLike(f.value)}%`);
+          if (f.field === "triggerCount") {
+            const val = parseInt(f.value);
+            if (isNaN(val)) return undefined;
+            if (f.operator === ">")  return sql`${correlationRules.triggerCount} > ${val}`;
+            if (f.operator === ">=") return sql`${correlationRules.triggerCount} >= ${val}`;
+            return eq(correlationRules.triggerCount, val);
+          }
+          if (f.field === "lastTriggered") {
+            if (f.operator === "is_null") return sql`${correlationRules.lastTriggered} IS NULL`;
+            if (f.operator === "is_not_null") return sql`${correlationRules.lastTriggered} IS NOT NULL`;
+            return undefined;
+          }
+          return undefined;
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          const c = compileRulesFilter(f);
+          if (c) conditions.push(c);
+        }
+        applyWhereOrWith(parsed.pipes, compileRulesFilter, conditions);
         const where = and(...conditions);
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -5869,22 +5975,43 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── USERS (never expose credentials) ─────────────────────────────────
       case "users": {
         const conditions: any[] = tenantId ? [eq(users.tenantId, tenantId)] : [];
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `email` is a declared ExQL field (and a `table` column in this
+        // engine's own documented user-inventory examples) that this loop
+        // never checked as a `where` field — only the generic user/username/
+        // message alias touched it — so `users | where email contains ...`
+        // used to silently return every user.
+        for (const f of collectQueryFilters(parsed)) {
+          if (!USERS_WHERE_FIELDS.has(f.field)) {
+            const supported = ["username", "email", "role", "status", "mfaEnabled"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the users source. Supported fields: ${supported.join(", ")}.`,
+              "users", supported);
+          }
+        }
+        const compileUsersFilter = (f: Filter): any => {
           if (f.field === "user" || f.field === "username" || f.field === "message") {
-            conditions.push(or(
+            return or(
               ilike(users.email, `%${escapeLike(f.value)}%`),
               ilike(users.firstName, `%${escapeLike(f.value)}%`),
               ilike(users.lastName, `%${escapeLike(f.value)}%`),
-            ));
+            );
           }
-          else if (f.field === "role" || f.field === "level") conditions.push(eq(users.role, f.value));
-          else if (f.field === "status") {
-            if (f.value === "locked") conditions.push(sql`${users.lockedUntil} > now()`);
-            else if (f.value === "active") conditions.push(sql`(${users.lockedUntil} IS NULL OR ${users.lockedUntil} <= now())`);
+          if (f.field === "email") return ilike(users.email, `%${escapeLike(f.value)}%`);
+          if (f.field === "role" || f.field === "level") return eq(users.role, f.value);
+          if (f.field === "status") {
+            if (f.value === "locked") return sql`${users.lockedUntil} > now()`;
+            if (f.value === "active") return sql`(${users.lockedUntil} IS NULL OR ${users.lockedUntil} <= now())`;
+            return undefined;
           }
-          else if (f.field === "mfaEnabled") conditions.push(eq(users.mfaEnabled, f.value === "true" || f.value === "1"));
+          if (f.field === "mfaEnabled") return eq(users.mfaEnabled, f.value === "true" || f.value === "1");
+          return undefined;
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          const c = compileUsersFilter(f);
+          if (c) conditions.push(c);
         }
-        applyWhereOr(parsed.pipes, users, conditions);
+        applyWhereOrWith(parsed.pipes, compileUsersFilter, conditions);
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(users.lastLoginAt) : desc(users.lastLoginAt);
@@ -5907,23 +6034,49 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── SOAR PLAYBOOKS ────────────────────────────────────────────────────
       case "playbooks": {
         const conditions: any[] = tenantId ? [eq(soarPlaybooks.tenantId, tenantId)] : [];
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "message" || f.field === "name" || f.field === "title") conditions.push(ilike(soarPlaybooks.name, `%${escapeLike(f.value)}%`));
-          else if (f.field === "category") conditions.push(ilike(soarPlaybooks.category, `%${escapeLike(f.value)}%`));
-          else if (f.field === "status" || f.field === "isEnabled") {
-            conditions.push(eq(soarPlaybooks.isEnabled, f.value === "true" || f.value === "enabled" || f.value === "1"));
-          }
-          else if (f.field === "type" || f.field === "triggerType") conditions.push(eq(soarPlaybooks.triggerType, f.value as any));
-          else if (f.field === "priority") {
-            const val = parseInt(f.value);
-            if (!isNaN(val)) {
-              if (f.operator === ">=") conditions.push(sql`${soarPlaybooks.priority} >= ${val}`);
-              else if (f.operator === "<=") conditions.push(sql`${soarPlaybooks.priority} <= ${val}`);
-              else conditions.push(eq(soarPlaybooks.priority, val));
-            }
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `failureCount` is this engine's own documented example —
+        // `playbooks | where failureCount >= 5 | table
+        // name,executionCount,successCount,failureCount` — and used to
+        // silently return every playbook because this loop never checked it.
+        for (const f of collectQueryFilters(parsed)) {
+          if (!PLAYBOOKS_WHERE_FIELDS.has(f.field)) {
+            const supported = ["name", "category", "isEnabled", "triggerType", "priority", "failureCount"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the playbooks source. Supported fields: ${supported.join(", ")}.`,
+              "playbooks", supported);
           }
         }
-        applyWhereOr(parsed.pipes, soarPlaybooks, conditions);
+        const compilePlaybooksFilter = (f: Filter): any => {
+          if (f.field === "message" || f.field === "name" || f.field === "title") return ilike(soarPlaybooks.name, `%${escapeLike(f.value)}%`);
+          if (f.field === "category") return ilike(soarPlaybooks.category, `%${escapeLike(f.value)}%`);
+          if (f.field === "status" || f.field === "isEnabled") {
+            return eq(soarPlaybooks.isEnabled, f.value === "true" || f.value === "enabled" || f.value === "1");
+          }
+          if (f.field === "type" || f.field === "triggerType") return eq(soarPlaybooks.triggerType, f.value as any);
+          if (f.field === "priority") {
+            const val = parseInt(f.value);
+            if (isNaN(val)) return undefined;
+            if (f.operator === ">=") return sql`${soarPlaybooks.priority} >= ${val}`;
+            if (f.operator === "<=") return sql`${soarPlaybooks.priority} <= ${val}`;
+            return eq(soarPlaybooks.priority, val);
+          }
+          if (f.field === "failureCount") {
+            const val = parseInt(f.value);
+            if (isNaN(val)) return undefined;
+            if (f.operator === ">")  return sql`${soarPlaybooks.failureCount} > ${val}`;
+            if (f.operator === ">=") return sql`${soarPlaybooks.failureCount} >= ${val}`;
+            if (f.operator === "<")  return sql`${soarPlaybooks.failureCount} < ${val}`;
+            if (f.operator === "<=") return sql`${soarPlaybooks.failureCount} <= ${val}`;
+            return eq(soarPlaybooks.failureCount, val);
+          }
+          return undefined;
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          const c = compilePlaybooksFilter(f);
+          if (c) conditions.push(c);
+        }
+        applyWhereOrWith(parsed.pipes, compilePlaybooksFilter, conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(soarPlaybooks).where(and(...conditions));
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -5948,14 +6101,39 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── AGENTS ────────────────────────────────────────────────────────────
       case "agents": {
         const conditions: any[] = tenantId ? [eq(agents.tenantId, tenantId)] : [];
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "message" || f.field === "name") conditions.push(ilike(agents.name, `%${escapeLike(f.value)}%`));
-          else if (f.field === "hostname")   conditions.push(ilike(agents.hostname, `%${escapeLike(f.value)}%`));
-          else if (f.field === "sourceIp" || f.field === "ipAddress") conditions.push(eq(agents.ipAddress, f.value));
-          else if (f.field === "status")     conditions.push(eq(agents.status, f.value));
-          else if (f.field === "type")       conditions.push(eq(agents.type, f.value));
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `lastSeen` is this engine's own documented example — `agents |
+        // where lastSeen is_null | table name,hostname,status` — and
+        // `agentVersion` is a declared field selected by another documented
+        // example; this loop used to silently drop both, returning every
+        // agent instead of filtering.
+        for (const f of collectQueryFilters(parsed)) {
+          if (!AGENTS_WHERE_FIELDS.has(f.field)) {
+            const supported = ["name", "hostname", "ipAddress", "status", "type", "lastSeen", "agentVersion"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the agents source. Supported fields: ${supported.join(", ")}.`,
+              "agents", supported);
+          }
         }
-        applyWhereOr(parsed.pipes, agents, conditions);
+        const compileAgentsFilter = (f: Filter): any => {
+          if (f.field === "message" || f.field === "name") return ilike(agents.name, `%${escapeLike(f.value)}%`);
+          if (f.field === "hostname")   return ilike(agents.hostname, `%${escapeLike(f.value)}%`);
+          if (f.field === "sourceIp" || f.field === "ipAddress") return eq(agents.ipAddress, f.value);
+          if (f.field === "status")     return eq(agents.status, f.value);
+          if (f.field === "type")       return eq(agents.type, f.value);
+          if (f.field === "lastSeen") {
+            if (f.operator === "is_null") return sql`${agents.lastSeen} IS NULL`;
+            if (f.operator === "is_not_null") return sql`${agents.lastSeen} IS NOT NULL`;
+            return undefined;
+          }
+          if (f.field === "agentVersion") return ilike(agents.agentVersion, `%${escapeLike(f.value)}%`);
+          return undefined;
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          const c = compileAgentsFilter(f);
+          if (c) conditions.push(c);
+        }
+        applyWhereOrWith(parsed.pipes, compileAgentsFilter, conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(agents).where(and(...conditions));
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -8456,13 +8634,33 @@ export async function applyIOCLookup(rows: any[], field: string, tenantId: strin
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-// Apply where_or pipes to conditions using generic buildCondition
-function applyWhereOr(pipes: Pipe[], table: any, conditions: any[]): void {
+// Apply where_or pipes to conditions, compiling each leg with `compile`.
+// EXQL-BLADE-002: the BLADE/iocs/asset/rule/user/playbook/agent sources' AND
+// where-loops understand field ALIASES (`severity` → threatLevel on iocs,
+// `type` → assetType on assets, …) and non-column cases (an EXISTS subquery,
+// a computed expression from lockedUntil) that the generic buildCondition()
+// has no knowledge of — it only resolves a field that is a literal Drizzle
+// property name on the table (previously used here via a thin `applyWhereOr`
+// wrapper, now removed as dead code once every one of these 8 sources moved
+// to its own `compile` function). Passing each source's own per-filter
+// compiler here gives an OR-group leg EXACTLY the same field resolution as a
+// plain `where` filter on that source, instead of silently matching nothing
+// — or, before the EXQL-BLADE-002 fix to buildCondition's fallback, crashing
+// the whole query with a raw "column does not exist" error — for an aliased
+// field used inside `where … OR …`.
+function applyWhereOrWith(pipes: Pipe[], compile: (f: Filter) => any, conditions: any[]): void {
   for (const p of pipes) {
     if (p.type === "where_or") {
       const orGroups = (p.args.orGroups as Filter[][]);
       const ors = orGroups.map(group => {
-        const andConds = group.map(f => buildCondition(table, f));
+        // A source's AND where-loop silently SKIPS a filter its compiler
+        // can't turn into a condition (e.g. a non-numeric riskScore literal)
+        // — fine there, since the surrounding AND just has one fewer
+        // restriction. Inside an OR leg there is no "skip": the leg must
+        // resolve to something, so an uncompilable one fails closed rather
+        // than silently vanishing from the alternation (which would widen
+        // the OR instead of narrowing it).
+        const andConds = group.map(f => compile(f) ?? sql`1=0`);
         return andConds.length === 1 ? andConds[0] : and(...andConds);
       });
       if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
@@ -8595,7 +8793,30 @@ function buildCondition(table: any, filter: Filter): any {
     }
   }
 
-  const col = table[validField] || sql.raw(`"${validField}"`);
+  // EXQL-BLADE-002: `validField` passed safeField() (it's in the GLOBAL
+  // ALLOWED_EXQL_FIELDS set, unioned across every ExQL source), but that says
+  // nothing about whether THIS table has a column under that exact name — a
+  // field one source's executor treats as an alias for a differently-named
+  // column (`severity` → iocEntries.threatLevel, `type` → networkAssets
+  // .assetType, …) is not a literal Drizzle property on the table. Every
+  // BLADE/iocs/asset/rule/user/playbook/agent OR-group leg now resolves
+  // through that source's own per-filter compiler (applyWhereOrWith), which
+  // DOES know the alias table, so this fallback should no longer be reached
+  // for a field one of those sources actually supports — only for a field
+  // genuinely foreign to the table (an OR-group field from a different
+  // source entirely, or a future caller that, like the old generic
+  // `applyWhereOr`, hands buildCondition a raw field with no alias
+  // resolution). The old fallback, `sql.raw(`"${validField}"`)`, embedded
+  // that name straight into the query as a bare column reference: Postgres
+  // then rejected the WHOLE query with a raw "column does not exist" error
+  // (confirmed live: `assets | where macAddress contains AA OR destinationIp
+  // = 1.2.3.4` crashed instead of just not matching on the second leg). Fail
+  // closed instead, consistent with every other uncompilable filter in this
+  // function (e.g. the
+  // ReDoS-rejected regex branch) — the OR leg contributes nothing rather
+  // than taking the whole query down.
+  if (!table[validField]) return sql`1=0`;
+  const col = table[validField];
   // Timestamp columns cannot be cast to ::numeric directly — use EXTRACT(EPOCH FROM …) for numeric comparisons
   const TIMESTAMP_FIELDS = new Set(["timestamp", "createdAt", "created_at", "updatedAt", "updated_at", "aiTriagedAt", "ai_triaged_at", "lastLoginAt", "last_login_at", "lockedUntil", "locked_until"]);
   const isTimestampField = TIMESTAMP_FIELDS.has(validField) || TIMESTAMP_FIELDS.has(filter.field);
@@ -9457,8 +9678,19 @@ async function executeAggregation(
         aggLabel = "count";
         results = countResults;
       } catch {
-        // Group field also doesn't exist in this table — return empty result
-        return { success: true, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [...groupFields, "count"], ...(coverageWarning ? { warnings: [coverageWarning] } : {}) };
+        // Group field also doesn't exist in this table. fieldSqlExpr()/dbColName()
+        // have no per-source alias table — a field a source's own where-loop
+        // resolves as an alias (`severity` → iocEntries.threatLevel, `type` →
+        // networkAssets.assetType, …) is not a literal column for GROUP BY
+        // purposes either, so both the grouped query AND the count-only fallback
+        // above fail. Returning a bare `{success:true, totalCount:0}` here reads
+        // as an honest "no matching rows" when the true cause is "this field
+        // can't be grouped by on this source" — confirmed live: `iocs | count by
+        // severity` returned totalCount 0 despite matching rows existing with
+        // threatLevel values. Name the unresolved field so the caller/UI can
+        // distinguish "no data" from "couldn't run this aggregation."
+        const unresolvedWarning = `Could not group by "${groupFields.join(", ")}" on this data source — the field could not be resolved to a column, so no aggregated results are shown.`;
+        return { success: true, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [...groupFields, "count"], warnings: [unresolvedWarning, ...(coverageWarning ? [coverageWarning] : [])] };
       }
     } else {
       throw aggErr;
@@ -9722,7 +9954,16 @@ export function validateExQL(query: string): ExQLValidation {
   const startsWithPipeCmd = trimmed.startsWith("|") || _BARE_PIPE_START_RE.test(trimmed);
   const pipeSegs = startsWithPipeCmd ? segments : segments.slice(1);
   // EXQL-005: a field a pipe earlier in this query computes isn't "unknown".
-  const computedFields = pipelineComputedFieldNames(parseExQL(query).pipes);
+  const parsedForValidation = parseExQL(query);
+  const computedFields = pipelineComputedFieldNames(parsedForValidation.pipes);
+  // EXQL-BLADE-001: a BLADE source (anomalies/profiles/assets/rules/users/
+  // playbooks/agents) only recognizes a narrow, source-specific set of
+  // `where` fields — a field valid for `logs` (e.g. `mitreTactic`, an ExNorm
+  // short-name alias of threat.tactic.id) is NOT valid there, but the global
+  // ALLOWED_EXQL_FIELDS check below used to accept it anyway, so
+  // `blade:anomalies | where mitreTactic = Discovery` was wrongly reported
+  // valid even though the executor has no mapping for it on that source.
+  const bladeSourceFields = BLADE_SOURCE_WHERE_FIELDS[parsedForValidation.source];
   for (const seg of pipeSegs) {
     const parts = seg.trim().split(/\s+/);
     const cmd = parts[0]?.toLowerCase();
@@ -9764,6 +10005,19 @@ export function validateExQL(query: string): ExQLValidation {
       const m = seg.match(/where\s+([\p{L}_][\p{L}\p{N}_.]*)/iu);
       if (m) {
         const raw = m[1];
+        // EXQL-BLADE-001: a BLADE source's executor only ever recognizes its
+        // own narrow field set (never ExNorm rp.*/np.* paths or pipeline-
+        // computed fields, which are `logs`-only concepts) — check against
+        // that allowlist instead of the global one, so a `logs`-only field
+        // like `mitreTactic` is correctly flagged as unmapped here.
+        if (bladeSourceFields) {
+          if (!bladeSourceFields.has(raw)) {
+            unknownFields.push(raw);
+            const sug = _closest(raw, bladeSourceFields);
+            warnings.push(`Unknown field "${raw}" in where for the ${parsedForValidation.source} source — it maps to no known column, so a positive filter matches nothing (fails closed)${sug ? `; did you mean "${sug}"?` : ""}.`);
+          }
+          continue;
+        }
         // rp.* / np.* are computed JSONB paths (rawPayload / normalizedPayload) the
         // engine applies as REAL filters — NOT unknown. Flagging them "unknown /
         // ignored" was both wrong and dangerous (SOC audit F-09).
