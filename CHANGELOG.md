@@ -3,6 +3,81 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1366.0] - 2026-10-04
+
+### Fixed
+
+- **A critical rule was firing on the hardening.** `WDigest Authentication Enabled`
+  tested the registry **path** and never the **value**, and the value is the whole
+  finding. Microsoft's own recommended setting is `UseLogonCredential = 0`, and every
+  hardening baseline and GPO deploys it. Measured on the two real Sysmon records,
+  which differ by one character:
+
+  ```
+  TargetObject: …\SecurityProviders\WDigest\UseLogonCredential
+    Details: DWORD (0x00000001)   → the attack        (fired, correctly)
+    Details: DWORD (0x00000000)   → the remediation   (fired, WRONGLY)
+  ```
+
+  So a shop that had done the right thing raised a critical named "WDigest
+  Authentication Enabled" on every machine the baseline touched — and the
+  responder's first question, *is cleartext on or off*, was the one fact the alert had
+  thrown away. Every branch carries the value now, in the spellings reg.exe, Sysmon
+  and Group Policy write it, and a policy report that names the old value while
+  writing the new one (`set from 1 to 0 by baseline GPO`) is excluded.
+
+- **`Safe Mode Boot for AV Evasion` read the one variant the crews do not use.** Four
+  of its five branches waited for the log to name the ransomware family or to call the
+  reboot an AV bypass, which no boot loader does; the fifth was `bcdedit.*safeboot.*
+  minimal`. But Safe Mode *minimal* has no networking, which is useless to a crew that
+  still needs the file shares it came for. Measured: `bcdedit /set {default} safeboot
+  network` reached only a generic HIGH, not the critical named for the technique. Both
+  variants are read now, plus `safebootalternateshell`, which is how the payload gets
+  itself launched once Safe Mode is up. `bcdedit /enum` and `/deletevalue safeboot`
+  stay quiet — reading the boot store and undoing the change are not the finding.
+
+- **A key in a log was being reported as a key in a repository.** `Secret Committed to
+  a Source Repository` read a PEM header anywhere, with no repository required, while
+  its alert title says "API Key Exposed in Public Code Repository". Measured on an
+  ordinary application log — `nodejs: config loaded: tls_key=-----BEGIN RSA PRIVATE
+  KEY-----…` — it raised that alert **beside** `Private Key Material Exposed in Logs`,
+  which was already right about it, sending the responder to scrub a repository with
+  nothing to do with the finding. A repository has to be involved now; gitleaks,
+  trufflehog and GitHub secret scanning satisfy that by name, because they only ever
+  run against one.
+
+### What the measurement did NOT find
+
+Six critical rules whose every branch is a wildcard prose chain were probed against
+real records, and **five of them fired**. `comsvcs.*dll.*MiniDump`,
+`HKLM.*WDigest.*UseLogonCredential`, `-----BEGIN.*PRIVATE.*KEY-----`,
+`Microsoft\.Insights.*DiagnosticSettings.*delete` and `verb.*delete.*resource.*
+namespaces` happen to be chains of the exact artefacts a product writes. The
+prose-chain audit reports a **shape**, and the shape is a lead rather than a verdict —
+that is what its own ratchet file says, and it is worth stating when a probe confirms
+it rather than only when it finds something.
+
+**And all seven rules touched here were already PROVEN in the verification ledger.**
+PROVEN means a real attack line matched the rule. It does not mean the rule declines
+to match the *remediation*, which is exactly how the WDigest defect survived a green
+ledger: the attack line proved the rule could fire, and nothing asked whether the fix
+fired it too. The scenarios added here pin the corrected behaviour; they move nobody
+from UNTESTED, and the critical-UNTESTED count is unchanged at 18.
+
+### Measured
+
+Efficacy 1423 → **1433/1433**. False positives **0.00%** over 95,100 clean events;
+threshold-bench FPs **0**; multiplicity **1.38** at coverage **1300**. Prose chains
+**316 → 312** — four left the class, three because a second condition now separates
+the attack from the remediation, which is what a rewrite looks like.
+
+New gate **925**, and **five** mutations shown red and restored. One was green first
+time and the reason is recorded in the rule: with the value required on the positive
+side, every zero-valued record was already quiet, so deleting the hardening exclusion
+changed nothing. The record only that clause can stop is a GPO report naming the old
+value **1** while writing **0** — the exclusion earns its place on that line alone,
+and now it is pinned to it.
+
 ## [2.1365.0] - 2026-10-04
 
 ### Fixed
