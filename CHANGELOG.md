@@ -3,6 +3,94 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1362.0] - 2026-10-04
+
+### Fixed
+
+- **Three critical AI rules, checked against the code that writes their records —
+  and all three were wrong.** These rules do not read a vendor's log. They read
+  events ExSIEM composes itself: `normalizeChat` in `complianceApiIngest.ts` for a
+  Claude Enterprise conversation, `emitDecision` in `agentIdentityService.ts` for an
+  agent-identity decision. That makes them checkable exactly, which is how these
+  were found — by driving the real emitters rather than by reading the patterns.
+
+- **A credential the MODEL produced was being reported as a credential the USER
+  pasted.** `normalizeChat` writes both sides' findings into one message, the user
+  side first:
+
+  ```
+  … dlpDirection=user dlp=ssn dlpDetail="ssn(1):*******6789"
+    dlpDirection=assistant dlp=aws_access_key dlpDetail="aws_access_key(1):…"
+  ```
+
+  `Credential or Key Material Pasted Into an AI Chat` looked for `dlpDirection=user`
+  and then any `dlp=<secret>` within eighty characters. Measured, the assistant's
+  `dlp=` sits **63** characters after `dlpDirection=user` — so on a conversation
+  where someone pasted an SSN and the model handed back an AWS key, the rule fired
+  at **critical**, titled "Credential pasted into an AI chat", about a key nobody
+  had pasted.
+
+  That is the one mistake this pair of rules exists to avoid, and the rule next door
+  says so in its own description: the two are separate because a person putting a
+  secret in is an incident about a person and a model handing one back is an
+  incident about a system — most often a retrieval corpus that holds secrets it
+  should not. The remediation differs. A responder was being sent to the wrong one:
+  told to talk to someone about a paste that never happened, while the runbook with
+  the live key in it went unmentioned.
+
+  Each window is now a bounded walk that stops at the next direction token, so a
+  rule can only ever see its own side's findings. All five attribution cases were
+  re-measured through the emitter afterwards.
+
+- **The other two direction windows are tempered too, and that part is preventive —
+  worth saying plainly rather than dressing up as a second finding.** The same
+  untempered window is on `Regulated Personal Data Pasted Into an AI Chat` and on
+  the assistant-side rule, and neither could cross today: the gap is 63 characters
+  when the user side is an SSN and **94** when it is an AWS key, the regulated rule
+  needs a secret on the user side before there is anything to misattribute, and the
+  assistant side is written last so nothing follows it. Both depend on a field order
+  and a redaction length nobody promised. Because no behavioural case can fail for
+  them, the gate pins those two in **source** instead — a gate that cannot fail is
+  not protection.
+
+- **`Revoked AI Agent Continued to Act` was blind to the revocation scope that
+  matters most.** `livenessDenial` returns three revocation reasons — `instance
+  revoked`, `agent type revoked`, and `owning principal revoked`. The rule read the
+  first two. So a request from an agent whose **owner** had been revoked was denied
+  and raised nothing at all.
+
+  That scope is, in that module's own words, the compromised-account scope: you
+  revoke the human's principal when their account is taken over, and every agent
+  they own must stop. One still acting afterwards means either the kill signal is
+  not being honoured or somebody else is holding the agent's key — the rule's whole
+  subject, arriving by the route that implies an attacker rather than a cleanup.
+  `identity expired` stays excluded: a clock is not a containment decision.
+
+  The gate harvests the scopes **from the service's source** rather than pinning a
+  copy, so a fourth scope cannot be added without this rule learning about it —
+  demonstrated by adding one and watching the gate go red.
+
+- **Every AI rule's pattern is now held to the ReDoS shape gate.** A pattern the
+  gate rejects does not throw and does not warn: the rule is silently skipped, which
+  is how a critical detection becomes decoration. The tempered windows are the first
+  lookaheads in this library, so this is checked rather than assumed — 94 patterns,
+  all accepted.
+
+### Said plainly
+
+These three rules remain **UNTESTED** in the verification ledger, and that is a
+property of the corpus rather than of the rules. The efficacy corpus feeds raw lines
+through `parseLogLine`; neither of these records has a parser or a syslog form, so no
+scenario line can produce the `ai-platform` category they require. The corpus cannot
+reach them. Gate 923 can, and does, by building the records with the emitters
+themselves — which is better evidence than a scenario would have been, because it
+fails when the emitter's format changes.
+
+The first version of that probe reported every rule quiet on every case and looked
+like a clean bill of health. `textOf` takes content **blocks**, and a plain string
+scans as empty — so the harness was measuring nothing. It is noted here because the
+same mistake would make any future probe of this path read as a pass.
+
 ## [2.1361.0] - 2026-10-04
 
 ### Fixed
