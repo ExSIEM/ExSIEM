@@ -1,9 +1,9 @@
 {
-  "total": 3392,
+  "total": 3388,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 403,
     "@typescript-eslint/no-misused-promises": 1951,
-    "@typescript-eslint/no-unused-vars": 856,
+    "@typescript-eslint/no-unused-vars": 852,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
     "no-case-declarations": 2,
@@ -74,7 +74,7 @@
     "client/src/pages/dark-web-monitoring.tsx": 11,
     "client/src/pages/dashboard.tsx": 20,
     "client/src/pages/data-export.tsx": 10,
-    "client/src/pages/data-fields.tsx": 15,
+    "client/src/pages/data-fields.tsx": 11,
     "client/src/pages/deception.tsx": 20,
     "client/src/pages/detection-content.tsx": 2,
     "client/src/pages/detection-rules.tsx": 6,
