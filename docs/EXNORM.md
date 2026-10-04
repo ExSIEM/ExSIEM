@@ -261,6 +261,22 @@ The per-source and webhook routes (`server/routes/productionSiem.ts`) never ran
 this second gate stage at all, so they were never affected — only the generic
 route's own separate pipeline had it.
 
+## Differential Retest, 2.1359.0: the typed columns had the same precedence bug
+
+The 2.1358.0 fix above corrected the normalized-payload TREE, but the generic
+route separately assigned the typed, INDEXED `source_ip`/`destination_ip`
+columns with the identical wrong-way precedence: the gate's text re-parse of
+the message first, the structured value only as a fallback for `sourceIp`
+and not at all for `destinationIp`/`user`/`action`/`port`/`protocol`. ExQL's
+`sourceIp`/`destinationIp` filters read those typed columns, not the JSON
+tree, so this was analyst-visible in exactly the way XNF-001's own (wrong)
+disposition had claimed could not happen:
+
+| ID | Finding | Disposition |
+|---|---|---|
+| EXSIEM-104-001 (High) | A conflicting IP incidentally present in a structured event's free-text message silently won the typed `source_ip` column over a valid, authoritative structured `source.ip` — an analyst searching `sourceIp = "<structured IP>"` got zero rows while `sourceIp = "<incidental text IP>"` returned the event. `destination_ip`/`user`/`action`/`port`/`protocol` had no fallback to the structured value at all, so a structured-only `destination.ip` (nothing in the text to parse) was simply dropped from the column. | Reproduced. `preferStructuredIp()` (`server/lib/pushIngestRow.ts`) keeps the structured value whenever it is present and a well-formed IP (`net.isIP`), falling back to the parser only when structured is absent or malformed — never the reverse. The same structured-wins precedence now applies to `user`/`action`/`port`/`protocol` (no IP-format validation needed for free-text scalars). Pinned end-to-end (real route, real Postgres, real ExQL via `executeExQL`) by `tests/exsiem-104-001-structured-ip-wins-over-parsed-text.test.ts`. |
+| EXSIEM-104-002 (Low, supply chain) | Production dependencies included `braces@3.0.3` (CVE-2026-93687, stack-exhaustion DoS, no patch at audit time) via `tailwindcss-animate → tailwindcss → chokidar → braces`. `tailwindcss-animate` is a build-time Tailwind config plugin (`tailwind.config.ts`'s `plugins: […]`), never imported at runtime, exactly like its already-correctly-classified sibling `@tailwindcss/typography` — it had simply been left under `dependencies` instead of `devDependencies`. | Fixed. Moved to `devDependencies`; both lockfiles regenerated. `pnpm audit --prod` now reports zero advisories. Pinned by `tests/exsiem-104-002-tailwindcss-animate-not-runtime.test.ts`. |
+
 ## The API
 
 | Method | Path | Returns |
