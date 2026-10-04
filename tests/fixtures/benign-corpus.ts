@@ -1292,7 +1292,18 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 23 09:2{i}:00 ws-447{i} edr: ReadProcessMemory on notepad.exe by C:\\Program Files\\WinDbg\\windbg.exe, single process, debugger attached` },
   { id: "iec104-normal-switching", bucket: "clean", why: "Control rooms trip breakers deliberately during planned switching. The rule needs the monitor to say the source was outside the approved set.",
     line: `<134>Aug 23 09:2{i}:00 sub-ids01 nozomi: IEC-104 C_SC_NA_1 trip command to breaker CB-4{i} from 10.4.1.2, approved master, work order WO-88{i}` },
-  { id: "span-normal-change", bucket: "clean", why: "SPAN sessions are configured for legitimate monitoring. The rule needs an unauthorised verdict or a missing change record.",
+  // MOVED FROM `clean` TO `policy`, and the old `why` is why: it read "the rule needs
+  // an unauthorised verdict or a missing change record", which was true and was the
+  // defect. No switch labels its own mirror session unauthorised, so that requirement
+  // meant the rule could not fire on any real SPAN record at all — measured, a genuine
+  // `%SPANSESSION-5-CONFIGURED` line and an ERSPAN to a remote address both reached
+  // nothing anywhere in the library. The requirement is gone, so this record alerts
+  // now, and that is a tuning choice rather than a defect: a mirror session is how
+  // traffic gets copied, the event is the CONFIGURATION rather than the session
+  // sitting there, and a small business configures one about never. A shop whose NDR
+  // sensor really is re-provisioned on a schedule turns it off, which is what this
+  // bucket is for.
+  { id: "span-normal-change", bucket: "policy", why: "A SPAN session configured for a monitoring sensor, with a change record referenced. `Unauthorized Network Tap Detected` alerts here BY DESIGN as of this release: a switch never calls its own mirror unauthorised, so requiring that verdict is what kept the rule from reading any real mirror record. Copying every packet on a port is worth one alert and a tuning decision.",
     line: `<134>Aug 23 09:3{i}:00 core-sw01 ios: monitor session {i} configured for the NDR sensor, change record CHG-41{i} referenced, approved` },
   { id: "msol-normal-sync", bucket: "clean", why: "The directory-sync account authenticates every 30 minutes from the AD Connect server. The rule needs an unexpected host or a password reset burst.",
     line: `<134>Aug 23 09:3{i}:00 entra-audit AuditLogs: sign-in for MSOL_9f2b4a1c8e7d from adconnect01.acme.internal 10.4.1.20, scheduled sync, success` },
@@ -2632,6 +2643,19 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"event_type":"authentication","result":"success","reason":"user_approved","factor":"duo_push","username":"bnorm{i}","access_device":{"ip":"10.0.0.{i}"},"integration":"Microsoft 365"}` },
   { id: "antifraud-product-self-report", bucket: "clean", why: "A payment anti-fraud product describing its own configuration. Its subject is fraud, so the word is on every line it writes, including the ones that found nothing.",
     line: `<13>Oct 03 11:0{i}:00 pay1 fraudguard: fraud_engine=v4 fraud_score=2 result=clean transaction=inv-55{i} user=bnorm{i}@corp.example` },
+  // Capture and mirror records that are NOT somebody copying the traffic.
+  { id: "tcpdump-version-check", bucket: "clean", why: "`tcpdump --version`, which every configuration-management run and build script executes. It satisfied the tool-name clause on its own until the not_regex was added.",
+    line: `<13>Oct 04 09:1{i}:00 srv1 audit: type=EXECVE msg=audit(1759700300.1:47{i}): argc=3 a0="tcpdump" a1="--version" a2=""` },
+  { id: "tcpdump-package-install", bucket: "clean", why: "…and installing the package, which names the tool and captures nothing.",
+    line: `<13>Oct 04 09:2{i}:00 srv1 audit: type=EXECVE msg=audit(1759700300.1:48{i}): argc=4 a0="apt-get" a1="install" a2="-y" a3="tcpdump"` },
+  { id: "span-session-removed", bucket: "clean", why: "`no monitor session` is Cisco's spelling for REMOVING a mirror — the remediation. Alerting on it would report the fix as the attack.",
+    line: `<13>Oct 04 09:3{i}:00 sw1 config: no monitor session 1 by admin from 10.0.0.3{i}` },
+  { id: "span-session-shown", bucket: "clean", why: "…and `show monitor`, which an engineer runs to check whether a mirror exists.",
+    line: `<13>Oct 04 09:4{i}:00 sw1 cli: show monitor session 1 executed by netadmin{i} from 10.0.0.3{i}` },
+  { id: "promiscuous-mode-left", bucket: "clean", why: "An interface LEAVING promiscuous mode. The capture has ended; reading the artefact without the direction would alert on every tcpdump exiting.",
+    line: `<13>Oct 04 09:5{i}:00 srv1 kernel: device eth{i} left promiscuous mode` },
+  { id: "switch-config-archive", bucket: "clean", why: "A nightly configuration archive. It contains the whole running config, mirror sessions and all, and is not a change to any of it.",
+    line: `<13>Oct 04 10:0{i}:00 sw1 %SYS-5-CONFIG_ARCHIVE: running-config archived to tftp://10.0.0.5/sw1-config by backup{i}` },
   { id: "helpdesk-invoice-fraud-ticket", bucket: "clean", why: "A support ticket about INVOICE fraud. It carries the phrase and names no authentication — found by deleting the MFA rule's auth-context condition and seeing which records had been passing for a different reason.",
     line: `<13>Oct 03 11:1{i}:00 desk1 freshdesk: ticket #44{i}2 status=closed subject="Invoice fraud reported by vendor" agent=bnorm{i} requester=ap@corp.example` },
   { id: "card-fraud-chargeback-3ds", bucket: "clean", why: "A card network reporting fraud on a payment that WAS authenticated. `authentication=3ds2` satisfies the MFA rule's auth context, so only the money-not-logins negation keeps it quiet.",

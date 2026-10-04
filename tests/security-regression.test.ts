@@ -25256,6 +25256,150 @@ function goCaseWords(src: string, probe: string): string[] {
     "923: …and only on an ai-platform record, so another product's log cannot raise it");
 }
 
+
+// ── 924. Somebody is copying the traffic, and nothing said so ────────────────
+//
+// Four records, four sensors, one finding — and before this release every one of
+// them reached NOTHING anywhere in the library:
+//
+//   %SPANSESSION-5-CONFIGURED: monitor session 1 source interface Gi1/0/1 both
+//     destination interface Gi1/0/24 configured by admin from 10.0.0.31
+//   erspan-id 101 source interface Gi1/0/5 destination ip 10.0.0.99 by netadmin
+//   type=EXECVE a0="tcpdump" a1="-i" a2="eth0" a3="-w" a4="/tmp/cap.pcap"
+//   CommandLine: pktmon start --etw -f C:\Users\Public\trace.etl
+//
+// The mirror half of the tap rule required the SWITCH to agree its own configuration
+// was unauthorised; the sniffer rule described a capture by its side effects instead
+// of its command line. Both are fixed here, and the rule for the MOTIVE — "Harvest
+// Now Decrypt Later" — is withdrawn, because whether captured ciphertext is being
+// stored against a future cryptanalytic break is not a property of any event.
+{
+  const compile924 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `924: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `924: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `924: "${name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const tap = compile924("server/rules/pack08-data-discovery-classification.ts", "Unauthorized Network Tap Detected");
+  const sniff = compile924("server/rules/pack04-security-tools-abuse.ts", "Network Sniffer or Packet Capture Running");
+  const smb = compile924("server/rules/pack13-kubernetes-container-advanced.ts", "SMBGhost (CVE-2020-0796) Exploitation");
+  const kit = compile924("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts", "Exploit Kit Traffic");
+
+  // THE MIRROR SESSION.
+  for (const [line, want, why] of [
+    ["%SPANSESSION-5-CONFIGURED: monitor session 1 source interface Gi1/0/1 both destination interface Gi1/0/24 configured by admin from 10.0.0.31", true,
+      "a SPAN session configured, which is the record a switch writes and names nothing unauthorised"],
+    ["erspan-id 101 source interface Gi1/0/5 destination ip 10.0.0.99 by netadmin", true,
+      "…and ERSPAN, which sends the copy to an address off the box"],
+    ["device eth0 entered promiscuous mode", true,
+      "…and the kernel announcing promiscuous mode, which was carrying this rule on its own"],
+    // THE RECORDS THE NEGATION IS FOR — and the first three of these were REWRITTEN
+    // after the mutation pass, because the versions first written here
+    // (`no monitor session 1 by admin`, `show monitor session 1 executed by…`) were
+    // being stopped by the POSITIVE, which needs a configuration verb or a
+    // source/destination after the session. Deleting the negation outright left the
+    // gate green. A switch's real removal and its real `show` output both name the
+    // interfaces, which is exactly why the negation has to exist.
+    ["%SPANSESSION-5-REMOVED: monitor session 1 source interface Gi1/0/1 destination interface Gi1/0/24 removed by admin", false,
+      "a mirror session being REMOVED, which is the remediation and names both interfaces while it happens"],
+    ["show monitor session 1: Source Ports: Gi1/0/1 Both, Destination Ports: Gi1/0/24", false,
+      "…and the `show` output an engineer reads, which lists the same source and destination"],
+    ["%SYS-5-CONFIG_ARCHIVE: running-config saved: monitor session 1 source interface Gi1/0/1 destination interface Gi1/0/24", false,
+      "…and a nightly configuration archive, which contains every mirror session and changes none"],
+    ["device eth0 left promiscuous mode", false,
+      "…and an interface LEAVING promiscuous mode, which is a capture ending"],
+  ] as Array<[string, boolean, string]>) {
+    ok(tap.fires(line) === want, `924: the network-tap rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE CAPTURE TOOL, read by its command line.
+  for (const [line, want, why] of [
+    ['type=EXECVE msg=audit(1759700300.1:471): argc=6 a0="tcpdump" a1="-i" a2="eth0" a3="-w" a4="/tmp/cap.pcap" a5="port 443"', true,
+      "tcpdump writing a capture file, in auditd's EXECVE shape — no mention of promiscuous mode anywhere"],
+    ["Process Create: CommandLine: pktmon start --etw -f C:\\Users\\Public\\trace.etl Image: C:\\Windows\\System32\\pktmon.exe", true,
+      "…and pktmon, which ships with Windows so an attacker need not bring a sniffer"],
+    ["Process Create: CommandLine: netsh trace start capture=yes tracefile=C:\\temp\\t.etl", true,
+      "…and `netsh trace start`, the other one already on the box"],
+    ["Process Create: CommandLine: dumpcap -i 1 -w C:\\temp\\c.pcapng", true,
+      "…and dumpcap, which is what Wireshark runs to do the capturing"],
+    // THE RECORDS THE NEGATION IS FOR. The first two are stopped by the POSITIVE —
+    // it needs a capture flag AFTER the tool name, and neither `--version` nor
+    // `apt-get install … tcpdump` has one — so they are kept as the ordinary cases
+    // and NOT claimed as proof of the negation. The mutation pass is what made that
+    // distinction: deleting the negation left the gate green until the third case
+    // below was added, which the positive does match.
+    ['type=EXECVE msg=audit(1759700300.1:472): argc=3 a0="tcpdump" a1="--version" a2=""', false,
+      "`tcpdump --version`, which every configuration-management run executes"],
+    ['type=EXECVE msg=audit(1759700300.1:473): argc=4 a0="apt-get" a1="install" a2="-y" a3="tcpdump"', false,
+      "…and installing the package, which captures nothing"],
+    ["Process Create: CommandLine: which tcpdump", false,
+      "…and looking up where the binary lives"],
+    ["sh: 1: tcpdump -i eth0 -w /tmp/x.pcap: command not found", false,
+      "…and a capture command that FAILED because the tool is not installed — the full command line is in the record, flags and all, and nothing was captured"],
+    ["Process Create: CommandLine: tcpdump --version -i eth0", false,
+      "…and a version check written with the interface flag still on it, which a wrapper script does"],
+  ] as Array<[string, boolean, string]>) {
+    ok(sniff.fires(line) === want, `924: the packet-capture rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE CVE, FROM BOTH SENSORS — and the filename the rule had been depending on.
+  for (const [line, want, why] of [
+    ["suricata: [1:2029593:2] ET EXPLOIT SMBv3 Compression Transform Header RCE Attempt (CVE-2020-0796) [Priority: 1] {TCP} 203.0.113.9:51222 -> 10.0.0.20:445", true,
+      "an IDS naming the CVE, which this rule did not read at all"],
+    ['[EventID 1116] Defender detected malware threat="Exploit:Win32/CVE-2020-0796.A" action=Quarantine file="C:\\Users\\jdoe\\Downloads\\invoice.exe"', true,
+      "…and Defender quarantining the sample on a file with an ORDINARY name — it used to fire only when the sample was called smbghost.exe"],
+    // THE RECORD THE NEGATION IS FOR. The CVE id appears in a scanner's finding too,
+    // and a host being vulnerable is a patching decision, not an incident — one scan
+    // covers the whole estate at once.
+    ['openvas: host=10.0.0.20 nvt="Microsoft Windows SMBv3 Compression RCE Vulnerability (CVE-2020-0796)" severity=10.0 result=vulnerable port=445/tcp', false,
+      "a vulnerability SCAN finding, which `Critical Vulnerability Detected` owns"],
+    ["patch management: KB4551762 missing on 10.0.0.20 (CVE-2020-0796)", false,
+      "…and a missing-patch report, which is the same decision by another name"],
+  ] as Array<[string, boolean, string]>) {
+    ok(smb.fires(line) === want, `924: the SMBGhost rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // AND THE KIT RULE MINDS ITS OWN SUBJECT. `ET.*EXPLOIT` claimed every Emerging
+  // Threats exploit signature AND, because `ET` had no word boundary and `.` crosses
+  // anything, every message with the letters "et" followed somewhere by "exploit" —
+  // which includes "Defender detected … Exploit:Win32/…", an endpoint quarantine with
+  // no IDS involved at all.
+  ok(kit.fires("suricata: [1:2027758:3] ET EXPLOIT_KIT Fallout EK Landing Page Dec 02 2018 M1 [Classification: Exploit Kit Activity]"),
+    "924: the exploit-kit rule still fires on an actual kit landing page, which is its subject");
+  for (const [line, why] of [
+    ["suricata: [1:2029593:2] ET EXPLOIT SMBv3 Compression Transform Header RCE Attempt (CVE-2020-0796) {TCP} 203.0.113.9:51222 -> 10.0.0.20:445",
+      "an SMB overflow against port 445, which is not a browser landing page"],
+    ["suricata: [1:2024897:4] ET EXPLOIT Possible Apache Struts OGNL RCE {TCP} 203.0.113.9:40100 -> 10.0.0.30:8080",
+      "…and a Struts RCE attempt, which has its own rule"],
+    ['[EventID 1116] Defender detected malware threat="Exploit:Win32/CVE-2020-0796.A" action=Quarantine',
+      "…and an endpoint quarantine, which it matched on the `et` inside the word \"detected\""],
+  ] as Array<[string, string]>) {
+    ok(!kit.fires(line), `924: …and stays quiet on ${why}`);
+  }
+  // The token itself, since that is the defect that generalises.
+  ok(!kit.pos.some((r) => /[^\\bA-Za-z]ET[^A-Za-z]/.test(r.source) && !/\\bET/.test(r.source)),
+    "924: …and no branch reads `ET` without a word boundary, which is what matched inside \"detected\"");
+
+  // The withdrawal is declared, and the rule is gone from the packs.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    ok(/"Harvest Now Decrypt Later \(HNDL\) Exfiltration":\s*null/.test(oob),
+      "924: the withdrawn HNDL rule is declared, so its rows are withdrawn rather than orphaned");
+    ok(!rules.includes('name: "Harvest Now Decrypt Later (HNDL) Exfiltration"'),
+      "924: …and it is gone from the packs, because a rule for an adversary's time horizon cannot be fixed");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

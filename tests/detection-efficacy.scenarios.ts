@@ -2139,6 +2139,23 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1213", desc: "A postgres COPY of card numbers to a file, which only a generic PII rule had read", line: "<13>Oct  3 12:01:00 db1 postgres[2212]: duration: 4211.882 ms  statement: COPY (SELECT card_number, cvv_encrypted FROM payments) TO '/tmp/out.csv' WITH CSV" },
   { technique: "T1213", desc: "…and a pgaudit SELECT of twenty thousand rows from a cardholder table, which needed the parser to keep the table name", line: "<13>Oct  3 12:00:00 db1 postgres[2211]: user=jdoe,db=shop LOG:  AUDIT: SESSION,14,1,READ,SELECT,TABLE,public.cardholder_data,\"SELECT pan, exp_month, exp_year, cardholder_name FROM cardholder_data LIMIT 20000\",<none>" },
 
+  // Somebody copying the traffic. Four records, four different sensors, and before
+  // this release every one of them reached NOTHING: the mirror half of the tap rule
+  // was asking the switch to call its own configuration unauthorised, and the sniffer
+  // rule described a capture by its side effects instead of its command line.
+  { technique: "T1040", desc: "A switch port mirrored to another port — the record a SPAN session actually writes", line: "<13>Oct  4 09:03:00 sw1 %SPANSESSION-5-CONFIGURED: monitor session 1 source interface Gi1/0/1 both destination interface Gi1/0/24 configured by admin from 10.0.0.31" },
+  { technique: "T1040", desc: "…and ERSPAN, which sends the copy to an address off the box entirely", line: "<13>Oct  4 09:14:00 sw2 config: erspan-id 101 source interface Gi1/0/5 destination ip 10.0.0.99 by netadmin" },
+  { technique: "T1040", desc: "…and a plain tcpdump writing a capture file, in auditd's own EXECVE shape", line: "<13>Oct  4 09:04:00 srv1 audit: type=EXECVE msg=audit(1759700300.1:471): argc=6 a0=\"tcpdump\" a1=\"-i\" a2=\"eth0\" a3=\"-w\" a4=\"/tmp/cap.pcap\" a5=\"port 443\"" },
+  { technique: "T1040", desc: "…and pktmon, which ships with Windows so an attacker need not bring a sniffer", line: "<13>Oct  4 09:12:00 WS07 Sysmon: Process Create: CommandLine: pktmon start --etw -f C:\\Users\\Public\\trace.etl Image: C:\\Windows\\System32\\pktmon.exe User: CORP\\jdoe" },
+
+  // The SMBv3 compression bug, from the two sensors a small business would have. The
+  // rule named for it read neither: it needed the product to print the researcher's
+  // nickname for the bug.
+  { technique: "T1210", desc: "An IDS naming the CVE on an SMBv3 compression RCE attempt", line: "<13>Oct  4 09:00:00 ids1 suricata: [1:2029593:2] ET EXPLOIT SMBv3 Compression Transform Header RCE Attempt (CVE-2020-0796) [Classification: Attempted Administrator Privilege Gain] [Priority: 1] {TCP} 203.0.113.9:51222 -> 10.0.0.20:445" },
+  { technique: "T1210", desc: "…and Defender quarantining the sample, on a file with an ordinary name", line: "{\"EventID\":1116,\"Provider\":\"Microsoft-Windows-Windows Defender\",\"ThreatName\":\"Exploit:Win32/CVE-2020-0796.A\",\"Severity\":\"Severe\",\"Action\":\"Quarantine\",\"Path\":\"C:\\\\Users\\\\jdoe\\\\Downloads\\\\invoice.exe\",\"User\":\"CORP\\\\jdoe\"}" },
+  // And the kit rule's own subject, which it must keep.
+  { technique: "T1189", desc: "An actual exploit-kit landing page, which is what the kit rule is for", line: "<13>Oct  4 09:20:00 ids1 suricata: [1:2027758:3] ET EXPLOIT_KIT Fallout EK Landing Page Dec 02 2018 M1 [Classification: Exploit Kit Activity] [Priority: 1] {TCP} 10.0.0.31:51000 -> 203.0.113.50:80" },
+
   // The SOURCE of a web shell, read off a file a server was serving. A critical rule
   // that no corpus line had ever reached.
   { technique: "T1505.003", desc: "A file-integrity monitor reading PHP that executes request input", line: "<13>Oct  3 13:00:00 web1 ossec: File modified: '/var/www/html/wp-content/uploads/2026/10/thumb.php' content: <?php @eval($_POST['cmd']); ?>" },

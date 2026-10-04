@@ -1478,7 +1478,39 @@ export const RULES_PACK08: SeedRule[] = [
       // -- which the switch logs, with the session number -- or an interface that has
       // entered promiscuous mode, which the kernel announces by name. Neither writes
       // the sentence "unauthorized network tap".
-      { field: "message", operator: "regex", value: "(?i)((monitor[\\s_-]?session|port[\\s_-]?mirror|\\bSPAN\\b|RSPAN|ERSPAN)[^\\n]{0,60}(add|creat|configur|enabl|modif)\\w{0,4}[^\\n]{0,70}(unauthori[sz]ed|unapproved|unexpected|no[\\s_-]?change[\\s_-]?(record|ticket)|out[\\s_-]of[\\s_-]band)|(promiscuous[\\s_-]?mode|\\bPROMISC\\b)[^\\n]{0,50}(enter|enabl|\\bset\\b)|entered[^\\n]{0,20}promiscuous|(mirror|span)[\\s_-]?(destination|session)[^\\n]{0,50}(unknown|rogue|unexpected))" },
+      //
+      // AND THE MIRROR HALF STILL COULD NOT FIRE, because it kept asking the switch to
+      // agree that the change was wrong. Every mirror branch required one of
+      // `unauthorised`, `unapproved`, `unexpected`, `no change ticket` or
+      // `out-of-band` within seventy characters. No switch writes any of those about
+      // its own configuration. Measured on the real records:
+      //
+      //   %SPANSESSION-5-CONFIGURED: monitor session 1 source interface Gi1/0/1 both
+      //     destination interface Gi1/0/24 configured by admin from 10.0.0.31   → NOTHING
+      //   erspan-id 101 source interface Gi1/0/5 destination ip 10.0.0.99 by netadmin → NOTHING
+      //
+      // so the promiscuous branch was carrying the whole rule, and somebody copying
+      // every packet on a switch port — including the remote case, where ERSPAN sends
+      // the copy to an address off the box — reached no rule at all.
+      //
+      // The qualifier is gone. A mirror session being CREATED is the finding; whether
+      // it was approved is the customer's tuning decision, and that is what the policy
+      // bucket in the false-positive corpus is for. What stays excluded is everything
+      // that is not a new mirror: removing one, showing one, and a configuration
+      // ARCHIVE or backup that merely contains the word.
+      { field: "message", operator: "regex", value: "(?i)((monitor[\\s_-]?session|port[\\s_-]?mirror|mirroring|\\bSPAN\\b|RSPAN|ERSPAN|erspan-id)[^\\n]{0,80}(add|creat|configur|enabl|modif|\\bsource\\b|destination)|(promiscuous[\\s_-]?mode|\\bPROMISC\\b)[^\\n]{0,50}(enter|enabl|\\bset\\b)|entered[^\\n]{0,20}promiscuous|(mirror|span)[\\s_-]?(destination|session)[^\\n]{0,50}(unknown|rogue|unexpected))" },
+      // The records that are not a tap being created. `no monitor session`, Cisco's
+      // own removal spelling, is the REMEDIATION — alerting on somebody taking the
+      // mirror away would report the fix as the attack.
+      // The windows are 80 characters and BOTH word orders are read, which the
+      // mutation pass forced. A switch's real removal event is
+      // `%SPANSESSION-5-REMOVED: monitor session 1 source interface Gi1/0/1
+      // destination interface Gi1/0/24 removed by admin` — the verb appears once
+      // before the session and once at the very end, and a 40-character window
+      // reached neither, so the first version of this clause did nothing and the
+      // record was kept quiet only by the positive, which the gate then proved by
+      // deleting this line and staying green.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bno[\\s_-]monitor[\\s_-]?session|(?:monitor[\\s_-]?session|port[\\s_-]?mirror|erspan)[^\\n]{0,80}(remov|delet|disabl|shutdown|torn[\\s_-]?down)|(remov|delet|disabl|teardown|torn)\\w{0,4}[^\\n]{0,60}(monitor[\\s_-]?session|port[\\s_-]?mirror|mirror[\\s_-]?session|erspan)|\\bshow[\\s_-]monitor|running-config|startup-config|config[\\s_-]?(backup|archive|saved)|left[^\\n]{0,20}promiscuous)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
