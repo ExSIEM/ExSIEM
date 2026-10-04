@@ -525,6 +525,20 @@ export const RULES_PACK06: SeedRule[] = [
       // gitleaks, trufflehog — and the key shapes no cloud rule covers. A cloud
       // key in a commit still fires the cloud rule; it no longer fires two.
       { field: "message", operator: "regex", value: "(?i)(secret_scanning_alert|secret[\\s_-]?type[\\s:=\"']{1,4}(aws|github|slack|stripe|google)|\\bgitleaks\\b|\\btrufflehog\\b|\\bghp_[A-Za-z0-9]{30,}|\\bgithub_pat_[A-Za-z0-9_]{20,}|\\bxox[baprs]-[A-Za-z0-9-]{10,}|\\bsk_live_[A-Za-z0-9]{20,}|-{5}BEGIN[^\\n]{0,20}PRIVATE KEY)" },
+      // A REPOSITORY HAS TO BE INVOLVED, and it was not required. The key-shape
+      // branches read a secret wherever it appears, which is right for a rule about
+      // key shapes and wrong for a rule whose alert says "API Key Exposed in Public
+      // Code Repository". Measured on an ordinary application log:
+      //
+      //   nodejs: config loaded: tls_key=-----BEGIN RSA PRIVATE KEY-----MIIEog…
+      //     → raised BOTH `Private Key Material Exposed in Logs`, which is the right
+      //       rule and already fires on it, AND this one — sending the responder to
+      //       scrub a repository that has nothing to do with the finding.
+      //
+      // The scanners satisfy this condition by name, because gitleaks, trufflehog and
+      // GitHub secret scanning only ever run against a repository. A bare key shape
+      // now needs the record to say where it was found.
+      { field: "message", operator: "regex", value: "(?i)(secret_scanning_alert|\\bgitleaks\\b|\\btrufflehog\\b|\\bgit(hub|lab)?\\b|bitbucket|\\brepo(sitor(y|ies))?\\b|\\bcommit\\b|\\bbranch\\b|pull[\\s_-]?request|merge[\\s_-]?request|\\.git\\b|pre-commit)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

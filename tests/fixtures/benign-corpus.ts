@@ -2643,6 +2643,16 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"event_type":"authentication","result":"success","reason":"user_approved","factor":"duo_push","username":"bnorm{i}","access_device":{"ip":"10.0.0.{i}"},"integration":"Microsoft 365"}` },
   { id: "antifraud-product-self-report", bucket: "clean", why: "A payment anti-fraud product describing its own configuration. Its subject is fraud, so the word is on every line it writes, including the ones that found nothing.",
     line: `<13>Oct 03 11:0{i}:00 pay1 fraudguard: fraud_engine=v4 fraud_score=2 result=clean transaction=inv-55{i} user=bnorm{i}@corp.example` },
+  // THE HARDENING, which a critical rule was reporting as the attack. Microsoft's own
+  // guidance is UseLogonCredential=0, and every baseline and GPO deploys it.
+  { id: "wdigest-hardened-to-zero", bucket: "clean", why: "WDigest cleartext credentials turned OFF — the recommended setting. The rule tested the registry PATH and never the value, so it raised a critical named `WDigest Authentication Enabled` on every machine a hardening baseline touched.",
+    line: `<13>Oct 04 10:0{i}:00 WS0{i} Sysmon: Registry value set: TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest\\UseLogonCredential Details: DWORD (0x00000000) Image: C:\\Windows\\System32\\reg.exe User: CORP\\admin` },
+  { id: "wdigest-hardened-via-reg-exe", bucket: "clean", why: "…and the same hardening written on the command line, which a baseline script does on every build.",
+    line: `<13>Oct 04 10:1{i}:00 WS0{i} Sysmon: Process Create: CommandLine: reg add HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest /v UseLogonCredential /t REG_DWORD /d 0 /f Image: C:\\Windows\\System32\\reg.exe User: CORP\\admin` },
+  { id: "bcdedit-enum-read", bucket: "clean", why: "`bcdedit /enum` reads the boot store and changes nothing. An administrator and every inventory script run it.",
+    line: `<13>Oct 04 10:2{i}:00 WS0{i} Sysmon: Process Create: CommandLine: bcdedit /enum Image: C:\\Windows\\System32\\bcdedit.exe User: CORP\\admin` },
+  { id: "nodejs-config-no-key", bucket: "clean", why: "An application logging its configuration with no key material in it — the ordinary case the PEM branch must not read.",
+    line: `<13>Oct 04 10:3{i}:00 app1 nodejs: config loaded: tls_key_path=/etc/ssl/private/app.key user=svc_app env=prod` },
   // Capture and mirror records that are NOT somebody copying the traffic.
   { id: "tcpdump-version-check", bucket: "clean", why: "`tcpdump --version`, which every configuration-management run and build script executes. It satisfied the tool-name clause on its own until the not_regex was added.",
     line: `<13>Oct 04 09:1{i}:00 srv1 audit: type=EXECVE msg=audit(1759700300.1:47{i}): argc=3 a0="tcpdump" a1="--version" a2=""` },
