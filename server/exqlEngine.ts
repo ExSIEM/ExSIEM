@@ -9678,8 +9678,19 @@ async function executeAggregation(
         aggLabel = "count";
         results = countResults;
       } catch {
-        // Group field also doesn't exist in this table — return empty result
-        return { success: true, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [...groupFields, "count"], ...(coverageWarning ? { warnings: [coverageWarning] } : {}) };
+        // Group field also doesn't exist in this table. fieldSqlExpr()/dbColName()
+        // have no per-source alias table — a field a source's own where-loop
+        // resolves as an alias (`severity` → iocEntries.threatLevel, `type` →
+        // networkAssets.assetType, …) is not a literal column for GROUP BY
+        // purposes either, so both the grouped query AND the count-only fallback
+        // above fail. Returning a bare `{success:true, totalCount:0}` here reads
+        // as an honest "no matching rows" when the true cause is "this field
+        // can't be grouped by on this source" — confirmed live: `iocs | count by
+        // severity` returned totalCount 0 despite matching rows existing with
+        // threatLevel values. Name the unresolved field so the caller/UI can
+        // distinguish "no data" from "couldn't run this aggregation."
+        const unresolvedWarning = `Could not group by "${groupFields.join(", ")}" on this data source — the field could not be resolved to a column, so no aggregated results are shown.`;
+        return { success: true, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [...groupFields, "count"], warnings: [unresolvedWarning, ...(coverageWarning ? [coverageWarning] : [])] };
       }
     } else {
       throw aggErr;
