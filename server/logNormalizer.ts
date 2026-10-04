@@ -639,8 +639,37 @@ interface EventInference {
   module?: string;
 }
 
-function inferFromEventId(eventId: number, channel?: string): EventInference {
-  const isSysmon = channel?.toLowerCase().includes("sysmon");
+/**
+ * `isSysmon` was decided from the CHANNEL alone, and most Sysmon records do not
+ * carry one this normalizer can see.
+ *
+ * The Sysmon branch below knows ids 1, 3, 11, 12, 13 and 22 — process creation,
+ * network connection, file creation, registry writes, DNS query — the whole
+ * reason anyone deploys Sysmon. It is reached only when
+ * `channel.includes("sysmon")`, which means a winlogbeat-shaped record carrying
+ * `Microsoft-Windows-Sysmon/Operational`. Measured over the corpus: of ten
+ * records on a Sysmon-range id, EIGHT came from a parser that had already
+ * identified them as Sysmon (`sysmon` six times, `parseSysmonJson` twice) and
+ * every one of them normalised as `category: ["host"], dataset:
+ * windows.security` — the "no idea" placeholder — because none carried a
+ * channel. The classification existed and the record could not reach it.
+ *
+ * So the parser's own answer is the second witness. It is the RIGHT
+ * discriminator rather than a convenient one, and the other two of those ten
+ * records are the proof: OneLogin events 5 and 6 sit squarely in the Sysmon id
+ * range and are not Sysmon at all. Deciding from the id alone would have called
+ * a OneLogin event a Sysmon process creation; deciding from the parser keeps
+ * them where they belong, which is why the previous release recorded this
+ * rather than guessing at it.
+ *
+ * A provider name is accepted too — `Microsoft-Windows-Sysmon` is what the
+ * Windows event log itself states, and a record that names its provider should
+ * not need a channel as well.
+ */
+function inferFromEventId(eventId: number, channel?: string, witness?: { parser?: string; provider?: string }): EventInference {
+  const isSysmon = channel?.toLowerCase().includes("sysmon")
+    || /sysmon/i.test(witness?.parser ?? "")
+    || /sysmon/i.test(witness?.provider ?? "");
 
   if (isSysmon) {
     switch (eventId) {
@@ -650,6 +679,34 @@ function inferFromEventId(eventId: number, channel?: string): EventInference {
       case 12: return { category: ["registry"], type: ["creation", "deletion"], action: "registry-object-created-deleted", dataset: "sysmon.registry", module: "sysmon" };
       case 13: return { category: ["registry"], type: ["change"], action: "registry-value-set", dataset: "sysmon.registry", module: "sysmon" };
       case 22: return { category: ["network", "dns"], type: ["info"], action: "dns-query", dataset: "sysmon.dns", module: "sysmon" };
+      // The rest of the Sysmon ids whose meaning is fixed by Sysmon's own
+      // documentation. Same justification as the Kerberos failures added to the
+      // Windows table last release: this is a SPECIFICATION table, filled from
+      // the specification rather than from whichever ids the corpus happens to
+      // contain — 4726 and 4733 have no corpus record either.
+      //
+      // 10 is the one that matters most: ProcessAccess is how LSASS credential
+      // theft looks, and it was reaching the Windows table's "no idea"
+      // placeholder with `dataset: windows.security`, which is not even the
+      // right dataset.
+      case 2:  return { category: ["file"], type: ["change"], action: "file-creation-time-changed", dataset: "sysmon.file", module: "sysmon" };
+      case 5:  return { category: ["process"], type: ["end"], action: "process-terminated", dataset: "sysmon.process", module: "sysmon" };
+      case 8:  return { category: ["process"], type: ["change"], action: "create-remote-thread", dataset: "sysmon.process", module: "sysmon" };
+      case 10: return { category: ["process"], type: ["access"], action: "process-access", dataset: "sysmon.process", module: "sysmon" };
+      case 14: return { category: ["registry"], type: ["change"], action: "registry-key-renamed", dataset: "sysmon.registry", module: "sysmon" };
+      case 15: return { category: ["file"], type: ["creation"], action: "alternate-data-stream-created", dataset: "sysmon.file", module: "sysmon" };
+      case 23:
+      case 26: return { category: ["file"], type: ["deletion"], action: "file-deleted", dataset: "sysmon.file", module: "sysmon" };
+      case 25: return { category: ["process"], type: ["change"], action: "process-tampering", dataset: "sysmon.process", module: "sysmon" };
+      // A driver load (6) and an image load (7) are `type: ["info"]` rather
+      // than a guess. ECS has a `library` category for exactly these, and it
+      // would be the precise answer — but this table has never emitted that
+      // value, and introducing one it has never used is the same decision the
+      // previous release declined for `configuration`. The dataset is the win
+      // here either way: these were landing on `windows.security`, which is not
+      // where a Sysmon record comes from.
+      case 6:  return { category: ["process"], type: ["info"], action: "driver-loaded", dataset: "sysmon.process", module: "sysmon" };
+      case 7:  return { category: ["process"], type: ["info"], action: "image-loaded", dataset: "sysmon.process", module: "sysmon" };
     }
   }
 
@@ -768,6 +825,8 @@ const _HOT_NORM_ON = !/^(off|0|false)$/i.test(process.env.NORMALIZE_HOT_PATH ?? 
 // Structural view of parseLogLine's result (logParsers is not imported here —
 // that would create a require cycle; the shape is what matters).
 export interface ParsedLineLike {
+  /** Which parser read the line. Not a field of the event — see doNormalize. */
+  parserUsed?: string;
   sourceIp?: string;
   destinationIp?: string;
   port?: number;
@@ -872,7 +931,10 @@ export function normalizeParsedLine(
       }
     }
     if (Object.keys(flat).length === 0 && !rawText) return undefined;
-    const np = doNormalize(flat, { skipIocScan: true }).normalizedPayload;
+    // `parser` travels as an OPTION, not as a key in `flat`: everything in
+    // `flat` is data and reaches winlog.event_data, and which parser read the
+    // line is not a field of the event.
+    const np = doNormalize(flat, { skipIocScan: true, parser: parsed.parserUsed }).normalizedPayload;
     // Residual harvest: structured k=v pairs present in the raw line that the
     // parser did NOT lift into first-class fields land in ECS labels — so a
     // shallow vendor parse still surfaces ALL the device's structured data for
@@ -939,7 +1001,7 @@ export function normalizeParsedLine(
   }
 }
 
-function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolean }): NormalizedLogResult {
+function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolean; parser?: string }): NormalizedLogResult {
   // pick() is CASE-SENSITIVE — getNestedValue does a plain `obj[path]` — so every
   // spelling a producer might send has to appear here literally. The source list
   // carried camelCase `sourceIp`; the destination list did not, and neither
@@ -992,7 +1054,15 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const logonTypeRaw = toInt(pick(raw, I["winlog.logon_type"]));
   const logonTypeName = logonTypeRaw !== undefined ? LOGON_TYPE_NAMES[logonTypeRaw] : undefined;
 
-  const inference = eventIdRaw !== undefined ? inferFromEventId(eventIdRaw, channel) : undefined;
+  // `event.provider` is the catalogued name whose ingest list carries the
+  // provider spellings (ProviderName / provider_name / winlog.provider_name).
+  // `winlog.provider_name` is defined in ExNorm WITHOUT an ingest list, so
+  // EXNORM_INGEST has no entry for it and reading through it came back
+  // undefined — a witness that silently never fired.
+  const eventProvider = str(pick(raw, I["event.provider"]));
+  const inference = eventIdRaw !== undefined
+    ? inferFromEventId(eventIdRaw, channel, { parser: opts?.parser, provider: eventProvider })
+    : undefined;
 
   const processName = str(pick(raw, I["process.name"]));
   const processPid = toInt(pick(raw, I["process.pid"]));
@@ -1057,7 +1127,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const mitreTechnique = str(pick(raw, I["threat.technique.id"]));
   const mitreTactic = str(pick(raw, I["threat.tactic.id"]));
 
-  const providerName = str(pick(raw, I["event.provider"]));
+  const providerName = eventProvider;
   const computerName = str(pick(raw, ["ComputerName", "computer_name", "winlog.computer_name", "hostname", "host"]));
   const recordId = toInt(pick(raw, I["winlog.record_id"]));
   const activityId = str(pick(raw, I["winlog.activity_id"]));
