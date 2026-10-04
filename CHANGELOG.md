@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1363.0] - 2026-10-04
+
+### Fixed
+- **The Kerberos half of a failed logon was not in the event-id table.** 4625 (NTLM) mapped to `authentication` + `failure`; 4771, 4772, 4773 and 4777 fell to the `default` branch — `category: ["host"]`, no outcome — so a Kerberos brute force normalised as a generic host event. All four exist *only* for the failure case, so the outcome is in the id itself. 4768 and 4769 fire for both outcomes and only their result code says which, so they still state none.
+- **Nine more ids were sitting on that placeholder** with well-known meanings: 4634/4647 (logoff), 4672 (special privileges assigned — the administrative-logon signal), 4697 (service installed, the Security-log sibling of the already-mapped 7045), 4698/4699 (scheduled task — where persistence lands), 4728/4729 and 4756/4757 (global and universal group membership, while the local pair 4732/4733 was mapped), 4740 (account locked out) and 5157 (a Windows Filtering Platform denial).
+- **`parseAzureADSignIn` read the error code and spent it on prose.** It computes `failed` from `status.errorCode` — Entra's authoritative answer — and wrote it into the message with no `fields` at all. When the sign-in is risky the action becomes the risk label, so the outcome was lost on exactly the records an analyst triages first: `risky_sign_in_high` on a message reading "FAILED sign-in".
+
+### Refused, deliberately
+- **No inferred action on any new entry.** `resolveAction` prefers the inference over the source, so an action added here *overwrites* the parser's — and the parser's is the house verdict vocabulary rules match on. The first cut gave 5157 `wfp-connection-blocked` and the blast radius caught it replacing `block`, which would have stopped a rule keyed on `action=block` from matching a WFP denial.
+- A lockout carries no outcome: the lockout succeeded, and what failed were the logon attempts, which are their own events. A logoff carries none. 5157 carries none — the block succeeded and the connection failed, and ECS does not say which one `event.outcome` means. And an Entra error code is not filed as `eventId`, the same refusal CEF's `externalId` got.
+
+### Measured, not fixed
+- 21 corpus event ids still answer the placeholder. Some have no unambiguous home in this table's vocabulary (4719, 6145, 7036, 8004, 13003, Defender's 1011/1116/1117, PowerShell's 4104). The rest are **Sysmon ids the table already knows** — 1, 3, 5, 6, 7, 13, 22 — which reach the Windows branch because `isSysmon` is decided from the channel and these records carry none the normalizer recognises: the classification exists and the record cannot reach it. Deciding Sysmon from the event id alone would claim every `EventID: 1` in an estate is a process creation.
+
+### Testing
+- `tests/a-failed-logon-is-classified-as-one-in-both-protocols.test.ts` — 69 assertions through the normalizer's own entry point, covering both protocols, the two events that must stay undecided, every newly-mapped id, the no-inferred-action refusal shown on the record that would have lost by it, the Entra sign-in in four states, and a corpus sweep with a ceiling of zero on known-but-unclassified ids. Shown to fail five ways, each reintroduced alone.
+- Blast radius: 14 records; the only replaced values are the placeholder itself.
+
 ## [2.1362.0] - 2026-10-04
 
 ### Fixed

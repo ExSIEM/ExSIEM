@@ -3385,6 +3385,13 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "parseTrellixATDJson read `Subject.md5` and `Subject.sha256` and never `Subject.sha1`. Because this parser publishes no iocs of its own and relies on the post-parse sweep reading its MESSAGE \u2014 which its own comment states as the design, 'the full digest goes in the searchable text' \u2014 the sample's SHA-1 reached neither the message nor the IOC column. A blocklist distributed by sha1, which is most of what MISP and VirusTotal feeds carry for older samples, therefore could not match a confirmed-malicious detonation the product had already fully identified by all three digests. One line: the sha1 joins the md5 and sha256 in the message, and the existing sweep turns it into `sha1:<digest>`. Shown to fail by removing it again."
+    },
+    {
+      "id": "parseazureadsignin-read-the-error-code-and-spent-it-on-the-word-failed",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseAzureADSignIn computes `failed` from `status.errorCode` \u2014 Entra's authoritative, machine-readable answer to whether the sign-in worked \u2014 and spent it on the word FAILED in its message, setting no `fields` at all. When the sign-in is RISKY the action becomes the risk label (`risky_sign_in_high`, or the first riskEventType), so the outcome was lost altogether on exactly the records an analyst triages first: a message reading 'FAILED sign-in' with nothing in the column that answers whether it worked. The non-risky records only kept an outcome because last release's action-derived tier could read `sign_in_failure` out of the action string. Now states `fields.outcome` from the error code directly, which reaches ECS event.outcome. Two corpus records gain it (one failure, one success). The Entra error CODE itself is deliberately NOT filed as `eventId` \u2014 an Entra result code is not a Windows event code, and that is the same refusal CEF's `externalId` got two releases ago. Shown to fail by removing the one line (3 assertions red)."
     }
   ]
 }

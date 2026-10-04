@@ -657,6 +657,45 @@ function inferFromEventId(eventId: number, channel?: string): EventInference {
     case 4624: return { category: ["authentication"], type: ["start", "info"], outcome: "success", action: "logged-in", dataset: "windows.security", module: "windows" };
     case 4625: return { category: ["authentication"], type: ["info"], outcome: "failure", action: "logon-failed", dataset: "windows.security", module: "windows" };
     case 4648: return { category: ["authentication"], type: ["info"], outcome: "unknown", action: "explicit-credentials-logon", dataset: "windows.security", module: "windows" };
+    // NO `action` ON ANY ENTRY ADDED BELOW, deliberately. resolveAction prefers
+    // the inference over whatever the source said (`inference?.action ??
+    // actionRaw`), so giving one of these an action OVERWRITES the parser's —
+    // and the parser's is the house verdict vocabulary a rule matches on. 5157
+    // is the case that showed it: the parser reports `block`, and an inferred
+    // `wfp-connection-blocked` would have replaced it, so a rule keyed on
+    // `action=block` would stop matching a Windows Filtering Platform denial.
+    // The categories, types and outcomes below were genuinely absent or wrong;
+    // the actions were not, so they are left alone.
+    //
+    // THE KERBEROS HALF OF A FAILED LOGON, which this table did not have. 4625
+    // is the NTLM failure and was mapped from the start; its Kerberos siblings
+    // were not, so they fell to the `default` below — `category: ["host"]`,
+    // no outcome — and a domain brute force, which is 4771 with failure code
+    // 0x18 and is what every detection guide names beside 4625, normalised as a
+    // generic host event. Two corpus records sit on 4771 today.
+    //
+    // All four exist ONLY for the failure case: 4771 is "Kerberos
+    // pre-authentication failed", 4772 "a Kerberos authentication ticket
+    // request failed", 4773 "a Kerberos service ticket request failed", 4777
+    // "the domain controller failed to validate the credentials". So the
+    // outcome is in the event id itself and needs no status code to read.
+    // 4768/4769 above are deliberately left without one: those fire for both
+    // outcomes and only their result code says which.
+    case 4771:
+    case 4772:
+    case 4773:
+    case 4777: return { category: ["authentication"], type: ["info"], outcome: "failure", dataset: "windows.security", module: "windows" };
+    // A logoff is neither a success nor a failure, so it carries no outcome —
+    // only the end of the session 4624 started.
+    case 4634:
+    case 4647: return { category: ["authentication"], type: ["end"], dataset: "windows.security", module: "windows" };
+    // The lockout itself SUCCEEDED; what failed was the logon attempts that
+    // caused it, and those are their own events. No outcome, for the same
+    // reason a firewall deny has none.
+    case 4740: return { category: ["iam"], type: ["change"], dataset: "windows.security", module: "windows" };
+    // "Special privileges assigned to new logon" — the administrative-logon
+    // signal, three corpus records, and it was a generic host event.
+    case 4672: return { category: ["iam"], type: ["info"], dataset: "windows.security", module: "windows" };
     case 4656:
     case 4663: return { category: ["file"], type: ["access"], action: "object-access", dataset: "windows.security", module: "windows" };
     case 4688: return { category: ["process"], type: ["start"], action: "process-created", dataset: "windows.security", module: "windows" };
@@ -664,6 +703,25 @@ function inferFromEventId(eventId: number, channel?: string): EventInference {
     case 4726: return { category: ["iam"], type: ["deletion"], action: "user-account-deleted", dataset: "windows.security", module: "windows" };
     case 4732: return { category: ["iam"], type: ["change"], action: "group-member-added", dataset: "windows.security", module: "windows" };
     case 4733: return { category: ["iam"], type: ["change"], action: "group-member-removed", dataset: "windows.security", module: "windows" };
+    // 4732/4733 are the LOCAL group pair. The global (4728/4729) and universal
+    // (4756/4757) pairs are the same event for the groups that actually matter
+    // — Domain Admins is a global group — and only the local pair was mapped,
+    // so adding an account to Domain Admins normalised as a host event while
+    // adding it to a local group normalised as iam. Two corpus records are
+    // 4728.
+    case 4728:
+    case 4756: return { category: ["iam"], type: ["change"], dataset: "windows.security", module: "windows" };
+    case 4729:
+    case 4757: return { category: ["iam"], type: ["change"], dataset: "windows.security", module: "windows" };
+    // The Security-log siblings of 7045 (below) and of Sysmon's task events.
+    // Persistence lands on these, and both were generic host events.
+    case 4697: return { category: ["process"], type: ["change"], dataset: "windows.security", module: "windows" };
+    case 4698: return { category: ["process"], type: ["creation"], dataset: "windows.security", module: "windows" };
+    case 4699: return { category: ["process"], type: ["deletion"], dataset: "windows.security", module: "windows" };
+    // The Windows Filtering Platform's own block record. Network, denied, and
+    // NO outcome: the block succeeded and the connection failed, and ECS does
+    // not say which one event.outcome means.
+    case 5157: return { category: ["network"], type: ["denied"], dataset: "windows.security", module: "windows" };
     case 4768: return { category: ["authentication"], type: ["start"], action: "kerberos-tgt-request", dataset: "windows.security", module: "windows" };
     case 4769: return { category: ["authentication"], type: ["start"], action: "kerberos-service-ticket-request", dataset: "windows.security", module: "windows" };
     case 4776: return { category: ["authentication"], type: ["info"], action: "ntlm-authentication", dataset: "windows.security", module: "windows" };
