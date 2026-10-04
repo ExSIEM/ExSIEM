@@ -3,6 +3,95 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1364.0] - 2026-10-04
+
+### Fixed
+
+- **Somebody copying the traffic reached no rule at all.** Four records, four
+  different sensors, probed against the whole library before any edit:
+
+  ```
+  %SPANSESSION-5-CONFIGURED: monitor session 1 source interface Gi1/0/1 both
+    destination interface Gi1/0/24 configured by admin from 10.0.0.31   → nothing
+  erspan-id 101 source interface Gi1/0/5 destination ip 10.0.0.99        → nothing
+  type=EXECVE a0="tcpdump" a1="-i" a2="eth0" a3="-w" a4="/tmp/cap.pcap"  → nothing
+  CommandLine: pktmon start --etw -f C:\Users\Public\trace.etl           → nothing
+  ```
+
+- **`Unauthorized Network Tap Detected` was asking the switch to agree its own
+  configuration was wrong.** Every mirror branch required `unauthorised`,
+  `unapproved`, `unexpected`, `no change ticket` or `out-of-band` within seventy
+  characters of the session. No switch writes any of those about itself, so the
+  promiscuous-mode branch was carrying the entire rule and the mirror half detected
+  nothing — including ERSPAN, where the copy is sent to an address off the box.
+
+  The qualifier is gone: a mirror session being **created** is the finding, and
+  whether it was approved is the customer's tuning decision. What stays excluded is
+  everything that is not a new mirror — a session being removed (which is the
+  remediation, and reporting it would call the fix an attack), the `show` output an
+  engineer reads, a nightly configuration archive that contains every session and
+  changes none, and an interface *leaving* promiscuous mode.
+
+  **This moved an existing decoy from `clean` to `policy`, and the old decoy's own
+  note is why.** It read "the rule needs an unauthorised verdict or a missing change
+  record" — true, and precisely the defect. That record alerts now, deliberately.
+
+- **`Network Sniffer or Packet Capture Running` described a capture by its side
+  effects.** Three of its five branches waited for words no product writes
+  ("unauthorised", "sniffer detected"); the other two wanted promiscuous mode, which
+  an auditd EXECVE record for a capture never mentions — and which is already owned
+  by the tap rule. It now reads the **tool plus an argument that means it is really
+  capturing**, including `pktmon` and `netsh trace`, which ship with Windows: an
+  attacker on a modern estate does not need to bring a sniffer, and a rule that only
+  knows the third-party tools misses the ones already there. `tcpdump --version`,
+  installing the package, and a capture that failed because the tool is absent all
+  stay quiet.
+
+- **`SMBGhost (CVE-2020-0796) Exploitation` was matching the attacker's choice of
+  filename.** Five of its six chains needed the product to print the researcher's
+  nickname for the bug. Measured: a Suricata alert naming the CVE was read by
+  `CVE Exploit Attempt` and **not** by this rule, and the Windows Defender detection
+  `Exploit:Win32/CVE-2020-0796.A` fired it only because the sample on disk happened
+  to be called `smbghost.exe`. Re-probed with the same detection on a file named
+  `invoice.exe` — which is what a real one is called — the rule went silent.
+
+  The CVE identifier is the evidence: vendor-neutral, carried by every IDS rule and
+  endpoint signature for this bug, and nothing else in a log looks like it. A
+  vulnerability **scan** finding carries the same id and is excluded, because a host
+  being unpatched is a patching decision rather than an incident — and one scan
+  covers the whole estate at once.
+
+- **`ET.*EXPLOIT` was two defects in four characters.** Emerging Threats ships
+  `ET EXPLOIT_KIT` for the kit class and `ET EXPLOIT` for exploits in general, so
+  even read as intended that branch claimed every IDS exploit signature ever written
+  as "Exploit Kit Traffic Detected", critical, under T1189 Drive-by Compromise — an
+  SMB overflow against port 445 is not a browser landing page, and the responder
+  opens the wrong playbook. And `ET` had no word boundary while `.` crosses anything,
+  so on `[EventID 1116] Defender detected malware … threat="Exploit:Win32/…"` the
+  **`et` inside "detected"** satisfied it: an endpoint quarantine, with no IDS
+  involved, raised an exploit-kit alert. Any message with the letters "et" followed
+  anywhere by "exploit" did.
+
+- **`Harvest Now Decrypt Later (HNDL) Exfiltration` is withdrawn.** Six prose chains
+  at critical severity, each requiring a log to announce an adversary's *intention*
+  and its time horizon — whether captured ciphertext is being stored against a future
+  cryptanalytic break is not a property of any event, and the threshold of 100 counted
+  a record that does not exist. The observable part is the two rules above, which this
+  release fixed. A rule for the motive cannot be fixed. Declared in
+  `RETIRED_RULE_NAMES`.
+
+### Measured
+
+Efficacy 1416 → **1423/1423**. False positives **0.00%** over 94,700 clean events —
+by way of 0.11%, which the bench caught and which is recorded above. Threshold-bench
+FPs **0**; multiplicity **1.38** at coverage **1290**. Critical UNTESTED **20 → 18**.
+
+New gate **924**, and **eight** mutations shown red and restored — two only after the
+gate was corrected. Both of those were negation deletions whose test records were
+being stopped by the *positive* instead: the switch's real removal event names both
+interfaces while it happens, and `tcpdump --version` carries no capture flag at all.
+A negation can only be proven by a record the positive matches.
+
 ## [2.1363.0] - 2026-10-04
 
 ### Fixed
