@@ -2824,7 +2824,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const fieldsPart = valEqMatch
           ? seg.replace(/^fillnull\s+/i, "").replace(/\bvalue=[^\s]+/i, "").trim()
           : "";
-        const specificFields = fieldsPart ? fieldsPart.split(/\s+/).filter(Boolean) : [];
+        // normalizeField, same as dedup/rename/extract/coalesce above: without it,
+        // `fillnull source_ip value=unknown` kept the alias spelling verbatim, and
+        // the executor's `out[key]` check read a key ("source_ip") that never
+        // exists on a row (the real property is "sourceIp") — always undefined,
+        // so it ALWAYS fired, bolting a bogus `source_ip` column onto every row
+        // while the real `sourceIp` field, null or not, was never touched.
+        const specificFields = fieldsPart ? fieldsPart.split(/\s+/).filter(Boolean).map(normalizeField) : [];
         pipes.push({ type: "fillnull", args: { value: fillValue, fields: specificFields } });
         break;
       }
@@ -3037,7 +3043,17 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const spanUnitRaw = spanMatch2?.[2] || "";
         const spanUnit = spanUnitRaw === "M" ? "M" : spanUnitRaw.toLowerCase();
         const spanMs: Record<string, number> = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000, M: 2592000000, y: 31536000000 };
-        const span = spanUnit && spanMs[spanUnit] ? spanNum * spanMs[spanUnit] : spanNum;
+        // `span=0` (or a negative span, from a typo like span=-10) parses fine —
+        // the regex only requires digits, with no minimum — and then both bin
+        // executors divide by it: `Math.floor(val / span) * span`. At span=0 that's
+        // `Infinity * 0 = NaN`, silently labeling every row's bucket "NaN-NaN"; for
+        // a timestamp field (spanUnit set) it's worse — `new Date(NaN).toISOString()`
+        // THROWS a RangeError, taking the whole request down instead of just mislabeling
+        // one field. A non-positive span can't bucket anything meaningfully anyway
+        // (and a negative one inverts the "lo-hi" label), so fall back to the same
+        // default (10) used when span= is omitted entirely.
+        const safeSpanNum = spanNum > 0 ? spanNum : 10;
+        const span = spanUnit && spanMs[spanUnit] ? safeSpanNum * spanMs[spanUnit] : safeSpanNum;
         pipes.push({ type: "bin", args: { field: binField, span, spanUnit, as: asMatch?.[1] || `${binField}_bin` } });
         break;
       }
@@ -6864,7 +6880,15 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       const { field, as: asName } = pipe.args;
       let prev: number | null = null;
       result = result.map(r => {
-        const cur = Number(r[field] ?? 0);
+        // `r[field] ?? 0` only guards null/undefined — a non-numeric STRING value
+        // (a field with mixed types across rows, or a parser miss) sails through
+        // to Number(), which returns NaN. Treat a non-numeric value as 0 (the same
+        // "missing data contributes nothing" contract `?? 0` already intends for
+        // null/undefined) rather than letting it poison this row's delta AND the
+        // next row's (delta subtracts from `prev`, so one bad value corrupts two
+        // consecutive outputs before self-healing on the row after that).
+        const rawCur = Number(r[field]);
+        const cur = Number.isFinite(rawCur) ? rawCur : 0;
         const delta = prev === null ? 0 : cur - prev;
         prev = cur;
         return { ...r, [asName]: parseFloat(delta.toFixed(4)) };
@@ -6878,7 +6902,13 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       const { field, as: asName } = pipe.args;
       let total = 0;
       result = result.map(r => {
-        total += Number(r[field] ?? 0);
+        // Same non-numeric-value gap as `delta` above, but far more damaging here:
+        // `total` is a single running accumulator carried across EVERY row, so one
+        // NaN contribution (`total += NaN`) poisons it permanently — every
+        // subsequent row's running total is NaN for the rest of the result set,
+        // not just the next one or two. Treat a non-numeric value as contributing 0.
+        const rawVal = Number(r[field]);
+        total += Number.isFinite(rawVal) ? rawVal : 0;
         return { ...r, [asName]: parseFloat(total.toFixed(4)) };
       });
     }
