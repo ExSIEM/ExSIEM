@@ -2153,7 +2153,17 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Repeated MFA push/OTP failures suggesting MFA fatigue bombing or bypass attempt",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mfa[^\\n]{0,24}(\\bdenied|\\bdeny|\\bbypass)|push[^\\n]{0,16}(rejected|denied|fatigue)|otp[^\\n]{0,16}(failed|reuse|replay)|authenticator[^\\n]{0,16}rejected|duo[^\\n]{0,16}denied|resultType\\D{0,4}(500121|50074|50076|50158)\\b|strong.?authentication[^\\n]{0,24}(\\bdenied|\\brequired)|user[^\\n]{0,12}declined[^\\n]{0,24}(\\bmfa|verification)|mfa[^\\n]{0,24}(\\bchallenge|verification)[^\\n]{0,24}(\\bfail|\\bdeny|\\bdenied))" },
+      // The push clause read ONE word order — `push … rejected` — and Okta writes the
+      // other one. Measured on a real record, `{"eventType":
+      // "user.authentication.auth_via_mfa","outcome":{"result":"FAILURE","reason":
+      // "User rejected Duo push"}}` reached NOTHING anywhere in the library: not this
+      // rule, because `rejected` precedes `push`, and not the fraud rule, because a
+      // rejected prompt is not a report of fraud. So on Okta — the provider a small
+      // business is most likely to have in front of Microsoft 365 — a push-bombing
+      // campaign was invisible, which is the exact attack this rule exists to count.
+      // Both orders are read now, plus `auth_via_mfa` beside a FAILURE outcome, which
+      // is how Okta names the event whatever reason it gives.
+      { field: "message", operator: "regex", value: "(?i)(mfa[^\\n]{0,24}(\\bdenied|\\bdeny|\\bbypass)|push[^\\n]{0,16}(rejected|denied|fatigue)|(reject|deni)\\w{0,3}[^\\n]{0,20}\\bpush\\b|otp[^\\n]{0,16}(failed|reuse|replay)|authenticator[^\\n]{0,16}rejected|duo[^\\n]{0,16}denied|resultType\\D{0,4}(500121|50074|50076|50158)\\b|strong.?authentication[^\\n]{0,24}(\\bdenied|\\brequired)|user[^\\n]{0,12}declined[^\\n]{0,24}(\\bmfa|verification)|auth_via_mfa[^\\n]{0,80}FAILURE|mfa[^\\n]{0,24}(\\bchallenge|verification)[^\\n]{0,24}(\\bfail|\\bdeny|\\bdenied))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "userId" },
     timeWindowMinutes: 15,

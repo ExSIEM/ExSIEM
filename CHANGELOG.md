@@ -3,6 +3,96 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1360.0] - 2026-10-03
+
+### Fixed
+
+- **Two corpora probed against the whole library before a line was changed, and both
+  found the same shape of defect: a rule named for one vendor, doing a job every
+  vendor publishes.**
+
+- **`Duo MFA Bypass or Fraud Detected` worked — and could read nobody but Duo.**
+  Probed against Duo's Admin API record and its syslog form, both fired. Probed
+  against the two providers a small business is likelier to actually have:
+
+  - Okta `{"eventType":"user.authentication.auth_via_mfa","outcome":{"result":
+    "FAILURE","reason":"FastPass declined phishing attempt"}}` — Okta's own verdict
+    that the sign-in came from a **phishing site**, which is stronger evidence than
+    any phrase a rule could hope for, reached **nothing anywhere in the library**.
+  - Entra's fraud-alert activity `Fraud reported - user is blocked for MFA` — also
+    nothing.
+
+  A person pressing the button that says fraud is the same finding whoever sells the
+  prompt, so the rule is named for the finding: **`MFA Request Reported as Fraud`**.
+  Somebody has the password and is standing at the second factor, and the account
+  holder has said so in as many words.
+
+  Two conditions carry their weight and the gate holds each to a record that proves
+  it. The authentication context is required separately, because `fraud` belongs to
+  half the software a business runs — a helpdesk ticket reading `subject="Invoice
+  fraud reported by vendor"` names no login. And the negation is what separates money
+  from logins: a card network reporting fraud on a **3-D Secure authenticated**
+  payment satisfies the authentication context and is not an MFA prompt. Both of
+  those were found by deleting the condition and seeing which records had been
+  passing for a different reason.
+
+  `Fraud reported - no action taken` — the variant nobody acted on, and the more
+  urgent of the two — carries no authentication word at all, and fired only once an
+  identity provider's own audit keys were accepted as the context.
+
+- **On Okta, a push-bombing campaign was invisible.** `MFA Bypass or OTP Fatigue
+  Attack` read `push … rejected`, and Okta writes `"reason":"User rejected Duo
+  push"` — the other word order. That record reached nothing: not the fatigue count,
+  and not the fraud rule, because a rejected prompt is not a report of fraud. Both
+  orders are counted now. Entra's `MFA denied; user declined the authentication`
+  stays with the count rather than moving to the fraud rule, deliberately: people
+  decline their own prompts by mistake, and the record that follows is their
+  successful sign-in seconds later, which a single-event rule cannot see.
+
+- **`Payment Card Data Accessed in Bulk` is withdrawn.** Five wildcard prose chains
+  at critical severity. Probed against five real bulk-card records — a pgaudit SELECT
+  of twenty thousand rows from a cardholder table, a postgres `COPY` of card numbers
+  to a file, a MySQL query with `LIMIT 50000`, an RDS audit record, and an Oracle
+  MICROS "Credit Card Batch Detail" report of 18,422 rows — it fired on **none** of
+  them, while `PCI DSS Cardholder Data Environment Anomaly` and `Database Bulk Data
+  Export` read four each. Declared in `RETIRED_RULE_NAMES`.
+
+- **The one record all three missed was the plainest of the five.**
+  `COPY (SELECT card_number, cvv_encrypted FROM payments) TO '/tmp/out.csv' WITH CSV`
+  — the server writing a card table to a file on disk. The bulk-export rule read
+  `COPY … TO PROGRAM`, the command-execution form, and the PCI rule wanted a row
+  count the record does not carry. Both read it now, and `COPY … TO STDOUT` is
+  deliberately still excluded, because that is what `\copy` in psql compiles to and
+  an administrator running a report writes it all day.
+
+- **The pgaudit parser was composing away the two fields that say what was read.**
+  pgaudit writes nine CSV fields, of which OBJECT_NAME and STATEMENT are the point;
+  the message was built as `audit=SESSION type=READ object=SELECT`, where `object`
+  held the *command*. So an alert on twenty thousand cardholder rows named no table
+  and no query, and the rules that fired did so off the raw line. Both are named now,
+  split on pgaudit's own quoting — the statement routinely contains commas, and
+  splitting on bare commas corrupts exactly the field worth keeping.
+
+- **And the MySQL audit parser asserted `user=@` on records that name neither.** The
+  general query log carries the account on the CONNECT line, not on each query, and
+  an empty identity stated in the message reads as a field that was collected and
+  found blank.
+
+### Measured
+
+Efficacy **1416/1416**. False positives **0.00%** over 94,200 clean events;
+threshold-bench FPs **0**; multiplicity **1.38** at coverage **1283**. PROVEN
+764 → **766**, UNTESTED 555 → **552**, and **critical** UNTESTED **23 → 20** — the
+third of those closed by giving `Web Shell Code Constructs in a Served File` the
+file-integrity record it had never been reached by.
+
+New gate **922**, and **thirteen** mutations shown red and restored — four of them
+only after the gate itself was corrected. Three claims had test records that a
+*different* condition was stopping, so deleting the condition under test changed
+nothing; and one assertion was searching a window anchored on `indexOf` of a string
+the fix had removed, so it was testing the top of the file. A gate that cannot fail
+is not protection, and the only way to find that out is to break the thing on purpose.
+
 ## [2.1359.0] - 2026-10-03
 
 ### Fixed

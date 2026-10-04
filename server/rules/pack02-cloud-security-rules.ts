@@ -674,7 +674,17 @@ export const RULES_PACK02: SeedRule[] = [
     conditions: [
       // Survivor of the pair. Keys on the dump tool, the SQL that writes a file,
       // or a five-figure row count — not on the word 'export'.
-      { field: "message", operator: "regex", value: "(?i)(\\bmysqldump|pg_dump(all)?\\b|\\bbcp\\b[^\\n]{0,60}\\bout\\b|SELECT[^\\n]{0,200}INTO\\s+(\\bOUT|\\bDUMP)FILE|BULK\\s+INSERT|SELECT[^\\n]{0,120}FROM[^\\n]{0,120}LIMIT\\s+\\d{5,}|expdp[^\\n]{0,60}full\\s*=\\s*y|COPY[^\\n]{0,80}TO\\s+PROGRAM|sqlcmd[^\\n]{0,60}-o\\s|\\b\\d{5,}\\s+rows?\\s+(\\bexported|\\bwritten|\\bselected))" },
+      //
+      // `COPY … TO '<path>'` added. The pattern read `COPY … TO PROGRAM`, which is
+      // the command-execution form, and missed the ordinary one — the single most
+      // on-the-nose exfiltration record postgres writes. Measured on
+      // `COPY (SELECT card_number, cvv_encrypted FROM payments) TO '/tmp/out.csv'
+      // WITH CSV`: this rule did not read it, the PCI rule next door did not read it,
+      // and the only thing that fired was a generic PII rule. STDOUT is deliberately
+      // NOT matched: `\copy` in psql compiles to `COPY … TO STDOUT` and an
+      // administrator running a report writes that all day, while a quoted path means
+      // the server itself wrote a file somebody has to come back for.
+      { field: "message", operator: "regex", value: "(?i)(\\bmysqldump|pg_dump(all)?\\b|\\bbcp\\b[^\\n]{0,60}\\bout\\b|SELECT[^\\n]{0,200}INTO\\s+(\\bOUT|\\bDUMP)FILE|BULK\\s+INSERT|SELECT[^\\n]{0,120}FROM[^\\n]{0,120}LIMIT\\s+\\d{5,}|expdp[^\\n]{0,60}full\\s*=\\s*y|COPY[^\\n]{0,120}\\bTO\\s+(PROGRAM|['\"/])|sqlcmd[^\\n]{0,60}-o\\s|\\b\\d{5,}\\s+rows?\\s+(\\bexported|\\bwritten|\\bselected))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 15,
@@ -1562,7 +1572,12 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     ruleType: "threshold",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(\\bcardholder|\\bpan\\b|\\bcvv2?\\b|card.?number|credit.?card|payment.?card|\\bpci\\b|\\bcde\\b)" },
-      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(\\bsent|\\breturned|\\baffected).{0,3}[0-9]{4,12}|limit\\s+[0-9]{4,12}|\\bexport\\b|\\bdump\\b|\\bbulk|select\\s+\\*|[0-9]{4,12}\\s*(\\brows|\\brecords))" },
+      // `COPY … TO <path>` and `INTO OUTFILE` added here for the same measured
+      // reason as the bulk-export rule in this pack: a server-side write of a card
+      // table to a file carries no row count, no LIMIT and none of the words
+      // `export`, `dump` or `bulk`, so the one record that states the whole finding
+      // satisfied the cardholder condition and failed this one.
+      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(\\bsent|\\breturned|\\baffected).{0,3}[0-9]{4,12}|limit\\s+[0-9]{4,12}|\\bexport\\b|\\bdump\\b|\\bbulk|select\\s+\\*|COPY[^\\n]{0,120}\\bTO\\s+(PROGRAM|['\"/])|INTO\\s+(\\bOUT|\\bDUMP)FILE|[0-9]{4,12}\\s*(\\brows|\\brecords))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 15,
