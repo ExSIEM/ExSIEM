@@ -3408,6 +3408,39 @@ const ALLOWED_EXQL_FIELDS = new Set([
   "agentVersion",
 ]);
 
+// EXQL-BLADE-001: per-source `where`-field allowlists for the non-`logs`
+// BLADE sources. Each source's executor (executeExQL's switch, below) builds
+// its SQL conditions from a narrow if-else chain rather than the generic
+// ExNorm-aware buildCondition the `logs` source uses — a field this chain
+// doesn't recognize is otherwise silently dropped from the filter instead of
+// erroring, so the query executes as if the `where` clause wasn't there and
+// returns the full unfiltered table. These sets are the single source of
+// truth for both the executor (which throws ExQLUnsupportedFieldError for
+// anything outside them, mirroring the pre-existing `iocs` fix,
+// FOCUSED-SEARCH-007) and validateExQL (which flags them as unknown fields
+// up front) — declared once here so the two can never drift apart.
+const ANOMALIES_WHERE_FIELDS = new Set(["severity", "sourceIp", "status", "username", "entity", "user", "message", "type", "anomalyType"]);
+const PROFILES_WHERE_FIELDS = new Set(["username", "user", "entity", "message", "severity", "riskLevel", "department", "riskScore"]);
+const IOC_WHERE_FIELDS = new Set(["message", "value", "type", "severity", "threatLevel", "source", "isActive", "confidence"]);
+const ASSETS_WHERE_FIELDS = new Set(["message", "name", "hostname", "sourceIp", "ipAddress", "status", "type", "assetType", "criticality", "department", "owner", "operatingSystem", "os", "macAddress"]);
+const RULES_WHERE_FIELDS = new Set(["message", "name", "title", "severity", "outputSeverity", "status", "isEnabled", "type", "ruleType", "category", "triggerCount", "lastTriggered"]);
+const USERS_WHERE_FIELDS = new Set(["user", "username", "message", "role", "level", "status", "mfaEnabled", "email"]);
+const PLAYBOOKS_WHERE_FIELDS = new Set(["message", "name", "title", "category", "status", "isEnabled", "type", "triggerType", "priority", "failureCount"]);
+const AGENTS_WHERE_FIELDS = new Set(["message", "name", "hostname", "sourceIp", "ipAddress", "status", "type", "lastSeen", "agentVersion"]);
+// Maps a BLADE source name to its where-field allowlist, for validateExQL's
+// per-source check. `iocs` is intentionally excluded: its executor already
+// throws ExQLUnsupportedFieldError at execution time (a harder guarantee
+// than a static warning), so re-validating it here would be redundant.
+const BLADE_SOURCE_WHERE_FIELDS: Record<string, ReadonlySet<string>> = {
+  anomalies: ANOMALIES_WHERE_FIELDS,
+  profiles: PROFILES_WHERE_FIELDS,
+  assets: ASSETS_WHERE_FIELDS,
+  rules: RULES_WHERE_FIELDS,
+  users: USERS_WHERE_FIELDS,
+  playbooks: PLAYBOOKS_WHERE_FIELDS,
+  agents: AGENTS_WHERE_FIELDS,
+};
+
 // Actual columns that exist on the security_logs table — used to distinguish computed pipe
 // outputs (riskScore from risk pipe, running_count from streamstats, etc.) from real DB columns.
 const SECURITY_LOG_DB_FIELDS = new Set([
@@ -5648,6 +5681,20 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const conditions: any[] = tenantId ? [eq(uebaAnomalies.tenantId, tenantId)] : [];
         if (parsed.timeRange?.start) conditions.push(gte(uebaAnomalies.detectedAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(uebaAnomalies.detectedAt, parsed.timeRange.end));
+        // EXQL-BLADE-001: a field this executor cannot compile must be a
+        // structured error, never silently dropped — mirrors the `iocs`
+        // allowlist (FOCUSED-SEARCH-007). The engine's own documented example
+        // `blade:anomalies | where anomalyType contains login` used to return
+        // every anomaly: the parser emits field "anomalyType", but this loop
+        // only ever checked "type".
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          if (!ANOMALIES_WHERE_FIELDS.has(f.field)) {
+            const supported = ["severity", "sourceIp", "status", "username", "message", "type", "anomalyType"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the anomalies source. Supported fields: ${supported.join(", ")}.`,
+              "anomalies", supported);
+          }
+        }
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "severity") conditions.push(eq(uebaAnomalies.severity, f.value));
           else if (f.field === "sourceIp") conditions.push(eq(uebaAnomalies.sourceIp, f.value));
@@ -5656,7 +5703,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             conditions.push(sql`EXISTS (SELECT 1 FROM ueba_user_profiles p WHERE p.id = ${uebaAnomalies.userProfileId} AND p.username ILIKE ${"%" + escapeLike(f.value) + "%"})`);
           }
           else if (f.field === "message") conditions.push(ilike(uebaAnomalies.description, `%${escapeLike(f.value)}%`));
-          else if (f.field === "type")    conditions.push(ilike(uebaAnomalies.anomalyType, `%${escapeLike(f.value)}%`));
+          else if (f.field === "type" || f.field === "anomalyType") conditions.push(ilike(uebaAnomalies.anomalyType, `%${escapeLike(f.value)}%`));
         }
         applyWhereOr(parsed.pipes, uebaAnomalies, conditions);
         const where = and(...conditions);
@@ -5676,6 +5723,17 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── UEBA PROFILES ─────────────────────────────────────────────────────
       case "profiles": {
         const conditions: any[] = tenantId ? [eq(uebaUserProfiles.tenantId, tenantId)] : [];
+        // EXQL-BLADE-001: fail closed on a field this executor cannot
+        // compile, same as `iocs`/`anomalies` — a silently-dropped filter
+        // reads as "everything matched" to an analyst.
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          if (!PROFILES_WHERE_FIELDS.has(f.field)) {
+            const supported = ["username", "message", "riskLevel", "department", "riskScore"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the profiles source. Supported fields: ${supported.join(", ")}.`,
+              "profiles", supported);
+          }
+        }
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "username" || f.field === "user" || f.field === "entity" || f.field === "message") {
             conditions.push(ilike(uebaUserProfiles.username, `%${escapeLike(f.value)}%`));
@@ -5722,9 +5780,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // a low-risk summary — a hunt for a missing indicator reads as
         // "everything matched". The allowlist mirrors exactly the branches in
         // the loop below; extending IOC filtering means adding to both.
-        const IOC_FIELDS = new Set(["message", "value", "type", "severity", "threatLevel", "source", "isActive", "confidence"]);
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (!IOC_FIELDS.has(f.field)) {
+          if (!IOC_WHERE_FIELDS.has(f.field)) {
             // The parser's tag:/cat: shortcuts resolve to `category`, which
             // IOC entries do not carry — name the shortcut so the analyst
             // recognizes what they typed.
@@ -5772,6 +5829,18 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── ASSETS ────────────────────────────────────────────────────────────
       case "assets": {
         const conditions: any[] = tenantId ? [eq(networkAssets.tenantId, tenantId)] : [];
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `macAddress` is a declared ExQL field (ALLOWED_EXQL_FIELDS) that
+        // this loop never checked — `assets | where macAddress = "..."` used
+        // to silently return the full asset list.
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          if (!ASSETS_WHERE_FIELDS.has(f.field)) {
+            const supported = ["name", "hostname", "ipAddress", "macAddress", "status", "assetType", "criticality", "department", "owner", "operatingSystem"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the assets source. Supported fields: ${supported.join(", ")}.`,
+              "assets", supported);
+          }
+        }
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "message" || f.field === "name")   conditions.push(ilike(networkAssets.name, `%${escapeLike(f.value)}%`));
           else if (f.field === "hostname")   conditions.push(ilike(networkAssets.hostname, `%${escapeLike(f.value)}%`));
@@ -5782,6 +5851,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           else if (f.field === "department")  conditions.push(ilike(networkAssets.department, `%${escapeLike(f.value)}%`));
           else if (f.field === "owner")       conditions.push(ilike(networkAssets.owner, `%${escapeLike(f.value)}%`));
           else if (f.field === "operatingSystem" || f.field === "os") conditions.push(ilike(networkAssets.operatingSystem, `%${escapeLike(f.value)}%`));
+          else if (f.field === "macAddress")  conditions.push(ilike(networkAssets.macAddress, `%${escapeLike(f.value)}%`));
         }
         applyWhereOr(parsed.pipes, networkAssets, conditions);
         const where = and(...conditions);
@@ -5816,6 +5886,19 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── CORRELATION RULES ─────────────────────────────────────────────────
       case "rules": {
         const conditions: any[] = tenantId ? [eq(correlationRules.tenantId, tenantId)] : [];
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `lastTriggered` is used in `table`/`sort` and in this engine's own
+        // documented example `rules | where outputSeverity = critical | table
+        // name,ruleType,triggerCount,lastTriggered`, but as a `where` field
+        // it used to be silently dropped.
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          if (!RULES_WHERE_FIELDS.has(f.field)) {
+            const supported = ["name", "outputSeverity", "isEnabled", "ruleType", "category", "triggerCount", "lastTriggered"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the rules source. Supported fields: ${supported.join(", ")}.`,
+              "rules", supported);
+          }
+        }
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "message" || f.field === "name" || f.field === "title") conditions.push(ilike(correlationRules.name, `%${escapeLike(f.value)}%`));
           else if (f.field === "severity" || f.field === "outputSeverity") conditions.push(eq(correlationRules.outputSeverity, f.value as any));
@@ -5831,6 +5914,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               else if (f.operator === ">=") conditions.push(sql`${correlationRules.triggerCount} >= ${val}`);
               else conditions.push(eq(correlationRules.triggerCount, val));
             }
+          }
+          else if (f.field === "lastTriggered") {
+            if (f.operator === "is_null") conditions.push(sql`${correlationRules.lastTriggered} IS NULL`);
+            else if (f.operator === "is_not_null") conditions.push(sql`${correlationRules.lastTriggered} IS NOT NULL`);
           }
         }
         applyWhereOr(parsed.pipes, correlationRules, conditions);
@@ -5869,6 +5956,20 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── USERS (never expose credentials) ─────────────────────────────────
       case "users": {
         const conditions: any[] = tenantId ? [eq(users.tenantId, tenantId)] : [];
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `email` is a declared ExQL field (and a `table` column in this
+        // engine's own documented user-inventory examples) that this loop
+        // never checked as a `where` field — only the generic user/username/
+        // message alias touched it — so `users | where email contains ...`
+        // used to silently return every user.
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          if (!USERS_WHERE_FIELDS.has(f.field)) {
+            const supported = ["username", "email", "role", "status", "mfaEnabled"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the users source. Supported fields: ${supported.join(", ")}.`,
+              "users", supported);
+          }
+        }
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "user" || f.field === "username" || f.field === "message") {
             conditions.push(or(
@@ -5877,6 +5978,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               ilike(users.lastName, `%${escapeLike(f.value)}%`),
             ));
           }
+          else if (f.field === "email") conditions.push(ilike(users.email, `%${escapeLike(f.value)}%`));
           else if (f.field === "role" || f.field === "level") conditions.push(eq(users.role, f.value));
           else if (f.field === "status") {
             if (f.value === "locked") conditions.push(sql`${users.lockedUntil} > now()`);
@@ -5907,6 +6009,19 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── SOAR PLAYBOOKS ────────────────────────────────────────────────────
       case "playbooks": {
         const conditions: any[] = tenantId ? [eq(soarPlaybooks.tenantId, tenantId)] : [];
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `failureCount` is this engine's own documented example —
+        // `playbooks | where failureCount >= 5 | table
+        // name,executionCount,successCount,failureCount` — and used to
+        // silently return every playbook because this loop never checked it.
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          if (!PLAYBOOKS_WHERE_FIELDS.has(f.field)) {
+            const supported = ["name", "category", "isEnabled", "triggerType", "priority", "failureCount"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the playbooks source. Supported fields: ${supported.join(", ")}.`,
+              "playbooks", supported);
+          }
+        }
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "message" || f.field === "name" || f.field === "title") conditions.push(ilike(soarPlaybooks.name, `%${escapeLike(f.value)}%`));
           else if (f.field === "category") conditions.push(ilike(soarPlaybooks.category, `%${escapeLike(f.value)}%`));
@@ -5920,6 +6035,16 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               if (f.operator === ">=") conditions.push(sql`${soarPlaybooks.priority} >= ${val}`);
               else if (f.operator === "<=") conditions.push(sql`${soarPlaybooks.priority} <= ${val}`);
               else conditions.push(eq(soarPlaybooks.priority, val));
+            }
+          }
+          else if (f.field === "failureCount") {
+            const val = parseInt(f.value);
+            if (!isNaN(val)) {
+              if (f.operator === ">")  conditions.push(sql`${soarPlaybooks.failureCount} > ${val}`);
+              else if (f.operator === ">=") conditions.push(sql`${soarPlaybooks.failureCount} >= ${val}`);
+              else if (f.operator === "<")  conditions.push(sql`${soarPlaybooks.failureCount} < ${val}`);
+              else if (f.operator === "<=") conditions.push(sql`${soarPlaybooks.failureCount} <= ${val}`);
+              else conditions.push(eq(soarPlaybooks.failureCount, val));
             }
           }
         }
@@ -5948,12 +6073,31 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── AGENTS ────────────────────────────────────────────────────────────
       case "agents": {
         const conditions: any[] = tenantId ? [eq(agents.tenantId, tenantId)] : [];
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `lastSeen` is this engine's own documented example — `agents |
+        // where lastSeen is_null | table name,hostname,status` — and
+        // `agentVersion` is a declared field selected by another documented
+        // example; this loop used to silently drop both, returning every
+        // agent instead of filtering.
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          if (!AGENTS_WHERE_FIELDS.has(f.field)) {
+            const supported = ["name", "hostname", "ipAddress", "status", "type", "lastSeen", "agentVersion"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the agents source. Supported fields: ${supported.join(", ")}.`,
+              "agents", supported);
+          }
+        }
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "message" || f.field === "name") conditions.push(ilike(agents.name, `%${escapeLike(f.value)}%`));
           else if (f.field === "hostname")   conditions.push(ilike(agents.hostname, `%${escapeLike(f.value)}%`));
           else if (f.field === "sourceIp" || f.field === "ipAddress") conditions.push(eq(agents.ipAddress, f.value));
           else if (f.field === "status")     conditions.push(eq(agents.status, f.value));
           else if (f.field === "type")       conditions.push(eq(agents.type, f.value));
+          else if (f.field === "lastSeen") {
+            if (f.operator === "is_null") conditions.push(sql`${agents.lastSeen} IS NULL`);
+            else if (f.operator === "is_not_null") conditions.push(sql`${agents.lastSeen} IS NOT NULL`);
+          }
+          else if (f.field === "agentVersion") conditions.push(ilike(agents.agentVersion, `%${escapeLike(f.value)}%`));
         }
         applyWhereOr(parsed.pipes, agents, conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(agents).where(and(...conditions));
@@ -9722,7 +9866,16 @@ export function validateExQL(query: string): ExQLValidation {
   const startsWithPipeCmd = trimmed.startsWith("|") || _BARE_PIPE_START_RE.test(trimmed);
   const pipeSegs = startsWithPipeCmd ? segments : segments.slice(1);
   // EXQL-005: a field a pipe earlier in this query computes isn't "unknown".
-  const computedFields = pipelineComputedFieldNames(parseExQL(query).pipes);
+  const parsedForValidation = parseExQL(query);
+  const computedFields = pipelineComputedFieldNames(parsedForValidation.pipes);
+  // EXQL-BLADE-001: a BLADE source (anomalies/profiles/assets/rules/users/
+  // playbooks/agents) only recognizes a narrow, source-specific set of
+  // `where` fields — a field valid for `logs` (e.g. `mitreTactic`, an ExNorm
+  // short-name alias of threat.tactic.id) is NOT valid there, but the global
+  // ALLOWED_EXQL_FIELDS check below used to accept it anyway, so
+  // `blade:anomalies | where mitreTactic = Discovery` was wrongly reported
+  // valid even though the executor has no mapping for it on that source.
+  const bladeSourceFields = BLADE_SOURCE_WHERE_FIELDS[parsedForValidation.source];
   for (const seg of pipeSegs) {
     const parts = seg.trim().split(/\s+/);
     const cmd = parts[0]?.toLowerCase();
@@ -9764,6 +9917,19 @@ export function validateExQL(query: string): ExQLValidation {
       const m = seg.match(/where\s+([\p{L}_][\p{L}\p{N}_.]*)/iu);
       if (m) {
         const raw = m[1];
+        // EXQL-BLADE-001: a BLADE source's executor only ever recognizes its
+        // own narrow field set (never ExNorm rp.*/np.* paths or pipeline-
+        // computed fields, which are `logs`-only concepts) — check against
+        // that allowlist instead of the global one, so a `logs`-only field
+        // like `mitreTactic` is correctly flagged as unmapped here.
+        if (bladeSourceFields) {
+          if (!bladeSourceFields.has(raw)) {
+            unknownFields.push(raw);
+            const sug = _closest(raw, bladeSourceFields);
+            warnings.push(`Unknown field "${raw}" in where for the ${parsedForValidation.source} source — it maps to no known column, so a positive filter matches nothing (fails closed)${sug ? `; did you mean "${sug}"?` : ""}.`);
+          }
+          continue;
+        }
         // rp.* / np.* are computed JSONB paths (rawPayload / normalizedPayload) the
         // engine applies as REAL filters — NOT unknown. Flagging them "unknown /
         // ignored" was both wrong and dangerous (SOC audit F-09).
