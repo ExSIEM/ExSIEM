@@ -21,6 +21,8 @@ import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseLogLine } from "../server/logParsers";
 import { normalizeAction } from "../server/parsers/common";
 import { isSafeRegexShape } from "../server/customParserEngine";
+import { ALL_AI_SECURITY_RULES } from "../server/aiSecurityRules";
+import { normalizeChat } from "../server/complianceApiIngest";
 import { _pgAuditSplit } from "../server/parsers/pack14-more-endpoint-email-security";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -25105,6 +25107,153 @@ function goCaseWords(src: string, probe: string): string[] {
     ok(!rules.includes('name: "Duo MFA Bypass or Fraud Detected"'),
       "922: …with the old vendor-locked name gone");
   }
+}
+
+
+// ── 923. Three critical AI rules, measured against their own emitters ────────
+//
+// These rules do not read a vendor's log. They read records ExSIEM itself writes:
+// `normalizeChat` in complianceApiIngest.ts composes the Claude Enterprise chat
+// event, and `emitDecision` in agentIdentityService.ts composes the agent-identity
+// decision. That makes them checkable exactly, which is what this section does —
+// and all three were wrong.
+//
+// They are also why the ledger reports them UNTESTED: the efficacy corpus feeds raw
+// lines through `parseLogLine`, and neither of these records has a parser or a
+// syslog form, so no scenario line can produce the `ai-platform` category they
+// require. The corpus cannot reach them; this gate can.
+{
+  const aiRule = (name: string) => {
+    const r = (ALL_AI_SECURITY_RULES as any[]).find((x) => x.name === name);
+    ok(!!r, `923: the rule "${name}" is in the AI library`);
+    return (msg: string, cat = "ai-platform") => !!r && r.conditions.every((c: any) => {
+      const v = c.field === "category" ? cat : msg;
+      const re = new RegExp(String(c.value).replace(/^\(\?i\)/, ""), "i");
+      return c.operator === "regex" ? re.test(v) : !re.test(v);
+    });
+  };
+  const userSecret = aiRule("Credential or Key Material Pasted Into an AI Chat");
+  const regulated = aiRule("Regulated Personal Data Pasted Into an AI Chat");
+  const aiSecret = aiRule("AI Response Contained Credential Material");
+  const revoked = aiRule("Revoked AI Agent Continued to Act");
+
+  // EVERY AI RULE'S PATTERN MUST PASS THE SHAPE GATE. A pattern the gate rejects
+  // does not throw and does not warn — the rule is silently skipped, which is how a
+  // critical detection becomes decoration. The tempered windows added below are the
+  // first lookahead in this file, so this is checked rather than assumed.
+  for (const r of ALL_AI_SECURITY_RULES as any[]) {
+    for (const c of r.conditions ?? []) {
+      if (c.operator !== "regex" && c.operator !== "not_regex") continue;
+      ok(isSafeRegexShape(String(c.value)),
+        `923: the AI rule "${r.name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+    }
+  }
+
+  // THE CHAT EVENT, BUILT BY THE REAL EMITTER. `textOf` takes content BLOCKS, so a
+  // plain string scans as empty — the first version of this probe reported every
+  // rule quiet on every case for that reason, which looked like a clean bill of health.
+  const T = (t: string) => [{ type: "text", text: t }];
+  const chat: any = { id: "chat_1", name: "Quarterly report", model: "claude-opus-4",
+    user: { email_address: "jdoe@corp.example" }, updated_at: "2026-10-04T09:00:00Z" };
+  const KEY = "AKIAIOSFODNN7EXAMPLE", SSN = "123-45-6789";
+  const ev = (u: string, a: string) => normalizeChat(chat,
+    [{ role: "user", content: T(u) }, { role: "assistant", content: T(a) }] as any);
+
+  {
+    // The event must actually carry DLP tokens, or every assertion below passes for
+    // the wrong reason.
+    const e = ev(`my ssn is ${SSN}`, `found ${KEY} in the runbook`);
+    ok(/dlpDirection=user[^\n]*dlpDirection=assistant/.test(e.message),
+      "923: the emitter writes both sides' findings into one message, user side first");
+    ok(!e.message.includes(KEY) && !e.message.includes(SSN),
+      "923: …and never copies the matched secret into the event, only a redacted sample");
+
+    // THE DEFECT. The user pasted an SSN; the MODEL returned an AWS key. The window
+    // was a plain `[^\n]{0,80}`, and the assistant's `dlp=aws_access_key` sits about
+    // 62 characters after `dlpDirection=user` — so the user-paste rule fired, at
+    // CRITICAL, titled "Credential pasted into an AI chat", about a secret the model
+    // produced. These two rules exist as a pair precisely to tell those apart: one is
+    // an incident about a person, the other about a retrieval corpus, and the
+    // remediation differs. A responder was being sent to the wrong one.
+    ok(!userSecret(e.message, e.category),
+      "923: the user-paste rule does NOT fire on a secret the MODEL produced, which it did before the window was tempered");
+    ok(aiSecret(e.message, e.category),
+      "923: …and the ai-response rule does, which is the incident that actually happened");
+    ok(regulated(e.message, e.category),
+      "923: …and the regulated-data rule fires on the user's SSN, which is its own side's finding");
+  }
+  {
+    const e = ev(`deploy with ${KEY}`, "Sure, here is the plan.");
+    ok(userSecret(e.message, e.category),
+      "923: a user who really did paste a key still fires the user-paste rule");
+    ok(!aiSecret(e.message, e.category),
+      "923: …and the ai-response rule stays quiet, because the model returned nothing sensitive");
+  }
+  {
+    const e = ev(`deploy with ${KEY}`, `the account ssn is ${SSN}`);
+    ok(userSecret(e.message, e.category),
+      "923: a user secret beside a MODEL-side SSN attributes the secret to the user");
+    ok(!regulated(e.message, e.category),
+      "923: …and the regulated-data rule does not claim the model's SSN as a user paste");
+  }
+  {
+    const e = ev(`ssn ${SSN} and key ${KEY}`, "ok");
+    ok(userSecret(e.message, e.category) && regulated(e.message, e.category),
+      "923: both user-side classes fire when one message carries both, which the comma-joined `dlp=` list must not break");
+  }
+  {
+    const e = ev("summarise the sales numbers", "Revenue was up.");
+    ok(!userSecret(e.message, e.category) && !regulated(e.message, e.category) && !aiSecret(e.message, e.category),
+      "923: an ordinary conversation raises none of the three");
+  }
+
+  // AND EVERY DIRECTION WINDOW IS PINNED IN SOURCE, because two of the three tempers
+  // are preventive and no behavioural case can fail for them. Measured: the gap from
+  // `dlpDirection=user` to the assistant's `dlp=` is 63 characters when the user side
+  // is an SSN — which is the crossing above — and 94 when it is an AWS key. So the
+  // regulated rule (whose user side must be a secret before there is anything to
+  // misattribute) cannot cross today, and the assistant rule has nothing written
+  // after it to cross into. Both depend on a field order and a redaction length that
+  // nobody promised, so the shape is asserted directly rather than left to luck.
+  {
+    const src = read("server/aiSecurityRules.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const windows = [...src.matchAll(/dlpDirection=(user|assistant)(.{0,40}?)dlp=/g)];
+    ok(windows.length >= 3,
+      `923: the direction windows were located in source  [${windows.length}]`);
+    for (const w of windows) {
+      ok(w[2].includes("(?!dlpDirection=)"),
+        `923: the \`dlpDirection=${w[1]}\` window is tempered so it cannot read the other side's findings  [${w[2]}]`);
+    }
+  }
+
+  // THE AGENT DECISION. `livenessDenial` returns THREE revocation reasons and the
+  // rule read two of them, so a request from an agent whose OWNER had been revoked
+  // was denied and raised nothing — the compromised-account scope, and the one that
+  // most implies somebody else is holding the agent's key.
+  const ais = (reason: string) =>
+    `[AIS] decision=deny instance=inst_91 agentType=invoice-bot action=tool.call principal=invoice-bot`
+    + ` tool=tool.call owner=jdoe@corp.example reason="${reason}"`;
+  // Read from SOURCE, so a fourth revocation scope cannot be added without this rule
+  // learning about it. Pinning a copy of the list here would have gone stale the same
+  // way the rule did.
+  {
+    const svc = read("server/agentIdentityService.ts");
+    const scopes = [...svc.matchAll(/return `([a-z ]+) revoked: \$\{/g)].map((m) => m[1]);
+    ok(scopes.length >= 3,
+      `923: the liveness check's revocation scopes were harvested from source  [${scopes.join(" | ")}]`);
+    for (const scope of scopes) {
+      ok(revoked(ais(`${scope} revoked: compromised`)),
+        `923: the revoked-agent rule fires on the "${scope} revoked" scope the service actually emits`);
+    }
+  }
+  // An expired identity is a clock, not a containment decision, and it is denied in
+  // the ordinary course of business.
+  ok(!revoked(ais("identity expired")),
+    "923: …and stays quiet on an expired identity, which is not a revocation");
+  ok(!revoked(ais("instance revoked: compromised").replace("decision=deny", "decision=allow")),
+    "923: …and on an ALLOWED decision, because this rule is about the attempt being refused");
+  ok(!revoked(ais("instance revoked: compromised"), "web-security"),
+    "923: …and only on an ai-platform record, so another product's log cannot raise it");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
