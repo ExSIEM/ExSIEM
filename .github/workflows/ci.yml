@@ -593,7 +593,7 @@ jobs:
         run: npx tsx tests/ingest-bounds-and-auth-order.test.ts
       - name: Master keys are held to the SESSION_SECRET strength rule at boot
         run: npx tsx tests/startup-key-strength.test.ts
-      - name: METRICS_ENABLED with no METRICS_TOKEN refuses to boot in production (LOW #12, 2.1366.0 review)
+      - name: 'METRICS_ENABLED with no METRICS_TOKEN refuses to boot in production (LOW #12, 2.1366.0 review)'
         run: npx tsx tests/metrics-unauthenticated-boot-refusal.test.ts
       # tests/mfa-backup-code-atomic.test.ts is NOT run here. It routes its
       # database branch through requireLiveDb, which by design exits NON-ZERO
@@ -2546,7 +2546,7 @@ jobs:
       # and create no user; the real token succeeds exactly once and its
       # system_settings row is gone afterward; a second attempt is refused as
       # "Registration is closed" regardless of the token presented.
-      - name: First-admin registration requires the printed bootstrap token (MEDIUM #10)
+      - name: 'First-admin registration requires the printed bootstrap token (MEDIUM #10)'
         run: npx tsx tests/first-admin-bootstrap-token.test.ts
       # Drives GET /api/logs/ai-search-available (the same resolver a real Ask
       # AI call would use) across zero-models / enabled / disabled / other-
@@ -3341,6 +3341,19 @@ jobs:
           docker build -f deploy/Dockerfile --target builder -t exsiem-deploy:builder .
           docker build -f deploy/Dockerfile --target production -t exsiem-deploy:prod .
 
+      # The bundled proxy's config shipped with `rate=20r/h` from the initial
+      # commit — not a unit nginx has — so the nginx container could never
+      # start, and nothing noticed because no step ever ran nginx against
+      # this file (the stack below was brought up without nginx). Parse it
+      # with the exact image the stack ships before anything else.
+      - name: deploy/nginx.conf parses under the image the stack ships (nginx:alpine)
+        run: |
+          set -euo pipefail
+          # Upstream hostnames must resolve for nginx to load the file; the
+          # stack's service names are aliased to loopback for the parse only.
+          docker run --rm --add-host exsiem:127.0.0.1 --add-host ai-service:127.0.0.1 \
+            -v "$PWD/deploy/nginx.conf:/etc/nginx/nginx.conf:ro" nginx:alpine nginx -t
+
       - name: The builder stage carries the files it is commanded to run
         run: |
           set -euo pipefail
@@ -3670,8 +3683,8 @@ jobs:
       - run: npm ci
       - name: Installer nginx templates pass nginx -t
         run: npx tsx tests/nginx-proxy-hardening.test.ts
-      - name: A Splunk HEC ?token= credential is never written into an nginx access log (MEDIUM #11)
-        run: npx tsx tests/hec-token-not-in-access-log.test.ts
+      - name: 'A credential in a query string (HEC/webhook ?token=) reaches no access log — nginx logs the path only, the app redacts by key (MEDIUM #11 + sweep)'
+        run: npx tsx tests/credential-in-query-string-never-logged.test.ts
       - name: A fresh install AND an upgrade both end up able to serve the Windows MSI (msitools + cached package)
         run: npx tsx tests/installer-provides-msi-toolchain.test.ts
       - name: The MSI fetch authenticates for a PRIVATE repository (a private release asset 404s on the public URL)

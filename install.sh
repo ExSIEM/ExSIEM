@@ -3885,9 +3885,20 @@ map \$http_upgrade \$upstream_upgrade {
     "~*^websocket\$" \$http_upgrade;
 }
 
+# nginx's stock access log records the whole request line, query string and
+# all. Four ExSIEM endpoints accept a credential AS a query parameter for
+# senders that cannot set a header (Splunk HEC ?token=, log-source webhooks,
+# Jira/ServiceNow status-sync webhooks), so the stock format wrote live
+# credentials into this proxy's own log in plaintext. This format logs the
+# path only. log_format is an http-level directive and this file is included
+# inside http{}, the same scope the map blocks above already rely on.
+log_format exsiem_noquery '\$remote_addr - \$remote_user [\$time_local] "\$request_method \$uri \$server_protocol" '
+                          '\$status \$body_bytes_sent "\$http_referer" "\$http_user_agent"';
+
 server {
     listen 80;
     server_name ${_server_name};
+    access_log /var/log/nginx/exsiem.access.log exsiem_noquery;
     # Allow the LB health check on plaintext; redirect everything else to TLS.
     location = /api/health { proxy_pass http://exsiem_backend; }
     location / { return 301 https://\$host\$request_uri; }
@@ -3896,6 +3907,7 @@ server {
 server {
     listen 443 ssl http2;
     server_name ${_server_name};
+    access_log /var/log/nginx/exsiem.access.log exsiem_noquery;
 
     ssl_certificate     /etc/exsiem/tls/server.crt;
     ssl_certificate_key /etc/exsiem/tls/server.key;
@@ -3919,37 +3931,6 @@ server {
     # images; its X-XSS-Protection "1; mode=block" also re-enabled the legacy
     # auditor the app deliberately turns off ("0"). The Compose nginx had this
     # fixed (F-007); the installer templates did not.
-
-    # HTTP Event Collector (server/hecReceiver.ts) accepts a credential as
-    # ?token= for devices that cannot set a custom header. nginx's default
-    # access log records the full request line INCLUDING the query string,
-    # which would put that live credential in plaintext in this proxy's own
-    # log (MEDIUM #11, 2.1366.0 review). This site config has no log_format
-    # of its own to swap \$request for a query-free equivalent — that
-    # directive only lives in the http{} block nginx's package manages, not
-    # here — so the safe fix at this layer is to not log these two paths at
-    # all. See deploy/nginx.conf for the Compose stack's dedicated log
-    # format (same fix, different mechanism, same two paths).
-    location /services/collector {
-        access_log off;
-        proxy_pass         http://exsiem_backend;
-        proxy_http_version 1.1;
-        proxy_set_header   Host       ${_proxy_host};
-        proxy_set_header   X-Real-IP  \$remote_addr;
-        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
-        proxy_set_header   X-Forwarded-Proto \$scheme;
-        proxy_redirect     off;
-    }
-    location /api/hec/ {
-        access_log off;
-        proxy_pass         http://exsiem_backend;
-        proxy_http_version 1.1;
-        proxy_set_header   Host       ${_proxy_host};
-        proxy_set_header   X-Real-IP  \$remote_addr;
-        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
-        proxy_set_header   X-Forwarded-Proto \$scheme;
-        proxy_redirect     off;
-    }
 
     location / {
         proxy_pass         http://exsiem_backend;
@@ -4000,9 +3981,20 @@ map \$http_upgrade \$upstream_upgrade {
     "~*^websocket\$" \$http_upgrade;
 }
 
+# nginx's stock access log records the whole request line, query string and
+# all. Four ExSIEM endpoints accept a credential AS a query parameter for
+# senders that cannot set a header (Splunk HEC ?token=, log-source webhooks,
+# Jira/ServiceNow status-sync webhooks), so the stock format wrote live
+# credentials into this proxy's own log in plaintext. This format logs the
+# path only. log_format is an http-level directive and this file is included
+# inside http{}, the same scope the map blocks above already rely on.
+log_format exsiem_noquery '\$remote_addr - \$remote_user [\$time_local] "\$request_method \$uri \$server_protocol" '
+                          '\$status \$body_bytes_sent "\$http_referer" "\$http_user_agent"';
+
 server {
     listen 80;
     server_name ${_server_name};
+    access_log /var/log/nginx/exsiem.access.log exsiem_noquery;
 
     # One authoritative layer per header: the application emits every browser
     # security header (CSP, X-Frame-Options, Referrer-Policy, Permissions-Policy,
@@ -4015,37 +4007,6 @@ server {
     # images; its X-XSS-Protection "1; mode=block" also re-enabled the legacy
     # auditor the app deliberately turns off ("0"). The Compose nginx had this
     # fixed (F-007); the installer templates did not.
-
-    # HTTP Event Collector (server/hecReceiver.ts) accepts a credential as
-    # ?token= for devices that cannot set a custom header. nginx's default
-    # access log records the full request line INCLUDING the query string,
-    # which would put that live credential in plaintext in this proxy's own
-    # log (MEDIUM #11, 2.1366.0 review). This site config has no log_format
-    # of its own to swap \$request for a query-free equivalent — that
-    # directive only lives in the http{} block nginx's package manages, not
-    # here — so the safe fix at this layer is to not log these two paths at
-    # all. See deploy/nginx.conf for the Compose stack's dedicated log
-    # format (same fix, different mechanism, same two paths).
-    location /services/collector {
-        access_log off;
-        proxy_pass         http://exsiem_backend;
-        proxy_http_version 1.1;
-        proxy_set_header   Host       ${_proxy_host};
-        proxy_set_header   X-Real-IP  \$remote_addr;
-        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
-        proxy_set_header   X-Forwarded-Proto \$scheme;
-        proxy_redirect     off;
-    }
-    location /api/hec/ {
-        access_log off;
-        proxy_pass         http://exsiem_backend;
-        proxy_http_version 1.1;
-        proxy_set_header   Host       ${_proxy_host};
-        proxy_set_header   X-Real-IP  \$remote_addr;
-        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
-        proxy_set_header   X-Forwarded-Proto \$scheme;
-        proxy_redirect     off;
-    }
 
     location / {
         proxy_pass         http://exsiem_backend;
