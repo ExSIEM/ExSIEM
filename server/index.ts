@@ -768,6 +768,44 @@ async function startServer(): Promise<void> {
   // trivial create, which was a cheap memory-exhaustion DoS vector.
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: false, limit: "1mb" }));
+  // Snapshot the body EXACTLY as received, before either defensive pass
+  // below gets a chance to touch it (MEDIUM findings #7 and #8, 2.1366.0
+  // external review): the NUL-strip immediately following this deletes a
+  // byte from string VALUES, and sanitizeBody (later) deletes __proto__/
+  // constructor/prototype/$-prefixed KEYS. Both are necessary for most
+  // routes — Postgres can't store a raw NUL; those keys can't be allowed to
+  // reach a JS object spread or a Mongo-style query — but both also rewrite
+  // whatever body they touch with no record anything changed. POST
+  // /api/logs/ingest stores req.body verbatim as `rawPayload`, the forensic
+  // "what the sender actually sent" copy an analyst pivots to from a log
+  // row, so neither a byte nor a key should vanish from a source's own
+  // evidence.
+  //
+  // A NUL still can't survive into req.rawBody as a literal byte — jsonb
+  // can't store one, so a column built straight from this snapshot would
+  // hit the exact 500 the strip below exists to avoid. Instead it is
+  // ENCODED here: replaced with the visible six-character text "\u0000", so
+  // the forensic record still shows a NUL was present, and where, rather
+  // than silently becoming a shorter string with nothing to say so. Only
+  // the ingest route's stored rawPayload reads req.rawBody; everything else
+  // (typed columns, downstream object spreads) still goes through the
+  // NUL-stripped, sanitized req.body, so neither existing protection changes.
+  app.use((req, _res, next) => {
+    const b: any = (req as any).body;
+    if (b && typeof b === "object" && !Buffer.isBuffer(b)) {
+      try {
+        const encodeNul = (v: any, depth: number): any => {
+          if (depth > 64) return v;
+          if (typeof v === "string") return v.includes("\u0000") ? v.replace(/\u0000/g, "\\u0000") : v;
+          if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = encodeNul(v[i], depth + 1); return v; }
+          if (v && typeof v === "object") { for (const k of Object.keys(v)) v[k] = encodeNul(v[k], depth + 1); return v; }
+          return v;
+        };
+        (req as any).rawBody = encodeNul(structuredClone(b), 0);
+      } catch { /* unclonable body — ingest falls back to the sanitized copy */ }
+    }
+    next();
+  });
   // Strip NUL (0x00) bytes from structured request bodies. PostgreSQL cannot
   // store NUL in text/varchar, so an input containing one throws at insert time
   // and surfaces as a 500 (found by input fuzzing). NUL is never legitimate in
@@ -789,29 +827,6 @@ async function startServer(): Promise<void> {
         return v;
       };
       try { strip(b, 0); } catch { /* defensive: never block a request on sanitisation */ }
-    }
-    next();
-  });
-  // Snapshot the body as it stands AFTER NUL-stripping but BEFORE sanitizeBody
-  // runs (MEDIUM finding #7, 2.1366.0 external review). sanitizeBody deletes
-  // __proto__/constructor/prototype/$-prefixed KEYS, which matters for a body
-  // that gets spread or merged into a JS object — but POST /api/logs/ingest
-  // instead stores req.body verbatim as `rawPayload`, the forensic "what the
-  // sender actually sent" copy an analyst pivots to from a log row. A source
-  // whose JSON legitimately uses a `$`-prefixed key (Mongo-style extended
-  // JSON, several vendors' export formats) or a field literally named
-  // `constructor` had that key silently vanish from its own evidence. (NUL
-  // bytes stay stripped here, deliberately — jsonb can't store a raw NUL, so
-  // preserving them in a column that must be inserted would just trade a
-  // dropped field for a 500 on ingest; that is MEDIUM #8, not this finding.)
-  // req.rawBody is this post-NUL-strip, pre-key-deletion snapshot; only the
-  // ingest route's stored rawPayload reads from it — everything else (typed
-  // columns, downstream object spreads) still goes through the sanitized
-  // req.body, so the prototype-pollution/NoSQL-key protection is unchanged.
-  app.use((req, _res, next) => {
-    const b: any = (req as any).body;
-    if (b && typeof b === "object" && !Buffer.isBuffer(b)) {
-      try { (req as any).rawBody = structuredClone(b); } catch { /* unclonable body — ingest falls back to the sanitized copy */ }
     }
     next();
   });

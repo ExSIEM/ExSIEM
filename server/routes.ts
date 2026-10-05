@@ -19926,19 +19926,20 @@ Be specific, actionable, and concise. Use security terminology.`;
             message: `Too many log entries (${items.length}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller batches.`,
           });
         }
-        // req.rawBody (server/index.ts) is the body taken right before
-        // sanitizeBody had a chance to delete $-prefixed/__proto__/
-        // constructor/prototype KEYS from it (MEDIUM #7, 2.1366.0 review;
-        // NUL bytes are still stripped upstream of this snapshot too — jsonb
-        // can't store one, so that part of the mutation stays). `items`
-        // (from the already-sanitized req.body) still drives parsing/
-        // normalization below — that protection is unchanged — but the
-        // row's stored rawPayload, which an analyst treats as "what the
-        // sender actually sent," reads from the pre-key-deletion snapshot so
-        // a source's real field names survive in its own evidence. Same
-        // array shape either way (sanitizing deletes object KEYS, never
-        // array ELEMENTS), so a length match is sufficient to zip them by
-        // index.
+        // req.rawBody (server/index.ts) is the body taken before either
+        // defensive pass touches it: sanitizeBody's $-prefixed/__proto__/
+        // constructor/prototype KEY deletion (MEDIUM #7, 2.1366.0 review)
+        // and the NUL-byte strip on string VALUES (MEDIUM #8) — a literal
+        // NUL is encoded as the visible text "\u0000" there rather than
+        // deleted outright, since jsonb still can't store the real byte.
+        // `items` (from the fully sanitized req.body) still drives parsing/
+        // normalization below — neither protection changes — but the row's
+        // stored rawPayload, which an analyst treats as "what the sender
+        // actually sent," reads from this snapshot so a source's real field
+        // names (and any NUL it sent) survive in its own evidence instead of
+        // silently vanishing. Same array shape either way (neither pass ever
+        // changes the element count), so a length match is sufficient to zip
+        // them by index.
         const rawBody = (req as any).rawBody;
         const rawItems: any[] = Array.isArray(rawBody) ? rawBody : rawBody !== undefined ? [rawBody] : [];
         const rawAvailable = rawItems.length === items.length;
