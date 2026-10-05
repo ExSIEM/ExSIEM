@@ -3920,6 +3920,37 @@ server {
     # auditor the app deliberately turns off ("0"). The Compose nginx had this
     # fixed (F-007); the installer templates did not.
 
+    # HTTP Event Collector (server/hecReceiver.ts) accepts a credential as
+    # ?token= for devices that cannot set a custom header. nginx's default
+    # access log records the full request line INCLUDING the query string,
+    # which would put that live credential in plaintext in this proxy's own
+    # log (MEDIUM #11, 2.1366.0 review). This site config has no log_format
+    # of its own to swap \$request for a query-free equivalent — that
+    # directive only lives in the http{} block nginx's package manages, not
+    # here — so the safe fix at this layer is to not log these two paths at
+    # all. See deploy/nginx.conf for the Compose stack's dedicated log
+    # format (same fix, different mechanism, same two paths).
+    location /services/collector {
+        access_log off;
+        proxy_pass         http://exsiem_backend;
+        proxy_http_version 1.1;
+        proxy_set_header   Host       ${_proxy_host};
+        proxy_set_header   X-Real-IP  \$remote_addr;
+        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_redirect     off;
+    }
+    location /api/hec/ {
+        access_log off;
+        proxy_pass         http://exsiem_backend;
+        proxy_http_version 1.1;
+        proxy_set_header   Host       ${_proxy_host};
+        proxy_set_header   X-Real-IP  \$remote_addr;
+        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_redirect     off;
+    }
+
     location / {
         proxy_pass         http://exsiem_backend;
         proxy_http_version 1.1;
@@ -3984,6 +4015,37 @@ server {
     # images; its X-XSS-Protection "1; mode=block" also re-enabled the legacy
     # auditor the app deliberately turns off ("0"). The Compose nginx had this
     # fixed (F-007); the installer templates did not.
+
+    # HTTP Event Collector (server/hecReceiver.ts) accepts a credential as
+    # ?token= for devices that cannot set a custom header. nginx's default
+    # access log records the full request line INCLUDING the query string,
+    # which would put that live credential in plaintext in this proxy's own
+    # log (MEDIUM #11, 2.1366.0 review). This site config has no log_format
+    # of its own to swap \$request for a query-free equivalent — that
+    # directive only lives in the http{} block nginx's package manages, not
+    # here — so the safe fix at this layer is to not log these two paths at
+    # all. See deploy/nginx.conf for the Compose stack's dedicated log
+    # format (same fix, different mechanism, same two paths).
+    location /services/collector {
+        access_log off;
+        proxy_pass         http://exsiem_backend;
+        proxy_http_version 1.1;
+        proxy_set_header   Host       ${_proxy_host};
+        proxy_set_header   X-Real-IP  \$remote_addr;
+        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_redirect     off;
+    }
+    location /api/hec/ {
+        access_log off;
+        proxy_pass         http://exsiem_backend;
+        proxy_http_version 1.1;
+        proxy_set_header   Host       ${_proxy_host};
+        proxy_set_header   X-Real-IP  \$remote_addr;
+        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_redirect     off;
+    }
 
     location / {
         proxy_pass         http://exsiem_backend;
