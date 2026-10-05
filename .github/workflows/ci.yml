@@ -595,6 +595,8 @@ jobs:
         run: npx tsx tests/startup-key-strength.test.ts
       - name: 'METRICS_ENABLED with no METRICS_TOKEN refuses to boot in production (LOW #12, 2.1366.0 review)'
         run: npx tsx tests/metrics-unauthenticated-boot-refusal.test.ts
+      - name: An open Beats listener (on by default, no token/mTLS/source-match) and a missing-HTTPS production boot are named where an operator looks
+        run: npx tsx tests/beats-unauthenticated-boot-warning.test.ts
       # tests/mfa-backup-code-atomic.test.ts is NOT run here. It routes its
       # database branch through requireLiveDb, which by design exits NON-ZERO
       # when CI provides no database — so a "source half" step in a job without

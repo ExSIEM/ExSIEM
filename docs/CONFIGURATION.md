@@ -1219,7 +1219,7 @@ dependency actually answered — a configured-but-unreachable Redis reads
 |---|---|---|
 | `BEATS_ENABLED` | `true` | Listen for Filebeat/Winlogbeat (Lumberjack v1/v2). |
 | `BEATS_PORT` / `BEATS_BIND` | `5044` / `0.0.0.0` | Listener address. |
-| `BEATS_SHARED_TOKEN` / `BEATS_TOKEN_FIELD` | (none) / `exsiem_token` | Optional per-event token the shipper must carry (`fields.exsiem_token`). Unset, the listener is unauthenticated — bind it to a trusted network. |
+| `BEATS_SHARED_TOKEN` / `BEATS_TOKEN_FIELD` | (none) / `exsiem_token` | Optional per-event token the shipper must carry (`fields.exsiem_token`). Unset, the listener is unauthenticated — bind it to a trusted network. With none of `BEATS_SHARED_TOKEN`, `BEATS_TLS_CLIENT_CA` or `BEATS_REQUIRE_SOURCE_MATCH` set, the boot log carries a `SECURITY:` warning naming the open listener and those three ways to close it (or `BEATS_ENABLED=false`). |
 | `BEATS_MAX_CONNS` / `BEATS_MAX_CONNS_PER_IP` | `2000` / `64` | Connection caps. |
 | `BEATS_MAX_TOTAL_BUFFER_MB` | `512` | Cap on un-parsed frame bytes held across all connections; the connection that crosses it is closed un-acked and replays. |
 | `BEATS_MAX_RAW_PAYLOAD_KB` | `256` | Largest document kept verbatim as `rawPayload`. A larger document keeps its first-class fields (timestamp, host, message, level, category) plus a size marker under `@metadata`; the full tree is dropped. The wire cap on a single frame is 16 MiB, and without this bound a shipper could enqueue multi-megabyte documents faster than the writer drained them until the process ran out of memory. |
