@@ -1468,6 +1468,8 @@ jobs:
         run: npx tsx tests/ingest-nul-strip.test.ts
       - name: Ingest rawPayload survives sanitizeBody's key deletion and the NUL-strip (a sender's real field names and any NUL byte stay in its own evidence)
         run: npx tsx tests/ingest-rawpayload-preserves-evidence.test.ts
+      - name: Path-traversal guard checks the URL pathname only, not the query string (a SOC search for "../" is not self-blocked)
+        run: npx tsx tests/path-traversal-pathname-only.test.ts
       - name: Syslog non-spoofable global slow-parse degrade (rotating-source-IP ReDoS flood still trips header-only)
         run: npx tsx tests/syslog-global-poison-guard.test.ts
       - name: SOAR step action_config secrets (encrypt at rest, redact on read, decrypt at exec, preserve on edit)

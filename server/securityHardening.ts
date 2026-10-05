@@ -244,12 +244,26 @@ export function detectSQLInjection(req: Request, res: Response, next: NextFuncti
 export function preventPathTraversal(req: Request, res: Response, next: NextFunction): void {
   const suspicious = /\.\.\//g;
   const fullUrl = req.originalUrl || req.url;
+  // Only the PATHNAME is checked — not the query string. req.originalUrl/
+  // req.url include everything after "?", and this product's whole job is
+  // searching log content for attack strings: a SOC analyst hunting for a
+  // known LFI/path-traversal payload recorded in a web server's access log
+  // (e.g. GET /api/logs/search?q=../../etc/passwd) was getting their own
+  // search 400'd by this middleware, even though the REQUEST's actual route
+  // has no traversal in it at all (MEDIUM #9, 2.1366.0 review). Express
+  // routes are fixed patterns — "../" in a path segment is never legitimate
+  // — but a query VALUE is free-form search content and must not be
+  // policed the same way. Real traversal defense belongs at the filesystem
+  // sink (resolve + containment check against an allowed base directory),
+  // not a blanket scan of the whole URL; this middleware now checks only
+  // what it is actually meant to check — request ROUTING.
+  const pathOnly = fullUrl.split("?")[0];
   // decodeURIComponent throws on a malformed %-sequence (e.g. `%`, `%zz`); a
   // crafted URL must not 500 the middleware — fall back to the raw string.
-  let decoded = fullUrl;
-  try { decoded = decodeURIComponent(fullUrl); } catch { /* keep raw */ }
+  let decodedPath = pathOnly;
+  try { decodedPath = decodeURIComponent(pathOnly); } catch { /* keep raw */ }
 
-  if (suspicious.test(fullUrl) || suspicious.test(decoded)) {
+  if (suspicious.test(pathOnly) || suspicious.test(decodedPath)) {
     log.warn("Path traversal attempt blocked", { url: fullUrl, ip: req.ip });
     return res.status(400).json({ error: "Invalid path" }) as any;
   }
