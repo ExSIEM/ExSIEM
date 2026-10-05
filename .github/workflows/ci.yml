@@ -1466,6 +1466,8 @@ jobs:
         run: npx tsx tests/syslog-tenant-attribution.test.ts
       - name: Ingest NUL-byte strip (a NUL-bearing log line isn't silently dead-lettered; fast COPY path preserved)
         run: npx tsx tests/ingest-nul-strip.test.ts
+      - name: Ingest rawPayload survives sanitizeBody's key deletion (a sender's real $-prefixed/constructor field names stay in its own evidence)
+        run: npx tsx tests/ingest-rawpayload-preserves-keys.test.ts
       - name: Syslog non-spoofable global slow-parse degrade (rotating-source-IP ReDoS flood still trips header-only)
         run: npx tsx tests/syslog-global-poison-guard.test.ts
       - name: SOAR step action_config secrets (encrypt at rest, redact on read, decrypt at exec, preserve on edit)

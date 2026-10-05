@@ -19926,16 +19926,32 @@ Be specific, actionable, and concise. Use security terminology.`;
             message: `Too many log entries (${items.length}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller batches.`,
           });
         }
+        // req.rawBody (server/index.ts) is the body taken right before
+        // sanitizeBody had a chance to delete $-prefixed/__proto__/
+        // constructor/prototype KEYS from it (MEDIUM #7, 2.1366.0 review;
+        // NUL bytes are still stripped upstream of this snapshot too — jsonb
+        // can't store one, so that part of the mutation stays). `items`
+        // (from the already-sanitized req.body) still drives parsing/
+        // normalization below — that protection is unchanged — but the
+        // row's stored rawPayload, which an analyst treats as "what the
+        // sender actually sent," reads from the pre-key-deletion snapshot so
+        // a source's real field names survive in its own evidence. Same
+        // array shape either way (sanitizing deletes object KEYS, never
+        // array ELEMENTS), so a length match is sufficient to zip them by
+        // index.
+        const rawBody = (req as any).rawBody;
+        const rawItems: any[] = Array.isArray(rawBody) ? rawBody : rawBody !== undefined ? [rawBody] : [];
+        const rawAvailable = rawItems.length === items.length;
         // One row contract for every JSON ingress — the same server/lib/pushIngestRow.ts
         // the push and webhook routes use (XNF-001): the ExNorm normalizer reads the
         // record, typed columns come from it, text columns only from scalars, and
         // nothing is derived from host.* or from the requester's own address. The
         // gate's parse of the message still takes precedence in processIngestedLogs.
         const now = new Date();
-        logs = items.map((item: any): LogEntry => {
+        logs = items.map((item: any, idx: number): LogEntry => {
           const obj: Record<string, unknown> = item !== null && typeof item === "object" && !Array.isArray(item) ? item : { message: String(item) };
           const row = pushedLogRow(obj, normalizeLog(obj), { now, sourceName: "http-ingest" });
-          return { ...row, rawPayload: item };
+          return { ...row, rawPayload: rawAvailable ? rawItems[idx] : item };
         });
       } else {
         // Plain text / syslog lines

@@ -792,6 +792,29 @@ async function startServer(): Promise<void> {
     }
     next();
   });
+  // Snapshot the body as it stands AFTER NUL-stripping but BEFORE sanitizeBody
+  // runs (MEDIUM finding #7, 2.1366.0 external review). sanitizeBody deletes
+  // __proto__/constructor/prototype/$-prefixed KEYS, which matters for a body
+  // that gets spread or merged into a JS object — but POST /api/logs/ingest
+  // instead stores req.body verbatim as `rawPayload`, the forensic "what the
+  // sender actually sent" copy an analyst pivots to from a log row. A source
+  // whose JSON legitimately uses a `$`-prefixed key (Mongo-style extended
+  // JSON, several vendors' export formats) or a field literally named
+  // `constructor` had that key silently vanish from its own evidence. (NUL
+  // bytes stay stripped here, deliberately — jsonb can't store a raw NUL, so
+  // preserving them in a column that must be inserted would just trade a
+  // dropped field for a 500 on ingest; that is MEDIUM #8, not this finding.)
+  // req.rawBody is this post-NUL-strip, pre-key-deletion snapshot; only the
+  // ingest route's stored rawPayload reads from it — everything else (typed
+  // columns, downstream object spreads) still goes through the sanitized
+  // req.body, so the prototype-pollution/NoSQL-key protection is unchanged.
+  app.use((req, _res, next) => {
+    const b: any = (req as any).body;
+    if (b && typeof b === "object" && !Buffer.isBuffer(b)) {
+      try { (req as any).rawBody = structuredClone(b); } catch { /* unclonable body — ingest falls back to the sanitized copy */ }
+    }
+    next();
+  });
   // Same NUL strip for query-string params. A `?search=%00…` value flows into
   // ILIKE predicates on ~8 list endpoints (cases, iocs, alerts, correlation-
   // rules, log-sources, siem/logs, community/feed) and 500'd at the DB because
