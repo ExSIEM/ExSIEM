@@ -3687,6 +3687,8 @@ jobs:
         run: npx tsx tests/nginx-proxy-hardening.test.ts
       - name: 'A credential in a query string (HEC/webhook ?token=) reaches no access log — nginx logs the path only, the app redacts by key (MEDIUM #11 + sweep)'
         run: npx tsx tests/credential-in-query-string-never-logged.test.ts
+      - name: security-scan.yml is wired as it claims (pinned scanners, an allowlist that still points at real files, fingerprints gitleaks will honour)
+        run: npx tsx tests/security-scan-workflow.test.ts
       - name: A fresh install AND an upgrade both end up able to serve the Windows MSI (msitools + cached package)
         run: npx tsx tests/installer-provides-msi-toolchain.test.ts
       - name: The MSI fetch authenticates for a PRIVATE repository (a private release asset 404s on the public URL)
