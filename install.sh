@@ -3748,8 +3748,27 @@ CERTHELPER
     # which sudo aborts before consulting sudoers ("--enable-cert-ui" printed
     # success and the button always fell back to the copy-paste command). The
     # app drops an apply.request marker into its own tls-staging directory; a
-    # root-owned path unit runs the helper and writes apply.result back.
+    # root-owned path unit runs the helper.
+    #
+    # apply.log/apply.result are deliberately NOT written into tls-staging.
+    # That directory is inside INSTALL_DIR, which the service account owns —
+    # owning a directory grants rename/delete/symlink-planting rights over its
+    # children regardless of who else touches them. The old ExecStart did
+    # `>"$S/apply.log"`/`>"$S/apply.result"` — a shell `>` redirect follows an
+    # existing destination symlink — and then `chown ${SERVICE_USER} "$S/..."`
+    # with no `-h`, which ALSO follows a symlink. A service account (or
+    # anything that compromises it) could replace either name with a symlink
+    # to any root-owned file — e.g. a sudoers.d entry or a cron script — and
+    # root's own write-then-chown would truncate it, write attacker content,
+    # and hand its ownership to the service account: an arbitrary-file-write
+    # AND ownership-transfer primitive, triggered by just dropping
+    # apply.request (which the account can always do — that's its normal job).
+    # Writing instead into a directory the service account cannot write to
+    # closes this: no write access to the directory means no symlink can ever
+    # be planted at these exact paths, so root's plain `>`/`chown` there are
+    # safe BECAUSE of where they are, not because of how they're written.
     rm -f /etc/sudoers.d/exsiem-cert
+    install -d -o root -g "${SERVICE_USER}" -m 0750 /var/lib/exsiem-cert-helper
     cat > /etc/systemd/system/exsiem-apply-cert.path <<EOF
 [Unit]
 Description=ExSIEM TLS certificate apply trigger
@@ -3767,7 +3786,7 @@ Description=ExSIEM TLS certificate apply (root helper)
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'S="${INSTALL_DIR}/tls-staging"; rm -f "\$S/apply.request"; if /usr/local/sbin/exsiem-apply-cert >"\$S/apply.log" 2>&1; then echo OK >"\$S/apply.result"; else echo "ERR \$?" >"\$S/apply.result"; fi; chown ${SERVICE_USER} "\$S/apply.result" "\$S/apply.log"'
+ExecStart=/bin/bash -c 'S="${INSTALL_DIR}/tls-staging"; D="/var/lib/exsiem-cert-helper"; rm -f "\$S/apply.request"; if /usr/local/sbin/exsiem-apply-cert >"\$D/apply.log" 2>&1; then echo OK >"\$D/apply.result"; else echo "ERR \$?" >"\$D/apply.result"; fi; chown root:${SERVICE_USER} "\$D/apply.result" "\$D/apply.log"; chmod 0640 "\$D/apply.result" "\$D/apply.log"'
 EOF
     if _has_systemd && systemctl daemon-reload && systemctl enable --now exsiem-apply-cert.path >/dev/null 2>&1; then
         print_success "Cert UI enabled — replace TLS certs from System Health in one click."

@@ -1795,6 +1795,8 @@ jobs:
         run: bash tests/update-rollback-root-state.test.sh
       - name: exsiem-update script-integrity guard (root refuses to execute/source validate-install.sh or install.sh if either changed after the chown to the service account)
         run: bash tests/update-helper-script-integrity-guard.test.sh
+      - name: Cert-helper output dir is not service-writable (apply.log/apply.result write into a root-owned, non-service-writable dir, not tls-staging)
+        run: bash tests/cert-helper-output-dir-not-service-writable.test.sh
       # SIEM Alerts had its own copy of AiInvestigationPanel's B42-P3-02 fix —
       # missed it. A failed /api/alerts/:id/investigate call rendered a
       # plausible-looking "AI Investigation" card with no error text at all,
