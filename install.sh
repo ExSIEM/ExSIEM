@@ -4455,6 +4455,26 @@ fi
 
 # Restore .env (never let either path overwrite it) and fix ownership
 _safe_restore "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
+
+# Snapshot the checksum of every script root will later execute/source AS
+# ROOT — tools/validate-install.sh ("Running install validator" below) and
+# install.sh itself ("Adopt the NEW update helpers" below) — before the next
+# line hands the whole tree back to the service account for npm/build. The
+# content here just came from the trusted sync (git fetch+merge, or the
+# operator-provided --source tree) and is the thing to trust; past this point
+# the service account — or a malicious npm postinstall hook run AS that
+# account by "npm ci"/"npm run build" just below — has full write access to
+# every file in $INSTALL_DIR, these two included. Without this snapshot,
+# root would later run/source whatever is sitting at those paths with no way
+# to tell "the trusted sync" from "modified after the chown" apart — a
+# service-user → root privilege escalation. Only these two paths are
+# checked: they are the only ones root subsequently executes or sources; a
+# post-chown change anywhere else in the tree still flows into the npm
+# build/app code as before, which is unprivileged.
+_root_script_sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+_PRECHOWN_SHA_VALIDATE_INSTALL="$(_root_script_sha "$INSTALL_DIR/tools/validate-install.sh")"
+_PRECHOWN_SHA_INSTALL_SH="$(_root_script_sha "$INSTALL_DIR/install.sh")"
+
 chown -R "$SVC_USER":"$SVC_USER" "$INSTALL_DIR" 2>/dev/null || true
 log ".env configuration preserved"
 
@@ -4760,15 +4780,26 @@ if [[ "$STATUS" == "healthy" ]]; then
     # install.sh (just exsiem-update). --fix handles the safe gaps; any
     # remaining failures are surfaced for follow-up.
     if [[ -x "$INSTALL_DIR/tools/validate-install.sh" ]]; then
-        log "Running install validator..."
-        VLOG="$BACKUP_DIR/validate.log"
-        if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
-           bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$VLOG" 2>&1; then
-            PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || echo 0)
-            log "Validator: $PASSED checks passed"
+        # Refuse to run a file the service account (or something running as
+        # it — an npm postinstall hook, a compromised session) modified
+        # since the pre-chown snapshot above. This is the actual guard: a
+        # changed hash here means root is about to execute code that was NOT
+        # part of the trusted sync.
+        if [[ "$(_root_script_sha "$INSTALL_DIR/tools/validate-install.sh")" != "$_PRECHOWN_SHA_VALIDATE_INSTALL" ]]; then
+            warn "tools/validate-install.sh changed after the update's trusted sync landed it, before this validator ran — refusing to execute it as root."
+            warn "  Inspect: diff <(sudo cat $INSTALL_DIR/tools/validate-install.sh) <(git -C $INSTALL_DIR show HEAD:tools/validate-install.sh)"
+            warn "  Only re-run it yourself once you have confirmed that change: sudo bash $INSTALL_DIR/tools/validate-install.sh --fix"
         else
-            FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || echo 0)
-            warn "Validator: $FAILED check(s) failed — see $VLOG"
+            log "Running install validator..."
+            VLOG="$BACKUP_DIR/validate.log"
+            if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
+               bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$VLOG" 2>&1; then
+                PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || echo 0)
+                log "Validator: $PASSED checks passed"
+            else
+                FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || echo 0)
+                warn "Validator: $FAILED check(s) failed — see $VLOG"
+            fi
         fi
     fi
     # ── Adopt the NEW update helpers ───────────────────────────────────────
@@ -4790,7 +4821,14 @@ if [[ "$STATUS" == "healthy" ]]; then
     # Best-effort, and last: a failure here must never fail an update that has
     # already succeeded. The next run simply uses the old helper again.
     if [[ -f "$INSTALL_DIR/install.sh" ]]; then
-        if EXSIEM_INSTALL_DIR="$INSTALL_DIR" EXSIEM_PORT="$APP_PORT" \
+        # Same guard as the validator above: refuse to SOURCE install.sh as
+        # root if it changed since the pre-chown snapshot — sourcing runs
+        # every top-level statement in the file, a strictly larger blast
+        # radius than executing validate-install.sh.
+        if [[ "$(_root_script_sha "$INSTALL_DIR/install.sh")" != "$_PRECHOWN_SHA_INSTALL_SH" ]]; then
+            warn "install.sh changed after the update's trusted sync landed it — refusing to source it as root to regenerate the update helpers."
+            warn "  This update still applied; re-run install.sh yourself once you have confirmed that change, to pick up its new update-helper logic."
+        elif EXSIEM_INSTALL_DIR="$INSTALL_DIR" EXSIEM_PORT="$APP_PORT" \
            EXSIEM_SERVICE_USER="$SVC_USER" EXSIEM_UPDATE_STATE_DIR="$BACKUP_ROOT" \
            bash -c 'set -euo pipefail; source "$1/install.sh"; create_update_script' _ "$INSTALL_DIR" >/dev/null 2>&1; then
             log "Update helpers refreshed from the new source"

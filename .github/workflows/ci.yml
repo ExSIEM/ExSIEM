@@ -1793,6 +1793,8 @@ jobs:
         run: bash tests/uninstaller-safety.test.sh
       - name: exsiem-update/rollback root-state safety (snapshot root is root-only, timestamp validated, restores never follow a destination symlink)
         run: bash tests/update-rollback-root-state.test.sh
+      - name: exsiem-update script-integrity guard (root refuses to execute/source validate-install.sh or install.sh if either changed after the chown to the service account)
+        run: bash tests/update-helper-script-integrity-guard.test.sh
       # SIEM Alerts had its own copy of AiInvestigationPanel's B42-P3-02 fix —
       # missed it. A failed /api/alerts/:id/investigate call rendered a
       # plausible-looking "AI Investigation" card with no error text at all,
