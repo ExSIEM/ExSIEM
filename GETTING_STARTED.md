@@ -205,6 +205,15 @@ npm run dev              # TypeScript hot-reload on http://localhost:5000
 
 Open **http://localhost:5000** (or your server's IP). You'll see the registration page. Create your account — it automatically becomes the system administrator.
 
+The form also asks for a **bootstrap token**. The server prints this once to
+its own console/log output (`docker compose logs`, `journalctl`, or the
+terminal you started it from) the first time the registration page loads —
+look there, not in the browser. This is additional to the existing
+local-network requirement: locality alone trusts the whole private address
+space (anyone else on your LAN/VPC could otherwise race you for the first
+account), so claiming it also requires reading the console only the operator
+should have access to.
+
 ### Step 2 — Load demo data
 
 The demo seeder generates realistic security scenarios across the full engine pipeline. Run it once after registering:

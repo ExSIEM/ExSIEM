@@ -2537,6 +2537,15 @@ jobs:
       # recomputed; another tenant's case refused.
       - name: A Log Search row is attached to a case as evidence in one click
         run: npx tsx tests/log-row-to-case-evidence.test.ts
+      # Same harness, against setupLocalAuth directly: a token printed ONLY to
+      # console.warn (never to the structured logger, never to any HTTP
+      # response) must be presented to register the first admin, on top of
+      # the pre-existing network-locality check. Missing/wrong tokens refuse
+      # and create no user; the real token succeeds exactly once and its
+      # system_settings row is gone afterward; a second attempt is refused as
+      # "Registration is closed" regardless of the token presented.
+      - name: First-admin registration requires the printed bootstrap token (MEDIUM #10)
+        run: npx tsx tests/first-admin-bootstrap-token.test.ts
       # Drives GET /api/logs/ai-search-available (the same resolver a real Ask
       # AI call would use) across zero-models / enabled / disabled / other-
       # tenant states, and pins the client to hiding the Ask AI tab, its
@@ -2780,7 +2789,7 @@ jobs:
             sleep 2
           done
           set +e
-          node tests/first-run-journey.mjs http://127.0.0.1:5210
+          node tests/first-run-journey.mjs http://127.0.0.1:5210 firstrun-server.log
           RC=$?
           set -e
           kill "$SRV" 2>/dev/null || true

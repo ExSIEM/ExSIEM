@@ -216,9 +216,14 @@ why the web port binds `127.0.0.1` and why [DEPLOYMENT.md](DEPLOYMENT.md) lists
 
 Then open the URL the installer printed (`https://<your-server>`; a self-signed
 certificate warns once) — or `http://localhost:5000` for the Docker quick start —
-register the first admin at `/register` (local network only, by design), and follow
-**[First Steps After Install](#first-steps-after-install)** to point a syslog source
-at port 5514 and watch detections fire.
+and register the first admin at `/register` (local network only, by design).
+The registration form also asks for a **bootstrap token**: a one-time value
+the server prints to its own console/log output the first time it sees a
+setup request — look there (`docker compose logs`, `journalctl`, or the
+terminal you started it from), not a browser tool. Requiring it closes a gap
+locality alone leaves open: on a shared LAN or VPC, "local network" can mean
+more than just you. Then follow **[First Steps After Install](#first-steps-after-install)**
+to point a syslog source at port 5514 and watch detections fire.
 
 A syslog sender with no Log Sources row is unauthenticated — UDP source
 addresses are trivially spoofed — so ExSIEM accepts unmatched senders only from
@@ -8882,7 +8887,7 @@ it in a URL. Store it in a secrets manager and rotate regularly.
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `GET` | `/api/auth/setup-status` | Public | Check if admin account has been created yet |
-| `POST` | `/api/auth/register` | Public | Create the first admin account |
+| `POST` | `/api/auth/register` | Public | Create the first admin account — local network (or `EXSIEM_ALLOW_REMOTE_REGISTRATION=true`) and the console-printed bootstrap token are both required |
 | `POST` | `/api/auth/login` | Public | Login with `{"email","password"}` |
 | `POST` | `/api/auth/mfa-login-verify` | Public | Complete MFA/TOTP second-factor `{"tempToken","totp"}` |
 | `GET` | `/api/auth/user` | Session | Get current user profile |

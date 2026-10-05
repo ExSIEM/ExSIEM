@@ -27,6 +27,12 @@ const registerSchema = z.object({
   confirmPassword: z.string().min(1, "Please confirm your password"),
   firstName: z.string().optional(),
   lastName: z.string().optional(),
+  // Printed to the SERVER's own console/log at first boot (never shown here,
+  // never sent to any client) — proves the submitter has access to that
+  // output, not merely to the same private network as the server (MEDIUM
+  // #10, 2.1366.0 review: locality alone trusts the whole private address
+  // space, which on a shared LAN/VPC is more than just the operator).
+  bootstrapToken: z.string().min(1, "The bootstrap token from the server console/log is required"),
 }).refine((d) => d.password === d.confirmPassword, {
   message: "Passwords do not match",
   path: ["confirmPassword"],
@@ -87,7 +93,7 @@ export default function LoginPage() {
 
   const registerForm = useForm<z.infer<typeof registerSchema>>({
     resolver: zodResolver(registerSchema),
-    defaultValues: { email: "", password: "", confirmPassword: "", firstName: "", lastName: "" },
+    defaultValues: { email: "", password: "", confirmPassword: "", firstName: "", lastName: "", bootstrapToken: "" },
   });
 
   const mfaForm = useForm<z.infer<typeof mfaSchema>>({
@@ -367,6 +373,21 @@ export default function LoginPage() {
                   </AlertDescription>
                 </Alert>
                 <form onSubmit={registerForm.handleSubmit((d) => registerMutation.mutate(d))} className="space-y-4">
+                  <div className="space-y-1">
+                    <Label htmlFor="bootstrapToken" className="text-sidebar-foreground/80">Bootstrap Token</Label>
+                    <Input
+                      id="bootstrapToken"
+                      placeholder="From the server console/log at startup"
+                      className="bg-sidebar-foreground/10 border-sidebar-foreground/20 text-sidebar-foreground placeholder:text-sidebar-foreground/40 focus:border-cyan-500 font-mono text-sm"
+                      {...registerForm.register("bootstrapToken")}
+                    />
+                    <p className="text-xs text-sidebar-foreground/60">
+                      Printed once in the server's own console/log output as "FIRST-ADMIN BOOTSTRAP TOKEN" — check there (not a browser or network tool).
+                    </p>
+                    {registerForm.formState.errors.bootstrapToken && (
+                      <p className="text-xs text-red-400">{registerForm.formState.errors.bootstrapToken.message}</p>
+                    )}
+                  </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label htmlFor="firstName" className="text-sidebar-foreground/80">First Name</Label>
