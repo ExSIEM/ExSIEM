@@ -23,7 +23,20 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch. One left the class — "DLP Policy Triggered - Credit
+// The count as of this batch: 316 → 312. Four left the class, three of them because
+// a second condition was added to tell the attack from the remediation — a
+// multi-condition rule is out of scope for this audit, which is the point, since two
+// ANDed facts are what a rewrite looks like.
+//
+// Worth recording alongside the number: six critical prose-chain rules were probed
+// against real records this batch and FIVE FIRED. The audit reports a SHAPE, and the
+// shape is a lead rather than a verdict — `comsvcs.*dll.*MiniDump` and
+// `Microsoft\.Insights.*DiagnosticSettings.*delete` happen to be chains of the exact
+// artefacts a product writes. The defects found were different in kind: a rule that
+// tested a registry path and never its VALUE, so it fired on the hardening, and one
+// that read only the Safe Mode variant the crews do not use.
+//
+// Before that: one left the class — "DLP Policy Triggered - Credit
 // Card Numbers in Email", five wildcard chains that fired on none of nine real DLP
 // records from six vendors. It was not rewritten as a card rule, which would have
 // duplicated one that works; it was moved onto the finding the same corpus showed
@@ -67,7 +80,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 316;
+const BASELINE = 312;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

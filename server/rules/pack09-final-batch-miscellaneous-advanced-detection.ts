@@ -353,7 +353,35 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects re-enabling of WDigest authentication to allow cleartext credential harvesting.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WDigest.*UseLogonCredential.*1|WDigest.*enable.*cleartext|registry.*WDigest.*auth.*enabled|HKLM.*WDigest.*UseLogonCredential|WDigest.*credential.*plaintext.*enable)" },
+      // THIS RULE WAS FIRING ON THE HARDENING. The branch `HKLM.*WDigest.*
+      // UseLogonCredential` tested the registry PATH and never the value, and the
+      // value is the whole finding: 1 puts cleartext passwords back in LSASS memory,
+      // 0 is Microsoft's own recommended setting and what every hardening baseline
+      // and GPO deploys. Measured on the two real Sysmon records, which differ by one
+      // character:
+      //
+      //   TargetObject: …\SecurityProviders\WDigest\UseLogonCredential
+      //     Details: DWORD (0x00000001)   → the attack          (fired, correctly)
+      //     Details: DWORD (0x00000000)   → the remediation     (fired, WRONGLY)
+      //
+      // So a shop that had done the right thing raised a CRITICAL named "WDigest
+      // Authentication Enabled" on every machine the baseline touched, and the
+      // responder's first question — is cleartext on or off — was the one fact the
+      // alert had thrown away. Every branch now carries the value, in the spellings
+      // reg.exe, Sysmon, PowerShell and auditpol write it.
+      { field: "message", operator: "regex", value: "(?i)(UseLogonCredential[^\\n]{0,40}(0x0{1,7}1\\b|DWORD\\s*\\(0x0{0,7}1\\)|[=:]\\s*1\\b|/d\\s+1\\b|\\bvalue\\s*1\\b|\\s1$)|WDigest[^\\n]{0,60}(enabl|cleartext|plaintext)|WDigest[^\\n]{0,40}UseLogonCredential[^\\n]{0,40}\\b1\\b)" },
+      // And the record that says it is being turned OFF is excluded outright, because
+      // a hardening run writes the key, the word WDigest and the word
+      // UseLogonCredential exactly as an attack does.
+      //
+      // The TRANSITION clause is what this not_regex is really for, and the mutation
+      // pass is what showed it: with the value now required on the positive side,
+      // every `0x00000000` record was already quiet, so deleting this line changed
+      // nothing and the gate stayed green. The record it alone can stop is a GPO or
+      // compliance report that NAMES the old value while writing the new one —
+      // `WDigest\UseLogonCredential set from 1 to 0 by baseline GPO` — where the 1
+      // satisfies the positive and the change is the hardening.
+      { field: "message", operator: "not_regex", value: "(?i)(UseLogonCredential[^\\n]{0,40}(0x0{2,8}\\b|DWORD\\s*\\(0x?0{1,8}\\)|[=:]\\s*0\\b|/d\\s+0\\b|\\bvalue\\s*0\\b)|WDigest[^\\n]{0,40}(disabl|remov|harden|baseline[\\s_-]?appli)|deletevalue[^\\n]{0,40}UseLogonCredential|\\b1\\s*(?:->|to|=>)\\s*0\\b|from\\s+1\\s+to\\s+0\\b|\\bharden)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1558,7 +1586,23 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects rebooting into Safe Mode to bypass security software for ransomware delivery.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bcdedit.*safeboot.*minimal|boot.*safe.*mode.*ransomware|msconfig.*safe.*boot.*enable|safe.*mode.*reboot.*bypass.*AV|REvil.*safe.*mode.*boot)" },
+      // THE ONE VARIANT THIS READ IS THE ONE THE CREWS DO NOT USE. `bcdedit.*safeboot
+      // .*minimal` was the only branch tied to a real command; the other four waited
+      // for the log to name the ransomware family or to call the reboot an AV bypass,
+      // which no boot loader does. And `safeboot minimal` starts Windows with no
+      // networking — useless to a crew that still needs the file shares it came for.
+      // Measured on the real command:
+      //
+      //   Process Create: CommandLine: bcdedit /set {default} safeboot network
+      //     → read by `Windows Boot Configuration Modified`, a generic HIGH, and NOT
+      //       by this rule, which is the critical named for the technique.
+      //
+      // Both variants are read now, plus `safebootalternateshell`, which is how the
+      // payload gets itself launched once Safe Mode is up, and the GUI and WMI routes
+      // to the same setting. `bcdedit /enum` stays quiet: reading the boot store is
+      // not changing it, and the generic rule already proves that case.
+      { field: "message", operator: "regex", value: "(?i)(bcdedit[^\\n]{0,60}safeboot(?![a-z])|bcdedit[^\\n]{0,60}safebootalternateshell|\\bsafeboot\\s*(?:=|\\s)\\s*(network|minimal|dsrepair)|msconfig[^\\n]{0,40}(safe[\\s_-]?boot|bootsafe)|Win32_?(?:ComputerSystem|OperatingSystem)[^\\n]{0,60}safe[\\s_-]?mode|(?:reboot|restart)[^\\n]{0,30}safe[\\s_-]?mode[^\\n]{0,30}(?:bypass|evade|disable[^\\n]{0,10}(?:AV|defender|antivirus)))" },
+      { field: "message", operator: "not_regex", value: "(?i)(bcdedit[^\\n]{0,20}/enum|\\bdeletevalue[^\\n]{0,20}safeboot|safeboot[^\\n]{0,30}(remov|delet|clear)|recovery[\\s_-]?environment[\\s_-]?repair)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

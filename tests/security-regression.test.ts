@@ -25405,6 +25405,113 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+
+// ── 925. Three criticals in the Windows ransomware path ─────────────────────
+//
+// Twelve rules in this library are still wildcard prose chains at CRITICAL. Six of
+// them were probed here against the real records, and the honest result is that FIVE
+// FIRED: the prose-chain audit reports a SHAPE, and the shape is a lead, not a
+// verdict — `comsvcs.*dll.*MiniDump`, `HKLM.*WDigest.*UseLogonCredential` and
+// `Microsoft\.Insights.*DiagnosticSettings.*delete` happen to be chains of the exact
+// artefacts. That is worth recording as plainly as a defect would be.
+//
+// What the probe did find was three defects, and the first is the worst kind:
+//
+//   · `WDigest Authentication Enabled` tested the registry PATH and never the VALUE,
+//     so it fired on `DWORD (0x00000000)` — Microsoft's own recommended setting, and
+//     what every hardening baseline writes. A shop that had done the right thing
+//     raised this critical on every machine the baseline touched.
+//   · `Safe Mode Boot for AV Evasion` read only `safeboot minimal`. The crews use
+//     `safeboot network`, because Safe Mode with no networking cannot reach the file
+//     shares they came for — and that command reached only a generic HIGH.
+//   · `Secret Committed to a Source Repository` read a PEM header anywhere, so an
+//     application log printing its TLS key raised "API Key Exposed in Public Code
+//     Repository" beside the rule that was already right about it.
+{
+  const compile925 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `925: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `925: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `925: "${name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const wdig = compile925("server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "WDigest Authentication Enabled");
+  const safe = compile925("server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "Safe Mode Boot for AV Evasion");
+  const repo = compile925("server/rules/pack06-supply-chain-third-party-risk.ts", "Secret Committed to a Source Repository");
+  const keylog = compile925("server/rules/pack06-supply-chain-third-party-risk.ts", "Private Key Material Exposed in Logs");
+  const lsass = compile925("server/rules/pack12-insider-threat-advanced.ts", "LSASS Memory Dump via Comsvcs.dll");
+
+  // THE VALUE IS THE FINDING. These two records differ by one character.
+  const wdPath = "Registry value set: TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest\\UseLogonCredential";
+  for (const [line, want, why] of [
+    [`${wdPath} Details: DWORD (0x00000001) Image: C:\\Windows\\System32\\reg.exe User: CORP\\jdoe`, true,
+      "cleartext credentials turned ON, which is the attack"],
+    ["Process Create: CommandLine: reg add HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest /v UseLogonCredential /t REG_DWORD /d 1 /f", true,
+      "…and the same change written with reg.exe"],
+    // THE RECORD THIS RULE WAS FIRING ON. Microsoft's recommended setting.
+    [`${wdPath} Details: DWORD (0x00000000) Image: C:\\Windows\\System32\\reg.exe User: CORP\\admin`, false,
+      "the HARDENING — value zero, which is the recommended setting and what every baseline deploys"],
+    ["Process Create: CommandLine: reg add HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest /v UseLogonCredential /t REG_DWORD /d 0 /f", false,
+      "…and the same hardening on the command line, which a build script runs every time"],
+    ["Process Create: CommandLine: reg delete HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest /v UseLogonCredential /f", false,
+      "…and the value being deleted outright, which also leaves cleartext off"],
+    // THE RECORD ONLY THE NEGATION CAN STOP, added after the mutation pass showed the
+    // value check on the positive had made every other quiet case pass without it: a
+    // GPO or compliance report naming the OLD value while writing the new one. The 1
+    // satisfies the positive, and the change is the hardening.
+    ["Group Policy: WDigest\\UseLogonCredential set from 1 to 0 by baseline GPO CORP-Hardening", false,
+      "…and a policy report that names the old value 1 while setting it to 0"],
+  ] as Array<[string, boolean, string]>) {
+    ok(wdig.fires(line) === want, `925: the WDigest rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // SAFE MODE, IN THE VARIANT THE CREWS ACTUALLY USE.
+  for (const [line, want, why] of [
+    ["Process Create: CommandLine: bcdedit /set {default} safeboot network Image: C:\\Windows\\System32\\bcdedit.exe", true,
+      "Safe Mode with NETWORKING, which still reaches the file shares and was not read at all"],
+    ["Process Create: CommandLine: bcdedit /set {default} safeboot minimal", true,
+      "…and the minimal variant, which was the only one this rule had"],
+    ["Process Create: CommandLine: bcdedit /set {default} safebootalternateshell yes", true,
+      "…and the alternate shell, which is how the payload gets launched once Safe Mode is up"],
+    // Reading the boot store and undoing the change are not the finding.
+    ["Process Create: CommandLine: bcdedit /enum", false,
+      "`bcdedit /enum`, which reads the boot store and changes nothing"],
+    ["Process Create: CommandLine: bcdedit /deletevalue {default} safeboot", false,
+      "…and the setting being removed, which is the way back out of Safe Mode"],
+  ] as Array<[string, boolean, string]>) {
+    ok(safe.fires(line) === want, `925: the Safe-Mode rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // A KEY IN A LOG IS NOT A KEY IN A REPOSITORY.
+  const appLog = "nodejs: config loaded: tls_key=-----BEGIN RSA PRIVATE KEY-----MIIEogIBAAKCAQEA3Zx... user=svc_app env=prod";
+  const leak = 'gitleaks: finding rule="private-key" file=deploy/id_rsa commit=9f3c1b2d repo=corp/payments author=jdoe secret=-----BEGIN RSA PRIVATE KEY-----';
+  ok(keylog.fires(appLog),
+    "925: the key-in-logs rule fires on a PEM key printed into an application log, which is its subject");
+  ok(!repo.fires(appLog),
+    "925: …and the repository rule does NOT, because an application log is not a repository and its alert names one");
+  ok(repo.fires(leak) && keylog.fires(leak),
+    "925: …while a scanner finding a key in a COMMIT is both: a secret in a repository and key material in a log");
+  ok(!repo.fires("vault audit: read secret/data/app/tls response=200 by svc_app"),
+    "925: …and a secret store being read normally is neither");
+
+  // AND THE RULES THAT WERE ALREADY RIGHT, pinned so the next rewrite of this family
+  // cannot quietly lose them. The prose SHAPE is a lead; these are the measurements.
+  ok(lsass.fires("Process Create: CommandLine: rundll32.exe C:\\Windows\\System32\\comsvcs.dll, MiniDump 712 C:\\Users\\Public\\out.dmp full"),
+    "925: the comsvcs LSASS rule fires on the real command line, which carries no word \"lsass\" at all");
+  ok(lsass.fires('[EID 4688] Process Create: rundll32.exe cmd=rundll32 comsvcs.dll MiniDump 712 c:\\t.dmp full user=jdoe'),
+    "925: …and on the Windows Security log's spelling of the same thing");
+  ok(!lsass.fires("Process Create: CommandLine: rundll32.exe shell32.dll,Control_RunDLL desk.cpl"),
+    "925: …and not on an ordinary rundll32, which runs constantly on every Windows machine");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

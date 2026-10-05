@@ -2139,6 +2139,26 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1213", desc: "A postgres COPY of card numbers to a file, which only a generic PII rule had read", line: "<13>Oct  3 12:01:00 db1 postgres[2212]: duration: 4211.882 ms  statement: COPY (SELECT card_number, cvv_encrypted FROM payments) TO '/tmp/out.csv' WITH CSV" },
   { technique: "T1213", desc: "…and a pgaudit SELECT of twenty thousand rows from a cardholder table, which needed the parser to keep the table name", line: "<13>Oct  3 12:00:00 db1 postgres[2211]: user=jdoe,db=shop LOG:  AUDIT: SESSION,14,1,READ,SELECT,TABLE,public.cardholder_data,\"SELECT pan, exp_month, exp_year, cardholder_name FROM cardholder_data LIMIT 20000\",<none>" },
 
+  // The Windows credential-theft and defence-evasion path, which is what a real
+  // small-business ransomware incident is made of. Six criticals sat UNTESTED here —
+  // no corpus line had ever reached them — and two were broken in ways only a real
+  // record shows.
+  { technique: "T1003.001", desc: "LSASS dumped with the signed DLL that ships with Windows, in Sysmon's shape", line: "<13>Oct  4 10:00:00 WS07 Sysmon: Process Create: CommandLine: rundll32.exe C:\\Windows\\System32\\comsvcs.dll, MiniDump 712 C:\\Users\\Public\\out.dmp full Image: C:\\Windows\\System32\\rundll32.exe ParentImage: C:\\Windows\\System32\\cmd.exe User: CORP\\jdoe" },
+  { technique: "T1003.001", desc: "…and the same command as the Windows Security log records it", line: "{\"EventID\":4688,\"Provider\":\"Microsoft-Windows-Security-Auditing\",\"NewProcessName\":\"C:\\\\Windows\\\\System32\\\\rundll32.exe\",\"CommandLine\":\"rundll32 comsvcs.dll MiniDump 712 c:\\\\t.dmp full\",\"SubjectUserName\":\"jdoe\",\"Computer\":\"WS07\"}" },
+  { technique: "T1112", desc: "Cleartext passwords put back into LSASS memory — the registry write, with the value that matters", line: "<13>Oct  4 10:02:00 WS07 Sysmon: Registry value set: TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest\\UseLogonCredential Details: DWORD (0x00000001) Image: C:\\Windows\\System32\\reg.exe User: CORP\\jdoe" },
+  { technique: "T1112", desc: "…and the same change made with reg.exe on the command line", line: "<13>Oct  4 10:03:00 WS07 Sysmon: Process Create: CommandLine: reg add HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest /v UseLogonCredential /t REG_DWORD /d 1 /f Image: C:\\Windows\\System32\\reg.exe User: CORP\\jdoe" },
+  { technique: "T1562.009", desc: "Safe Mode with NETWORKING — the variant a crew uses, because it still reaches the file shares", line: "<13>Oct  4 10:04:00 WS07 Sysmon: Process Create: CommandLine: bcdedit /set {default} safeboot network Image: C:\\Windows\\System32\\bcdedit.exe User: CORP\\Administrator" },
+  { technique: "T1562.009", desc: "…and the minimal variant, which was the only one the rule had ever read", line: "<13>Oct  4 10:21:00 WS07 Sysmon: Process Create: CommandLine: bcdedit /set {default} safeboot minimal Image: C:\\Windows\\System32\\bcdedit.exe User: CORP\\Administrator" },
+
+  // A private key where it should not be, from both directions — the application log
+  // that printed it, and the scanner that found it in a commit.
+  { technique: "T1552.001", desc: "A PEM private key printed into an application log", line: "<13>Oct  4 10:05:00 app1 nodejs: config loaded: tls_key=-----BEGIN RSA PRIVATE KEY-----MIIEogIBAAKCAQEA3Zx... user=svc_app env=prod" },
+  { technique: "T1552.001", desc: "…and gitleaks finding one committed to a repository", line: "<13>Oct  4 10:20:00 ci1 gitleaks: finding rule=\"private-key\" file=deploy/id_rsa commit=9f3c1b2d repo=corp/payments author=jdoe secret=-----BEGIN RSA PRIVATE KEY-----" },
+
+  // Destroying the evidence, and destroying the environment.
+  { technique: "T1562.008", desc: "Azure diagnostic settings deleted off a Key Vault — the logs stop at the source", line: "{\"operationName\":\"MICROSOFT.INSIGHTS/DIAGNOSTICSETTINGS/DELETE\",\"resultType\":\"Success\",\"callerIpAddress\":\"203.0.113.9\",\"identity\":{\"claims\":{\"name\":\"jdoe@corp.example\"}},\"resourceId\":\"/SUBSCRIPTIONS/abc/RESOURCEGROUPS/prod/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/kv-prod\",\"category\":\"Administrative\"}" },
+  { technique: "T1485", desc: "…and a production Kubernetes namespace deleted, which takes everything in it", line: "{\"kind\":\"Event\",\"verb\":\"delete\",\"user\":{\"username\":\"jdoe\"},\"objectRef\":{\"resource\":\"namespaces\",\"name\":\"prod\"},\"responseStatus\":{\"code\":200},\"sourceIPs\":[\"10.0.0.31\"]}" },
+
   // Somebody copying the traffic. Four records, four different sensors, and before
   // this release every one of them reached NOTHING: the mirror half of the tap rule
   // was asking the switch to call its own configuration unauthorised, and the sniffer
