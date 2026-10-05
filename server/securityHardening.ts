@@ -467,6 +467,20 @@ export function enforceStartupSecurity(): void {
     issues.push("DATABASE_URL not set. Cannot start without database.");
   }
 
+  // Prometheus /metrics (server/routes/metrics.ts): METRICS_ENABLED with no
+  // METRICS_TOKEN serves every ingest/pipeline gauge — unauthenticated — to
+  // anyone who can reach this port (2.1366.0 review, LOW). The module's own
+  // docstring called the token merely "optional," which read as a deliberate
+  // choice; in practice it meant a deployment that flips METRICS_ENABLED=true
+  // to wire up Grafana and never gets to the token line ships wide open.
+  // Treat it like any other missing secret, with an explicit, named escape
+  // hatch for an operator who really does want it open (e.g. scraped only
+  // from a network segment with its own access control).
+  if (process.env.METRICS_ENABLED === "true" && !process.env.METRICS_TOKEN &&
+      process.env.METRICS_ALLOW_UNAUTHENTICATED !== "true") {
+    issues.push("METRICS_ENABLED=true with no METRICS_TOKEN exposes /metrics (ingest/pipeline telemetry) unauthenticated to anyone who can reach this port. Set METRICS_TOKEN, or set METRICS_ALLOW_UNAUTHENTICATED=true to accept the exposure deliberately.");
+  }
+
   // Warn about missing HTTPS in production. COOKIE_SECURE=true is the strongest
   // signal that the operator is running behind a TLS terminator (nginx, ELB,
   // cloud load balancer), since the install.sh TLS flow flips that for them.

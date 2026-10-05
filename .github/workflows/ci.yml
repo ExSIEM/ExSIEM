@@ -593,6 +593,8 @@ jobs:
         run: npx tsx tests/ingest-bounds-and-auth-order.test.ts
       - name: Master keys are held to the SESSION_SECRET strength rule at boot
         run: npx tsx tests/startup-key-strength.test.ts
+      - name: METRICS_ENABLED with no METRICS_TOKEN refuses to boot in production (LOW #12, 2.1366.0 review)
+        run: npx tsx tests/metrics-unauthenticated-boot-refusal.test.ts
       # tests/mfa-backup-code-atomic.test.ts is NOT run here. It routes its
       # database branch through requireLiveDb, which by design exits NON-ZERO
       # when CI provides no database — so a "source half" step in a job without

@@ -7,8 +7,10 @@
  * one sanctioned physical loss) are surfaced separately and loudly as
  * `exsiem_ingest_spool_evicted_total` so they can't hide.
  *
- * Flag: METRICS_ENABLED (default off ⇒ 404, endpoint absent). Optional
- * METRICS_TOKEN adds a Bearer gate for scrapers on an untrusted network.
+ * Flag: METRICS_ENABLED (default off ⇒ 404, endpoint absent). METRICS_TOKEN
+ * adds a Bearer gate for scrapers on an untrusted network — enabling metrics
+ * with no token is refused at boot (server/securityHardening.ts) unless
+ * METRICS_ALLOW_UNAUTHENTICATED=true is set explicitly (2.1366.0 review, LOW).
  *
  * #StumpIndustriesLLC;)
  */
