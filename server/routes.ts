@@ -50,7 +50,7 @@ import { recordAgentDecoyEvent } from "./deceptionEngine";
 export const AGENT_TELEMETRY_CATEGORIES = new Set(
   ["file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security"].map(foldLogCategory),
 );
-import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, effectiveRoleFor } from "./rbac";
+import { requireAdmin, requireSuperAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, effectiveRoleFor } from "./rbac";
 import { redactPlatformTelemetry } from "./platformTelemetryScope";
 import { setupAuth, isAuthenticated, recordLoginEvent, recordSessionCreation, invalidateAuthUserCache } from "./auth";
 
@@ -2105,8 +2105,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // GET /api/clickhouse/storage-tiers — bytes/parts/rows per physical disk for
   // the raw store, so an operator can see how much of the corpus has aged from
-  // hot NVMe onto S3-class cold storage. Admin-only (platform-level). Returns
-  // { enabled, s3Tier, tiers: [{disk,bytes,parts,rows}] }.
+  // hot NVMe onto S3-class cold storage. The ClickHouse store is shared across
+  // every tenant on this deployment, so this is platform infrastructure, not a
+  // tenant read — requireSuperAdmin (same reasoning as POST .../move-cold
+  // below: a tenant admin has no business seeing per-disk topology for a
+  // cluster other tenants' data also lives on). Returns { enabled, s3Tier,
+  // tiers: [{disk,bytes,parts,rows}] }.
   // ── Audit-trail integrity ────────────────────────────────────────────────
   // Re-derives every sealed checkpoint from the rows still in the table. This is
   // the control an auditor exercises to answer "can you prove this record was
@@ -2144,7 +2148,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/clickhouse/storage-tiers", apiLimiter, isAuthenticated, requireAdmin, async (_req, res) => {
+  app.get("/api/clickhouse/storage-tiers", apiLimiter, isAuthenticated, requireSuperAdmin, async (_req, res) => {
     try {
       if (!clickhouse.isEnabled) return res.json({ enabled: false, s3Tier: false, tiers: [] });
       const tiers = await clickhouse.getStorageTierBreakdown();
@@ -2160,9 +2164,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // POST /api/clickhouse/move-cold — force-move partitions older than
   // `olderThanDays` (default = CH_S3_TIER_DAYS) onto the S3 volume NOW instead
-  // of waiting for the TTL merge. No-op unless CH_S3_TIER=on. Admin-only,
-  // audited. Body: { olderThanDays? }.
-  app.post("/api/clickhouse/move-cold", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  // of waiting for the TTL merge. No-op unless CH_S3_TIER=on. The ClickHouse
+  // store is shared across every tenant on this deployment, so this is a
+  // platform-infrastructure operation — requireSuperAdmin, not requireAdmin: a
+  // tenant admin forcing a shared cluster's partitions to move can affect
+  // storage cost, query latency and availability for every OTHER tenant on it.
+  // Audited. Body: { olderThanDays? }.
+  app.post("/api/clickhouse/move-cold", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: any, res) => {
     try {
       if (!clickhouse.isEnabled || !clickhouse.s3TierEnabled) {
         return res.status(400).json({ error: "ClickHouse S3 tiering not enabled (CH_S3_TIER=on required)" });
@@ -2305,7 +2313,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // ── TLS certificate management (paste → validate → install) ───────────────
-  app.get("/api/system/tls-certificate", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
+  // The nginx/platform TLS certificate is shared infrastructure, not a tenant
+  // resource — requireSuperAdmin on all three (read, validate, install): a
+  // tenant admin reading or replacing the certificate the whole deployment
+  // terminates TLS with affects every other tenant's availability and trust.
+  app.get("/api/system/tls-certificate", apiLimiter, isAuthenticated, requireSuperAdmin, async (_req: any, res) => {
     try {
       res.json(await getInstalledCert());
     } catch (err: any) {
@@ -2314,8 +2326,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Validate a pasted cert+key — instant feedback, no writes.
-  app.post("/api/system/tls-certificate/validate", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  // Validate a pasted cert+key — instant feedback, no writes. Same guard as
+  // the other two TLS routes: it is step one of installing a platform-wide
+  // certificate, not a capability a tenant admin needs on its own.
+  app.post("/api/system/tls-certificate/validate", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: any, res) => {
     try {
       const { cert, key } = req.body || {};
       if (typeof cert !== "string" || typeof key !== "string" || !cert.trim() || !key.trim()) {
@@ -2329,7 +2343,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Install the validated cert+key to the nginx paths and reload.
-  app.post("/api/system/tls-certificate/install", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  app.post("/api/system/tls-certificate/install", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: any, res) => {
     try {
       const { cert, key } = req.body || {};
       if (typeof cert !== "string" || typeof key !== "string" || !cert.trim() || !key.trim()) {
@@ -10026,8 +10040,11 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // ── IOPS-based disk tiering (opt-in via STORAGE_DISK_TIERS_ENABLED) ──────────
   // Designate the physical disks a data node uses for hot/warm/cold tiers, ranked
-  // by IOPS. Infrastructure-level (node-wide, affects all tenants) → admin-gated.
-  app.get("/api/storage/disk-tiers", isAuthenticated, apiLimiter, requireAdmin, async (req: any, res) => {
+  // by IOPS. Infrastructure-level (node-wide, affects every tenant sharing this
+  // node) — requireSuperAdmin, not requireAdmin: a tenant administrator in an
+  // MSSP deployment has no business reading mount paths or re-provisioning
+  // shared tablespaces for a node other tenants' data also lives on.
+  app.get("/api/storage/disk-tiers", isAuthenticated, apiLimiter, requireSuperAdmin, async (req: any, res) => {
     try {
       const { DISK_TIERS_ENABLED, listDiskTiers } = await import("./storageDiskTiers");
       res.json({ enabled: DISK_TIERS_ENABLED, disks: await listDiskTiers(typeof req.query.nodeId === "string" ? req.query.nodeId : undefined) });
@@ -10038,7 +10055,8 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Measure a mount's approximate random-read IOPS (declare the value for accuracy).
-  app.post("/api/storage/disk-tiers/measure", isAuthenticated, apiLimiter, requireAdmin, async (req: any, res) => {
+  // Node-wide host probe, not a tenant read — requireSuperAdmin (see /disk-tiers above).
+  app.post("/api/storage/disk-tiers/measure", isAuthenticated, apiLimiter, requireSuperAdmin, async (req: any, res) => {
     try {
       const { DISK_TIERS_ENABLED, measureDiskIops, classifyIopsClass } = await import("./storageDiskTiers");
       if (!DISK_TIERS_ENABLED) return res.status(409).json({ message: "Disk tiering is disabled (set STORAGE_DISK_TIERS_ENABLED=true)" });
@@ -10054,7 +10072,9 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // Register a node's disks (mountPath + declared/measured IOPS), rank them into
   // hot/warm/cold/frozen tiers, and provision the hot/warm tablespaces.
-  app.post("/api/storage/disk-tiers/designate", isAuthenticated, apiLimiter, requireAdmin, async (req: any, res) => {
+  // Node-wide, affects every tenant sharing this node — requireSuperAdmin
+  // (see /disk-tiers above).
+  app.post("/api/storage/disk-tiers/designate", isAuthenticated, apiLimiter, requireSuperAdmin, async (req: any, res) => {
     try {
       const { DISK_TIERS_ENABLED, applyDiskDesignation } = await import("./storageDiskTiers");
       if (!DISK_TIERS_ENABLED) return res.status(409).json({ message: "Disk tiering is disabled (set STORAGE_DISK_TIERS_ENABLED=true)" });

@@ -8253,10 +8253,15 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/FROM system\.parts WHERE database = currentDatabase\(\) AND table = 'security_logs' AND active/.test(ch),
     "clickhouseClient: getStorageTierBreakdown reads active parts from system.parts per disk, SCOPED to this database — `table =` alone matches that table in every database on the server, so a shared ClickHouse summed unrelated installs into one operator-facing storage figure");
   const rt = readRouteSource();
-  ok(/app\.get\("\/api\/clickhouse\/storage-tiers", apiLimiter, isAuthenticated, requireAdmin/.test(rt),
-    "routes: /api/clickhouse/storage-tiers is admin-gated");
-  ok(/app\.post\("\/api\/clickhouse\/move-cold", apiLimiter, isAuthenticated, requireAdmin/.test(rt),
-    "routes: /api/clickhouse/move-cold is admin-gated");
+  // ClickHouse storage is shared across every tenant on the deployment, so
+  // both the per-disk breakdown read and the force-move write are platform
+  // infrastructure — requireSuperAdmin, not requireAdmin (a tenant admin has
+  // no business reading or reshaping a cluster other tenants' data also
+  // lives on; a HIGH finding in the 2.1366.0 external review).
+  ok(/app\.get\("\/api\/clickhouse\/storage-tiers", apiLimiter, isAuthenticated, requireSuperAdmin/.test(rt),
+    "routes: /api/clickhouse/storage-tiers is superadmin-gated (platform-wide, not tenant-admin)");
+  ok(/app\.post\("\/api\/clickhouse\/move-cold", apiLimiter, isAuthenticated, requireSuperAdmin/.test(rt),
+    "routes: /api/clickhouse/move-cold is superadmin-gated (platform-wide, not tenant-admin)");
   ok(/CH_S3_TIER=on required/.test(rt) && /action: "clickhouse_move_cold"/.test(rt),
     "routes: move-cold rejects when tiering off AND audits the force-move");
 }

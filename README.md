@@ -10478,9 +10478,9 @@ Error responses:
 | `POST` | `/api/maintenance-alerts/run` | Run the health probes on demand (test notifications) |
 | `GET` | `/api/maintenance-alerts/config` | List checks with their enabled state |
 | `PUT` | `/api/maintenance-alerts/config/:key` | Enable/disable (mute) a check |
-| `GET` | `/api/system/tls-certificate` | Current installed certificate info |
-| `POST` | `/api/system/tls-certificate/validate` | Validate a pasted cert + key (key-match, expiry, SANs) |
-| `POST` | `/api/system/tls-certificate/install` | Install the validated cert + key and reload nginx |
+| `GET` | `/api/system/tls-certificate` | Current installed certificate info (superadmin — platform-wide nginx cert, not a tenant resource) |
+| `POST` | `/api/system/tls-certificate/validate` | Validate a pasted cert + key (key-match, expiry, SANs) (superadmin) |
+| `POST` | `/api/system/tls-certificate/install` | Install the validated cert + key and reload nginx (superadmin) |
 | `GET` | `/api/siem/ai-token-budget` | Monthly AI token limit + month-to-date usage |
 | `PUT` | `/api/siem/ai-token-budget` | Set the monthly token limit (`0` = unlimited) |
 | `POST` | `/api/siem/ai-task-assignments/:taskType/test` | Test the model assigned to a task (latency + model used) |
