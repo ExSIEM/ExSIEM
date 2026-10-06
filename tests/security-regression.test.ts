@@ -446,8 +446,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "detectionContentHub.ts: scheduled imports must inherit the source's explicit opt-in, not default to enabled");
   ok(/auto_enable_rules BOOLEAN NOT NULL DEFAULT FALSE/.test(dch),
     "detectionContentHub.ts: autoEnableRules must default FALSE in the schema, so a source added without thought imports inert rules");
-  ok(/isEnabled: options\.isEnabled !== false/.test(si),
-    "sigmaImporter.ts: the enabled state must be caller-controlled (the interactive paste path stays enabled; the scheduled path does not)");
+  // Pin moved: the paste path now imports DISABLED unless the operator ticks
+  // enableOnImport (analyst-experience round 8, item 32), so both callers opt in.
+  ok(/isEnabled: options\.isEnabled === true/.test(si),
+    "sigmaImporter.ts: the enabled state must be caller-controlled and default to disabled (the paste path opts in via enableOnImport; the scheduled path via the source's autoEnableRules)");
   ok(/autoEnableRules: z\.boolean\(\)\.default\(false\)/.test(dcr),
     "detectionContentRoutes.ts: the API default for autoEnableRules must be false");
   // Provenance: community detections carry per-rule licences that are not all
