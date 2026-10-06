@@ -1892,6 +1892,24 @@ jobs:
       # pages out of the palette's six-slot Recent list and never showed there.
       - name: Tabs are named for what they show, and the palette keeps recent pages and records apart
         run: npx tsx tests/tab-titles-and-recent-records.test.ts
+      # The alerts page received each row's offenseId, assignedTo and correlationRuleId and rendered none;
+      # ruleName was the placeholder "Rule <uuid>" as text; the notes route had no caller.
+      - name: An alert row links to its offense and its rule, names its owner, and shows its history
+        run: npx tsx tests/alert-row-links-its-offense-rule-and-owner.test.ts
+      # The alerts selection survived a filter change (bulk Close hit hidden rows), select-all could exceed
+      # the server's 500-id limit, and the one-slot toast let "N new alerts" replace the bulk outcome.
+      - name: The alerts selection follows the filter, select-all stops at the bulk limit, and outcomes stay readable
+        run: npx tsx tests/alert-selection-follows-the-filter.test.ts
+      # /cases/:id was mounted unkeyed, so `t` re-pointed ONE page at the next case and the Resolve
+      # dialog carried the previous case's disposition and notes onto it.
+      - name: Opening a different case or offense is a new page, not the old one re-pointed
+        run: npx tsx tests/case-page-remounts-per-case.test.ts
+      # Artifacts offered Enrich/Block/Copy and no search; the offense IOC list stopped at ten while its badge counted all.
+      - name: Every artifact pivots into Log Search, and the offense IOC list can show them all
+        run: npx tsx tests/artifacts-pivot-to-log-search.test.ts
+      # Both queues kept the keyboard cursor as a row index; after `a` or `i` the list reordered under it and Enter opened another record.
+      - name: The queue cursor is the row's id, so a reorder under it cannot move it to another record
+        run: npx tsx tests/queue-cursor-is-an-id.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service
@@ -3238,6 +3256,32 @@ jobs:
       # next_run_at was written by nothing but the demo seeder.
       - name: A scheduled report's run records how it really went, and says when the next one is
         run: npx tsx tests/scheduled-report-run-tells-the-truth.test.ts
+      # The alerts page's per-row Escalate sent the label 'security-team' into a users.id foreign key: a 500, every time.
+      - name: Escalating an alert names a user the row can hold, or nobody, and refuses a label with 400
+        run: npx tsx tests/alert-escalate-reaches-a-user.test.ts
+      # The SIEM Alerts "Critical Alerts" tile read bySeverity.critical, grouped over every status: every critical alert ever.
+      - name: The SIEM Alerts critical tile counts the critical alerts still being worked
+        run: npx tsx tests/alerts-critical-tile-counts-active.test.ts
+      # The Change Status select and bulk Close settled a case with { status } alone: no verdict recorded.
+      - name: A case cannot be resolved or closed without a disposition, on any path
+        run: npx tsx tests/case-settles-with-a-disposition.test.ts
+      # PATCH /api/cases/:id logged status, assignment and SLA breach only; priority, severity, SLA, tags,
+      # title and the Escalate button left no row, and assignment rows showed raw user ids.
+      - name: Every edit to a case is on its timeline, and assignment rows name the analyst
+        run: npx tsx tests/case-timeline-records-every-edit.test.ts
+      # The offense PATCH wrote audit log only (offense_activities stayed empty, /activities had no caller)
+      # and the offense page never refetched.
+      - name: The offense page refreshes itself, and its feed carries the offense's own history
+        run: npx tsx tests/offense-page-feeds-and-refreshes.test.ts
+      # The case PATCH never touched the linked offense, and the offense page's `r` resolved blind.
+      - name: Settling a case can settle its offense in the same request, and offense `r` asks which conclusion
+        run: npx tsx tests/case-settles-its-offense.test.ts
+      # POST /api/soar/execute from the case wrote soar_actions only: the timeline and the "To containment" tile said nothing ran.
+      - name: A containment dispatched from a case is on the case, outcome included
+        run: npx tsx tests/case-containment-leaves-a-trace.test.ts
+      # Three SLA clocks for one incident (offense page 8/24/72h, cases the tenant policy), and a manual case got none.
+      - name: One SLA policy — a new case gets a deadline from it, and offenses carry theirs from the same source
+        run: npx tsx tests/one-sla-policy.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

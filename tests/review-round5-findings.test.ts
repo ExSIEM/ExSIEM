@@ -104,7 +104,8 @@ async function main() {
     ok(/export function invalidateOffenseListCache\(/.test(strip(read("server/cacheService.ts"))) && ["server/alertStitchingEngine.ts", "server/uebaEngine.ts", "server/offenseTitleStitch.ts"].every((f) => /invalidateOffenseListCache\(/.test(strip(read(f)))), "engines that create offenses invalidate the list cache");
     const rt = strip(readRouteSource());
     ok(/Select a tenant before creating an offense/.test(rt), "POST /api/offenses refuses the tenant-less aggregate view");
-    ok(/FROM log_offense_mapping m JOIN security_logs l ON l\.id = m\.log_id[\s\S]{0,200}GROUP BY l\.source_ip ORDER BY n DESC LIMIT 1/.test(rt) && /res\.json\(\{ \.\.\.offense, sourceIp \}\)/.test(rt), "GET /api/offenses/:id derives sourceIp for the SOAR panel's default target");
+    // The detail response also carries slaDeadline since tests/one-sla-policy.test.ts; sourceIp is still derived and sent.
+    ok(/FROM log_offense_mapping m JOIN security_logs l ON l\.id = m\.log_id[\s\S]{0,200}GROUP BY l\.source_ip ORDER BY n DESC LIMIT 1/.test(rt) && /res\.json\(\{ \.\.\.offense, sourceIp, slaDeadline: await offenseSlaDeadline\(offense\.tenantId, offense\) \}\)/.test(rt), "GET /api/offenses/:id derives sourceIp for the SOAR panel's default target");
   }
 
   console.log("\n── Client ──");

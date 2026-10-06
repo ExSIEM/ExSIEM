@@ -86,7 +86,10 @@ console.log("\n=== 2. the letters the two pages share mean the same thing ===");
   }
   ok(/case "i":[\s\S]{0,200}?setStatus\.mutate\("investigating"\)/.test(page) && /case "i":[\s\S]{0,200}?status: "in_progress"/.test(casePage),
     "i is the active state on both — investigating here, in progress there");
-  ok(/case "r":[\s\S]{0,200}?setStatus\.mutate\("resolved"\)/.test(page), "r resolves the offense");
+  // Since tests/case-settles-its-offense.test.ts, r opens a picker (resolve / false
+  // positive / close) rather than resolving blind; the case page's r opens its
+  // disposition dialog, so the two keys mean the same thing again.
+  ok(/case "r":[\s\S]{0,200}?setSettleOpen\(true\)/.test(page), "r opens the settle picker");
 }
 
 console.log("\n=== 3. each binding does its thing, and the guards hold ===");
@@ -99,7 +102,7 @@ console.log("\n=== 3. each binding does its thing, and the guards hold ===");
 
   ok(/if \(tag === "input" \|\| tag === "textarea" \|\| tag === "select" \|\| t\?\.isContentEditable\) return;/.test(page),
     "nothing is stolen from a field being typed into");
-  ok(/if \(tuneOpen \|\| shortcutsOpen \|\| isArtifactDialogOpen\) return;/.test(page), "…nor while a dialog is open (Tune, Shortcuts, Add Artifact)");
+  ok(/if \(tuneOpen \|\| shortcutsOpen \|\| isArtifactDialogOpen \|\| settleOpen\) return;/.test(page), "…nor while a dialog is open (Tune, Shortcuts, Add Artifact, Settle)");
   ok(/if \(e\.metaKey \|\| e\.ctrlKey \|\| e\.altKey\) return;/.test(page), "…nor from a modifier combination (⌘K stays the palette's)");
   ok(/const frozen = isFrozenStatus\(offense\.status\);/.test(page), "a terminal offense is recognised with the same predicate the controls use");
   for (const k of ["a", "i", "r"]) {
@@ -108,7 +111,7 @@ console.log("\n=== 3. each binding does its thing, and the guards hold ===");
   }
   ok(/const firstObservable = extractObservablesFrom\(offense\?\.title, offense\?\.description, offense\?\.impactAssessment\)\[0\];/.test(page),
     "s searches the same first observable the Observables panel shows");
-  ok(/\[offense, myUserId, firstObservable, tuneOpen, shortcutsOpen, isArtifactDialogOpen, assign, setStatus, setLocation, toast\]\);/.test(page),
+  ok(/\[offense, myUserId, firstObservable, tuneOpen, shortcutsOpen, isArtifactDialogOpen, settleOpen, assign, setStatus, setLocation, toast\]\);/.test(page),
     "the handler is re-bound when what it reads changes");
   const readme = read("README.md");
   ok(/answers the keys the case page taught you/.test(readme), "README says so");

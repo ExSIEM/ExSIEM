@@ -220,7 +220,13 @@ function Router() {
       {/* Same root as /mfa-setup on purpose: SPA roots are reserved against honeypot paths by first segment. */}
       <Route path="/mfa-setup/step-up" component={MFAStepUp} />
       <Route path="/offenses" component={Offenses} />
-      <Route path="/offenses/:id" component={OffenseDetail} />
+      {/* Keyed by the record id. wouter re-renders the SAME element for
+          /offenses/A → /offenses/B (and /cases/A → /cases/B below), so without
+          the key every useState on the page survives the switch: the case
+          page's Resolve dialog carried A's disposition and notes onto B after
+          `t` (take next), and so did the comment draft and the info-request
+          form. A new key is a new page. */}
+      <Route path="/offenses/:id">{(params) => <OffenseDetail key={params.id} />}</Route>
       <Route path="/artifacts" component={Artifacts} />
       <Route path="/ioc-management" component={IOCManagement} />
       <Route path="/threat-rules" component={ThreatRules} />
@@ -255,7 +261,7 @@ function Router() {
       <Route path="/backup-dashboard" component={BackupDashboard} />
       <Route path="/entity-profiling" component={EntityProfiling} />
       <Route path="/cases" component={Cases} />
-      <Route path="/cases/:id" component={CaseDetail} />
+      <Route path="/cases/:id">{(params) => <CaseDetail key={params.id} />}</Route>
       <Route path="/network-flow" component={NetworkFlow} />
       <Route path="/network-baseline" component={NetworkBaseline} />
       <Route path="/deception" component={Deception} />
