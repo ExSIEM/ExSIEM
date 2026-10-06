@@ -59,7 +59,7 @@ console.log("\n=== 1. the two reorders that moved the old cursor ===");
 
   // The offense queue: `i` on the third row moves it to the top (ordered by lastUpdated).
   const q = ["o-1", "o-2", "o-3"];
-  let oc: string | null = drive(q, null, 2);
+  const oc: string | null = drive(q, null, 2);
   const reordered = ["o-3", "o-1", "o-2"];
   ok(oc === "o-3" && cursorIndexFor(reordered, oc) === 0, "acknowledging the third offense moves it to the top, and the cursor moves WITH it");
 
