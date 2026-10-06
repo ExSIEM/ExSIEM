@@ -6,6 +6,6 @@
     "server/logParsers.ts": 12463,
     "server/exqlEngine.ts": 10212,
     "server/storage.ts": 9027,
-    "server/routes/productionSiem.ts": 7072
+    "server/routes/productionSiem.ts": 7050
   }
 }

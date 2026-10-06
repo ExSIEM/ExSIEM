@@ -143,6 +143,7 @@ import os from "os";
 import { promises as fsp } from "fs";
 import { unsupportedRuleFieldUses } from "../dataFieldCatalog";
 import { rejectedRegexConditions } from "../realtimePipeline";
+import { mergeRuleLogicPatch, mergeGroupingIntoRuleLogic } from "../correlationRuleLogic";
 import {
   parseMultipleSigmaYaml,
   convertSigmaToCorrelationRule,
@@ -256,6 +257,19 @@ const refineRegexConditions = (conds: Array<Record<string, unknown>>, ctx: z.Ref
   });
 };
 
+// The engine's JSON column carries more than the editor shows — sigmaId,
+// sigmaStatus, provenance, suppressedUntil, … — so the known keys are validated
+// and the rest KEPT (.passthrough()); a plain z.object stripped them on every
+// edit (server/correlationRuleLogic.ts).
+const ruleLogicSchema = z.object({
+  conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRegexConditions),
+  timeWindow: z.number().optional().default(300),
+  threshold: z.number().optional().default(1),
+  groupBy: z.string().max(100).nullable().optional(),
+  uniqueField: z.string().max(100).nullable().optional(),
+  customExpression: z.string().max(10000).optional().default("")
+}).passthrough();
+
 const correlationRuleSchema = z.object({
   name: z.string().min(1).max(255),
   description: z.string().max(2000).optional(),
@@ -289,16 +303,13 @@ const correlationRuleSchema = z.object({
   // to resend the whole ruleLogic, and a PATCH { uniqueField: null } was a 400.
   groupBy: z.string().max(100).nullable().optional(),
   uniqueField: z.string().max(100).nullable().optional(),
-  // Support for custom expression logic
-  ruleLogic: z.object({
-    conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRegexConditions),
-    timeWindow: z.number().optional().default(300),
-    threshold: z.number().optional().default(1),
-    groupBy: z.string().max(100).nullable().optional(),
-    uniqueField: z.string().max(100).nullable().optional(),
-    customExpression: z.string().max(10000).optional().default("")
-  }).optional()
+  ruleLogic: ruleLogicSchema.optional()
 });
+
+// PATCH validates the nested object as .partial() too, so zod invents no
+// default (conditions: [], timeWindow: 300) for a key the client left out; the
+// route then merges what WAS sent into the stored object (mergeRuleLogicPatch).
+const correlationRulePatchSchema = correlationRuleSchema.partial().extend({ ruleLogic: ruleLogicSchema.partial().optional() });
 
 const complianceReportSchema = z.object({
   name: z.string().min(1).max(255),
@@ -2517,37 +2528,6 @@ router.post("/correlation-rules/ai-generate", aiSearchLimiter, isAuthenticated, 
 });
 
 /**
- * Fold a rule's authoring `groupBy` / `uniqueField` into the ruleLogic the engine reads.
- *
- * Both are validated at the TOP LEVEL of a correlation-rule payload — the create
- * and update handlers pass them to unsupportedRuleFieldUses() to refuse a use the
- * engine cannot evaluate — but `correlation_rules` has no column for either. They
- * rode through `...rest` into db.insert()/update(), where Drizzle silently ignores
- * a key with no column, so they were validated and then discarded.
- *
- * The engine reads them from ruleLogic (realtimePipeline: `ruleLogic.groupBy`,
- * `ruleLogic.uniqueField`), so that is where they must land. Without this a rule
- * authored "5 failed logins PER USER in 10 minutes" stores, lists as enabled and
- * counts globally — firing on five different users' single failures. A rule that
- * does not do what it says, with a 201 to report success, is V87-001's harm.
- *
- * An explicit top-level value wins over one already inside ruleLogic; absent
- * fields are not invented, so a payload carrying neither is unchanged.
- */
-function mergeGroupingIntoRuleLogic(
-  ruleLogic: any,
-  groupBy: unknown,
-  uniqueField: unknown,
-): any {
-  if (groupBy === undefined && uniqueField === undefined) return ruleLogic;
-  const out: any = { ...(ruleLogic && typeof ruleLogic === "object" ? ruleLogic : {}) };
-  // A string sets, `null` clears, `undefined` leaves the stored value alone.
-  if (groupBy !== undefined) { if (groupBy === null) delete out.groupBy; else out.groupBy = groupBy; }
-  if (uniqueField !== undefined) { if (uniqueField === null) delete out.uniqueField; else out.uniqueField = uniqueField; }
-  return out;
-}
-
-/**
  * A payload that says two different things about the same grouping — a
  * top-level `groupBy` AND a `ruleLogic.groupBy` that disagree — is refused, not
  * silently resolved. Whichever one the server picked, the author meant the
@@ -2693,7 +2673,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    const validation = correlationRuleSchema.partial().safeParse(req.body);
+    const validation = correlationRulePatchSchema.safeParse(req.body);
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
@@ -2762,12 +2742,10 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
       return res.status(404).json({ error: "Rule not found" });
     }
     if (ruleLogic !== undefined || groupBy !== undefined || uniqueField !== undefined || threshold !== undefined) {
-      let base = ruleLogic;
-      if (ruleLogic === undefined) {
-        // A partial PATCH merges INTO the stored ruleLogic: patching uniqueField
-        // must not erase groupBy or the threshold sitting beside it.
-        base = previousRow.ruleLogic;
-      }
+      // A PATCH merges INTO the stored ruleLogic: a key the client did not send
+      // (sigmaId, provenance, suppressedUntil, the threshold beside a grouping
+      // edit) survives; null clears; a value replaces.
+      let base = mergeRuleLogicPatch(previousRow.ruleLogic, ruleLogic);
       // Under .partial() a top-level threshold is only defined when it was sent;
       // an explicitly sent nested one wins over it (see the create handler).
       if (threshold !== undefined && req.body?.ruleLogic?.threshold === undefined) {

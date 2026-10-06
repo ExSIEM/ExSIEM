@@ -3204,6 +3204,10 @@ jobs:
       # rule tester kept its own operator copy, so neither agreed with the engine.
       - name: The backtest, the rule tester and the engine give one verdict for every operator
         run: npx tsx tests/backtest-tester-and-engine-agree.test.ts
+      # PATCH stripped every ruleLogic key the editor does not show (Sigma identity,
+      # provenance, a rule-level suppression) and zod defaults wiped a partial edit.
+      - name: Editing a rule keeps the ruleLogic keys the editor does not show
+        run: npx tsx tests/rule-edit-keeps-rule-logic.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
