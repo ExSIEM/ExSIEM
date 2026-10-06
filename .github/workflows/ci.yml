@@ -129,6 +129,8 @@ jobs:
       # of the three lanes, asking the runner rather than reimplementing it.
       - name: Every test file is run by exactly one lane (a file no lane runs verifies nothing, and nothing says so)
         run: npx tsx tests/every-test-file-runs-somewhere.test.ts
+      - name: CI proves first-run THROUGH the bundled nginx in both jobs (the journey via deploy/nginx.conf; the compose nginx + bootstrap-token banner in docker compose logs)
+        run: npx tsx tests/first-run-proven-through-proxy.test.ts
       # The Windows and macOS lanes (.github/workflows/platform-gates.yml) are
       # worth exactly what their shape guarantees: both runners, ci.yml's Node,
       # npm ci, no DATABASE_URL, every gate DB-free and also named here.
@@ -2801,6 +2803,46 @@ jobs:
           exit "$RC"
         env:
           PORT: "5210"
+      # The same journey THROUGH THE BUNDLED PROXY. The step above talks to Node
+      # directly; a customer talks to deploy/nginx.conf — and that file could not
+      # even parse until 2.1366.x (`rate=20r/h`, a unit nginx does not have, there
+      # since the initial commit), which nothing noticed because nothing ran
+      # nginx. So: the real nginx:alpine image the Compose stack ships, the real
+      # config with only the upstream port rewritten to this job's server, a
+      # second virgin database, and the bootstrap token read from the server log
+      # — exactly what an operator has. The rate-limit zones, the header
+      # rewriting, the WebSocket map and the query-string-free access log are
+      # all in the path the browser walks.
+      - name: First-run journey THROUGH deploy/nginx.conf (nginx:alpine fronting a second virgin install)
+        run: |
+          set -euo pipefail
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE exsiem_it_firstrun_proxy OWNER exsiem_it;"
+          PROXY_DB="postgresql://exsiem_it:exsiem_it_pw@localhost:5432/exsiem_it_firstrun_proxy"
+          psql "$PROXY_DB" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+          DATABASE_URL="$PROXY_DB" npx drizzle-kit push --force
+          DATABASE_URL="$PROXY_DB" NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5212 node dist/index.js > firstrun-proxy-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5212/api/health && break; sleep 2; done
+          # Compose reaches the app at exsiem:5000; here the app is the host's
+          # 5212, reached through Docker's host-gateway. Nothing else differs.
+          sed 's/server exsiem:5000;/server exsiem:5212;/' deploy/nginx.conf > /tmp/nginx-firstrun.conf
+          docker run -d --name firstrun-nginx --add-host exsiem:host-gateway --add-host ai-service:host-gateway \
+            -p 127.0.0.1:8081:80 -v /tmp/nginx-firstrun.conf:/etc/nginx/nginx.conf:ro nginx:alpine
+          for i in $(seq 1 30); do
+            curl -sf -o /dev/null http://127.0.0.1:8081/health && break
+            [ "$i" = "30" ] && { echo "::error::the bundled nginx never answered /health"; docker logs firstrun-nginx; exit 1; }
+            sleep 1
+          done
+          set +e
+          node tests/first-run-journey.mjs http://127.0.0.1:8081 firstrun-proxy-server.log
+          RC=$?
+          set -e
+          echo "===== nginx request log (the request field carries no query string) ====="
+          docker logs firstrun-nginx 2>&1 | grep -E '"(GET|POST) ' | tail -5 || true
+          docker rm -f firstrun-nginx >/dev/null || true
+          kill "$SRV" 2>/dev/null || true
+          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 firstrun-proxy-server.log; fi
+          exit "$RC"
       # V76-SEARCH-001 against a REAL server: the acceptance criteria are all
       # HTTP-level ("returns 400 with EXQL_UNSUPPORTED_FIELD"), and the defect
       # was precisely that an internally-detected refusal never became one. The
@@ -3325,9 +3367,12 @@ jobs:
   # the app then reports healthy; and the packaged image knows its own version
   # (F-009 — the root image omitted VERSION, so /api/health reported its
   # hard-coded "2.0.0" fallback).
-  # WHAT IT DOES NOT: it does not exercise ClickHouse, nginx TLS, the AI service
-  # or any ingest protocol. It answers "does the documented install path come up
-  # on an empty volume", which is the question F-001 answered no to.
+  # It also brings up the bundled plaintext nginx and probes first-run through
+  # it (setup-status, and the bootstrap token banner in `docker compose logs`).
+  # WHAT IT DOES NOT: it does not exercise ClickHouse queries, nginx TLS (the
+  # 443 server in deploy/nginx.conf is commented out), the AI service or any
+  # ingest protocol. It answers "does the documented install path come up on
+  # an empty volume", which is the question F-001 answered no to.
   container-install-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -3397,6 +3442,29 @@ jobs:
             [ "$i" = "60" ] && { docker compose logs exsiem | tail -80; echo "❌ app never became healthy"; exit 1; }
             sleep 10
           done
+
+          # The bundled proxy, with the file it ships. Until 2.1366.x this
+          # container could not start at all (deploy/nginx.conf carried
+          # `rate=20r/h`, a unit nginx does not have, since the initial commit)
+          # and nothing noticed because this job stopped at the app.
+          docker compose up -d nginx
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1/health >/dev/null 2>&1; then echo "✅ nginx -> app healthy through the proxy after ${i}s"; break; fi
+            [ "$i" = "30" ] && { docker compose logs nginx | tail -40; echo "❌ the bundled nginx never answered /health"; exit 1; }
+            sleep 1
+          done
+          # First-run THROUGH the proxy: a virgin stack reports firstInstall,
+          # and the single-use bootstrap token the registration page demands is
+          # in `docker compose logs` — the only place a Compose operator can
+          # read it. The token is generated on this very GET, so the probe must
+          # precede the grep. (The full browser journey through this same
+          # nginx config runs in http-integration.)
+          STATUS=$(curl -fsS http://127.0.0.1/api/auth/setup-status)
+          echo "setup-status through nginx: $STATUS"
+          echo "$STATUS" | grep -q '"firstInstall":true' || { echo "❌ a fresh stack does not report firstInstall through the proxy"; exit 1; }
+          docker compose logs --no-log-prefix exsiem | grep -q "FIRST-ADMIN BOOTSTRAP TOKEN" \
+            || { docker compose logs exsiem | tail -40; echo "❌ the bootstrap token banner is not in docker compose logs"; exit 1; }
+          echo "✅ bootstrap token banner is readable from docker compose logs"
 
       # F-009: the root production stage omitted VERSION, so every runtime version
       # read fell back to a literal — health.ts to "2.0.0", updateService and AI

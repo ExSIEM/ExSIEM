@@ -22,7 +22,9 @@
  * assert the count is exactly one.
  *
  * Requires a built dist/ and a running server on a database with no admin yet.
- * The `prod-startup-smoke` CI job supplies both.
+ * CI's `http-integration` job supplies both — twice: once against Node
+ * directly, once through deploy/nginx.conf in the nginx:alpine image the
+ * Compose stack ships (the file a customer actually talks to).
  *
  * First-admin registration also requires a single-use bootstrap token (MEDIUM
  * #10, 2.1366.0 review — network locality alone trusts the whole private
