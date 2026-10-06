@@ -3748,8 +3748,27 @@ CERTHELPER
     # which sudo aborts before consulting sudoers ("--enable-cert-ui" printed
     # success and the button always fell back to the copy-paste command). The
     # app drops an apply.request marker into its own tls-staging directory; a
-    # root-owned path unit runs the helper and writes apply.result back.
+    # root-owned path unit runs the helper.
+    #
+    # apply.log/apply.result are deliberately NOT written into tls-staging.
+    # That directory is inside INSTALL_DIR, which the service account owns —
+    # owning a directory grants rename/delete/symlink-planting rights over its
+    # children regardless of who else touches them. The old ExecStart did
+    # `>"$S/apply.log"`/`>"$S/apply.result"` — a shell `>` redirect follows an
+    # existing destination symlink — and then `chown ${SERVICE_USER} "$S/..."`
+    # with no `-h`, which ALSO follows a symlink. A service account (or
+    # anything that compromises it) could replace either name with a symlink
+    # to any root-owned file — e.g. a sudoers.d entry or a cron script — and
+    # root's own write-then-chown would truncate it, write attacker content,
+    # and hand its ownership to the service account: an arbitrary-file-write
+    # AND ownership-transfer primitive, triggered by just dropping
+    # apply.request (which the account can always do — that's its normal job).
+    # Writing instead into a directory the service account cannot write to
+    # closes this: no write access to the directory means no symlink can ever
+    # be planted at these exact paths, so root's plain `>`/`chown` there are
+    # safe BECAUSE of where they are, not because of how they're written.
     rm -f /etc/sudoers.d/exsiem-cert
+    install -d -o root -g "${SERVICE_USER}" -m 0750 /var/lib/exsiem-cert-helper
     cat > /etc/systemd/system/exsiem-apply-cert.path <<EOF
 [Unit]
 Description=ExSIEM TLS certificate apply trigger
@@ -3767,7 +3786,7 @@ Description=ExSIEM TLS certificate apply (root helper)
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'S="${INSTALL_DIR}/tls-staging"; rm -f "\$S/apply.request"; if /usr/local/sbin/exsiem-apply-cert >"\$S/apply.log" 2>&1; then echo OK >"\$S/apply.result"; else echo "ERR \$?" >"\$S/apply.result"; fi; chown ${SERVICE_USER} "\$S/apply.result" "\$S/apply.log"'
+ExecStart=/bin/bash -c 'S="${INSTALL_DIR}/tls-staging"; D="/var/lib/exsiem-cert-helper"; rm -f "\$S/apply.request"; if /usr/local/sbin/exsiem-apply-cert >"\$D/apply.log" 2>&1; then echo OK >"\$D/apply.result"; else echo "ERR \$?" >"\$D/apply.result"; fi; chown root:${SERVICE_USER} "\$D/apply.result" "\$D/apply.log"; chmod 0640 "\$D/apply.result" "\$D/apply.log"'
 EOF
     if _has_systemd && systemctl daemon-reload && systemctl enable --now exsiem-apply-cert.path >/dev/null 2>&1; then
         print_success "Cert UI enabled — replace TLS certs from System Health in one click."
@@ -3901,6 +3920,37 @@ server {
     # auditor the app deliberately turns off ("0"). The Compose nginx had this
     # fixed (F-007); the installer templates did not.
 
+    # HTTP Event Collector (server/hecReceiver.ts) accepts a credential as
+    # ?token= for devices that cannot set a custom header. nginx's default
+    # access log records the full request line INCLUDING the query string,
+    # which would put that live credential in plaintext in this proxy's own
+    # log (MEDIUM #11, 2.1366.0 review). This site config has no log_format
+    # of its own to swap \$request for a query-free equivalent — that
+    # directive only lives in the http{} block nginx's package manages, not
+    # here — so the safe fix at this layer is to not log these two paths at
+    # all. See deploy/nginx.conf for the Compose stack's dedicated log
+    # format (same fix, different mechanism, same two paths).
+    location /services/collector {
+        access_log off;
+        proxy_pass         http://exsiem_backend;
+        proxy_http_version 1.1;
+        proxy_set_header   Host       ${_proxy_host};
+        proxy_set_header   X-Real-IP  \$remote_addr;
+        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_redirect     off;
+    }
+    location /api/hec/ {
+        access_log off;
+        proxy_pass         http://exsiem_backend;
+        proxy_http_version 1.1;
+        proxy_set_header   Host       ${_proxy_host};
+        proxy_set_header   X-Real-IP  \$remote_addr;
+        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_redirect     off;
+    }
+
     location / {
         proxy_pass         http://exsiem_backend;
         proxy_http_version 1.1;
@@ -3965,6 +4015,37 @@ server {
     # images; its X-XSS-Protection "1; mode=block" also re-enabled the legacy
     # auditor the app deliberately turns off ("0"). The Compose nginx had this
     # fixed (F-007); the installer templates did not.
+
+    # HTTP Event Collector (server/hecReceiver.ts) accepts a credential as
+    # ?token= for devices that cannot set a custom header. nginx's default
+    # access log records the full request line INCLUDING the query string,
+    # which would put that live credential in plaintext in this proxy's own
+    # log (MEDIUM #11, 2.1366.0 review). This site config has no log_format
+    # of its own to swap \$request for a query-free equivalent — that
+    # directive only lives in the http{} block nginx's package manages, not
+    # here — so the safe fix at this layer is to not log these two paths at
+    # all. See deploy/nginx.conf for the Compose stack's dedicated log
+    # format (same fix, different mechanism, same two paths).
+    location /services/collector {
+        access_log off;
+        proxy_pass         http://exsiem_backend;
+        proxy_http_version 1.1;
+        proxy_set_header   Host       ${_proxy_host};
+        proxy_set_header   X-Real-IP  \$remote_addr;
+        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_redirect     off;
+    }
+    location /api/hec/ {
+        access_log off;
+        proxy_pass         http://exsiem_backend;
+        proxy_http_version 1.1;
+        proxy_set_header   Host       ${_proxy_host};
+        proxy_set_header   X-Real-IP  \$remote_addr;
+        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_redirect     off;
+    }
 
     location / {
         proxy_pass         http://exsiem_backend;
@@ -4455,6 +4536,26 @@ fi
 
 # Restore .env (never let either path overwrite it) and fix ownership
 _safe_restore "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
+
+# Snapshot the checksum of every script root will later execute/source AS
+# ROOT — tools/validate-install.sh ("Running install validator" below) and
+# install.sh itself ("Adopt the NEW update helpers" below) — before the next
+# line hands the whole tree back to the service account for npm/build. The
+# content here just came from the trusted sync (git fetch+merge, or the
+# operator-provided --source tree) and is the thing to trust; past this point
+# the service account — or a malicious npm postinstall hook run AS that
+# account by "npm ci"/"npm run build" just below — has full write access to
+# every file in $INSTALL_DIR, these two included. Without this snapshot,
+# root would later run/source whatever is sitting at those paths with no way
+# to tell "the trusted sync" from "modified after the chown" apart — a
+# service-user → root privilege escalation. Only these two paths are
+# checked: they are the only ones root subsequently executes or sources; a
+# post-chown change anywhere else in the tree still flows into the npm
+# build/app code as before, which is unprivileged.
+_root_script_sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+_PRECHOWN_SHA_VALIDATE_INSTALL="$(_root_script_sha "$INSTALL_DIR/tools/validate-install.sh")"
+_PRECHOWN_SHA_INSTALL_SH="$(_root_script_sha "$INSTALL_DIR/install.sh")"
+
 chown -R "$SVC_USER":"$SVC_USER" "$INSTALL_DIR" 2>/dev/null || true
 log ".env configuration preserved"
 
@@ -4760,15 +4861,26 @@ if [[ "$STATUS" == "healthy" ]]; then
     # install.sh (just exsiem-update). --fix handles the safe gaps; any
     # remaining failures are surfaced for follow-up.
     if [[ -x "$INSTALL_DIR/tools/validate-install.sh" ]]; then
-        log "Running install validator..."
-        VLOG="$BACKUP_DIR/validate.log"
-        if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
-           bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$VLOG" 2>&1; then
-            PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || echo 0)
-            log "Validator: $PASSED checks passed"
+        # Refuse to run a file the service account (or something running as
+        # it — an npm postinstall hook, a compromised session) modified
+        # since the pre-chown snapshot above. This is the actual guard: a
+        # changed hash here means root is about to execute code that was NOT
+        # part of the trusted sync.
+        if [[ "$(_root_script_sha "$INSTALL_DIR/tools/validate-install.sh")" != "$_PRECHOWN_SHA_VALIDATE_INSTALL" ]]; then
+            warn "tools/validate-install.sh changed after the update's trusted sync landed it, before this validator ran — refusing to execute it as root."
+            warn "  Inspect: diff <(sudo cat $INSTALL_DIR/tools/validate-install.sh) <(git -C $INSTALL_DIR show HEAD:tools/validate-install.sh)"
+            warn "  Only re-run it yourself once you have confirmed that change: sudo bash $INSTALL_DIR/tools/validate-install.sh --fix"
         else
-            FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || echo 0)
-            warn "Validator: $FAILED check(s) failed — see $VLOG"
+            log "Running install validator..."
+            VLOG="$BACKUP_DIR/validate.log"
+            if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
+               bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$VLOG" 2>&1; then
+                PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || echo 0)
+                log "Validator: $PASSED checks passed"
+            else
+                FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || echo 0)
+                warn "Validator: $FAILED check(s) failed — see $VLOG"
+            fi
         fi
     fi
     # ── Adopt the NEW update helpers ───────────────────────────────────────
@@ -4790,7 +4902,14 @@ if [[ "$STATUS" == "healthy" ]]; then
     # Best-effort, and last: a failure here must never fail an update that has
     # already succeeded. The next run simply uses the old helper again.
     if [[ -f "$INSTALL_DIR/install.sh" ]]; then
-        if EXSIEM_INSTALL_DIR="$INSTALL_DIR" EXSIEM_PORT="$APP_PORT" \
+        # Same guard as the validator above: refuse to SOURCE install.sh as
+        # root if it changed since the pre-chown snapshot — sourcing runs
+        # every top-level statement in the file, a strictly larger blast
+        # radius than executing validate-install.sh.
+        if [[ "$(_root_script_sha "$INSTALL_DIR/install.sh")" != "$_PRECHOWN_SHA_INSTALL_SH" ]]; then
+            warn "install.sh changed after the update's trusted sync landed it — refusing to source it as root to regenerate the update helpers."
+            warn "  This update still applied; re-run install.sh yourself once you have confirmed that change, to pick up its new update-helper logic."
+        elif EXSIEM_INSTALL_DIR="$INSTALL_DIR" EXSIEM_PORT="$APP_PORT" \
            EXSIEM_SERVICE_USER="$SVC_USER" EXSIEM_UPDATE_STATE_DIR="$BACKUP_ROOT" \
            bash -c 'set -euo pipefail; source "$1/install.sh"; create_update_script' _ "$INSTALL_DIR" >/dev/null 2>&1; then
             log "Update helpers refreshed from the new source"

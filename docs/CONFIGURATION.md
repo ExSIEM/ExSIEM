@@ -1284,6 +1284,14 @@ Shipped playbooks that contain a containment step (`isolate_host`, `block_ip`, `
 | `AGENT_ACTIVITY_RETENTION_DAYS` | `30` | `agent_activity` rows older than this are pruned each retention cycle. |
 | `AGENT_ACTIVITY_VERBOSE` | `false` | Write an `agent_activity` row per heartbeat and per log upload (≈19k rows per agent per day at the default cadences). Off by default: `agents.last_seen` carries liveness and the table keeps registrations, certificate events and failures. |
 
+## Prometheus Metrics
+
+| Variable | Default | Description |
+|---|---|---|
+| `METRICS_ENABLED` | `false` | Exposes `/metrics` and `/api/metrics/prometheus` in Prometheus text format (`server/routes/metrics.ts`) — the ingest SLO (`exsiem_ingest_dropped_total`), queue/spool depth, EPS, drain rate, capacity state, and more. Off by default: the endpoint 404s, absent. |
+| `METRICS_TOKEN` | *(none)* | Bearer token scrapers must present (`Authorization: Bearer <token>`, constant-time compared). Enabling metrics with no token serves all of the above, unauthenticated, to anyone who can reach this port — `enforceStartupSecurity()` refuses to start in production unless this is set or `METRICS_ALLOW_UNAUTHENTICATED=true` names the exposure as deliberate. |
+| `METRICS_ALLOW_UNAUTHENTICATED` | `false` | Explicit, named opt-out of the `METRICS_TOKEN` requirement above — set `true` only when `/metrics` is reachable solely from a network segment with its own access control (e.g. a cluster-internal Prometheus scrape). |
+
 ## File Watch Sources
 
 | Variable | Default | Description |

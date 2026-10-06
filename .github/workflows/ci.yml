@@ -593,6 +593,8 @@ jobs:
         run: npx tsx tests/ingest-bounds-and-auth-order.test.ts
       - name: Master keys are held to the SESSION_SECRET strength rule at boot
         run: npx tsx tests/startup-key-strength.test.ts
+      - name: 'METRICS_ENABLED with no METRICS_TOKEN refuses to boot in production (LOW #12, 2.1366.0 review)'
+        run: npx tsx tests/metrics-unauthenticated-boot-refusal.test.ts
       # tests/mfa-backup-code-atomic.test.ts is NOT run here. It routes its
       # database branch through requireLiveDb, which by design exits NON-ZERO
       # when CI provides no database — so a "source half" step in a job without
@@ -1466,6 +1468,10 @@ jobs:
         run: npx tsx tests/syslog-tenant-attribution.test.ts
       - name: Ingest NUL-byte strip (a NUL-bearing log line isn't silently dead-lettered; fast COPY path preserved)
         run: npx tsx tests/ingest-nul-strip.test.ts
+      - name: Ingest rawPayload survives sanitizeBody's key deletion and the NUL-strip (a sender's real field names and any NUL byte stay in its own evidence)
+        run: npx tsx tests/ingest-rawpayload-preserves-evidence.test.ts
+      - name: Path-traversal guard checks the URL pathname only, not the query string (a SOC search for "../" is not self-blocked)
+        run: npx tsx tests/path-traversal-pathname-only.test.ts
       - name: Syslog non-spoofable global slow-parse degrade (rotating-source-IP ReDoS flood still trips header-only)
         run: npx tsx tests/syslog-global-poison-guard.test.ts
       - name: SOAR step action_config secrets (encrypt at rest, redact on read, decrypt at exec, preserve on edit)
@@ -1703,6 +1709,8 @@ jobs:
         run: npx tsx tests/a-vpn-log-names-who-got-in.test.ts
       - name: A field survives its own spelling (the JSON fallback read source_ip but not sourceIp, user_name but not userName)
         run: npx tsx tests/a-field-survives-its-own-spelling.test.ts
+      - name: A typed column holds a value of its type (safeProto accepted 25 of 36 non-values, safePort turned an address into its first octet)
+        run: npx tsx tests/a-typed-column-holds-a-value-of-its-type.test.ts
       - name: A Sysmon record reaches the Sysmon table (eight of ten Sysmon-parsed records normalised as generic host events because isSysmon read only the channel)
         run: npx tsx tests/a-sysmon-record-reaches-the-sysmon-table.test.ts
       - name: A failed logon is classified as one in both protocols (4771 normalised as a generic host event while 4625 was an authentication failure)
@@ -1793,6 +1801,10 @@ jobs:
         run: bash tests/uninstaller-safety.test.sh
       - name: exsiem-update/rollback root-state safety (snapshot root is root-only, timestamp validated, restores never follow a destination symlink)
         run: bash tests/update-rollback-root-state.test.sh
+      - name: exsiem-update script-integrity guard (root refuses to execute/source validate-install.sh or install.sh if either changed after the chown to the service account)
+        run: bash tests/update-helper-script-integrity-guard.test.sh
+      - name: Cert-helper output dir is not service-writable (apply.log/apply.result write into a root-owned, non-service-writable dir, not tls-staging)
+        run: bash tests/cert-helper-output-dir-not-service-writable.test.sh
       # SIEM Alerts had its own copy of AiInvestigationPanel's B42-P3-02 fix —
       # missed it. A failed /api/alerts/:id/investigate call rendered a
       # plausible-looking "AI Investigation" card with no error text at all,
@@ -2529,6 +2541,15 @@ jobs:
       # recomputed; another tenant's case refused.
       - name: A Log Search row is attached to a case as evidence in one click
         run: npx tsx tests/log-row-to-case-evidence.test.ts
+      # Same harness, against setupLocalAuth directly: a token printed ONLY to
+      # console.warn (never to the structured logger, never to any HTTP
+      # response) must be presented to register the first admin, on top of
+      # the pre-existing network-locality check. Missing/wrong tokens refuse
+      # and create no user; the real token succeeds exactly once and its
+      # system_settings row is gone afterward; a second attempt is refused as
+      # "Registration is closed" regardless of the token presented.
+      - name: 'First-admin registration requires the printed bootstrap token (MEDIUM #10)'
+        run: npx tsx tests/first-admin-bootstrap-token.test.ts
       # Drives GET /api/logs/ai-search-available (the same resolver a real Ask
       # AI call would use) across zero-models / enabled / disabled / other-
       # tenant states, and pins the client to hiding the Ask AI tab, its
@@ -2772,7 +2793,7 @@ jobs:
             sleep 2
           done
           set +e
-          node tests/first-run-journey.mjs http://127.0.0.1:5210
+          node tests/first-run-journey.mjs http://127.0.0.1:5210 firstrun-server.log
           RC=$?
           set -e
           kill "$SRV" 2>/dev/null || true
@@ -3651,6 +3672,8 @@ jobs:
       - run: npm ci
       - name: Installer nginx templates pass nginx -t
         run: npx tsx tests/nginx-proxy-hardening.test.ts
+      - name: 'A Splunk HEC ?token= credential is never written into an nginx access log (MEDIUM #11)'
+        run: npx tsx tests/hec-token-not-in-access-log.test.ts
       - name: A fresh install AND an upgrade both end up able to serve the Windows MSI (msitools + cached package)
         run: npx tsx tests/installer-provides-msi-toolchain.test.ts
       - name: The MSI fetch authenticates for a PRIVATE repository (a private release asset 404s on the public URL)

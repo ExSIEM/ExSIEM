@@ -3392,6 +3392,41 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "parseAzureADSignIn computes `failed` from `status.errorCode` \u2014 Entra's authoritative, machine-readable answer to whether the sign-in worked \u2014 and spent it on the word FAILED in its message, setting no `fields` at all. When the sign-in is RISKY the action becomes the risk label (`risky_sign_in_high`, or the first riskEventType), so the outcome was lost altogether on exactly the records an analyst triages first: a message reading 'FAILED sign-in' with nothing in the column that answers whether it worked. The non-risky records only kept an outcome because last release's action-derived tier could read `sign_in_failure` out of the action string. Now states `fields.outcome` from the error code directly, which reaches ECS event.outcome. Two corpus records gain it (one failure, one success). The Entra error CODE itself is deliberately NOT filed as `eventId` \u2014 an Entra result code is not a Windows event code, and that is the same refusal CEF's `externalId` got two releases ago. Shown to fail by removing the one line (3 assertions red)."
+    },
+    {
+      "id": "safeproto-accepted-any-string-so-the-protocol-column-held-v1-x-and-logon-type-3",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "safeProto took any string of 24 characters or less that was not a placeholder, so the column that answers 'what protocol' held whatever a vendor put in the field. Probed with 36 strings that are not values, 25 were accepted: v1, x, {}, [], true, false, (none), NaN (lowercased to nan), sslx1, logon-type-3. Four of those are in the corpus. It also mapped the NUMBER 0 to `hopopt`, an IPv6 extension header no firewall or netflow exporter means when it writes proto=0 for a flow with no protocol \u2014 a confident wrong value where an empty column is the truth. Now a PASS-LIST in the same shape as _houseCategory, built from the IANA table the module already maps plus the transport, application-layer and OT names the corpus carries, with the same trade: a name nobody listed resolves to an EMPTY column rather than a wrong one. The narrowing cost six corpus values (saml, saml20, plain, forms, v1, sslx1) and kept 268 records' protocols; an authentication METHOD has no column in this schema, so saml/forms/plain now live only in the message, which is stated rather than papered over. A source-text invariant in security-regression pinned the permissive tail it replaced and was re-pointed at the three properties it meant to protect, asserted behaviourally."
+    },
+    {
+      "id": "safeport-used-parseint-so-an-address-became-its-first-octet",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "safePort coerced with parseInt, which reads a LEADING number and discards the rest \u2014 so a parser that handed it an address stored the first octet as a port: '1.2.3' became 1, '255.255.255.255' became 255, '10.0.0.8' became 10, '0.0.0.0' became 0. It also accepted 0, which IANA reserves and which is never an endpoint: firewalls and netflow exporters write it for a flow that HAS no port, which is exactly the corpus's SonicWall 'Ping of death blocked' record \u2014 so every portless flow in an estate grouped together under port 0. The whole string must now be an integer, and the range starts at 1. Real ports, string or number, are unaffected (443, '443', 1, 65535, '8080')."
+    },
+    {
+      "id": "snare-windows-wrote-the-logon-type-into-the-protocol-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseSnareWindows assigned `protocol: logon-type-${logonType}` directly, bypassing safeProto entirely \u2014 so a Windows LOGON TYPE sat in the network/transport column, where it grouped with nothing and no guard could refuse it. The logon type has a column that means it: `fields.logonType` reaches ECS winlog.logon_type through logNormalizer's alias map, which is what the type-3 (network) and type-10 (RemoteInteractive) rules read, and the normalizer names it as well \u2014 the corpus record now resolves winlog.logon_type=3 AND logon_type_name='Network', neither of which existed before. `protocol` goes back to empty, which is the truth: a Windows security event reports no transport. This is also why a chokepoint has to be CHECKED and not assumed: tightening safeProto would never have reached this value."
+    },
+    {
+      "id": "parsestamusnetworksjson-lowercased-its-protocol-by-hand-and-skipped-the-guard",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseStamusNetworksJson wrote `proto.toLowerCase()` straight into `protocol`, so the guard every other parser's protocol passes through never ran and Stamus's own placeholder `x` reached the column. Routed through safeProto. A real value (`TCP`) still resolves to `tcp`. Found by sweeping the corpus for every distinct protocol value rather than by reading the parser: two values survived tightening the guard, and both turned out to be parsers that had bypassed it."
+    },
+    {
+      "id": "safeuser-accepted-a-stringified-empty-object-as-a-principal",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": false,
+      "note": "_USER_PLACEHOLDER refused the words a vendor writes for 'no user' (n/a, null, none, unknown, nil, empty, <none>, not_available) but not the shapes a SERIALISER writes when there was no value: `{}`, `[]`, `[object Object]`, `NaN`, `...`, and a bare pair of quotes. No account is called any of those, and each one groups as its own principal if it reaches the column. Filed LOW and with hasRealisticFixture=false deliberately: no corpus record carries one, so this closes a class rather than a measured loss, and it is stated that way. The plausible-but-odd values are deliberately still accepted \u2014 `0`, `x`, `true`, `localhost`, `example.com` can all be real account names, and refusing them would invent a rule about what a username may look like."
     }
   ]
 }

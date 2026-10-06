@@ -1774,14 +1774,14 @@ POST   /api/storage/buckets/:id/test  — probe the stored bucket
 POST   /api/storage/buckets/test      — probe with body credentials before saving
 ```
 
-**Disk tiering** (opt-in via `STORAGE_DISK_TIERS_ENABLED=true`; node-wide, admin): `GET /api/storage/disk-tiers?nodeId=`, `POST /api/storage/disk-tiers/measure` (`{ "mountPath" }` → measured IOPS + class), `POST /api/storage/disk-tiers/designate` (rank disks hot/warm/cold/frozen and provision tablespaces).
+**Disk tiering** (opt-in via `STORAGE_DISK_TIERS_ENABLED=true`; node-wide, shared across every tenant on the node — superadmin): `GET /api/storage/disk-tiers?nodeId=`, `POST /api/storage/disk-tiers/measure` (`{ "mountPath" }` → measured IOPS + class), `POST /api/storage/disk-tiers/designate` (rank disks hot/warm/cold/frozen and provision tablespaces).
 
 ### ClickHouse / TimescaleDB
 
 ```
 GET  /api/clickhouse/status          — configured/reachable (degrades to enabled:false, never errors)
-GET  /api/clickhouse/storage-tiers   — bytes/parts/rows per physical disk (admin)
-POST /api/clickhouse/move-cold       — { "olderThanDays"?: 30 } force-move old partitions to the S3 volume (admin; requires CH_S3_TIER=on)
+GET  /api/clickhouse/storage-tiers   — bytes/parts/rows per physical disk (superadmin — shared ClickHouse store)
+POST /api/clickhouse/move-cold       — { "olderThanDays"?: 30 } force-move old partitions to the S3 volume (superadmin; requires CH_S3_TIER=on)
 GET  /api/timescaledb/status         — extension version + compression stats (admin)
 ```
 

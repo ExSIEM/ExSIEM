@@ -2320,7 +2320,15 @@ export function parseSnareWindows(line: string): NormalizedLog | null {
     user: safeUser(user),
     hostname: computer,
     action: isFailure ? "fail" : undefined,
-    protocol: logonType ? `logon-type-${logonType}` : undefined,
+    // The Windows LOGON TYPE was being written into `protocol`, which is the
+    // network/transport column: `logon-type-3` is not a protocol by any
+    // reading, it grouped with nothing, and it bypassed safeProto entirely
+    // because it was assigned directly. The logon type has a column that means
+    // it — `fields.logonType`, which logNormalizer's alias map routes to ECS
+    // `winlog.logon_type` and which the type-3/type-10 rules read — so it moves
+    // there and `protocol` goes back to being empty, which is the truth: a
+    // Windows security event reports no transport.
+    ...(logonType && /^\d{1,2}$/.test(logonType) ? { fields: { logonType: Number(logonType) } } : {}),
     rawLine: line,
     parserUsed: "snare-windows",
   };

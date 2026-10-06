@@ -19,7 +19,7 @@ import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlp
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "../server/otlpProtobuf";
 import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseLogLine } from "../server/logParsers";
-import { normalizeAction } from "../server/parsers/common";
+import { normalizeAction, safeProto as safeProtoLive } from "../server/parsers/common";
 import { isSafeRegexShape } from "../server/customParserEngine";
 import { ALL_AI_SECURITY_RULES } from "../server/aiSecurityRules";
 import { normalizeChat } from "../server/complianceApiIngest";
@@ -8253,10 +8253,15 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/FROM system\.parts WHERE database = currentDatabase\(\) AND table = 'security_logs' AND active/.test(ch),
     "clickhouseClient: getStorageTierBreakdown reads active parts from system.parts per disk, SCOPED to this database — `table =` alone matches that table in every database on the server, so a shared ClickHouse summed unrelated installs into one operator-facing storage figure");
   const rt = readRouteSource();
-  ok(/app\.get\("\/api\/clickhouse\/storage-tiers", apiLimiter, isAuthenticated, requireAdmin/.test(rt),
-    "routes: /api/clickhouse/storage-tiers is admin-gated");
-  ok(/app\.post\("\/api\/clickhouse\/move-cold", apiLimiter, isAuthenticated, requireAdmin/.test(rt),
-    "routes: /api/clickhouse/move-cold is admin-gated");
+  // ClickHouse storage is shared across every tenant on the deployment, so
+  // both the per-disk breakdown read and the force-move write are platform
+  // infrastructure — requireSuperAdmin, not requireAdmin (a tenant admin has
+  // no business reading or reshaping a cluster other tenants' data also
+  // lives on; a HIGH finding in the 2.1366.0 external review).
+  ok(/app\.get\("\/api\/clickhouse\/storage-tiers", apiLimiter, isAuthenticated, requireSuperAdmin/.test(rt),
+    "routes: /api/clickhouse/storage-tiers is superadmin-gated (platform-wide, not tenant-admin)");
+  ok(/app\.post\("\/api\/clickhouse\/move-cold", apiLimiter, isAuthenticated, requireSuperAdmin/.test(rt),
+    "routes: /api/clickhouse/move-cold is superadmin-gated (platform-wide, not tenant-admin)");
   ok(/CH_S3_TIER=on required/.test(rt) && /action: "clickhouse_move_cold"/.test(rt),
     "routes: move-cold rejects when tiering off AND audits the force-move");
 }
@@ -11575,10 +11580,24 @@ function goCaseWords(src: string, probe: string): string[] {
   // the head of common.ts (a `/*` inside a logParsers.ts string literal), which
   // is where safeProto and _IANA_PROTO live.
   const lpLine = stripLineComments(readParserSource());
+  // This pinned safeProto's BODY, including the line `return lower.length > 24
+  // ? undefined : lower` — the permissive tail that let `v1`, `x`, `sslx1` and
+  // `logon-type-3` into the protocol column. Narrowing it to a pass-list is the
+  // fix, and the pin read as a regression because it described the
+  // implementation rather than the property. Assert the funnel's three
+  // properties BEHAVIOURALLY, which cannot be satisfied by a shape of code that
+  // does not do them, plus the one source fact worth pinning: the IANA map is
+  // still what decodes a number.
   ok(/export function safeProto\(val: unknown\)/.test(lpLine)
-     && /if \(\/\^\\d\+\$\/\.test\(s\)\) return _IANA_PROTO\[s\] \?\? undefined;/.test(lpLine)
-     && /const lower = s\.toLowerCase\(\);[\s\S]{0,200}?return lower\.length > 24 \? undefined : lower;/.test(lpLine),
-    "logParsers: protocol values go through a normalising funnel with an IANA number map");
+     && /_IANA_PROTO\[/.test(lpLine),
+    "logParsers: protocol values go through safeProto, with the IANA number map still decoding numbers");
+  ok(safeProtoLive("TCP") === "tcp" && safeProtoLive("Udp") === "udp" && safeProtoLive("tcp") === "tcp",
+    "…the same protocol spelled three ways folds to one value");
+  ok(safeProtoLive(6) === "tcp" && safeProtoLive("17") === "udp",
+    "…an IANA protocol number resolves to the name");
+  ok(safeProtoLive("logon-type-3") === undefined && safeProtoLive("v1") === undefined
+     && safeProtoLive("x") === undefined && safeProtoLive("{}") === undefined,
+    "…and a value that is not a protocol resolves to an EMPTY column, not a wrong one");
   const wrapped = (lp.match(/protocol: safeProto\(/g) || []).length;
   ok(wrapped >= 90, `…applied across the parser universe (${wrapped} sites)`);
   ok(!/protocol: "[^"]*[A-Z]/.test(lp),

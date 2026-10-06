@@ -137,7 +137,12 @@ console.log("\n=== source invariants: wiring + flag ===");
   ok(/ageOutHotPartitions\(\)/.test(opt), "the nightly partition run ages hot partitions down to warm");
 
   const routes = readRouteSource();
-  ok(/app\.post\("\/api\/storage\/disk-tiers\/designate", isAuthenticated, apiLimiter, requireAdmin/.test(routes), "the designate API is admin-gated");
+  // Node-wide, affects every tenant sharing the node — requireSuperAdmin, not
+  // requireAdmin (a tenant admin has no business re-provisioning shared
+  // tablespaces for a node other tenants' data also lives on).
+  ok(/app\.post\("\/api\/storage\/disk-tiers\/designate", isAuthenticated, apiLimiter, requireSuperAdmin/.test(routes), "the designate API is superadmin-gated (platform-wide, not tenant-admin)");
+  ok(/app\.post\("\/api\/storage\/disk-tiers\/measure", isAuthenticated, apiLimiter, requireSuperAdmin/.test(routes), "the measure API is superadmin-gated (platform-wide, not tenant-admin)");
+  ok(/app\.get\("\/api\/storage\/disk-tiers", isAuthenticated, apiLimiter, requireSuperAdmin/.test(routes), "the disk-tiers list API is superadmin-gated (platform-wide, not tenant-admin)");
   ok(/Disk tiering is disabled \(set STORAGE_DISK_TIERS_ENABLED=true\)/.test(routes), "the API 409s when the feature is off");
 }
 

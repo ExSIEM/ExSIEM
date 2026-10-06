@@ -244,12 +244,26 @@ export function detectSQLInjection(req: Request, res: Response, next: NextFuncti
 export function preventPathTraversal(req: Request, res: Response, next: NextFunction): void {
   const suspicious = /\.\.\//g;
   const fullUrl = req.originalUrl || req.url;
+  // Only the PATHNAME is checked — not the query string. req.originalUrl/
+  // req.url include everything after "?", and this product's whole job is
+  // searching log content for attack strings: a SOC analyst hunting for a
+  // known LFI/path-traversal payload recorded in a web server's access log
+  // (e.g. GET /api/logs/search?q=../../etc/passwd) was getting their own
+  // search 400'd by this middleware, even though the REQUEST's actual route
+  // has no traversal in it at all (MEDIUM #9, 2.1366.0 review). Express
+  // routes are fixed patterns — "../" in a path segment is never legitimate
+  // — but a query VALUE is free-form search content and must not be
+  // policed the same way. Real traversal defense belongs at the filesystem
+  // sink (resolve + containment check against an allowed base directory),
+  // not a blanket scan of the whole URL; this middleware now checks only
+  // what it is actually meant to check — request ROUTING.
+  const pathOnly = fullUrl.split("?")[0];
   // decodeURIComponent throws on a malformed %-sequence (e.g. `%`, `%zz`); a
   // crafted URL must not 500 the middleware — fall back to the raw string.
-  let decoded = fullUrl;
-  try { decoded = decodeURIComponent(fullUrl); } catch { /* keep raw */ }
+  let decodedPath = pathOnly;
+  try { decodedPath = decodeURIComponent(pathOnly); } catch { /* keep raw */ }
 
-  if (suspicious.test(fullUrl) || suspicious.test(decoded)) {
+  if (suspicious.test(pathOnly) || suspicious.test(decodedPath)) {
     log.warn("Path traversal attempt blocked", { url: fullUrl, ip: req.ip });
     return res.status(400).json({ error: "Invalid path" }) as any;
   }
@@ -451,6 +465,20 @@ export function enforceStartupSecurity(): void {
   // DATABASE_URL must be set
   if (!process.env.DATABASE_URL) {
     issues.push("DATABASE_URL not set. Cannot start without database.");
+  }
+
+  // Prometheus /metrics (server/routes/metrics.ts): METRICS_ENABLED with no
+  // METRICS_TOKEN serves every ingest/pipeline gauge — unauthenticated — to
+  // anyone who can reach this port (2.1366.0 review, LOW). The module's own
+  // docstring called the token merely "optional," which read as a deliberate
+  // choice; in practice it meant a deployment that flips METRICS_ENABLED=true
+  // to wire up Grafana and never gets to the token line ships wide open.
+  // Treat it like any other missing secret, with an explicit, named escape
+  // hatch for an operator who really does want it open (e.g. scraped only
+  // from a network segment with its own access control).
+  if (process.env.METRICS_ENABLED === "true" && !process.env.METRICS_TOKEN &&
+      process.env.METRICS_ALLOW_UNAUTHENTICATED !== "true") {
+    issues.push("METRICS_ENABLED=true with no METRICS_TOKEN exposes /metrics (ingest/pipeline telemetry) unauthenticated to anyone who can reach this port. Set METRICS_TOKEN, or set METRICS_ALLOW_UNAUTHENTICATED=true to accept the exposure deliberately.");
   }
 
   // Warn about missing HTTPS in production. COOKIE_SECURE=true is the strongest

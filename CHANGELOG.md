@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1367.0] - 2026-10-06
+
+### Fixed
+- **`safeProto` accepted 25 of 36 non-values**, so the protocol column held `v1`, `x`, `{}`, `true`, `(none)`, `sslx1` and `logon-type-3` — four of those in the corpus. It also mapped the number 0 to `hopopt`, an IPv6 extension header that no firewall means when it writes `proto=0` for a flow with no protocol. Now a pass-list built from the IANA table plus the transport, application-layer and OT names the corpus carries.
+- **`safePort` turned an address into its first octet.** `parseInt` reads a leading number and discards the rest, so `"1.2.3"` became port 1, `"255.255.255.255"` became 255 and `"10.0.0.8"` became 10. It also accepted 0, which IANA reserves and which exporters write for a flow that *has* no port — the corpus's SonicWall "Ping of death blocked" record — so every portless flow grouped under one bucket.
+- **`safeUser` accepted a stringified empty object as a principal** — `{}`, `[]`, `[object Object]`, `NaN`, `...`, a bare pair of quotes. The plausible-but-odd values stay: `0`, `x`, `true`, `localhost` and `example.com` can all be real account names.
+- **Snare was writing the Windows logon type into `protocol`**, bypassing the guard entirely. It now goes to `fields.logonType`, which reaches ECS `winlog.logon_type` — what the type-3 and type-10 rules read — and the corpus record gains `logon_type_name: "Network"` as well. `protocol` goes back to empty, which is the truth: a Windows security event reports no transport.
+- **Stamus lowercased its own protocol field by hand**, so its placeholder `x` reached the column. Routed through the guard.
+
+### Refused, deliberately
+- `safeIp` still accepts `0.0.0.0`, `255.255.255.255` and `::`: they are syntactically valid, no corpus record carries one, and `0.0.0.0` is the real source address of a DHCP DISCOVER, so refusing it would discard a record that means what it says. Pinned in the gate as a deliberate acceptance.
+- An authentication *method* has no column in this schema, so `saml`, `saml20`, `plain` and `forms` now live only in the message rather than claiming to be the transport.
+
+### Testing
+- `tests/a-typed-column-holds-a-value-of-its-type.test.ts` — 92 assertions, asserting both directions for each guard (every non-value refused, every real value still resolving) plus a corpus sweep for leaks. Shown to fail five ways, each reintroduced alone.
+- Blast radius: 8 records. 268 still carry a protocol — this narrowed the column, it did not empty it.
+- A source-text invariant pinned `safeProto`'s permissive tail and read the fix as a regression; re-pointed at the three properties it meant to protect, asserted behaviourally.
+
 ## [2.1366.0] - 2026-10-04
 
 ### Fixed
