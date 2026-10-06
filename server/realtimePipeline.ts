@@ -51,6 +51,7 @@ import { findOrCreateOffenseByTitle, titleStitchEnabled } from "./offenseTitleSt
 import { enqueueAutoInvestigation } from "./autoInvestigationTrigger";
 import { recordOffenseLogMappings, drainPendingOffenseMappings } from "./offenseEvidence";
 import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification } from "./integrationService";
+import { deliveryOutcomeOf, recordChannelDelivery } from "./notificationDeliveryOutcome";
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { isSafeRegexShape } from "./customParserEngine";
 import { regexTest } from "./lib/regexPrefilter";
@@ -5045,12 +5046,17 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
         // assigns one) — treat it as a failure anyway so a future branch that
         // forgets cannot reintroduce a silent drop. The channel NAME is included
         // because "type=webhook failed" is not actionable when a tenant has several.
+        // …and REMEMBERED on the channel (last_delivery_*), success or failure,
+        // so the Notifications page can show it beside the last test result: a
+        // webhook revoked after a passing test used to keep its green badge.
+        const outcome = deliveryOutcomeOf(chResult);
         if (!chResult || chResult.success === false || chResult.ok === false) {
-          const why = chResult ? (chResult.error ?? chResult.status ?? "non-ok response") : "sender produced no result";
-          plog.warn(`Notification channel "${(channel as any).name ?? channelType}" (${channelType}) delivery failed: ${why}`);
+          plog.warn(`Notification channel "${(channel as any).name ?? channelType}" (${channelType}) delivery failed: ${outcome.error}`);
         }
+        await recordChannelDelivery((channel as any).id, tenantId, outcome);
       } catch (chErr: any) {
         plog.warn(`Notification channel ${channelType} delivery threw: ${chErr?.message ?? String(chErr)}`);
+        await recordChannelDelivery((channel as any).id, tenantId, { ok: false, error: String(chErr?.message ?? chErr).slice(0, 500) });
       }
     }
   } catch (err: any) {

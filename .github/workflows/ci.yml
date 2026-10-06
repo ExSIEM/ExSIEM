@@ -3216,6 +3216,10 @@ jobs:
       # the "no coverage between midnight and 6am" weakness followed from that fill.
       - name: The analyst coverage heatmap is measured from recorded work
         run: npx tsx tests/analyst-coverage-is-measured.test.ts
+      # Real delivery failures were only a log line, so a revoked webhook kept its green
+      # test badge; the SMS form collected the recipient only, so Twilio refused every alert.
+      - name: A failed alert delivery is visible on its channel, and an SMS channel carries what Twilio needs
+        run: npx tsx tests/notification-delivery-is-visible.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

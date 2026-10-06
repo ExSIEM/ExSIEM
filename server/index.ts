@@ -538,6 +538,13 @@ async function startServer(): Promise<void> {
     .catch((e: any) => startLog.warn(`notification_channels last_test_ok column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   db.execute(sql.raw("ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS last_test_error TEXT"))
     .catch((e: any) => startLog.warn(`notification_channels last_test_error column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // …and their last REAL delivery (migrations/0036), written by the dispatch path.
+  db.execute(sql.raw("ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS last_delivery_at TIMESTAMP"))
+    .catch((e: any) => startLog.warn(`notification_channels last_delivery_at column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  db.execute(sql.raw("ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS last_delivery_ok BOOLEAN"))
+    .catch((e: any) => startLog.warn(`notification_channels last_delivery_ok column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  db.execute(sql.raw("ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS last_delivery_error TEXT"))
+    .catch((e: any) => startLog.warn(`notification_channels last_delivery_error column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Correlation-rule version history. Fresh installs get the table from
   // shared/schema.ts and managed upgrades from migrations/0025; a worker that
   // restarts onto new code before either has run must not fail its first rule

@@ -8665,6 +8665,7 @@ ExSIEM can send alerts to:
 | **Microsoft Teams** | Incoming webhook URL |
 | **Discord** | Incoming webhook URL |
 | **Telegram** | Bot token + chat ID |
+| **SMS (Twilio)** | Account SID + auth token + sending number + recipient number — the form collects all four (it used to take the recipient only, so a channel it created could never deliver) |
 | **PagerDuty** | Integration key |
 | **OpsGenie** | API key |
 | **ServiceNow** | Instance URL + credentials |
@@ -8680,6 +8681,15 @@ own "Last test" badge could never render at all, because it read a field the
 server never wrote. Both are fixed: the specific reason (e.g. "No recipient
 configured", an HTTP status, a provider error) reaches the toast and is
 remembered on the channel, visible on the page without testing again.
+
+**Each channel card also shows its last real delivery** — the outcome of the
+last alert the dispatch path actually sent through it, with the time and the
+sender's reason on failure — beside the last test result. A webhook revoked
+after a passing test used to keep its green badge while every alert to it was
+dropped with nothing but a server log line; the delivery outcome is now stored
+on the channel (`last_delivery_at` / `_ok` / `_error`) and shown on the page.
+The push test's toast repeats the server's answer ("Push delivered to N
+device(s)") rather than a fixed line.
 
 ---
 

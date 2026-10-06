@@ -11045,7 +11045,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     // equivalent generic `webhookUrl` was, so GET /api/notification-channels
     // (isAuthenticated, not admin) returned a stored Slack webhook in cleartext to any
     // tenant user. Mask it like webhookUrl.
-    const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "token", "secret", "webhookUrl", "slackWebhook", "smtpPassword", "credentials"];
+    const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "authToken", "token", "secret", "webhookUrl", "slackWebhook", "smtpPassword", "credentials"];
     const maskObj = (o: any) => {
       if (!o || typeof o !== 'object') return o;
       const m = { ...o };

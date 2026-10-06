@@ -14,6 +14,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiJson } from "@/lib/queryClient";
 import { isUnauthorizedError } from "@/lib/authUtils";
+import { formatDateTime } from "@/lib/safeDate";
 import {
   Bell,
   Mail,
@@ -44,11 +45,19 @@ interface NotificationChannel {
     slackWebhook?: string;
     webhookUrl?: string;
     phoneNumber?: string;
+    /** Twilio — what the SMS sender needs besides the recipient number. */
+    accountSid?: string;
+    authToken?: string;
+    fromNumber?: string;
     deviceToken?: string;
     [key: string]: any;
   };
   testStatus?: "success" | "failed" | "pending";
   lastTestError?: string | null;
+  /** The last REAL alert delivery through this channel (not a test). */
+  lastDeliveryAt?: string | null;
+  lastDeliveryOk?: boolean | null;
+  lastDeliveryError?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -174,11 +183,14 @@ export default function Notifications() {
     mutationFn: async (id: string) => {
       return apiJson(`/api/notification-channels/${id}/test`, "POST");
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/notification-channels"] });
+      // The server says what happened — "Push delivered to 2 device(s)",
+      // "SMS delivered", "Webhook delivered" — so the toast repeats it rather
+      // than a fixed line that read the same for one device and for twenty.
       toast({
         title: "Test Sent",
-        description: "Test notification has been sent",
+        description: data?.message ?? "Test notification has been sent",
       });
     },
     onError: (error: any) => {
@@ -318,10 +330,29 @@ export default function Notifications() {
                       {channel.type === "email" && `Email: ${channel.configuration.email}`}
                       {channel.type === "slack" && "Slack webhook configured"}
                       {channel.type === "webhook" && `URL: ${channel.configuration.webhookUrl}`}
-                      {channel.type === "sms" && `Phone: ${channel.configuration.phoneNumber}`}
+                      {channel.type === "sms" && `Phone: ${channel.configuration.phoneNumber}${channel.configuration.fromNumber ? ` · from ${channel.configuration.fromNumber}` : " · Twilio sender not configured"}`}
                       {channel.type === "push" && "Mobile device configured"}
                     </div>
-                    
+
+                    {/* The last REAL delivery, beside the last test: a test can
+                        pass on Monday and the webhook be revoked on Tuesday. */}
+                    <div className="flex items-center space-x-1" data-testid="channel-last-delivery">
+                      {channel.lastDeliveryOk === true ? (
+                        <Check className="h-4 w-4 text-green-600" />
+                      ) : channel.lastDeliveryOk === false ? (
+                        <X className="h-4 w-4 text-red-600" />
+                      ) : (
+                        <Bell className="h-4 w-4 text-muted-foreground" />
+                      )}
+                      <span className="text-sm text-muted-foreground">
+                        {channel.lastDeliveryOk === true
+                          ? `Last alert delivered ${formatDateTime(channel.lastDeliveryAt)}`
+                          : channel.lastDeliveryOk === false
+                            ? `Last alert delivery FAILED ${formatDateTime(channel.lastDeliveryAt)}${channel.lastDeliveryError ? ` — ${channel.lastDeliveryError}` : ""}`
+                            : "No alert has been delivered through this channel yet"}
+                      </span>
+                    </div>
+
                     {channel.testStatus && (
                       <div className="flex items-center space-x-1">
                         {channel.testStatus === "success" ? (
@@ -540,19 +571,66 @@ function NotificationChannelForm({
             )}
 
             {formData.type === "sms" && (
-              <div>
-                <Label htmlFor="phoneNumber">Phone Number</Label>
-                <Input
-                  id="phoneNumber"
-                  value={formData.configuration.phoneNumber || ""}
-                  onChange={(e) => setFormData({
-                    ...formData,
-                    configuration: { ...formData.configuration, phoneNumber: e.target.value }
-                  })}
-                  placeholder="+1234567890"
-                  required
-                />
-              </div>
+              <>
+                {/* The SMS sender is Twilio, which needs the account, its auth
+                    token and a sending number as well as the recipient. The
+                    form used to collect the recipient only, so every SMS
+                    channel it created was refused by the sender on every alert. */}
+                <div>
+                  <Label htmlFor="phoneNumber">Recipient Phone Number</Label>
+                  <Input
+                    id="phoneNumber"
+                    value={formData.configuration.phoneNumber || ""}
+                    onChange={(e) => setFormData({
+                      ...formData,
+                      configuration: { ...formData.configuration, phoneNumber: e.target.value }
+                    })}
+                    placeholder="+1234567890"
+                    required
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="accountSid">Twilio Account SID</Label>
+                  <Input
+                    id="accountSid"
+                    value={formData.configuration.accountSid || ""}
+                    onChange={(e) => setFormData({
+                      ...formData,
+                      configuration: { ...formData.configuration, accountSid: e.target.value }
+                    })}
+                    placeholder="ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                    required
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="authToken">Twilio Auth Token</Label>
+                  <Input
+                    id="authToken"
+                    type="password"
+                    autoComplete="off"
+                    value={formData.configuration.authToken || ""}
+                    onChange={(e) => setFormData({
+                      ...formData,
+                      configuration: { ...formData.configuration, authToken: e.target.value }
+                    })}
+                    placeholder={channel ? "•••••••• (unchanged unless you type a new one)" : "Auth token"}
+                    required={!channel}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="fromNumber">Twilio Sending Number</Label>
+                  <Input
+                    id="fromNumber"
+                    value={formData.configuration.fromNumber || ""}
+                    onChange={(e) => setFormData({
+                      ...formData,
+                      configuration: { ...formData.configuration, fromNumber: e.target.value }
+                    })}
+                    placeholder="+1987654321"
+                    required
+                  />
+                </div>
+              </>
             )}
 
             <div className="flex items-center space-x-2">

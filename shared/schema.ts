@@ -1281,6 +1281,12 @@ export const notificationChannels = pgTable("notification_channels", {
   lastTestAt: timestamp("last_test_at"),
   lastTestOk: boolean("last_test_ok"),
   lastTestError: text("last_test_error"),
+  // Outcome of the last REAL alert delivery through this channel, written by
+  // the dispatch path (server/notificationDeliveryOutcome.ts). A test can pass
+  // on Monday and the webhook be revoked on Tuesday; this is what says so.
+  lastDeliveryAt: timestamp("last_delivery_at"),
+  lastDeliveryOk: boolean("last_delivery_ok"),
+  lastDeliveryError: text("last_delivery_error"),
 });
 
 // Alert rules and escalation policies
