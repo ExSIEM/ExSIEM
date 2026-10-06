@@ -15,3 +15,18 @@ export function localInputToIso(value: string | undefined | null): string | unde
   if (Number.isNaN(d.getTime())) return undefined;
   return d.toISOString();
 }
+
+/**
+ * The inverse: an ISO-8601 instant as the `YYYY-MM-DDTHH:mm` value a
+ * `<input type="datetime-local">` shows, in the user's local time — so a
+ * custom window restored from a URL lands back in the From/To inputs it was
+ * typed into, and the next search re-sends the same bounds. Empty for a
+ * missing or unparseable instant.
+ */
+export function isoToLocalInput(iso: string | undefined | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}

@@ -106,6 +106,7 @@ import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL, validateExQL, detectUnknownSqlSource, maskQuotedLiterals, queryHasExplicitTimeToken } from './exqlEngine';
+import { placeInBaseSegment } from "./exqlTimeWindow";
 import { zeroResultConsistencyCheck } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
 import { ensureBladeAITable } from './bladeAI';
@@ -497,7 +498,10 @@ async function performAiLogSearch(query: string, filters: {
   if (_cat && _cat !== "all" && _cat !== "any" && !/\bcategory:/i.test(_exqlQueryMasked)) _prefix.push(`category:${_cat}`);
   if (_src && _src !== "all" && _src !== "any" && !/\bsource:/i.test(_exqlQueryMasked)) _prefix.push(`source:${_src}`);
   if (_lvl && _lvl !== "all" && !/\blevel:/i.test(_exqlQueryMasked)) _prefix.push(`level:${_lvl}`);
-  if (_prefix.length) exqlQuery = `${_prefix.join(" ")} ${exqlQuery}`.trim();
+  // Into the BASE segment, after the source keyword (or as the base of a
+  // pipe-first query) — a text prefix rerouted `alerts severity:high` to the
+  // logs source the moment `level:error` was put in front of it.
+  if (_prefix.length) exqlQuery = placeInBaseSegment(exqlQuery, _prefix.join(" "));
 
   // FOCUSED-SEARCH-006 (v74 external validation): the analyst's explicit
   // custom date window is authoritative over model output. The heuristic
@@ -518,10 +522,7 @@ async function performAiLogSearch(query: string, filters: {
     if (filters.startDate) _bounds.push(`after ${filters.startDate}`);
     if (filters.endDate) _bounds.push(`before ${filters.endDate}`);
     // Bounds are base filters — they must precede any `| pipe`.
-    const pipeIdx = exqlQuery.indexOf("|");
-    exqlQuery = pipeIdx >= 0
-      ? `${exqlQuery.slice(0, pipeIdx).trim()} ${_bounds.join(" ")} ${exqlQuery.slice(pipeIdx)}`.trim()
-      : `${exqlQuery} ${_bounds.join(" ")}`.trim();
+    exqlQuery = placeInBaseSegment(exqlQuery, _bounds.join(" "));
   }
 
   // CC-04 (Hotfix Bug Assessment, 2026-10-01): the explicit-dates-wins rule
@@ -556,12 +557,11 @@ async function performAiLogSearch(query: string, filters: {
       // the query stayed unbounded regardless), not by design.
       _bounds.push(filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`);
     }
-    if (_bounds.length) {
-      const pipeIdx = exqlQuery.indexOf("|");
-      exqlQuery = pipeIdx >= 0
-        ? `${exqlQuery.slice(0, pipeIdx).trim()} ${_bounds.join(" ")} ${exqlQuery.slice(pipeIdx)}`.trim()
-        : `${exqlQuery} ${_bounds.join(" ")}`.trim();
-    }
+    // A pipe-first query (`where …`, `count by …`) has no base of its own:
+    // the window BECOMES its base. The engine used to prepend its own
+    // `last 24h` to such a query before this guard could see it, so the
+    // dropdown never reached it and it always ran over 24 hours.
+    if (_bounds.length) exqlQuery = placeInBaseSegment(exqlQuery, _bounds.join(" "));
   }
 
   // Step 2: Execute via ExQL engine (parameterized, limited, safe)

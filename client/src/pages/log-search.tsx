@@ -21,7 +21,7 @@ import { aiAvailabilityTenantHint } from "@/lib/aiSearchTenantScope";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { apiJson, apiRequest, getSelectedTenant } from "@/lib/queryClient";
-import { localInputToIso } from "@/lib/dates";
+import { localInputToIso, isoToLocalInput } from "@/lib/dates";
 import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles, Building2, Globe, Paperclip } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -247,6 +247,16 @@ const getLogLevelColor = (level: string | null | undefined) => {
     default: return "text-foreground/80";
   }
 };
+
+/**
+ * The run shortcut, named for the keyboard in front of the analyst. Both
+ * textareas accept Ctrl+Enter AND ⌘+Enter; the hint used to say ⌘+Enter to
+ * everyone while only metaKey was wired, so Ctrl+Enter did nothing on Windows
+ * and Linux.
+ */
+const RUN_KEY_HINT = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "")
+  ? "⌘+Enter"
+  : "Ctrl+Enter";
 
 const formatTimestamp = (timestamp: string) => {
   if (!timestamp) return "—";
@@ -764,6 +774,15 @@ export default function LogSearchPage() {
    * category and source filters, so the rows that came back were not the rows
    * the analyst had just been looking at.
    */
+  /**
+   * A custom range with neither bound filled. The server reads `custom` with
+   * no dates as the last 24 hours (see the fallback pinned in
+   * tests/log-search-narrow-keeps-the-window.test.ts), so sending it would
+   * run a search the page could not describe truthfully — refuse it instead.
+   */
+  const unboundedCustomRange = () =>
+    timeRange === "custom" && !localInputToIso(customStartDate) && !localInputToIso(customEndDate);
+
   const currentSearchFields = (query: string): SearchRunFields => ({
     query,
     timeRange,
@@ -873,6 +892,14 @@ export default function LogSearchPage() {
     setSearchQuery(q);
     saveQueryToHistory(q);
     if (view.range !== timeRange) setTimeRange(view.range);
+    // A restored custom range used to feed THIS run only: the From/To inputs
+    // stayed blank, so the next narrow or tenant chip sent `custom` with no
+    // dates, which the server reads as the last 24 hours. Put the bounds
+    // back in the inputs the next request is built from.
+    if (view.range === "custom") {
+      setCustomStartDate(isoToLocalInput(view.from));
+      setCustomEndDate(isoToLocalInput(view.to));
+    }
     // The mode a run came from, not just its text — without this, returning
     // from an "Ask AI" search always reopened on the search bar, so the box
     // actually holding what ran was never the one on screen. (A stale "ai"
@@ -941,6 +968,10 @@ export default function LogSearchPage() {
    * each assembling their own partial, drifting copy.
    */
   const runSearch = (query: string, scopeOverride?: { scopeAll?: true; tenantIds?: string[] }) => {
+    if (unboundedCustomRange()) {
+      toast({ title: "Custom range needs a From or To", description: "Fill in at least one bound of the custom range, or pick a preset — a custom range with no dates would silently run over the last 24 hours.", variant: "destructive" });
+      return;
+    }
     const fields: SearchRunFields = scopeOverride
       ? { ...currentSearchFields(query), scopeAll: scopeOverride.scopeAll, tenantIds: scopeOverride.tenantIds }
       : currentSearchFields(query);
@@ -1125,12 +1156,14 @@ export default function LogSearchPage() {
    */
   const searchQueryRef = useRef(searchQuery);
   searchQueryRef.current = searchQuery;
-  /** Same reason as searchQueryRef: read the active tab without it becoming a dep. */
-  const searchModeRef = useRef(searchMode);
-  searchModeRef.current = searchMode;
+  /** The query that RAN — the executed ExQL behind the results on screen — read the same way. */
+  const ranQueryRef = useRef("");
+  ranQueryRef.current = searchResults?.query ?? "";
   /** Same again: the window, filters and scope of the moment, without any of them becoming a dep. */
   const searchFieldsRef = useRef(currentSearchFields);
   searchFieldsRef.current = currentSearchFields;
+  const unboundedCustomRangeRef = useRef(unboundedCustomRange);
+  unboundedCustomRangeRef.current = unboundedCustomRange;
 
   /**
    * Narrow the current search to one value and re-run it.
@@ -1143,16 +1176,29 @@ export default function LogSearchPage() {
    */
   const refineSearch = useCallback((fragment: string, label: string) => {
     setIsLogDetailOpen(false);
-    const next = `${searchQueryRef.current.trim()} | where ${fragment}`.trim();
-    setSearchQuery(next);
-    const fields = searchFieldsRef.current(next);
+    if (unboundedCustomRangeRef.current()) {
+      toast({ title: "Custom range needs a From or To", description: "Fill in at least one bound of the custom range, or pick a preset, before narrowing.", variant: "destructive" });
+      return;
+    }
+    // Built on the query that RAN — the executed ExQL the server handed back
+    // with the results (searchResults.query) — never on the Ask AI textarea,
+    // which in Search mode holds nothing the bar ever compiled. Narrowing
+    // used to send `| where user = "x"` alone under a "Narrowed" toast.
+    const base = ranQueryRef.current.trim();
+    const next = base ? `${base} | where ${fragment}` : `where ${fragment}`;
+    // The narrowed query is exact ExQL: it lands in the search bar, in Search
+    // mode, and runs deterministically — the model is never asked to
+    // reinterpret a pivot the analyst clicked.
+    setExqlText(next);
+    setSearchMode("search");
+    const fields: SearchRunFields = { ...searchFieldsRef.current(next), executionMode: "deterministic" };
     searchMutation.mutate(fields);
     lastRunRef.current = next;
     // CC-05/M-101-05: the full receipt (filters + tenant scope), not just
     // query/range/case/mode — the same shape every other search-triggering
     // control now writes, via the shared pure transform (this callback reads
-    // case/mode through refs to stay stable, so it can't close over rememberRun).
-    syncQueueUrl(encodeQueueState(searchRunToQueueState(fields, fromCaseIdRef.current ?? "", searchModeRef.current), LOG_SEARCH_SPEC));
+    // case through a ref to stay stable, so it can't close over rememberRun).
+    syncQueueUrl(encodeQueueState(searchRunToQueueState(fields, fromCaseIdRef.current ?? "", "search"), LOG_SEARCH_SPEC));
     toast({ title: "Narrowed", description: label });
   }, [searchMutation.mutate, toast]);
 
@@ -1328,7 +1374,7 @@ export default function LogSearchPage() {
                     }}
                     onBlur={() => setExqlSuggestions([])}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && e.metaKey) { handleSearch(); return; }
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { handleSearch(); return; }
                       if (exqlSuggestions.length === 0) return;
                       if (e.key === "Tab") {
                         e.preventDefault();
@@ -1365,7 +1411,7 @@ export default function LogSearchPage() {
                       ))}
                     </div>
                   )}
-                  <p className="text-xs text-muted-foreground">Runs exactly what you type. Shortcuts like <code>sourceIp:</code>, <code>level:warn</code>, <code>"quoted text"</code>, <code>last 24h</code>; pipes like <code>| where</code>, <code>| count by</code>, <code>| head N</code>.</p>
+                  <p className="text-xs text-muted-foreground">Runs exactly what you type ({RUN_KEY_HINT}). Shortcuts like <code>sourceIp:</code>, <code>level:warn</code>, <code>"quoted text"</code>, <code>last 24h</code>; pipes like <code>| where</code>, <code>| count by</code>, <code>| head N</code>.</p>
                 </div>
 
                 {/* Quick filters — always shown beside the bar, not behind a
@@ -1445,7 +1491,7 @@ export default function LogSearchPage() {
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onFocus={() => !searchQuery && setShowSuggestions(true)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && e.metaKey) {
+                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                       handleSearch();
                     }
                   }}
@@ -1744,7 +1790,7 @@ export default function LogSearchPage() {
                 </Button>
               
                 <div className="text-sm text-muted-foreground">
-                  Press ⌘+Enter to search
+                  Press {RUN_KEY_HINT} to search
                 </div>
               </div>
 

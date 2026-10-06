@@ -86,11 +86,13 @@ console.log("\n=== 1. the run round-trips through the URL ===");
   ok(same(decodeQueueState(qs, LOG_SEARCH_SPEC), run), `a run with filters is a sorted, encoded query string that decodes to the run that produced it  [${qs}]`);
   const custom = { q: "x", range: "custom", from: "2026-09-20T00:00:00.000Z", to: "2026-09-21T00:00:00.000Z", case: "", mode: "search", level: "", category: "", source: "", scope: "current", tenants: "" };
   ok(same(decodeQueueState(encodeQueueState(custom, LOG_SEARCH_SPEC), LOG_SEARCH_SPEC), custom), "a custom range carries its bounds, alongside the mode");
-  ok(decodeQueueState("?q=x&range=90d", LOG_SEARCH_SPEC).range === "24h", "an unknown range is the default, not a request the server refuses");
+  // 90d became a real range when the spec caught up with the page's control
+  // (tests/log-search-narrows-what-ran.test.ts); `2w` is one the page has never offered.
+  ok(decodeQueueState("?q=x&range=2w", LOG_SEARCH_SPEC).range === "24h", "an unknown range is the default, not a request the server refuses");
   ok(decodeQueueState("?q=x&mode=chat", LOG_SEARCH_SPEC).mode === "search", "an unknown mode is the default, not a mode the page doesn't have");
   ok(decodeQueueState("?q=x&mode=filters", LOG_SEARCH_SPEC).mode === "search" && decodeQueueState("?q=x&mode=exql", LOG_SEARCH_SPEC).mode === "search",
     "a pre-Phase-2 link (mode=filters or mode=exql, from before the two tabs merged) still opens the search bar — the view it would have shown anyway");
-  ok(same(LOG_SEARCH_SPEC.range.allowed, ["1h", "24h", "7d", "30d", "custom"]), "the ranges are the page's own five");
+  ok(same(LOG_SEARCH_SPEC.range.allowed, ["1h", "24h", "7d", "30d", "90d", "custom"]), "the ranges are the page's own six (90d included)");
   ok(same(LOG_SEARCH_SPEC.mode.allowed, ["search", "ai"]), "the modes are the page's own two: the search bar, or Ask AI");
   const pivot = decodeQueueState("?q=192.0.2.45&case=c-9", LOG_SEARCH_SPEC);
   ok(pivot.q === "192.0.2.45" && pivot.case === "c-9" && pivot.mode === "search",
@@ -148,8 +150,10 @@ console.log("\n=== 2. the page writes the run and re-runs from it ===");
     "CC-06/M-101-06: the tenant-digest drill-down narrows with the sweep's own executed query, not the live search box");
   ok(/const rememberRun = \(fields: SearchRunFields\) => \{\s*lastRunRef\.current = fields\.query;\s*syncQueueUrl\(encodeQueueState\(searchRunToQueueState\(fields, fromCaseId \?\? "", searchMode\), LOG_SEARCH_SPEC\)\);/.test(ls),
     "rememberRun builds the receipt from the fields a search was ACTUALLY sent with, via the shared pure transform");
-  ok(/const fields = searchFieldsRef\.current\(next\);\s*searchMutation\.mutate\(fields\);\s*lastRunRef\.current = next;\s*syncQueueUrl\(encodeQueueState\(searchRunToQueueState\(fields, fromCaseIdRef\.current \?\? "", searchModeRef\.current\), LOG_SEARCH_SPEC\)\);/.test(ls),
-    "narrow-to writes the narrowed query it ran, its filters and scope, and the tab it ran from (read off refs, not a dependency)");
+  // A narrowed query is exact ExQL, so narrow-to now lands it in the search
+  // bar and records the run as a Search-mode run (tests/log-search-narrows-what-ran.test.ts).
+  ok(/const fields: SearchRunFields = \{ \.\.\.searchFieldsRef\.current\(next\), executionMode: "deterministic" \};\s*searchMutation\.mutate\(fields\);\s*lastRunRef\.current = next;\s*syncQueueUrl\(encodeQueueState\(searchRunToQueueState\(fields, fromCaseIdRef\.current \?\? "", "search"\), LOG_SEARCH_SPEC\)\);/.test(ls),
+    "narrow-to writes the narrowed query it ran, its filters and scope, and the tab it ran in — Search (the case read off a ref, not a dependency)");
   ok(!/useEffect\(\(\) => \{[^}]*syncQueueUrl/.test(ls), "…and no effect writes it on a keystroke — only a run does");
   ok(/query=\{searchResults\?\.query \?\? searchQuery\}/.test(ls),
     "CC-04/M-101-04: the case-evidence attachment records the query that actually produced the row, not the live search box");

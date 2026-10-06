@@ -4,7 +4,7 @@
   "files": {
     "server/routes.ts": 22023,
     "server/logParsers.ts": 12463,
-    "server/exqlEngine.ts": 10212,
+    "server/exqlEngine.ts": 10067,
     "server/storage.ts": 9027,
     "server/routes/productionSiem.ts": 7081
   }

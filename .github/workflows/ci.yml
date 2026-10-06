@@ -1878,6 +1878,12 @@ jobs:
       # did.
       - name: Creating, deleting, testing, or editing an integration refreshes its own tiles
         run: npx tsx tests/integrations-stats-invalidation.test.ts
+      # The parse cache froze `last 24h` at first parse; a pipe-first query's implicit base read as the analyst's own time token.
+      - name: A cached ExQL relative window moves with the clock, and the implicit base is not a written token
+        run: npx tsx tests/exql-relative-window-resolves-at-run.test.ts
+      # Narrowing built on the Ask AI box, the URL dropped the 90-day range and the custom bounds, Ctrl+Enter was dead, Pause discarded events.
+      - name: Narrowing builds on the query that ran, the URL window round-trips, Ctrl+Enter runs, Pause holds the stream
+        run: npx tsx tests/log-search-narrows-what-ran.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service
@@ -3200,6 +3206,9 @@ jobs:
       # every tile but the total on a tenant with more agents than that.
       - name: Agent Hub's fleet tiles count every agent
         run: npx tsx tests/agent-hub-fleet-counts-every-agent.test.ts
+      # Log Search's dropdown window never reached a pipe-first query, and the Level/Category/Source prefix rerouted `alerts …` to logs.
+      - name: Log Search's dropdowns reach the query the engine parses
+        run: npx tsx tests/log-search-dropdowns-reach-the-parsed-query.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
