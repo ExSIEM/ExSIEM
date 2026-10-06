@@ -3221,6 +3221,10 @@ jobs:
       # The Change Status select and bulk Close settled a case with { status } alone: no verdict recorded.
       - name: A case cannot be resolved or closed without a disposition, on any path
         run: npx tsx tests/case-settles-with-a-disposition.test.ts
+      # PATCH /api/cases/:id logged status, assignment and SLA breach only; priority, severity, SLA, tags,
+      # title and the Escalate button left no row, and assignment rows showed raw user ids.
+      - name: Every edit to a case is on its timeline, and assignment rows name the analyst
+        run: npx tsx tests/case-timeline-records-every-edit.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

@@ -50,6 +50,7 @@ import {
   Ban,
   XCircle,
   VolumeX,
+  Pencil,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -308,6 +309,8 @@ function activityIcon(type: string) {
       return <StickyNote className="h-4 w-4 text-muted-foreground" />;
     case "playbook_run":
       return <Zap className="h-4 w-4 text-amber-500" />;
+    case "field_change":
+      return <Pencil className="h-4 w-4 text-muted-foreground" />;
     case "ai_summary":
       return <Bot className="h-4 w-4 text-purple-500" />;
     default:
@@ -1485,7 +1488,13 @@ export default function CaseDetailPage() {
                             {a.content && (
                               <p className="text-sm mt-0.5 whitespace-pre-wrap">{a.content}</p>
                             )}
-                            {a.oldValue != null && a.newValue != null && a.oldValue !== "" && (
+                            {/* Assignment rows carry user ids; name them. Every other
+                                row's values are already words. */}
+                            {a.activityType === "assignment" && (a.oldValue || a.newValue) ? (
+                              <p className="text-xs text-muted-foreground mt-0.5" data-testid="assignment-change">
+                                {userLabel(a.oldValue || undefined)} → {userLabel(a.newValue || undefined)}
+                              </p>
+                            ) : a.oldValue != null && a.newValue != null && a.oldValue !== "" && (
                               <p className="text-xs text-muted-foreground mt-0.5">
                                 {a.oldValue} → {a.newValue}
                               </p>
@@ -1658,6 +1667,9 @@ export default function CaseDetailPage() {
                       updateMutation.mutate({
                         priority: "critical",
                         status: "in_progress",
+                        // Marks this as the Escalate button, so the timeline
+                        // gets an `escalation` row rather than a plain edit.
+                        escalation: true,
                       })
                     }
                     disabled={updateMutation.isPending}

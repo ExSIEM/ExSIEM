@@ -19,6 +19,7 @@ import { rescoreCases } from "./caseTriage";
 import { buildCaseQuery } from "./caseQuery";
 import { proposeTuning } from "./tuning";
 import { creditAnalystAction } from "./socGamificationRoutes";
+import { caseFieldChangeRows } from "./caseFieldChanges";
 
 const caseLog = createChildLogger("case-routes");
 
@@ -109,7 +110,11 @@ export const caseActivities = pgTable("case_activities", {
     // timeline always corresponds to a rule that really exists — the
     // analyst-facing POST /:id/activities rejects it for the same reason as the
     // three above.
-    enum: ["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note", "playbook_run", "ai_summary", "info_request", "suppression_created"],
+    // "field_change" rows are written ONLY by PATCH /api/cases/:id (server/
+    // caseFieldChanges.ts) for the edits that used to leave no row — priority,
+    // severity, SLA deadline, tags, title, category, linked offense; the
+    // analyst-facing POST /:id/activities rejects it like the engine types.
+    enum: ["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note", "playbook_run", "ai_summary", "info_request", "suppression_created", "field_change"],
   }).notNull(),
   content: text("content"),
   oldValue: text("old_value"),
@@ -1614,6 +1619,14 @@ export function registerCaseRoutes(app: any) {
         await logActivity(id, tenantId, "assignment",
           `Case ${assignedTo ? `assigned to ${assignedTo}` : "unassigned"}`,
           userId, prev.assignedTo ?? "", assignedTo ?? "");
+      }
+      // Every other edit that changes the case gets its own row — priority,
+      // severity, SLA deadline, tags, title, category, linked offense — and
+      // the page's Escalate button (body.escalation) writes the `escalation`
+      // row the schema declared and nothing ever wrote. Same write-then-log
+      // rule as the two above.
+      for (const row of caseFieldChangeRows(prev, updates, req.body)) {
+        await logActivity(id, tenantId, row.activityType, row.content, userId, row.oldValue, row.newValue);
       }
 
       // Entering breach is timeline-worthy — it is the durable record that survives
