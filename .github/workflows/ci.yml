@@ -1878,6 +1878,10 @@ jobs:
       # did.
       - name: Creating, deleting, testing, or editing an integration refreshes its own tiles
         run: npx tsx tests/integrations-stats-invalidation.test.ts
+      # The Detection Rules page listed six enabled, seeded rules that no engine
+      # evaluates, with no word that they examine no event.
+      - name: The Detection Rules page says that nothing evaluates what it stores
+        run: npx tsx tests/detection-rules-page-says-nothing-runs-them.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service
