@@ -6764,6 +6764,16 @@ npm run dev            # hot-reload dev server on http://localhost:5000
 
 Before you push: `npm run lint` checks the files you changed (type-aware ESLint, no formatting rules) and `npm run lint:ratchet` is the CI gate — no rule and no file may gain a finding over the committed baseline. See **[CONTRIBUTING.md → Linting](CONTRIBUTING.md#linting)**.
 
+Three more gates meet a push before any test does, and each is cheap to run first:
+
+| Gate | Where it runs | What it refuses |
+|---|---|---|
+| Secret scan | `.github/workflows/security-scan.yml`, every push and PR on any branch | A credential in **any** commit of the push, not just the tree — `.gitleaks.toml` allowlists the intentional test corpora and `.gitleaksignore` pins the reviewed placeholders, so a new hit is a real one. |
+| SAST | same workflow | An ERROR-severity semgrep finding from the Node, Express, TypeScript and secrets rulesets (a tainted SQL string, a shell built from a request field, a hard-coded key). |
+| Every test runs somewhere | first steps of `security-gate` in `ci.yml` | A `tests/*.test.ts` file that no CI lane names. It used to be possible to add a test, watch CI go green, and have it never execute; now the build fails and says which file. |
+
+A new test is reached one of three ways — a workflow step names it, the `unwired-gates` lane runs everything no step names, or `destructive-gates` runs the files that DROP core tables — and the gate fails the build, naming the file, when one lands in none of them or in more than one.
+
 Two more `.env` settings matter on a **from-source** install, because `install.sh`
 normally handles both and a `git clone` does not:
 
@@ -8328,6 +8338,7 @@ is honest — and the docs say so in the same words.
 - **Agent Inline Prevention (gated, detect-only default)** — Pre-detection rules carry an optional `response` field (`block`/`kill`/`quarantine`) resolved through a hard-gated `resolveEnforcement` that **defaults to detect-only** — a rule's prevention action is honored only when the agent is explicitly run in a prevention mode (`EXSIEM_PREVENTION_MODE`). The enforcement decision is stamped into event metadata so the server sees exactly what would have (or did) fire. Read-only LSM-BPF/minifilter enforcement remains a separate gated phase; detection is unchanged when prevention is off
 - **On-Device Sequence Correlation** — The endpoint pre-detection engine correlates **ordered multi-step sequences** (e.g. "encoded PowerShell → outbound to :4444 on the same pid") joined by a shared entity key (pid/user/ip) within a bounded window — a pure, ReDoS-guarded state machine with bounded per-key state that survives across evals and fires join-isolated, exactly once. Multi-stage attacks are caught **on the endpoint, offline**, without a server round-trip or a brittle free-text correlation rule
 - **Community Feed Honesty** — The Community Threat Network's seeded/simulated IOCs are now explicitly flagged (`is_simulated`) end-to-end — in the schema, the sync path, and the feed API/response — so an analyst can always distinguish simulated demo intelligence from real shared indicators (`COMMUNITY_SIMULATE_FEED`)
+- **Proven on every push** — CI does not trust the install documents, it runs them. The `container-install-smoke` job builds both stages of `deploy/Dockerfile` from a clean context, checks the shipped `deploy/nginx.conf` parses under the image the stack ships, brings the documented Compose stack up on an empty volume with only the two required secrets, waits for the migration service to exit 0 and the app to answer `/api/health`, then proves first-run **through the bundled nginx**: a fresh stack reports `firstInstall` and the single-use bootstrap token banner is readable in `docker compose logs`, the only place a Compose operator can read it. The browser journey through that same nginx config (register → ingest → offense) runs in `http-integration`. Every push and pull request on any branch is also scanned for leaked secrets (gitleaks, every commit) and for ERROR-severity SAST findings (semgrep: Node, Express, TypeScript and secrets rulesets) in the `security-scan` workflow, and a test file that no CI lane runs fails the build before anything else does — a green tick over a test nobody executed is the defect that gate exists to make impossible.
 
 ---
 
