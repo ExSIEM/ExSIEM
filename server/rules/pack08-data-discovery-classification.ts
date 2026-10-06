@@ -275,7 +275,35 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects unusually high volume of HTTPS POST requests to a single external IP, possible exfil.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HTTPS.*POST.*high.*volume.*external|HTTP.*POST.*exfil.*external.*IP|high.*volume.*POST.*same.*external|HTTPS.*data.*upload.*single.*IP|POST.*request.*volume.*external.*spike)" },
+      // THE SAME DEFECT AS THE PER-USER VOLUME RULE, in a different pack: a threshold
+      // of 100 per destination, in front of a pattern that required the proxy to have
+      // already called the volume high, a spike, or an exfiltration. A proxy writes
+      // ONE LINE PER REQUEST. Measured, both real records reached nothing:
+      //
+      //   squid    TCP_TUNNEL/200 8421 POST https://cdn-telemetry.example:443/upload
+      //              HIER_DIRECT/203.0.113.50
+      //   zscaler  action=Allowed url="https://files.example/upload" method=POST
+      //              reqsize=2097152 dstip=198.51.100.44
+      //
+      // The pattern now matches one POST, which is what the counter needs a hundred
+      // of, and the alert fires on the shape that matters: a hundred uploads to one
+      // destination inside the window, grouped by that destination.
+      //
+      // THE BARE ACCESS-LOG BRANCH WAS REMOVED AFTER THE PROBE. A first version also
+      // read `"POST /path HTTP/1.1"`, which is the shape a WEB SERVER writes for a
+      // request arriving AT us — and measured, that made an inbound WordPress exploit
+      // attempt (`"POST /wp-admin/admin-ajax.php?action=duplicator_download&file=
+      // ../../../../wp-config.php" 200`) count toward an EGRESS rule. Somebody
+      // attacking the website is not the website uploading data. What distinguishes an
+      // egress record is that it names a destination the request is going TO: a URL
+      // with a scheme, or an explicit method field beside one. The W3C/IIS proxy
+      // spelling `cs-method POST` stays, because that is a forward-proxy log.
+      { field: "message", operator: "regex", value: "(?i)(\\bPOST\\b[^\\n]{0,80}https?://|method[\"'=:\\s]{1,4}\"?POST\\b|cs-method[\\s=]{1,3}POST|\\bPUT\\b[^\\n]{0,80}https?://)" },
+      // Not a POST to our own estate, and not the browser noise that is a POST in
+      // name only. An internal destination is not an egress, and a telemetry or
+      // update endpoint posting all day is a tuning decision rather than a finding —
+      // which is what the policy bucket in the false-positive corpus is for.
+      { field: "message", operator: "not_regex", value: "(?i)(https?://(?:10\\.|127\\.|192\\.168\\.|172\\.(?:1[6-9]|2\\d|3[01])\\.|localhost|[^\\n/]{0,40}\\.internal\\b|[^\\n/]{0,40}\\.local\\b)|\\b(?:ocsp|crl|safebrowsing|telemetry\\.microsoft|windowsupdate|login\\.microsoftonline)\\b|\\bbeacon\\.gif\\b|/csp-report\\b)" },
     ],
     ruleLogic: { threshold: 100, groupBy: "dst_ip" },
     timeWindowMinutes: 10,

@@ -149,10 +149,8 @@
     "wantSourceIp": "10.0.0.15",
     "wantFields": {
       "category": "*",
-      "action": "*",
       "destinationIp": "*",
-      "port": "*"
-    }
+      "port": "*", "httpMethod": "*"}
   },
   {
     "label": "zeek-ssl-tsv",

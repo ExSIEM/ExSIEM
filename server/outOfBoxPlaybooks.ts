@@ -4222,7 +4222,12 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "network_investigation",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["DNS Tunneling Detected", "Protocol Running on Non-Standard Port", "Beaconing", "Anomalous Data Transfer Volume", "Tor Network"],
+      // "Anomalous Data Transfer Volume" named the alert title of a rule withdrawn in
+      // this release — it waited for a UEBA verdict this product does not compute — so
+      // the binding named a title nothing produces, and gate 868 caught it. The
+      // surviving volumetric rule's title is "Abnormal Data Access Volume Detected".
+      // "Beaconing" still matches four C2 titles and is left alone.
+      ruleNames: ["DNS Tunneling Detected", "Protocol Running on Non-Standard Port", "Beaconing", "Abnormal Data Access Volume", "Tor Network"],
       alertSeverities: ["critical", "high", "medium"],
     },
     priority: 7,

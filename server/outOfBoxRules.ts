@@ -136,6 +136,29 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1369.0 ─────────────────────────────────────────────────────────────
+  // TWO WITHDRAWALS from the volumetric family, where four rules shared one defect:
+  // a threshold rule whose PATTERN demanded the conclusion the threshold exists to
+  // compute. A product that can say "volume anomaly" has already done the counting,
+  // which is exactly when the threshold is unnecessary — so each rule could only fire
+  // on records that made it redundant, and on the ordinary records it was built for it
+  // fired on nothing. Two of the four were fixed to count real records; these two
+  // could not be.
+  //
+  // "Anomalous Data Transfer Volume for User" waited for a UEBA verdict at threshold 1.
+  // This product computes no per-user baseline and no customer telemetry carries one,
+  // so the premise existed on neither side. The counting it was reaching for is done
+  // by `Abnormal Data Access Volume by User`, fixed in this release.
+  "Anomalous Data Transfer Volume for User": null,
+  // "Low-Volume Periodic Beaconing" is a LIMIT rather than a defect. The finding is
+  // interval regularity — a beacon is recognised by connections arriving every n
+  // seconds, not by how many — and this engine evaluates a window and a count with no
+  // inter-arrival analysis. Its own pivots said so: `groupBy dst_ip, uniqueField
+  // src_ip, threshold 5` is "five of our hosts talked to the same outside address",
+  // which describes Microsoft Update. Deliberately NOT replaced with a loosened
+  // version: coverage for this technique stays with the rules that read a NAMED
+  // indicator rather than a rhythm.
+  "Low-Volume Periodic Beaconing": null,
   // ── 2.1367.0 ─────────────────────────────────────────────────────────────
   // THREE WITHDRAWALS from the phishing-delivery family, all measured against nine
   // real mail-gateway records before anything was touched.

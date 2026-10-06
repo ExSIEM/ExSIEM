@@ -3,6 +3,124 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1371.0] - 2026-10-06
+
+### Fixed
+
+- **Four rules shared one structural defect, and it is worth naming as a class rather
+  than four times as a coincidence: each was a THRESHOLD rule whose pattern demanded
+  the conclusion the threshold exists to compute.** "Volume spike", "above baseline",
+  "high volume POST to the same external IP", "beaconing detected" — a product that
+  can say any of those has already done the counting, which is exactly when a
+  threshold is unnecessary. So each rule could fire only on records that made it
+  redundant, and on the ordinary records it was built for it fired on nothing.
+  Measured, all four reached nothing on real proxy, firewall and file-audit lines.
+
+- **Two now count what they were built to count.** `Abnormal Data Access Volume by
+  User` matches one file being read — `type=PATH name="/srv/share/customers/
+  row_0441.pdf" comm="smbd"` — and its threshold of 100 per user does the detecting;
+  a hundred files opened by one person inside the window is the shape of a mass copy
+  off a file share. `High Volume of HTTPS POST to Single External IP` matches one
+  upload, and counts a hundred per destination. The backup agent is excluded from the
+  first, because it reads every file there is; internal destinations are excluded from
+  the second, because an internal POST is not an egress.
+
+- **Two could not be fixed and are withdrawn.** `Anomalous Data Transfer Volume for
+  User` waited for a UEBA verdict at threshold 1, and this product computes no
+  per-user baseline while no customer telemetry carries one — the premise existed on
+  neither side. `Low-Volume Periodic Beaconing` is a **limit rather than a defect**:
+  the finding is interval regularity, this engine evaluates a window and a count with
+  no inter-arrival analysis, and its own pivots gave it away — `groupBy dst_ip,
+  uniqueField src_ip, threshold 5` is "five of our hosts talked to the same outside
+  address", which describes Microsoft Update. Deliberately not replaced with a
+  loosened version: coverage for that technique stays with the rules that read a
+  **named** indicator rather than a rhythm.
+
+- **The network's blueprint was leaving the building unread.** `Network Device Config
+  Backup Exfiltration` asked the device to agree the copy was unauthorised. A router
+  logs the command it ran: `%SYS-6-CFG_COPY: copy running-config
+  tftp://203.0.113.9/rtr1-config by admin` — one line containing the SNMP community
+  strings, the VPN pre-shared keys, the ACLs and a password hash per local account,
+  and for a small business the most valuable file on the network. It reached nothing.
+  The rule reads the command and the destination now, and the nightly backup to the
+  estate's own server is excluded by address class — RFC1918, CGNAT, loopback and
+  link-local — because a rule that alerts on that is one somebody mutes in week one.
+
+- **`WordPress/CMS Plugin Exploitation` needed the web server to name the exploit.**
+  nginx logs a request line, a status and a user agent; it does not classify. Both
+  real exploit records were read by the generic web rules and neither by the rule
+  named for this — which matters, because a generic alert cannot say *"update or
+  remove a plugin"*, and that is the sentence a small business can act on. It reads
+  the two WordPress attack surfaces (a path under `/wp-content/plugins/` and the
+  `admin-ajax.php` action endpoint) beside an exploitation marker.
+
+### Three things the measurements caught in my own work
+
+**A false-positive cannon, caught by a decoy before release.** A first version of the
+WordPress marker list included `\.(?:php|phtml|phar)\?[^\n]{0,10}=`, which matches any
+PHP endpoint with a query parameter — that is every WordPress AJAX call ever made.
+Measured on `POST /wp-admin/admin-ajax.php?action=woocommerce_get_refreshed_fragments
+200`, the commonest request on any WooCommerce site, the rule fired. Removed, and a PHP
+file under `/wp-content/uploads/` replaces it as a marker: narrow, and a finding on its
+own, since WordPress never puts executable PHP there.
+
+**An inbound attack counted as an outbound egress.** A first version of the POST
+pattern also read `"POST /path HTTP/1.1"`, which is the shape a *web server* writes for
+a request arriving at us — so an inbound WordPress exploit attempt counted toward the
+exfiltration rule. Somebody attacking the website is not the website uploading data.
+
+**And a pre-existing false positive the 404 decoy exposed.** `Web Shell Upload or
+Access Detected` fired on `GET /wp-content/plugins/revslider/temp/update_extract/
+revslider/shell.php 404` — a hundred times out of a hundred in the corpus. The server
+answered **not found**: there is no shell. Scanners spray those paths at every
+WordPress site continuously, so that was the commonest way the rule would fire in the
+field and every one of them was wrong. A 404 is excluded now, and the exclusion had to
+be written against the **composed message** rather than the access log: a negation
+reads the trusted field and never the widened surface that includes the raw record, on
+purpose, so vendor-controlled content cannot satisfy an exclusion and suppress an
+alert. The first version, written against `HTTP/1.1" 404 162`, matched nothing and the
+404 still fired.
+
+### Measured
+
+Efficacy 1436 → **1441/1441**. False positives **0.00%** over 96,100 clean events — by
+way of 0.10%, which was the web-shell defect above. Threshold-bench FPs **0**, which is
+the number that matters most this release, since two rules now count ordinary records.
+Multiplicity **1.39** at coverage **1306**. Prose chains **306 → 300**. PROVEN 770 →
+**774**; high-severity UNTESTED debt 364 → **358**.
+
+New gate **927**, and **fourteen** mutations shown red and restored — three only after
+the gate was corrected, and one of those three because my own mutation escaping had
+silently restored a branch that matched nothing, so the pass was green for a reason
+that had nothing to do with the gate.
+
+## [2.1370.0] - 2026-10-06
+
+### Fixed
+
+- **The source port.** 61 of the 3,255 corpus records name a source port in their own line, across 23 parsers, and `source.port` reached storage on 9 — the nine whose parser happens to emit `fields.sourcePort`, which the normalizer already routes to the column. The flat parser result carries one port column and gives it to the destination, so every other parser dropped it. Backfilled at the one post-parse place, over the seven spellings the corpus carries, with the same `safePort` guard the destination column uses: `source.port` 9 → 70, each value verified against its own raw line.
+- **Route53 Resolver stored its source port as the destination port.** That record names no destination port at all, so the stored event claimed a DNS query to an ephemeral port that was never a destination — a filter for `destination.port = 53` missed it. Moved to the column that means it.
+- **`event.outcome` is a closed vocabulary and held a verdict.** Ten parsers wrote `outcome: "blocked"`, which answers neither half of "did it succeed"; all twelve records already carry `action: "block"`, and nothing anywhere read the outcome field for that value. Two more held `okx1`/`remediatedx1`, suffixes that defeated the anchored refusals. Now a pass-list: the column's values are exactly `success` and `failure`, in one spelling each.
+- **An NTSTATUS was stored as an HTTP response status.** A Windows 4776 credential-validation record sends `Status: "0xC000006A"`, and the bare `statusCode` ingest spelling put 3221225578 in the HTTP status column of an event that made no HTTP request. Range-guarded at the read site, so every web parser's spelling keeps working; the code stays verbatim in `labels.statusCode`.
+- **CEF named both peers and neither reached a hostname column.** `shost`/`dhost` survived only as untyped residual labels, one key-name away from `source.domain`/`destination.domain` — so a WAF record whose destination host is `malware.example.com` could not be found by filtering on the destination. Shape-guarded, because products send a MAC or an IP in those keys.
+
+### Added
+
+- `tests/both-ends-of-a-connection-reach-their-own-column.test.ts` reads the corpus both ways: every source port a line names must reach the column, and no destination port may hold a source port its line never stated.
+- `tests/a-typed-column-holds-a-value-of-its-type.test.ts` grew three sections (187 assertions) for the outcome vocabulary, the status range and the CEF peer-host shape guard.
+
+## [2.1369.0] - 2026-10-06
+
+### Fixed
+
+- `normalizeAction` refused three shapes that are not verdicts: a bare number (seven parsers were sending a case id, an HTTP status or a numeric code into the action column), a serialiser artifact (`{}`, `[]`, `[object Object]`, `(none)`, `..`), and an HTTP request method (`GET`, `POST`, `PUT`, `HEAD`, `PATCH`, `OPTIONS`, `TRACE`). `DELETE` and `CONNECT` are kept — four records state them as real verdicts.
+- Eleven records whose action column held a number now fall back to the verdict their own line states (`action=blocked`), instead of storing `9001`, `200` or `7`.
+- The HTTP method now reaches `http.request.method` from the two lanes that had nowhere else to put it: `zeek-http` and `cloudflare` set `fields.httpMethod`, so the verb survives without squatting in the verdict column.
+
+### Added
+
+- `tests/a-typed-column-holds-a-value-of-its-type.test.ts` grew four sections (148 assertions) pinning each refusal against the corpus, including the method-bearing Zeek and Cloudflare records read through the real parser.
+
 ## [2.1368.0] - 2026-10-06
 
 ### Fixed

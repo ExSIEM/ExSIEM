@@ -710,6 +710,39 @@ export function _extSyslogBody(line: string): string {
 const _OUTCOME_LIFECYCLE = /^(?:open|opened|new|active|reopened|closed|resolved|finished|complete|completed|in[-_ ]?progress|pending|dismissed|suppressed|at[-_]?risk|atrisk|remediated|confirmed|unresolved)$/i;
 const _OUTCOME_REMEDIATION = /^(?:quarantine|quarantined|remove|removed|clean|cleaned|delete|deleted|restore|restored|no[-_ ]?action|not[-_ ]?remediated)$/i;
 
+/**
+ * And the column is CLOSED, which the two tiers above do not enforce.
+ *
+ * Its own definition in the field catalogue is "whether the action succeeded or
+ * failed, where the source says so explicitly", and ECS closes `event.outcome`
+ * to success / failure / unknown — of which this house already discards
+ * `unknown` as carrying no information. Anything else stored here is a value the
+ * column cannot mean, and the corpus held three such values on fourteen
+ * records.
+ *
+ * Twelve of them were `blocked`, written literally by ten parsers. The
+ * paragraph above is right that moving it to success or to failure asserts an
+ * interpretation the record does not make — and that is precisely why it does
+ * not belong in this column: where the record does not say whether the attempt
+ * succeeded, the column has no answer, and an empty field says so honestly.
+ * That is the same conclusion `_deriveOutcome` reaches below for the same case,
+ * refusing to derive any outcome from a firewall deny. Nothing is lost by
+ * refusing it here: every one of the twelve also carries `action: "block"`,
+ * which is where EXNORM puts "the verdict the action column carries", the raw
+ * line is stored whole, and no reader anywhere compares this field to
+ * `"blocked"` — the writes were write-only.
+ *
+ * The other two held `okx1` and `remediatedx1`. An anchored refusal list is
+ * defeated by a suffix; a pass-list is not, which is the shape used here.
+ *
+ * The pass-list is deliberately only `success`/`failure` and their inflections.
+ * Mapping `allowed` or `granted` up to `success` would be the same assertion as
+ * mapping `blocked` down to `failure`, and no corpus record states either, so
+ * there is nothing to calibrate such a reading against.
+ */
+const _OUTCOME_SUCCESS = /^(?:success|succeeded|successful)$/i;
+const _OUTCOME_FAILURE = /^(?:failure|failed|fail)$/i;
+
 export function normalizeOutcomeFields(fields: Record<string, any> | undefined): Record<string, any> | undefined {
   if (!fields || typeof fields !== "object") return fields;
   const v = fields.outcome;
@@ -727,7 +760,15 @@ export function normalizeOutcomeFields(fields: Record<string, any> | undefined):
     if (out.remediationAction === undefined) out.remediationAction = t;
     return out;
   }
-  return fields;
+  if (_OUTCOME_SUCCESS.test(t)) {
+    // One spelling, so the column can be grouped: a vendor's `Success` and
+    // another's `success` are not two outcomes.
+    return t === "success" ? fields : { ...fields, outcome: "success" };
+  }
+  if (_OUTCOME_FAILURE.test(t)) return t === "failure" ? fields : { ...fields, outcome: "failure" };
+  const out = { ...fields };
+  delete out.outcome;
+  return out;
 }
 
 /**
@@ -817,6 +858,37 @@ export function normalizeAction(action: unknown): string | undefined {
   // "none"/"noaction" are deliberately NOT here — those mean the product
   // considered the event and took no action, which is an outcome.
   if (/^(?:unknown|unspecified|undefined|null|nil|n\/?a|not.?applicable|-{1,3}|\?+)$/.test(a)) return undefined;
+  // …and the three shapes that are not a verdict at all, measured over the
+  // corpus's 188 distinct action values.
+  //
+  // A NUMBER. Seven parsers put one in this column — Trivy and Defender for
+  // Cloud `9001`, Puppet, Siemplify, Tekton and Entra ID `200`, cosign `7`. The
+  // library already made this argument for LEEF's numeric EventID, in its own
+  // words: "a PURELY NUMERIC EventID is an identifier, not a verdict.
+  // `action="41"` matches no rule and, being per-event, gives the outcome
+  // column unbounded cardinality." The same is true whichever field the number
+  // came from, so it is refused at the chokepoint every parser's action passes
+  // through rather than one parser at a time. The number stays in the message
+  // and the raw line.
+  if (/^[-+]?\d+(?:\.\d+)?$/.test(a)) return undefined;
+  // A SERIALISER ARTIFACT. What a producer writes when there was no value:
+  // `{}`, `[]`, `[object Object]`, an ellipsis, a bracketed placeholder. The
+  // guard above covers the WORDS a vendor writes for "no action" and not these.
+  if (/^(?:\{\}|\[\]|\[object object\]|\.{2,}|\(none\)|<none>|not_available|""|'')$/.test(a)) return undefined;
+  // AN HTTP METHOD. A method says what was requested, not whether it was
+  // allowed, and it has a column that means it — `fields.httpMethod`, which
+  // the two corpus parsers emitting `action=GET` already fill, so the action
+  // column was holding a duplicate of a value that is not a verdict.
+  //
+  // DELETE and CONNECT are deliberately NOT in this list, and the blast radius
+  // is what said so. Both are real verbs: broadcom-email-syslog reports
+  // `delete` as what it did to a message (nine parsers use it), and `connect`
+  // is in the allow-mapping below — refusing it took a legitimate `allow` off
+  // four records, a MQTT client connecting and Postgres, MySQL and osquery
+  // connections, and on the Oracle audit record the fallback then produced the
+  // literal `[7`. Refusing a genuine action to catch an HTTP one is the wrong
+  // trade; these two are left to the mapping that already understands them.
+  if (/^(?:get|post|put|head|patch|options|trace)$/.test(a)) return undefined;
   // `deliver` is an email-flow value in its own right (receive / deliver /
   // reject / process — exim, postfix and sendmail all emit it, and the parser
   // corpus pins it). a9a63e19 folded it into `allow` and the corpus went red
@@ -1787,6 +1859,34 @@ export const _SYSLOG_HOST_5424 =
   /^<\d{1,3}>1\s+\S+\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+\s+\S+\s+\S+/;
 export const _SYSLOG_HOST_ISO =
   /^(?:<\d{1,3}>)?\s*\d{4}-\d{2}-\d{2}[T ][\d:.]{8,26}(?:Z|[+-]\d{2}:?\d{2})?\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+?(?:\[\d+\])?:\s/;
+
+/**
+ * The SOURCE port, as the record spells it.
+ *
+ * A connection is a five-tuple and the house stored four of it. The flat parser
+ * result carries ONE port column and it is the destination — pack01-cef records
+ * that choice outright ("`spt`/`sourcePort` is deliberately still absent: the
+ * schema carries ONE port and it is the destination") — so a parser that reads
+ * the source port has nowhere to put it and drops it.
+ *
+ * The STORED schema has both: `source.port` is a first-class ExNorm field
+ * (`src_port`, integer, network_traffic) with a full ingest list. Of the 3,255
+ * corpus records, 61 name a source port in their own line across 23 parsers,
+ * and the column was populated on 9 — the nine whose parser happens to emit
+ * `fields.sourcePort`, which the normalizer's field passthrough already routes
+ * to the column for free. So the column works and nobody filled it: the
+ * ephemeral port that identifies which process owned a connection, and the
+ * half of a NAT pivot that says which inside host a translation belonged to,
+ * were searchable only as raw text.
+ *
+ * All seven spellings below occur in the corpus (`src_port` 22, `spt` 12,
+ * `srcport` 12, iptables' uppercase `SPT` 8, `s_port` 3, `sport` 3,
+ * `source_port` 1). The leading boundary is what keeps `transport=tcp` and
+ * `dsport=443` out — in both the candidate is preceded by a letter, not by
+ * whitespace, a comma, a brace or a quote.
+ */
+export const _RAW_SOURCE_PORT =
+  /(?:^|[\s,{"])(?:spt|SPT|src_port|srcport|source_port|sourcePort|s_port|sport)"?\s*[=:]\s*"?(\d{1,5})\b/;
 
 /**
  * The machine that EMITTED the line.

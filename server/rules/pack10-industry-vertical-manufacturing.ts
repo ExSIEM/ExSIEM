@@ -1160,7 +1160,25 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects when a user accesses significantly more data than their historical baseline, indicating possible insider threat or account compromise.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(data.*access.*volume.*spike|user.*data.*access.*anomaly|bulk.*file.*access.*user.*anomaly|unusual.*data.*download.*user|user.*accessed.*records.*excessive|data.*access.*baseline.*exceeded)" },
+      // THE THRESHOLD IS THE DETECTOR, AND THE PATTERN WAS ASKING FOR ITS ANSWER.
+      // This is a threshold rule: 100 events per user in the window. Every branch of
+      // the old pattern then required the LOG to say the volume was already a spike,
+      // an anomaly, excessive or above baseline — and a product that can say that has
+      // done the counting itself, which is precisely when the threshold is not needed.
+      // So the rule could only fire on records that made it redundant, and on the
+      // ordinary ones it is built for it fired on nothing. Measured: an auditd PATH
+      // record for a file read off a share — `type=PATH name="/srv/share/customers/
+      // row_0441.pdf" nametype=NORMAL uid=1001 comm="smbd"` — reached NOTHING.
+      //
+      // The pattern now matches one file being read, which is what the counter needs
+      // a hundred of. Grouping is by `user`, so a hundred files opened by one person
+      // inside the window is the finding — the shape of a mass copy off a file share,
+      // which is how a departing employee and a ransomware crew both start.
+      { field: "message", operator: "regex", value: "(?i)((?:type=PATH|type=OPEN)[^\\n]{0,120}name=|\\bsmbd?\\b[^\\n]{0,60}(?:open|read|get)|(?:file|object|blob|document)[\\s_-]?(?:read|open|download|access|get)\\b|\\bGetObject\\b|\\bFileAccessed\\b|\\bFileDownloaded\\b|EventID[\"'=:\\s]{1,4}462[34]\\b|\\baccessmask\\b)" },
+      // The records that are not a person reading a file: a backup or an indexer
+      // walking the share, and a WRITE rather than a read. Both would otherwise bury
+      // the finding, because a backup reads every file there is.
+      { field: "message", operator: "not_regex", value: "(?i)(\\b(?:backup|veeam|bacula|restic|borg|rsync|robocopy|tar|indexer|antivirus|defender|clamd|crowdstrike)\\b|\\bsvc_backup\\b|comm=\"(?:rsync|tar|gzip|clamd|freshclam)\"|accessmask[\"'=:\\s]{1,4}0x2\\b|\\bWRITE_DATA\\b)" },
     ],
     ruleLogic: { threshold: 100, groupBy: "user" },
     timeWindowMinutes: 60,
