@@ -919,7 +919,44 @@ func Parse(line string) *ParsedLog {
 	if p != nil && len(p.Message) > maxMessageBytes {
 		p.Message = capUTF8(p.Message, maxMessageBytes)
 	}
+	applyIdentityHygiene(p)
 	return p
+}
+
+// reDomainQualified mirrors DOMAIN_QUALIFIED in server/parsers/identityHygiene.ts:
+// a NetBIOS/AD domain (letters, digits, `._-`, one optional interior space),
+// one backslash, then the account.
+var reDomainQualified = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]{0,30}(?: [A-Za-z0-9._-]{1,30})?)\\([^\\]+)$`)
+
+// applyIdentityHygiene mirrors applyIdentityHygiene() in
+// server/parsers/identityHygiene.ts, which runs once at the END of Node's
+// parseLogLine: a domain-qualified principal is split so `user` carries the
+// account and the domain travels alongside it as userDomain. Node has done this
+// since the CORP\mallory fix (one person was two grouping keys — a threshold
+// rule counting events per account never reached its threshold, and a search
+// for the account returned half its activity). The Go lane kept emitting
+// `CORP\mallory`, so a line Go claimed and a line Node parsed filed the same
+// person under different keys — exactly the split the Node fix removed — and
+// the Go↔Node parity harness reported it as 13 identity mis-claims.
+func applyIdentityHygiene(p *ParsedLog) {
+	if p == nil || p.User == "" {
+		return
+	}
+	m := reDomainQualified.FindStringSubmatch(p.User)
+	if m == nil {
+		return
+	}
+	name := strings.TrimSpace(m[2])
+	if name == "" {
+		return
+	}
+	p.User = name
+	if p.Fields == nil {
+		p.Fields = map[string]string{}
+	}
+	if _, ok := p.Fields["userDomain"]; !ok {
+		p.Fields["userDomain"] = m[1]
+	}
 }
 
 func parseUncapped(line string) *ParsedLog {
