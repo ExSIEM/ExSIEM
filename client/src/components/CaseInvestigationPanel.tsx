@@ -18,6 +18,7 @@
  * and the containment action: each one click, without leaving the case.
  */
 import { useState } from "react";
+import { useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -25,9 +26,10 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { copyText } from "@/lib/copyText";
 import { apiJson } from "@/lib/queryClient";
+import { logSearchHref } from "@/lib/observables";
 import {
   Loader2, Ban, ServerCrash, UserX,
-  Sparkles, CircleAlert, CircleCheck, Fingerprint, Copy,
+  Sparkles, CircleAlert, CircleCheck, Fingerprint, Copy, Search,
 } from "lucide-react";
 
 interface Artifact {
@@ -87,6 +89,7 @@ export function CaseInvestigationPanel({
 }: { caseId: string; offenseId?: string | null; tenantSeverity?: string }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [, setLocation] = useLocation();
   const [enriched, setEnriched] = useState<Record<string, Enrichment>>({});
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -218,6 +221,18 @@ export function CaseInvestigationPanel({
                       )}
 
                       <div className="ml-auto flex shrink-0 items-center gap-1">
+                        {/* The question every artifact raises — what else did this
+                            do? — used to be a copy, a page change and a paste. The
+                            search carries the case, so a hit attaches back to it. */}
+                        <Button
+                          size="sm" variant="ghost" className="h-7 px-2 text-xs"
+                          data-testid="artifact-search"
+                          onClick={() => setLocation(logSearchHref(a.value, caseId))}
+                          title="Search the logs for this value (results can be attached to this case)"
+                        >
+                          <Search className="h-3.5 w-3.5" />
+                          <span className="ml-1">Search logs</span>
+                        </Button>
                         <Button
                           size="sm" variant="ghost" className="h-7 px-2 text-xs"
                           data-testid="artifact-enrich"

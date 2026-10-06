@@ -1890,6 +1890,9 @@ jobs:
       # dialog carried the previous case's disposition and notes onto it.
       - name: Opening a different case or offense is a new page, not the old one re-pointed
         run: npx tsx tests/case-page-remounts-per-case.test.ts
+      # Artifacts offered Enrich/Block/Copy and no search; the offense IOC list stopped at ten while its badge counted all.
+      - name: Every artifact pivots into Log Search, and the offense IOC list can show them all
+        run: npx tsx tests/artifacts-pivot-to-log-search.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

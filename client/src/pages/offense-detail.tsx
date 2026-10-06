@@ -82,6 +82,7 @@ import {
   ChevronUp,
   Plus,
   Activity,
+  Search,
   Network,
   Server,
   FileText,
@@ -1233,13 +1234,20 @@ function getArtifactIcon(type: string) {
   }
 }
 
+const IOC_PREVIEW = 10;
+
 function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
   const [copied, setCopied] = useState<string | null>(null);
+  // The card's badge counted every artifact while the list stopped at ten
+  // with nothing saying so; the rest were unreachable from the page.
+  const [showAll, setShowAll] = useState(false);
+  const [, setLocation] = useLocation();
 
   const sorted = useMemo(
-    () => [...artifacts].sort((a, b) => b.confidence - a.confidence).slice(0, 10),
+    () => [...artifacts].sort((a, b) => b.confidence - a.confidence),
     [artifacts]
   );
+  const shown = showAll ? sorted : sorted.slice(0, IOC_PREVIEW);
 
   const handleCopy = useCallback(async (value: string, id: string) => {
     // The check-mark is a claim — only show it when the write succeeded.
@@ -1260,7 +1268,7 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
   return (
     <ScrollArea className="h-[320px]">
       <div className="space-y-2 pr-2">
-        {sorted.map((art) => {
+        {shown.map((art) => {
           const Icon = getArtifactIcon(art.artifactType);
           // confidence is already an integer 0–100 (not a 0–1 fraction); the *100
           // rendered "5000%" and pinned the progress bar. (offenses.tsx renders it
@@ -1308,9 +1316,29 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
                   <Copy className="h-3.5 w-3.5 text-muted-foreground" />
                 )}
               </div>
+              {/* The row's click copies; this searches the logs for the value. */}
+              <button
+                type="button"
+                className="flex-shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={(e) => { e.stopPropagation(); setLocation(logSearchHref(art.value)); }}
+                aria-label={`Search the logs for ${art.value}`}
+                title="Search the logs for this value"
+                data-testid="ioc-search"
+              >
+                <Search className="h-3.5 w-3.5" />
+              </button>
             </div>
           );
         })}
+        {sorted.length > IOC_PREVIEW && (
+          <Button
+            variant="ghost" size="sm" className="w-full text-xs"
+            onClick={() => setShowAll((v) => !v)}
+            data-testid="ioc-show-all"
+          >
+            {showAll ? `Show the top ${IOC_PREVIEW}` : `Show all ${sorted.length}`}
+          </Button>
+        )}
       </div>
     </ScrollArea>
   );
@@ -2541,7 +2569,7 @@ export default function OffenseDetail() {
                   the same addresses, hashes and domains, and until this existed
                   the palette was the only way to get any of them into a search. */}
               <ObservablePivots
-                sources={[offense.title, offense.description, offense.impactAssessment]}
+                sources={[offense.title, offense.description, offense.impactAssessment, offense.sourceIp, ...artifacts.map((a) => a.value)]}
                 className="bg-card border-border"
               />
 

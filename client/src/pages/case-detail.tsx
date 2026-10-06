@@ -1251,6 +1251,15 @@ export default function CaseDetailPage() {
     enabled: !!caseData?.offenseId,
   });
 
+  // The offense's artifacts, for the Observables panel — the same key the
+  // Artifacts panel fetches under, so this is the cached list, not a second
+  // request. An address recorded as an artifact used to be pivotable only
+  // when the case's own prose happened to repeat it.
+  const { data: linkedArtifacts = [] } = useQuery<Array<{ value: string }>>({
+    queryKey: [`/api/offense-artifacts?offenseId=${caseData?.offenseId}`],
+    enabled: !!caseData?.offenseId,
+  });
+
   const { data: soarRuns = [], isLoading: soarLoading } = useQuery<SoarRun[]>({
     queryKey: [`/api/cases/${caseId}/soar`],
     queryFn: () => apiJson<SoarRun[]>(`/api/cases/${caseId}/soar`),
@@ -1748,6 +1757,7 @@ export default function CaseDetailPage() {
                   caseData.title,
                   caseData.description,
                   ...(caseData.evidence ?? []).flatMap((e) => [e.title, e.description, e.content]),
+                  ...linkedArtifacts.map((a) => a.value),
                 ]}
               />
 
