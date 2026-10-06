@@ -138,6 +138,11 @@ overrides:
   body-parser: ^1.20.6
   # GHSA-x5fp-wj9c-mxmx / GHSA-4mjr-xmp4-gh2g: express 4.22 still pins qs ~6.15.1.
   qs: ^6.16.0
+  # GHSA-jqcg-44mw-7w3h: express 4.22 asks for proxy-addr ~2.0.7, and 2.0.7 lets an
+  # IPv4-mapped IPv6 peer spoof its way inside a `trust proxy` subnet. 2.0.8
+  # (2026-09-15) is inside the tilde range; the pin keeps a re-resolution from
+  # sliding back. The same pin sits in package.json "overrides" for npm.
+  proxy-addr: ^2.0.8
   # ── Release-age pins (B52-INST-001) ───────────────────────────────────────
   # read-cache 1.0.0 shipped in 2016 and the package then sat untouched for over
   # ten years; 1.0.1 and 1.0.2 both appeared on 2026-08-19, four hours apart, and

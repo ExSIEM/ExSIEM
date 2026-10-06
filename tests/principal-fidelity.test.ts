@@ -67,6 +67,10 @@ async function main() {
     return l ? (parseLogLine as any)(l) : null;
   };
 
+  // Identity hygiene (server/parsers/identityHygiene.ts) splits a qualified
+  // principal at ingest: `CORP\\svc_deploy` is `user: "svc_deploy"` with the
+  // directory in `fields.userDomain`. The principal is still named — in two
+  // halves, so that it is ONE grouping key across every product that reports it.
   console.log("\n=== a record that names a principal yields one ===");
   {
     const scc: any = parse("gcp-scc-finding");
@@ -76,7 +80,7 @@ async function main() {
 
     const nx: any = parse("nxlog-windows-event");
     ok(nx?.parserUsed === "nxlog-windows-event", "the NXLog Windows event still routes to nxlog-windows-event");
-    ok(nx?.user === "CORP\\svc_deploy",
+    ok(nx?.user === "svc_deploy" && nx?.fields?.userDomain === "CORP",
       "NXLog's im_msvistalog FLATTENS event data onto the top level and the parser read `obj.EventData ?? {}` — so on the shape NXLog actually ships, a 4720 account-creation carried no account, no creator and no domain");
     ok(String(nx?.message).includes("svc_deploy"),
       "…and the message says which account was created, rather than just that one was");
@@ -88,14 +92,14 @@ async function main() {
       EventID: 4625, Channel: "Security", SourceName: "Microsoft-Windows-Security-Auditing",
       Hostname: "DC01", EventData: { TargetUserName: "jdoe", TargetDomainName: "CORP", IpAddress: "10.44.2.117" },
     }));
-    ok(nested?.user === "CORP\\jdoe" && nested?.sourceIp === "10.44.2.117",
+    ok(nested?.user === "jdoe" && nested?.fields?.userDomain === "CORP" && nested?.sourceIp === "10.44.2.117",
       "the NESTED EventData shape still parses — the top-level read is a fallback, so a shipper that does wrap its data is unaffected");
     const flat: any = (parseLogLine as any)(JSON.stringify({
       EventID: 4625, Channel: "Security", SourceName: "Microsoft-Windows-Security-Auditing",
       Hostname: "DC01", Message: "An account failed to log on",
       TargetUserName: "jdoe", TargetDomainName: "CORP", IpAddress: "10.44.2.117",
     }));
-    ok(flat?.user === "CORP\\jdoe" && flat?.sourceIp === "10.44.2.117",
+    ok(flat?.user === "jdoe" && flat?.fields?.userDomain === "CORP" && flat?.sourceIp === "10.44.2.117",
       "…and the FLATTENED shape now yields the same user and source IP");
   }
 
