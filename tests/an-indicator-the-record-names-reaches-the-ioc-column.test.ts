@@ -181,7 +181,7 @@ console.log("\nan indicator the record names reaches the ioc column\n");
     for (const c of arr) {
       const line = typeof c === "string" ? c : (c?.line ?? c?.raw ?? c?.input);
       if (typeof line !== "string") continue;
-      let p: any = null;
+      let p: any;
       try { p = parseLogLine(line); } catch { continue; }
       if (!p) continue;
       const got = new Set(iocsOf(p).map((x) => x.toLowerCase()));
