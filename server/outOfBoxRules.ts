@@ -136,6 +136,27 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1367.0 ─────────────────────────────────────────────────────────────
+  // THREE WITHDRAWALS from the phishing-delivery family, all measured against nine
+  // real mail-gateway records before anything was touched.
+  //
+  // "Reply-Chain Phishing Attack" and "Email Thread Hijacking Attack" were the same
+  // finding written twice, in the same shape — four and six wildcard prose chains,
+  // each waiting for a gateway to call a message a reply-chain hijack. Neither fired
+  // on either real record. The survivor keeps the name people search for and is
+  // rewritten onto the subject line and the authentication result.
+  "Reply-Chain Phishing Attack": null,
+  // "GenAI-Assisted Phishing Content Detected" asked a log to state that a message
+  // was written by a model. No gateway publishes that verdict because none can, and
+  // the one heuristic the rule named — "no typos" — describes most legitimate
+  // business mail. What is underneath is phishing, which several rules read on
+  // evidence that does exist.
+  "GenAI-Assisted Phishing Content Detected": null,
+  // "Spear Phishing with LinkedIn Reconnaissance" needed to know which social network
+  // the attacker read first. A mail gateway sees a message, this product ingests no
+  // LinkedIn telemetry, and whether a phish was researched is an attribution
+  // judgement made after the incident rather than a property of the event.
+  "Spear Phishing with LinkedIn Reconnaissance": null,
   // ── 2.1363.0 ─────────────────────────────────────────────────────────────
   // WITHDRAWN. "Harvest Now Decrypt Later (HNDL) Exfiltration" asked a log to
   // announce an adversary's intention and its time horizon — whether captured

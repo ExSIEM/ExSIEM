@@ -1568,21 +1568,17 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Threat Intelligence - Emerging Campaigns ──────────────────────────────
-  {
-    name: "GenAI-Assisted Phishing Content Detected",
-    description: "Detects phishing emails with characteristics of AI-generated content (flawless grammar, no typos).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AI.*generated.*phishing|LLM.*phish.*email.*detect|GenAI.*phishing.*no.*typo|AI.*assisted.*phish.*campaign|machine.*generated.*phishing.*email)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "source" },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "AI-Generated Phishing Email Campaign Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
-  },
+  // "GenAI-Assisted Phishing Content Detected" was WITHDRAWN here. Five wildcard
+  // prose chains asking a log to state that a message was WRITTEN BY A MODEL:
+  // `AI.*generated.*phishing`, `GenAI.*phishing.*no.*typo`,
+  // `machine.*generated.*phishing.*email`. No mail gateway publishes that verdict,
+  // because none can — detecting machine-authored prose is an unsolved problem, and
+  // the one heuristic the rule actually named ("no typos") describes most legitimate
+  // business mail. The finding underneath is just phishing, which several rules read
+  // on evidence the gateway does publish: the authentication result, the gateway's
+  // own disposition, the attachment type, the subject claiming a thread the recipient
+  // is already in. Whether a model helped write it changes nothing a responder does.
+  // Declared in RETIRED_RULE_NAMES.
   {
     name: "Living-Off-the-Cloud Attack Technique",
     description: "Detects attackers abusing legitimate cloud services as C2 to blend with normal traffic.",

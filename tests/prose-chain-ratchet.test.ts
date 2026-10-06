@@ -23,7 +23,13 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch: 316 → 312. Four left the class, three of them because
+// The count as of this batch: 312 → 306. Six left the class — the phishing-delivery
+// family. Three were rewritten onto what a mail gateway states (the subject line, the
+// authentication result, the attachment type, a scanner's open-relay verdict) and
+// three were withdrawn: two that were the same finding written twice, and one that
+// asked a log to say a message had been written by a model.
+//
+// Before that: 316 → 312. Four left the class, three of them because
 // a second condition was added to tell the attack from the remediation — a
 // multi-condition rule is out of scope for this audit, which is the point, since two
 // ANDed facts are what a rewrite looks like.
@@ -80,7 +86,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 312;
+const BASELINE = 306;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

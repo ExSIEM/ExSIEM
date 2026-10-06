@@ -1569,21 +1569,13 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1027.006"],
   },
-  {
-    name: "Reply-Chain Phishing Attack",
-    description: "Detects phishing emails injected into existing email reply chains to appear more legitimate and bypass user suspicion.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reply.*chain.*hijack|thread.*injection.*phish|existing.*conversation.*suspicious.*attach|reply.*chain.*malicious.*link)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Phishing",
-    alertTitle: "Reply-Chain Phishing Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.001"],
-  },
+  // "Reply-Chain Phishing Attack" was WITHDRAWN here as a duplicate. It and
+  // "Email Thread Hijacking Attack" were the same finding written twice, in the same
+  // shape — four and six wildcard prose chains respectively, each waiting for a mail
+  // gateway to call a message a reply-chain hijack. Neither fired on either of the two
+  // real records in this corpus. The survivor is rewritten onto what a gateway does
+  // state: a subject claiming a conversation the recipient is already in, beside a
+  // sender that cannot prove it is who the From says. Declared in RETIRED_RULE_NAMES.
   {
     name: "DMARC/SPF/DKIM Failure on Internal Domain Spoof",
     description: "Detects emails failing DMARC, SPF, or DKIM checks while purporting to be from internal corporate domains.",

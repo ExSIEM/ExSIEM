@@ -610,7 +610,27 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects mail servers accepting and relaying email from unauthorized external senders, enabling spam and phishing abuse.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(open.*relay.*detected|mail.*relay.*unauthori[sz]ed.*sender|smtp.*relay.*external.*unauthenticated|postfix.*open.*relay|exim.*relay.*all)" },
+      // WHAT THIS REPLACED: five chains, four of which asked an MTA to describe itself
+      // as an open relay. It does not; it either relays or refuses, and the refusal is
+      // the only one it narrates. Measured, the two real records in this corpus went
+      // in opposite directions from what the rule expected:
+      //
+      //   postfix  NOQUEUE: reject: RCPT from unknown[203.0.113.9]: 554 5.7.1
+      //     <victim@external.example>: Relay access denied
+      //       → the control WORKING, and correctly read by nothing.
+      //   nessus   plugin_id=11832 plugin_name="SMTP Server Open Relay" host=10.0.0.25
+      //     result="The remote SMTP server is an open relay"
+      //       → the verdict itself, and it reached NOTHING anywhere in the library.
+      //
+      // A scanner is the right sensor for this: an open relay is a configuration
+      // property, not an event, and the only log line that states it is the one from
+      // whatever tested it. The plugin id and the plugin name are both read, because
+      // a plugin can be renamed and an id cannot.
+      { field: "message", operator: "regex", value: "(?i)(open[\\s_-]?relay|relay[\\s_-]?(?:is[\\s_-]?)?open|\\bplugin_?id[\"'=:\\s]{1,4}1183[12]\\b|smtp[^\\n]{0,30}relay[^\\n]{0,30}(?:anyone|any[\\s_-]?sender|unauthenticated|third[\\s_-]?part)|relay[\\s_-]?test[^\\n]{0,20}(?:pass|succeed|accept))" },
+      // The refusal names the same words. `Relay access denied` is the control doing
+      // its job, and an alert on it would report every spam attempt against a
+      // correctly configured server as a misconfiguration of that server.
+      { field: "message", operator: "not_regex", value: "(?i)(relay[\\s_-]?(?:access[\\s_-]?)?(?:denied|refused|rejected|not[\\s_-]?permitted|disallowed)|5\\.7\\.1|relay[\\s_-]?test[^\\n]{0,20}(?:fail|refus|denied)|not[\\s_-]?an?[\\s_-]?open[\\s_-]?relay|\\brelay[\\s_-]?closed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -972,21 +992,16 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1189"],
   },
-  {
-    name: "Spear Phishing with LinkedIn Reconnaissance",
-    description: "Detects highly targeted spear phishing attacks that reference employee-specific information sourced from LinkedIn profiles.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(spear.*phish.*linkedin|targeted.*phish.*employee.*profile|personalized.*phish.*org.*chart|spear.*phish.*job.*title.*match)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Phishing",
-    alertTitle: "Targeted Spear Phishing with OSINT Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.001"],
-  },
+  // "Spear Phishing with LinkedIn Reconnaissance" was WITHDRAWN here. Four wildcard
+  // prose chains — `spear.*phish.*linkedin`, `targeted.*phish.*employee.*profile`,
+  // `personalized.*phish.*org.*chart`, `spear.*phish.*job.*title.*match` — and the
+  // premise is not a fact any log carries. A mail gateway sees a message; it does not
+  // see which social network the attacker read first, and a SIEM that ingests no
+  // LinkedIn telemetry (there is none to ingest) cannot supply it. Whether a phish was
+  // researched is an attribution judgement made after the incident, not a property of
+  // the event, and the event itself — a targeted message that fails authentication —
+  // is read by `Email Thread Hijacking Attack` and `Phishing Email Detected`, both
+  // measured in this release. Declared in RETIRED_RULE_NAMES.
   {
     name: "Callback Phishing (Voice Phishing / Vishing)",
     description: "Detects callback phishing emails that instruct users to call a fake support number to initiate remote access scams.",
