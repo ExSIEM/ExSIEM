@@ -593,7 +593,7 @@ jobs:
         run: npx tsx tests/ingest-bounds-and-auth-order.test.ts
       - name: Master keys are held to the SESSION_SECRET strength rule at boot
         run: npx tsx tests/startup-key-strength.test.ts
-      - name: METRICS_ENABLED with no METRICS_TOKEN refuses to boot in production (LOW #12, 2.1366.0 review)
+      - name: 'METRICS_ENABLED with no METRICS_TOKEN refuses to boot in production (LOW #12, 2.1366.0 review)'
         run: npx tsx tests/metrics-unauthenticated-boot-refusal.test.ts
       # tests/mfa-backup-code-atomic.test.ts is NOT run here. It routes its
       # database branch through requireLiveDb, which by design exits NON-ZERO
@@ -1709,6 +1709,8 @@ jobs:
         run: npx tsx tests/a-vpn-log-names-who-got-in.test.ts
       - name: A field survives its own spelling (the JSON fallback read source_ip but not sourceIp, user_name but not userName)
         run: npx tsx tests/a-field-survives-its-own-spelling.test.ts
+      - name: A typed column holds a value of its type (safeProto accepted 25 of 36 non-values, safePort turned an address into its first octet)
+        run: npx tsx tests/a-typed-column-holds-a-value-of-its-type.test.ts
       - name: A Sysmon record reaches the Sysmon table (eight of ten Sysmon-parsed records normalised as generic host events because isSysmon read only the channel)
         run: npx tsx tests/a-sysmon-record-reaches-the-sysmon-table.test.ts
       - name: A failed logon is classified as one in both protocols (4771 normalised as a generic host event while 4625 was an authentication failure)
@@ -2546,7 +2548,7 @@ jobs:
       # and create no user; the real token succeeds exactly once and its
       # system_settings row is gone afterward; a second attempt is refused as
       # "Registration is closed" regardless of the token presented.
-      - name: First-admin registration requires the printed bootstrap token (MEDIUM #10)
+      - name: 'First-admin registration requires the printed bootstrap token (MEDIUM #10)'
         run: npx tsx tests/first-admin-bootstrap-token.test.ts
       # Drives GET /api/logs/ai-search-available (the same resolver a real Ask
       # AI call would use) across zero-models / enabled / disabled / other-
@@ -3670,7 +3672,7 @@ jobs:
       - run: npm ci
       - name: Installer nginx templates pass nginx -t
         run: npx tsx tests/nginx-proxy-hardening.test.ts
-      - name: A Splunk HEC ?token= credential is never written into an nginx access log (MEDIUM #11)
+      - name: 'A Splunk HEC ?token= credential is never written into an nginx access log (MEDIUM #11)'
         run: npx tsx tests/hec-token-not-in-access-log.test.ts
       - name: A fresh install AND an upgrade both end up able to serve the Windows MSI (msitools + cached package)
         run: npx tsx tests/installer-provides-msi-toolchain.test.ts
