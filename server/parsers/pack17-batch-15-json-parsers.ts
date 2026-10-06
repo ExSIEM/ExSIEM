@@ -1241,16 +1241,41 @@ export function parseMimecastSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/mimecast|MIMECAST|MC_LOG/i.test(line)) return null;
   const from = line.match(/\bfrom=<([^>]+)>/)?.[1] || line.match(/\bsender=([^\s,]+)/i)?.[1];
-  const to = line.match(/\bto=<([^>]+)>/)?.[1] || line.match(/\brecipient=([^\s,]+)/i)?.[1];
+  // `rcpt=` is the third spelling Mimecast uses for the recipient and it was not
+  // read, so a record written that way arrived with an EMPTY identity column and the
+  // message printed `to=`.
+  const to = line.match(/\bto=<([^>]+)>/)?.[1] || line.match(/\b(?:recipient|rcpt)=([^\s,]+)/i)?.[1];
   const status = line.match(/\bstatus=(\S+)/)?.[1];
   const act = line.match(/\baction=(\S+)/i)?.[1];
   const isBlock = /reject|block|quarantine|hold|spam|virus/i.test(status || act || "");
+  // THE FOUR FACTS A PHISHING ALERT IS MADE OF were all being composed away: the
+  // SUBJECT (which is how a reply-chain attack is recognised at all), the ATTACHMENT
+  // NAME (an `.svg` or `.html` attachment is a delivery vector in its own right), the
+  // SENDER'S ADDRESS, and the SPF/DKIM/DMARC verdicts the gateway had already
+  // computed. Measured, a Mimecast record reading
+  //   subject="RE: Q3 contract review" sender=jdoe@corp.example senderIp=203.0.113.9
+  //   spf=fail dkim=none dmarc=fail attachment="scan.svg" route=inbound
+  // composed to `[mimecast] from=jdoe@corp.example to= status=` — everything that
+  // distinguishes it from ordinary mail survived only in the raw line, and the
+  // responder's alert named none of it.
+  const subject = _kvq(line, "subject");
+  const attachment = _kvq(line, "attachment", "attachmentName", "filename");
+  const senderIp = line.match(/\bsender_?ip=([0-9a-fA-F:.]+)/i)?.[1];
+  const route = line.match(/\broute=([^\s,]+)/i)?.[1];
+  const auth = ["spf", "dkim", "dmarc"]
+    .map((k) => { const v = line.match(new RegExp("\\b" + k + "=([a-z]+)", "i"))?.[1]; return v ? `${k}=${v.toLowerCase()}` : ""; })
+    .filter(Boolean).join(" ");
   return {
     timestamp: new Date(),
     source: "mimecast",
     level: isBlock ? "warn" : "info",
     category: "email-security",
-    message: `[mimecast] from=${from || ""} to=${to || ""} status=${status || act || ""}`,
+    message: [`[mimecast]`, `from=${from || ""}`, `to=${to || ""}`,
+              `status=${status || act || ""}`,
+              subject ? `subject="${subject.slice(0, 200)}"` : "",
+              attachment ? `attachment="${attachment.slice(0, 200)}"` : "",
+              route ? `route=${route}` : "", auth].filter(Boolean).join(" "),
+    sourceIp: safeIp(senderIp),
     // The recipient is the tenant's mailbox; on a rejected, held or
     // virus-flagged message the sender is the counterparty. `to` was already
     // extracted and printed and then dropped from the identity column.

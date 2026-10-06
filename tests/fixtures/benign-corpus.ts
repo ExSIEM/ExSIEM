@@ -2643,6 +2643,16 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"event_type":"authentication","result":"success","reason":"user_approved","factor":"duo_push","username":"bnorm{i}","access_device":{"ip":"10.0.0.{i}"},"integration":"Microsoft 365"}` },
   { id: "antifraud-product-self-report", bucket: "clean", why: "A payment anti-fraud product describing its own configuration. Its subject is fraud, so the word is on every line it writes, including the ones that found nothing.",
     line: `<13>Oct 03 11:0{i}:00 pay1 fraudguard: fraud_engine=v4 fraud_score=2 result=clean transaction=inv-55{i} user=bnorm{i}@corp.example` },
+  // Mail that looks like the phishing family and is not. `RE:` is most of the mail a
+  // business receives, and an SVG is a logo far more often than it is a payload.
+  { id: "internal-reply-authenticated", bucket: "clean", why: "An internal reply that passed SPF, DKIM and DMARC. `RE:` on its own is most of a company's mail, which is why the reply-chain rule requires the sender to have failed to prove itself.",
+    line: `<13>Oct 05 09:0{i}:00 mim1 mimecast: Email received subject="RE: Q3 contract review" sender=jdoe@corp.example senderIp=10.0.0.3{i} rcpt=cfo@corp.example spf=pass dkim=pass dmarc=pass route=internal` },
+  { id: "agency-logo-svg", bucket: "clean", why: "A design agency sending a logo as an SVG, fully authenticated. The attachment clause matches it on the extension alone, so the second condition is what keeps a marketing department out of the alert queue.",
+    line: `<13>Oct 05 09:1{i}:00 mim1 mimecast: Email received subject="Logo files" sender=design@agency.example senderIp=198.51.100.{i} rcpt=marketing@corp.example spf=pass dkim=pass dmarc=pass attachment="logo.svg" size=8200 route=inbound` },
+  { id: "postfix-relay-access-denied", bucket: "clean", why: "A relay attempt the MTA REFUSED — the control working. Every spam run against a correctly configured server writes this, and reading it as an open relay would report the server's own correctness as its misconfiguration.",
+    line: `<13>Oct 05 09:2{i}:00 mx1 postfix/smtpd[22{i}1]: NOQUEUE: reject: RCPT from unknown[203.0.113.{i}]: 554 5.7.1 <victim@external.example>: Relay access denied; from=<spam@evil.example> to=<victim@external.example> proto=ESMTP` },
+  { id: "newsletter-quarantined-as-spam", bucket: "clean", why: "A newsletter the gateway quarantined as spam. It carries a disposition and a quarantine action, and neither is a phishing verdict.",
+    line: `<13>Oct 05 09:3{i}:00 mail1 proofpoint: dispositions threat_type=spam subject="Newsletter October" sender=news@lists.example rcpt=jdoe@corp.example spf=pass dkim=pass dmarc=pass action=quarantine` },
   // THE HARDENING, which a critical rule was reporting as the attack. Microsoft's own
   // guidance is UseLogonCredential=0, and every baseline and GPO deploys it.
   { id: "wdigest-hardened-to-zero", bucket: "clean", why: "WDigest cleartext credentials turned OFF — the recommended setting. The rule tested the registry PATH and never the value, so it raised a critical named `WDigest Authentication Enabled` on every machine a hardening baseline touched.",

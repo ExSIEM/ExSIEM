@@ -1112,7 +1112,12 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1021", desc: "Cloud instance opening a session into the corporate network", line: "<134>Aug 23 11:40:00 aws-vpcflow flowlogs: EC2 i-0a1b2c3d session to on-prem corporate 10.20.30.40:445 over Direct Connect — first time for this instance, unexpected" },
   { technique: "T1021", desc: "Azure Arc running a command on an on-premises server", line: "<134>Aug 23 11:41:00 azure-activity azure: Azure Arc Run Command invoked script on hybrid server fs01.acme.internal, on-prem, initiated by svc-automation" },
   { technique: "T1204.002", desc: "QakBot loader identified on a workstation", line: "<134>Aug 23 11:45:00 ws-4471 edr: Qakbot loader identified, campaign obama270, C2 check-in to 10.9.9.9:443" },
-  { technique: "T1566.001", desc: "Email thread hijacking delivering a payload", line: "<134>Aug 23 11:46:00 mail-gw proofpoint: email thread hijacking detected — replied-to thread carries a password-protected attachment payload" },
+  // REPLACED: this line used to read `proofpoint: email thread hijacking detected —
+  // replied-to thread carries a password-protected attachment payload`, which is not
+  // a record Proofpoint writes. It was written to the RULE's prose, so the corpus had
+  // been proving a rule against its own wording; when the rule moved onto the subject
+  // line and the authentication result, the fixture stopped matching and said so.
+  { technique: "T1566.001", desc: "Email thread hijacking delivering a password-protected attachment", line: "<134>Aug 23 11:46:00 mail-gw proofpoint: dispositions threat_type=phish subject=\"RE: PO 88213 — revised\" sender=accounts@supplier-example.net rcpt=ap@corp.example spf=fail dkim=fail dmarc=fail attachment=\"PO88213.zip\" action=quarantine" },
   { technique: "T0855", desc: "Turbine curtailment command from an unapproved source", line: "<134>Aug 23 11:50:00 wf-ids01 nozomi: IEC 61400-25 WTUR ctlVal write to turbine T-41 from 10.9.9.9 — unauthorised client" },
   { technique: "T0855", desc: "Wind farm SCADA yaw command outside the approved set", line: "<134>Aug 23 11:51:00 wf-ids01 claroty: turbine yaw setpoint command issued from 10.9.9.9 — unauthorised, not in the approved operator list" },
   { technique: "T1190", desc: "Exploit attempt against a host missing the patch", line: "<134>Aug 23 11:55:00 ips01 snort: signature hit CVE-2023-34362 exploit attempt against web01 — host vulnerable, missing patch KB5028166" },
@@ -1427,7 +1432,10 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1486", desc: "Defender names the COLDDRAW encryptor on a file server", line: "<134>Aug 28 14:16:00 fs01 defender: COLDDRAW encryptor detected on host FS01, action quarantine" },
   { technique: "T1055.012", desc: "Cobalt Strike's msagent named pipe created by rundll32", line: "<134>Aug 28 14:20:00 wks41 sysmon: PipeName: \\msagent_4f2b created by rundll32.exe \u2014 beacon named pipe" },
   { technique: "T1555.003", desc: "Browser credentials and a wallet archived and posted to a file drop", line: "<134>Aug 28 14:25:00 wks41 edr: browser credentials and crypto wallet files archived to stage.zip and uploaded to gofile.io by asyncclient.exe" },
-  { technique: "T1566.001", desc: "Reply-chain thread hijacking delivers an attachment to 41 recipients", line: "<134>Aug 28 14:26:00 mail01 proofpoint: email thread hijacking campaign \u2014 reply-chain attachment delivered malware to 41 recipients" },
+  // REPLACED for the same reason, and the old line also asserted a COUNT ("41
+  // recipients") that a per-message gateway record does not carry — a fan-out is a
+  // threshold rule's job, not a pattern's.
+  { technique: "T1566.001", desc: "Reply-chain thread hijacking delivering malware, as the gateway records one message of it", line: "<134>Aug 28 14:26:00 mail01 proofpoint: dispositions threat_type=phish subject=\"RE: Updated remittance advice\" sender=finance@partner-example.net rcpt=payroll@corp.example spf=fail dmarc=fail attachment=\"remittance.html\" action=quarantine" },
 
   // ── 2.1184.0 — the compliance-framework layer ──────────────────────────
   // A rule named for a regulation describes a legal CONSEQUENCE, not an event.
@@ -2138,6 +2146,13 @@ export const SCENARIOS: Scenario[] = [
   // record postgres emits, and the one all three card rules were missing.
   { technique: "T1213", desc: "A postgres COPY of card numbers to a file, which only a generic PII rule had read", line: "<13>Oct  3 12:01:00 db1 postgres[2212]: duration: 4211.882 ms  statement: COPY (SELECT card_number, cvv_encrypted FROM payments) TO '/tmp/out.csv' WITH CSV" },
   { technique: "T1213", desc: "…and a pgaudit SELECT of twenty thousand rows from a cardholder table, which needed the parser to keep the table name", line: "<13>Oct  3 12:00:00 db1 postgres[2211]: user=jdoe,db=shop LOG:  AUDIT: SESSION,14,1,READ,SELECT,TABLE,public.cardholder_data,\"SELECT pan, exp_month, exp_year, cardholder_name FROM cardholder_data LIMIT 20000\",<none>" },
+
+  // The phishing-delivery family, probed against nine real mail-gateway records. The
+  // reply-chain attack and the SVG attachment both reached only generic rules, and
+  // the scanner's open-relay verdict reached nothing at all.
+  { technique: "T1566.001", desc: "A reply-chain phish: the subject claims a thread the recipient is in, and the sender cannot prove who it is", line: "<13>Oct  5 09:00:00 mail1 proofpoint: dispositions threat_type=phish subject=\"RE: Invoice 4471 payment\" sender=supplier@vendor-example.net rcpt=ap@corp.example spf=fail dkim=fail dmarc=fail msgid=<abc@vendor> action=quarantine" },
+  { technique: "T1566.001", desc: "…and the nastier one, where the From is a real internal address arriving from outside with an SVG attached", line: "<13>Oct  5 09:01:00 mim1 mimecast: Email received subject=\"RE: Q3 contract review\" sender=jdoe@corp.example senderIp=203.0.113.9 rcpt=cfo@corp.example spf=fail dkim=none dmarc=fail attachment=\"scan.svg\" size=41200 route=inbound" },
+  { technique: "T1190", desc: "A scanner's open-relay verdict — the only log line that states a relay is open", line: "<13>Oct  5 09:05:00 scan1 nessus: plugin_id=11832 plugin_name=\"SMTP Server Open Relay\" host=10.0.0.25 port=25/tcp severity=high result=\"The remote SMTP server is an open relay\"" },
 
   // The Windows credential-theft and defence-evasion path, which is what a real
   // small-business ransomware incident is made of. Six criticals sat UNTESTED here —

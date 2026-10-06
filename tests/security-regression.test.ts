@@ -25507,6 +25507,140 @@ function goCaseWords(src: string, probe: string): string[] {
     "925: …and not on an ordinary rundll32, which runs constantly on every Windows machine");
 }
 
+
+// ── 926. The phishing-delivery family, against nine real mail records ───────
+//
+// Six high-severity rules in this family were wildcard prose chains. Probed against
+// nine real gateway records before anything was touched, SIX of the nine reached
+// nothing, and not one of the six rules fired on any record. Three of them could not
+// have:
+//
+//   · "Reply-Chain Phishing Attack" and "Email Thread Hijacking Attack" were the same
+//     finding written twice, in the same shape.
+//   · "GenAI-Assisted Phishing Content Detected" asked a log to state that a message
+//     was written by a model, and named "no typos" as the heuristic.
+//   · "Spear Phishing with LinkedIn Reconnaissance" needed to know which social
+//     network the attacker read first.
+//
+// And the parser was composing away the two facts the survivors needed: the SUBJECT,
+// which is how a reply-chain attack is recognised at all, and the ATTACHMENT NAME.
+{
+  const compile926 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `926: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `926: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `926: "${name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const thread = compile926("server/rules/pack13-kubernetes-container-advanced.ts", "Email Thread Hijacking Attack");
+  const svg = compile926("server/rules/pack13-kubernetes-container-advanced.ts", "Malicious SVG File in Email");
+  const relay = compile926("server/rules/pack05-saas-cloud-application-security.ts", "Mail Server Open Relay Detected");
+
+  // THE PARSER FIRST. Four facts were being dropped, and `rcpt=` — one of three
+  // spellings Mimecast uses for the recipient — was not read at all, so the identity
+  // column came out empty and the message printed `to=`.
+  {
+    const p = read("server/parsers/pack17-batch-15-json-parsers.ts");
+    const at = p.indexOf("export function parseMimecastSyslog");
+    const blk = p.slice(at, p.indexOf("export function", at + 40));
+    ok(/recipient\|rcpt/.test(blk),
+      "926: the Mimecast parser reads `rcpt=` as well as `to=` and `recipient=`");
+    ok(/_kvq\(line, "subject"\)/.test(blk) && /_kvq\(line, "attachment"/.test(blk),
+      "926: …and keeps the subject and the attachment name, which are the finding");
+    ok(/subject="\$\{subject/.test(blk) && /attachment="\$\{attachment/.test(blk),
+      "926: …and names both in the message it composes, rather than computing and dropping them");
+    ok(/sourceIp: safeIp\(senderIp\)/.test(blk),
+      "926: …and the sending address reaches the typed column, so it can be grouped and matched against intel");
+  }
+
+  // A SUBJECT CLAIMING A THREAD, BESIDE A SENDER THAT CANNOT PROVE ITSELF.
+  for (const [line, want, why] of [
+    ['proofpoint: dispositions threat_type=phish subject="RE: Invoice 4471 payment" sender=supplier@vendor-example.net rcpt=ap@corp.example spf=fail dkim=fail dmarc=fail action=quarantine', true,
+      "a reply-chain phish the gateway already called phish"],
+    ['[mimecast] from=jdoe@corp.example to=cfo@corp.example subject="RE: Q3 contract review" attachment="scan.svg" route=inbound spf=fail dkim=none dmarc=fail', true,
+      "…and the nastier one, where the From is a real internal address arriving from outside"],
+    ['[mimecast] subject="FW: payroll change request" from=hr@corp.example spf=softfail dmarc=fail route=inbound', true,
+      "…and a forwarded-thread variant, since FW: makes the same claim as RE:"],
+    // THE RECORDS THE SECOND AND THIRD CONDITIONS ARE FOR. `RE:` is most of the mail
+    // a business receives.
+    ['[mimecast] from=jdoe@corp.example to=cfo@corp.example subject="RE: Q3 contract review" route=internal spf=pass dkim=pass dmarc=pass', false,
+      "an internal reply that passed every authentication check"],
+    ['[mimecast] from=supplier@vendor.example subject="RE: Q3 contract review" route=inbound spf=pass dkim=pass dmarc=pass', false,
+      "…and an external reply from a supplier who proved who they are"],
+    ['proofpoint: dispositions threat_type=spam subject="RE: Newsletter October" sender=news@lists.example spf=pass dkim=pass dmarc=pass action=quarantine', false,
+      "…and a bulk message quarantined as SPAM, which is a disposition and not a phishing verdict"],
+    // THE RECORD THE SECOND CONDITION IS REALLY FOR, after the mutation pass showed
+    // the three above were all being stopped by the NEGATION instead: a Microsoft 365
+    // message trace carries no SPF, DKIM or DMARC verdict at all and no disposition,
+    // so nothing in it can prove the sender either way. Deleting the authentication
+    // requirement left the gate green until this was added.
+    ['MessageTrace: subject="RE: timesheet approval" sender=jdoe@corp.example recipients=mgr@corp.example status=Delivered size=4211', false,
+      "a message trace with no authentication verdict in it at all, which is most of what Exchange logs"],
+    // AND THE RECORD THE NEGATION IS REALLY FOR: internal mail is frequently unsigned,
+    // so `dkim=none` is the ordinary case inside a company and satisfies the condition
+    // above on its own.
+    ['[mimecast] subject="RE: timesheet approval" from=jdoe@corp.example to=mgr@corp.example route=internal spf=pass dkim=none dmarc=pass', false,
+      "…and an internal reply the relay never signed, where `dkim=none` means unsigned rather than forged"],
+  ] as Array<[string, boolean, string]>) {
+    ok(thread.fires(line) === want, `926: the reply-chain rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // AN SVG IS A LOGO MORE OFTEN THAN IT IS A PAYLOAD.
+  for (const [line, want, why] of [
+    ['[mimecast] from=jdoe@corp.example subject="RE: Q3 contract review" attachment="scan.svg" spf=fail dmarc=fail route=inbound', true,
+      "an SVG attached to a message that failed authentication"],
+    ['proofpoint: threat_type=phish subject="Document" attachment="invoice.html" rcpt=ap@corp.example action=quarantine', true,
+      "…and a bare HTML attachment, which is a credential page delivered as a file"],
+    ['[mimecast] attachment="statement.svgz" Content-Type: image/svg+xml threat_type=malware action=block', true,
+      "…and the compressed form, beside the MIME type"],
+    // THE RECORD THE SECOND CONDITION IS FOR, and it is an ordinary one: the
+    // attachment clause matches it on the extension alone.
+    ['[mimecast] from=design@agency.example to=marketing@corp.example subject="Logo files" attachment="logo.svg" spf=pass dkim=pass dmarc=pass route=inbound', false,
+      "a design agency sending a logo, fully authenticated — the case that would have had marketing switch the rule off"],
+    ['[mimecast] from=reports@corp.example subject="Weekly figures" attachment="summary.pdf" spf=pass dkim=pass dmarc=pass', false,
+      "…and an ordinary PDF, which is not this technique at all"],
+  ] as Array<[string, boolean, string]>) {
+    ok(svg.fires(line) === want, `926: the SVG-attachment rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // AN OPEN RELAY IS A CONFIGURATION, SO THE SCANNER IS THE SENSOR.
+  for (const [line, want, why] of [
+    ['nessus: plugin_id=11832 plugin_name="SMTP Server Open Relay" host=10.0.0.25 port=25/tcp severity=high result="The remote SMTP server is an open relay"', true,
+      "a scanner's open-relay verdict, which reached nothing anywhere in the library"],
+    ['openvas: nvt="Check for SMTP open relay" host=10.0.0.25 result="relay is open for third party mail" severity=7.5', true,
+      "…and the same finding from another scanner, in its own words"],
+    // THE RECORD THE NEGATION IS FOR, and it is the commonest line an MTA writes
+    // about relaying: the refusal.
+    ["postfix/smtpd[2211]: NOQUEUE: reject: RCPT from unknown[203.0.113.9]: 554 5.7.1 <victim@external.example>: Relay access denied", false,
+      "a relay attempt the server REFUSED, which every spam run against a correct configuration produces"],
+    ['nessus: plugin_id=11832 plugin_name="SMTP Server Open Relay" host=10.0.0.26 result="The server is not an open relay"', false,
+      "…and the scanner reporting the server is NOT an open relay, which names every word the verdict does"],
+  ] as Array<[string, boolean, string]>) {
+    ok(relay.fires(line) === want, `926: the open-relay rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE THREE WITHDRAWALS ARE DECLARED, and gone from the packs.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    for (const name of ["Reply-Chain Phishing Attack", "GenAI-Assisted Phishing Content Detected",
+                        "Spear Phishing with LinkedIn Reconnaissance"]) {
+      ok(new RegExp(`"${name.replace(/[()\-]/g, (c) => "\\" + c)}":\\s*null`).test(oob),
+        `926: "${name}" is declared withdrawn, so its rows are withdrawn rather than orphaned`);
+      ok(!rules.includes(`name: "${name}"`),
+        `926: …and "${name}" is gone from the packs`);
+    }
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
