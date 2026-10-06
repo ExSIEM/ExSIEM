@@ -3218,6 +3218,9 @@ jobs:
       # The SIEM Alerts "Critical Alerts" tile read bySeverity.critical, grouped over every status: every critical alert ever.
       - name: The SIEM Alerts critical tile counts the critical alerts still being worked
         run: npx tsx tests/alerts-critical-tile-counts-active.test.ts
+      # The Change Status select and bulk Close settled a case with { status } alone: no verdict recorded.
+      - name: A case cannot be resolved or closed without a disposition, on any path
+        run: npx tsx tests/case-settles-with-a-disposition.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

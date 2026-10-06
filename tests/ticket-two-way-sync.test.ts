@@ -430,7 +430,8 @@ const sync = await import("../server/ticketSync");
 // ── 8. Outbound ─────────────────────────────────────────────────────────────
 console.log("\n── 8. Resolving the case posts to the ticket ──");
 {
-  const r = await a(`/api/cases/${caseA2}`, { method: "PATCH", body: { status: "resolved", resolutionNotes: `Contained the host ${MARK}` } });
+  // A terminal status carries a disposition since tests/case-settles-with-a-disposition.test.ts.
+  const r = await a(`/api/cases/${caseA2}`, { method: "PATCH", body: { status: "resolved", disposition: "true_positive", resolutionNotes: `Contained the host ${MARK}` } });
   ok(r.status === 200 && r.json?.status === "resolved", `PATCH resolves the case (got ${r.status})`);
   const got = await until(() => seen.some((s) => s.method === "POST" && s.path === `/rest/api/3/issue/${keyA2}/comment`));
   const comment = seen.find((s) => s.method === "POST" && s.path === `/rest/api/3/issue/${keyA2}/comment`);
@@ -457,7 +458,7 @@ console.log("\n── 9. ServiceNow: Business Rule in, incident PATCH out ──
   const r = await anon(`/api/integrations/tickets/webhook/servicenow`, { body: { sys_id: sysId, number, state: "2", state_label: "In Progress", updated_by: "bob" }, headers: { "x-webhook-token": TOKEN_SN } });
   ok(r.status === 202 && (await caseRow(caseA3)).status === "in_progress", "a Business Rule payload with state 2 moves the case to in_progress");
   ok((await activities(caseA3)).some((x) => x.content === `Ticket ${number} moved to 2 (In Progress) by bob — Status changed from open to in_progress`), `the timeline says "Ticket ${number} moved to 2 (In Progress) by bob"`);
-  const p = await a(`/api/cases/${caseA3}`, { method: "PATCH", body: { status: "closed", resolutionNotes: "Duplicate of A2" } });
+  const p = await a(`/api/cases/${caseA3}`, { method: "PATCH", body: { status: "closed", disposition: "duplicate", resolutionNotes: "Duplicate of A2" } });
   ok(p.status === 200, `PATCH closes the case (got ${p.status})`);
   const got = await until(() => seen.some((s) => s.method === "PATCH" && s.path === `/api/now/table/incident/${sysId}`));
   const patch = seen.find((s) => s.method === "PATCH" && s.path === `/api/now/table/incident/${sysId}`);

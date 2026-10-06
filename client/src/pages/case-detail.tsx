@@ -687,14 +687,19 @@ function ResolveCaseDialog({
   onClose,
   onResolve,
   pending,
+  targetStatus = "resolved",
 }: {
   open: boolean;
   onClose: () => void;
   onResolve: (disposition: string, resolutionNotes: string) => void;
   pending: boolean;
+  /** Which terminal state the verdict settles the case into: the dialog is the
+   *  ONE path to both, since PATCH refuses either without a disposition. */
+  targetStatus?: "resolved" | "closed";
 }) {
   const [disposition, setDisposition] = useState("true_positive");
   const [notes, setNotes] = useState("");
+  const verb = targetStatus === "closed" ? "Close" : "Resolve";
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
@@ -702,7 +707,7 @@ function ResolveCaseDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <CheckCircle className="h-5 w-5 text-green-600" />
-            Resolve Case
+            {verb} Case
           </DialogTitle>
         </DialogHeader>
         <div className="space-y-3 py-2">
@@ -738,7 +743,7 @@ function ResolveCaseDialog({
             data-testid="button-confirm-resolve"
           >
             {pending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Resolve Case
+            {verb} Case
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -1153,6 +1158,11 @@ export default function CaseDetailPage() {
   const [addEvidenceOpen, setAddEvidenceOpen] = useState(false);
   const [runPlaybookOpen, setRunPlaybookOpen] = useState(false);
   const [resolveOpen, setResolveOpen] = useState(false);
+  // Which terminal state the dialog settles into. Resolved and Closed are both
+  // conclusions, and the server refuses either without a disposition, so the
+  // Change Status select's terminal choices open this dialog instead of
+  // writing { status } alone (which is how a case got settled with no verdict).
+  const [settleStatus, setSettleStatus] = useState<"resolved" | "closed">("resolved");
   // The timeline arrives NEWEST-FIRST, up to 200 activities; rendering them
   // all at once makes a long-lived case's page jank, so show the newest and
   // expand on demand. It used to reverse the list first, which put the OLDEST
@@ -1311,6 +1321,7 @@ export default function CaseDetailPage() {
           // disposition, and skipping it is how a case ends up settled with no
           // recorded conclusion.
           e.preventDefault();
+          setSettleStatus("resolved");
           setResolveOpen(true);
           return;
         case "i":
@@ -1589,7 +1600,17 @@ export default function CaseDetailPage() {
                     <Label className="text-xs">Change Status</Label>
                     <Select
                       value={caseData.status}
-                      onValueChange={(v) => updateMutation.mutate({ status: v })}
+                      onValueChange={(v) => {
+                        // A terminal choice is a conclusion: ask for the
+                        // disposition unless the case already has one
+                        // (resolved → closed keeps it; the server allows that).
+                        if ((v === "resolved" || v === "closed") && !caseData.disposition) {
+                          setSettleStatus(v);
+                          setResolveOpen(true);
+                          return;
+                        }
+                        updateMutation.mutate({ status: v });
+                      }}
                       disabled={updateMutation.isPending}
                     >
                       <SelectTrigger className="h-8 text-sm">
@@ -1878,9 +1899,10 @@ export default function CaseDetailPage() {
           open={resolveOpen}
           onClose={() => setResolveOpen(false)}
           pending={updateMutation.isPending}
+          targetStatus={settleStatus}
           onResolve={(disposition, resolutionNotes) => {
             updateMutation.mutate(
-              { status: "resolved", disposition, resolutionNotes },
+              { status: settleStatus, disposition, resolutionNotes },
               { onSuccess: () => setResolveOpen(false) },
             );
           }}

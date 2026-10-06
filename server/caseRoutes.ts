@@ -1504,6 +1504,16 @@ export function registerCaseRoutes(app: any) {
           return res.status(400).json({ error: "disposition can only be set on a resolved or closed case" });
         }
       }
+      // And the converse: a conclusion HAS a disposition. The Change Status
+      // select and bulk Close used to settle a case with { status } alone, so
+      // the fastest way to settle recorded no verdict and the precision and
+      // tuning figures lost those cases. Refused here, for every caller — the
+      // page's controls now route through the disposition dialog — unless the
+      // case already carries one (resolved → closed keeps it).
+      if (status !== undefined && TERMINAL_CASE_STATUSES.has(status) && !prev.disposition
+          && (disposition === undefined || disposition === null)) {
+        return res.status(400).json({ error: "A resolved or closed case needs a disposition (true_positive, false_positive, benign or duplicate)" });
+      }
       // Bounded type/length validation on free-text (XSS-1 / input hardening) —
       // parity with POST. Store-raw + escape-at-output; no lossy HTML stripping.
       if (title !== undefined && (typeof title !== "string" || title.length < 1 || title.length > 500)) {

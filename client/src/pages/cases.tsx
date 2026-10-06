@@ -625,6 +625,10 @@ function BulkActionsDialog({
   const queryClient = useQueryClient();
   const [action, setAction] = useState<"close" | "assign">("close");
   const [assignTo, setAssignTo] = useState("unassigned");
+  // One verdict for the whole batch. PATCH refuses a closed case without a
+  // disposition, and a bulk close that recorded none is how the precision and
+  // tuning figures lost whole nights of cases.
+  const [disposition, setDisposition] = useState("true_positive");
   const [loading, setLoading] = useState(false);
 
   // One request per case, because PATCH /api/cases/:id is where the side
@@ -639,7 +643,7 @@ function BulkActionsDialog({
     setLoading(true);
     const updates =
       action === "close"
-        ? { status: "closed" }
+        ? { status: "closed", disposition }
         : { assignedTo: (assignTo === "unassigned" || assignTo === "") ? null : assignTo };
 
     let outcome;
@@ -689,6 +693,24 @@ function BulkActionsDialog({
               </SelectContent>
             </Select>
           </div>
+
+          {action === "close" && (
+            <div className="space-y-1">
+              <Label>Disposition for all {selectedIds.length}</Label>
+              <Select value={disposition} onValueChange={setDisposition}>
+                <SelectTrigger data-testid="select-bulk-disposition">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="true_positive">True Positive</SelectItem>
+                  <SelectItem value="false_positive">False Positive</SelectItem>
+                  <SelectItem value="benign">Benign</SelectItem>
+                  <SelectItem value="duplicate">Duplicate</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">A closed case records its verdict; the same one is written to every case in the batch.</p>
+            </div>
+          )}
 
           {action === "assign" && (
             <div className="space-y-1">
