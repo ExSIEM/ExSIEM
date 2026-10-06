@@ -34,7 +34,10 @@ ok(/onClick=\{\(\) => \{\s*setYamlInput\(EXAMPLE_SIGMA\);/.test(page),
 // Preview and Import gate on yamlInput.trim(), so a loaded example enables them.
 ok(/onClick=\{\(\) => previewMutation\.mutate\(yamlInput\)\}\s*disabled=\{!yamlInput\.trim\(\)/.test(page),
   "Preview is enabled whenever yamlInput is non-empty — which Load Example guarantees");
-ok(/onClick=\{\(\) => importMutation\.mutate\(yamlInput\)\}\s*disabled=\{!yamlInput\.trim\(\)/.test(page),
+// The import now carries the page's explicit "enable on import" choice beside
+// the YAML (tests/sigma-import-warns-and-imports-disabled.test.ts); the gate on
+// a non-empty yamlInput is unchanged.
+ok(/onClick=\{\(\) => importMutation\.mutate\(\{ yaml: yamlInput, enableOnImport \}\)\}\s*disabled=\{!yamlInput\.trim\(\)/.test(page),
   "Import stays gated on the same non-empty yamlInput");
 
 console.log(`\n${passed} passed, ${failed} failed`);

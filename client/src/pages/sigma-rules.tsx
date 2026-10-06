@@ -19,7 +19,12 @@ import { RoleGuard } from "@/components/RoleGuard";
 interface SigmaImportResult {
   imported: number;
   skipped: number;
+  /** Per-rule messages ("Rule \"x\": …"), not a count. */
   errors: string[];
+  /** What conversion dropped per rule — a negation the flat engine cannot express. */
+  warnings: string[];
+  /** Whether the imported rules went live; false unless "enable on import" was chosen. */
+  enabled?: boolean;
 }
 
 interface PreviewRule {
@@ -43,6 +48,8 @@ interface PreviewRule {
     conditions: any[];
   };
   error?: string;
+  /** What conversion dropped for this rule (the import will carry the same). */
+  warnings?: string[];
 }
 
 interface CorrelationRule {
@@ -104,6 +111,11 @@ export default function SigmaRulesPage() {
   const [yamlInput, setYamlInput] = useState("");
   const [previewRules, setPreviewRules] = useState<PreviewRule[] | null>(null);
   const [activeTab, setActiveTab] = useState("import");
+  // Imported rules are DISABLED for review unless this is ticked: a pasted
+  // pack of hundreds of community rules used to go live at once.
+  const [enableOnImport, setEnableOnImport] = useState(false);
+  // The last import's full result — every error and warning message, not "N errors".
+  const [lastImport, setLastImport] = useState<SigmaImportResult | null>(null);
 
   // ── Queries ──────────────────────────────────────────────────────────────────
 
@@ -129,20 +141,22 @@ export default function SigmaRulesPage() {
   });
 
   const importMutation = useMutation({
-    mutationFn: (yaml: string) =>
-      apiJson<SigmaImportResult>("/api/siem/sigma/import", "POST", { yaml }),
+    mutationFn: ({ yaml, enableOnImport }: { yaml: string; enableOnImport: boolean }) =>
+      apiJson<SigmaImportResult>("/api/siem/sigma/import", "POST", { yaml, enableOnImport }),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/siem/sigma/rules"] });
+      setLastImport(data);
       const parts: string[] = [];
-      if (data.imported > 0) parts.push(`${data.imported} imported`);
+      if (data.imported > 0) parts.push(`${data.imported} imported ${data.enabled ? "and enabled" : "(disabled, for review)"}`);
       if (data.skipped > 0) parts.push(`${data.skipped} skipped (duplicate)`);
-      if (data.errors.length > 0) parts.push(`${data.errors.length} errors`);
+      if (data.errors.length > 0) parts.push(`${data.errors.length} failed`);
+      if ((data.warnings?.length ?? 0) > 0) parts.push(`${data.warnings.length} imported wider than written`);
       toast({
-        title: "Import complete",
+        title: "Import complete — details below",
         description: parts.join(", "),
         variant: data.errors.length > 0 && data.imported === 0 ? "destructive" : "default",
       });
-      if (data.imported > 0) {
+      if (data.imported > 0 && data.errors.length === 0 && (data.warnings?.length ?? 0) === 0) {
         setActiveTab("imported");
         setYamlInput("");
         setPreviewRules(null);
@@ -208,6 +222,46 @@ export default function SigmaRulesPage() {
         ))}
       </div>
 
+      {/* The last import, in full: every rule that failed and why, every rule
+          that imported wider than written and why. A count told the operator
+          nothing they could act on. */}
+      {lastImport && (
+        <Card className={(lastImport.errors.length || lastImport.warnings?.length) ? "border-amber-500/40" : "border-green-500/30"} data-testid="sigma-import-result">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base flex items-center gap-2">
+              {lastImport.errors.length || lastImport.warnings?.length ? <AlertTriangle className="h-4 w-4 text-amber-500" /> : <CheckCircle className="h-4 w-4 text-green-500" />}
+              Last import: {lastImport.imported} imported {lastImport.enabled ? "and enabled" : "— disabled, for review"}
+              {lastImport.skipped > 0 ? `, ${lastImport.skipped} skipped as duplicates` : ""}
+            </CardTitle>
+            <CardDescription>
+              {lastImport.enabled
+                ? "The imported rules are live. Review them on the Imported Rules tab."
+                : "The imported rules are disabled until you enable them from Correlation Rules; tick \"Enable imported rules immediately\" to import live."}
+            </CardDescription>
+          </CardHeader>
+          {(lastImport.errors.length > 0 || (lastImport.warnings?.length ?? 0) > 0) && (
+            <CardContent className="space-y-3 text-sm">
+              {lastImport.errors.length > 0 && (
+                <div data-testid="sigma-import-errors">
+                  <div className="text-xs uppercase tracking-wider text-red-400 mb-1">Not imported ({lastImport.errors.length})</div>
+                  <ul className="space-y-1">
+                    {lastImport.errors.map((e, i) => <li key={i} className="text-red-400 font-mono text-xs break-words">{e}</li>)}
+                  </ul>
+                </div>
+              )}
+              {(lastImport.warnings?.length ?? 0) > 0 && (
+                <div data-testid="sigma-import-warnings">
+                  <div className="text-xs uppercase tracking-wider text-amber-400 mb-1">Imported wider than written ({lastImport.warnings.length})</div>
+                  <ul className="space-y-1">
+                    {lastImport.warnings.map((w, i) => <li key={i} className="text-amber-300 font-mono text-xs break-words">{w}</li>)}
+                  </ul>
+                </div>
+              )}
+            </CardContent>
+          )}
+        </Card>
+      )}
+
       {/* Tabs */}
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="bg-muted border border-border">
@@ -253,6 +307,19 @@ export default function SigmaRulesPage() {
                   setPreviewRules(null);
                 }}
               />
+              <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4"
+                  checked={enableOnImport}
+                  onChange={(e) => setEnableOnImport(e.target.checked)}
+                  data-testid="checkbox-enable-on-import"
+                />
+                <span>
+                  Enable imported rules immediately
+                  <span className="text-muted-foreground"> — otherwise they import disabled, to be reviewed and enabled from Correlation Rules</span>
+                </span>
+              </label>
               <div className="flex gap-3">
                 <Button
                   variant="outline"
@@ -270,7 +337,7 @@ export default function SigmaRulesPage() {
                 <RoleGuard minimum="content_developer">
                   <Button
                     className="bg-cyan-600 hover:bg-cyan-700 text-zinc-50"
-                    onClick={() => importMutation.mutate(yamlInput)}
+                    onClick={() => importMutation.mutate({ yaml: yamlInput, enableOnImport })}
                     disabled={!yamlInput.trim() || importMutation.isPending}
                   >
                     {importMutation.isPending ? (
@@ -386,6 +453,13 @@ export default function SigmaRulesPage() {
                             </div>
                           )}
                         </div>
+                      </div>
+                    )}
+
+                    {(preview.warnings?.length ?? 0) > 0 && (
+                      <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 space-y-1" data-testid="sigma-preview-warnings">
+                        <div className="text-xs uppercase tracking-wider text-amber-400 flex items-center gap-1"><AlertTriangle className="h-3 w-3" /> Imports wider than written</div>
+                        {preview.warnings!.map((w, i) => <div key={i} className="text-xs text-amber-300 break-words">{w}</div>)}
                       </div>
                     )}
                   </div>

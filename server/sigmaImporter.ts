@@ -567,7 +567,13 @@ function parseSelectionBlock(block: Record<string, unknown>, mode: 'positive' | 
  * Parse Sigma detection section into ExSIEM conditions array.
  * Handles conditions like "selection", "selection1 or selection2", "not filter and selection".
  */
-function parseDetection(detection: Record<string, unknown>): ParsedCondition[] {
+/**
+ * `warnings` collects what conversion DROPPED — a negation the flat-AND model
+ * cannot express — so the importer and the preview can say it. It used to be a
+ * server log only, and the imported rule was wider than written with nothing
+ * on the page to say so.
+ */
+function parseDetection(detection: Record<string, unknown>, warnings: string[] = []): ParsedCondition[] {
   const conditionExpr = (detection.condition as string) || 'selection';
 
   // The flat-AND correlation model has no boolean grouping or "N of" semantics, so a
@@ -639,12 +645,14 @@ function parseDetection(detection: Record<string, unknown>): ParsedCondition[] {
     const parsed = parseSelectionBlock(block as Record<string, unknown>, 'negative');
     if (parsed.length !== 1) {
       sigmaLog.warn('Sigma negated selection spans several conditions; the flat-AND engine cannot negate it and it was dropped', { selection: negated, conditions: parsed.length });
+      warnings.push(`negated selection "${negated}" spans ${parsed.length} conditions; the flat-AND engine cannot express NOT(a AND b), so the exclusion was dropped and the rule is WIDER than written — it will also match what the filter meant to exclude`);
       continue;
     }
     const c = parsed[0];
     const op = NEGATED_OPERATOR[c.operator];
     if (!op) {
       sigmaLog.warn('Sigma negated selection uses an operator with no exact negation; dropped', { selection: negated, operator: c.operator });
+      warnings.push(`negated selection "${negated}" uses operator "${c.operator}", which has no exact negation; the exclusion was dropped and the rule is WIDER than written`);
       continue;
     }
     resolved.push({ field: c.field, operator: op, value: c.value });
@@ -839,11 +847,13 @@ export interface SigmaImportOptions {
   /**
    * Whether imported rules are live immediately.
    *
-   * Defaults to TRUE, preserving the interactive POST /api/sigma/import path: a
-   * person pasting a rule is a deliberate act. The scheduled remote-source path
-   * (detectionContentHub) passes FALSE — a correlation rule is executable
-   * content that creates alerts, offenses and SOAR runs, so anything pulled from
-   * the internet on a timer must be reviewed by a human before it can fire.
+   * Defaults to FALSE. A correlation rule is executable content that creates
+   * alerts, offenses and SOAR runs; a pasted pack of hundreds of community
+   * rules — some wider than written once a negation is dropped (see
+   * parseDetection's warnings) — used to go live at once, while the scheduled
+   * Content Hub path already defaulted to review-first. The interactive route
+   * passes the page's explicit "enable on import" choice; the Content Hub
+   * passes its source's autoEnableRules.
    */
   isEnabled?: boolean;
   provenance?: SigmaImportProvenance;
@@ -852,12 +862,13 @@ export interface SigmaImportOptions {
   actor?: RuleVersionActor;
 }
 
-export function convertSigmaToCorrelationRule(
+export function convertSigmaWithWarnings(
   sigma: SigmaRule,
   tenantId: string,
   options: SigmaImportOptions = {}
-): InsertCorrelationRule {
+): { rule: InsertCorrelationRule; warnings: string[] } {
   const detection = (sigma.detection ?? {}) as Record<string, unknown>;
+  const warnings: string[] = [];
 
   // A document ExSIEM exported carries its lossless native form under
   // `x-exsiem` (sigmaExporter.ts). The exact conditions are used only while the
@@ -869,7 +880,7 @@ export function convertSigmaToCorrelationRule(
   const bodyUntouched = !!native && native.detectionHash === detectionHash(detection);
   const conditions = bodyUntouched && native!.conditions
     ? validateNativeConditions(native!.conditions)
-    : parseDetection(detection);
+    : parseDetection(detection, warnings);
 
   const severity = mapLevel(sigma.level);
   const category = native?.category ?? mapLogsource(sigma.logsource);
@@ -894,11 +905,11 @@ export function convertSigmaToCorrelationRule(
   };
   if (options.provenance) ruleLogic.provenance = options.provenance;
 
-  return {
+  const rule: InsertCorrelationRule = {
     tenantId,
     name: sigma.title,
     description: sigma.description ?? `Imported from SigmaHQ: ${sigma.title}`,
-    isEnabled: options.isEnabled !== false,
+    isEnabled: options.isEnabled === true,
     ruleType: (native?.ruleType ?? 'pattern_match') as any,
     conditions: conditions as unknown as any[],
     ruleLogic: ruleLogic as unknown as any,
@@ -910,6 +921,21 @@ export function convertSigmaToCorrelationRule(
     mitreTechniqueIds,
     createdBy: null,
   };
+  return { rule, warnings };
+}
+
+export function convertSigmaToCorrelationRule(
+  sigma: SigmaRule,
+  tenantId: string,
+  options: SigmaImportOptions = {}
+): InsertCorrelationRule {
+  return convertSigmaWithWarnings(sigma, tenantId, options).rule;
+}
+
+/** The preview route's shape: the converted rule beside what conversion dropped. */
+export function convertSigmaForPreview(sigma: SigmaRule, tenantId: string): { converted: InsertCorrelationRule; warnings: string[] } {
+  const r = convertSigmaWithWarnings(sigma, tenantId);
+  return { converted: r.rule, warnings: r.warnings };
 }
 
 /** A Sigma v2 correlation document (event_count over other rules) has no
@@ -991,8 +1017,8 @@ export async function importSigmaRules(
   yamlText: string,
   tenantId: string,
   options: SigmaImportOptions = {}
-): Promise<{ imported: number; skipped: number; errors: string[] }> {
-  const result = { imported: 0, skipped: 0, errors: [] as string[] };
+): Promise<{ imported: number; skipped: number; errors: string[]; warnings: string[]; enabled: boolean }> {
+  const result = { imported: 0, skipped: 0, errors: [] as string[], warnings: [] as string[], enabled: options.isEnabled === true };
 
   let sigmaRules: SigmaRule[];
   try {
@@ -1052,7 +1078,9 @@ export async function importSigmaRules(
         continue;
       }
       seenKeys.add(key);
-      toInsert.push(convertSigmaToCorrelationRule(sigma, tenantId, options));
+      const converted = convertSigmaWithWarnings(sigma, tenantId, options);
+      for (const w of converted.warnings) result.warnings.push(`Rule "${sigma.title}": ${w}`);
+      toInsert.push(converted.rule);
     } catch (err: any) {
       result.errors.push(`Rule "${sigma.title}": ${err.message}`);
     }

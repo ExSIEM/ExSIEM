@@ -150,7 +150,7 @@ import { mergeRuleLogicPatch, mergeGroupingIntoRuleLogic } from "../correlationR
 import { refineRuleConditions, customExpressionSchema, unsupportedRuleRefusal, techniqueIdRefusal, withTechniqueWarnings } from "../correlationRuleValidation";
 import {
   parseMultipleSigmaYaml,
-  convertSigmaToCorrelationRule,
+  convertSigmaForPreview,
   importSigmaRules,
   listSigmaImportedRules,
 } from "../sigmaImporter";
@@ -5933,7 +5933,7 @@ router.post("/sigma/import", isAuthenticated, requireContentDev, enforceTenantIs
     if (!yamlText || typeof yamlText !== 'string') {
       return res.status(400).json({ error: "Request body must contain a 'yaml' string field" });
     }
-    const result = await importSigmaRules(yamlText, tenantId, { actor: actorFromRequest(req) });
+    const result = await importSigmaRules(yamlText, tenantId, { actor: actorFromRequest(req), isEnabled: req.body?.enableOnImport === true });
     res.json(result);
   } catch (error: any) {
     siemLog.error(`Error importing Sigma rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -5960,7 +5960,7 @@ router.post("/sigma/preview", isAuthenticated, enforceTenantIsolation, async (re
     // the whole preview batch.
     const previews = sigmaRules.map((sigma) => {
       try {
-        return { sigma, converted: convertSigmaToCorrelationRule(sigma, tenantId) };
+        return { sigma, ...convertSigmaForPreview(sigma, tenantId) };
       } catch (err: any) {
         return { sigma, error: err?.message ?? String(err) };
       }
