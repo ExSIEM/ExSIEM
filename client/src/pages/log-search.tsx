@@ -907,7 +907,7 @@ export default function LogSearchPage() {
       ...(view.scope === "all" ? { scopeAll: true }
         : view.scope === "custom" && tenants.length > 0 ? { tenantIds: tenants }
         : {}),
-    } as any);
+    });
     // The dependency list is intentionally narrower than what the effect reads.
   }, [searchString]);
 
@@ -944,7 +944,7 @@ export default function LogSearchPage() {
     const fields: SearchRunFields = scopeOverride
       ? { ...currentSearchFields(query), scopeAll: scopeOverride.scopeAll, tenantIds: scopeOverride.tenantIds }
       : currentSearchFields(query);
-    searchMutation.mutate(fields as any);
+    searchMutation.mutate(fields);
     rememberRun(fields);
   };
 
