@@ -433,7 +433,7 @@
     "0424 GET /api/breach-likelihood [apiLimiter → isAuthenticated → enforceTenantIsolation → <anonymous>]",
     "0425 GET /api/breach-likelihood/history [apiLimiter → isAuthenticated → enforceTenantIsolation → <anonymous>]",
     "0426 POST /api/breach-likelihood/compute [apiLimiter → isAuthenticated → enforceTenantIsolation → <anonymous>]",
-    "0427 GET /api/soc-command-center/overview [apiLimiter → isAuthenticated → enforceTenantIsolation → <anonymous>]",
+    "0427 GET /api/soc-command-center/overview [apiLimiter → isAuthenticated → enforceTenantIsolationWrapped → <anonymous>]",
     "0428 POST /api/offenses/:id/export-forensic [apiLimiter → isAuthenticated → <anonymous> → enforceTenantIsolation → <anonymous>]",
     "0429 POST /api/logs/normalize-auto [apiLimiter → isAuthenticated → enforceTenantIsolation → <anonymous>]",
     "0429 POST /api/siem/logs/ingest [apiLimiter → isAuthenticated → enforceTenantIsolation → <anonymous>]",

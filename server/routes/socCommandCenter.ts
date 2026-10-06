@@ -23,7 +23,7 @@
  *
  * #StumpIndustriesLLC;)
  */
-import type { Express, Response } from "express";
+import type { Express, NextFunction, Response } from "express";
 import { sql } from "drizzle-orm";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
@@ -139,8 +139,20 @@ export async function buildSocOverview(tenantId: string | null | undefined, days
   };
 }
 
+/**
+ * enforceTenantIsolation is an async function. Passed bare to app.get it trips
+ * no-misused-promises — Express 4 cannot await a middleware, so a rejection
+ * would be dropped — and this module starts with a lint baseline of zero.
+ * Wrapped through asyncHandler so a rejection reaches next(), and declared as
+ * a named function so the route inventory still shows which guard this is.
+ */
+const tenantIsolationHandler = asyncHandler(enforceTenantIsolation);
+function enforceTenantIsolationWrapped(req: any, res: Response, next: NextFunction): void {
+  tenantIsolationHandler(req, res, next);
+}
+
 export function registerSocCommandCenterRoutes(app: Express): void {
-  app.get("/api/soc-command-center/overview", apiLimiter, isAuthenticated, enforceTenantIsolation, asyncHandler(async (req: any, res: Response) => {
+  app.get("/api/soc-command-center/overview", apiLimiter, isAuthenticated, enforceTenantIsolationWrapped, asyncHandler(async (req: any, res: Response) => {
     try {
       res.set("Cache-Control", "private, no-store");
       res.json(await buildSocOverview(req.tenantId, clampOverviewDays(req.query?.days)));

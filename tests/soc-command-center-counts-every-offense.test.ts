@@ -178,8 +178,11 @@ async function main() {
     const routes = stripComments(read("server/routes.ts"));
 
     ok(/registerSocCommandCenterRoutes\(app\);/.test(routes), "the route is registered from its own module");
-    ok(/app\.get\("\/api\/soc-command-center\/overview", apiLimiter, isAuthenticated, enforceTenantIsolation, asyncHandler\(/.test(mod),
-      "…guarded, tenant-isolated and wrapped");
+    // enforceTenantIsolation is async; the module passes it through asyncHandler under a
+    // named wrapper (no-misused-promises, and the route table still names the guard).
+    ok(/const tenantIsolationHandler = asyncHandler\(enforceTenantIsolation\);/.test(mod)
+       && /app\.get\("\/api\/soc-command-center\/overview", apiLimiter, isAuthenticated, enforceTenantIsolationWrapped, asyncHandler\(/.test(mod),
+      "…guarded, tenant-isolated (through asyncHandler) and wrapped");
     ok(/FROM offenses WHERE \$\{tf\} AND status IN \('open', 'investigating'\)\s*GROUP BY assigned_to/.test(mod),
       "the workload is GROUP BY assigned_to over the active queue, in SQL");
     ok(/queryKey: \[`\/api\/soc-command-center\/overview\?days=\$\{OVERVIEW_DAYS\}`\]/.test(soc), "the page fetches the overview");
