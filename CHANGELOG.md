@@ -3,6 +3,99 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1368.0] - 2026-10-06
+
+### Fixed
+
+- **The phishing-delivery family: six high-severity rules, probed against nine real
+  mail-gateway records before anything was touched.** Six of the nine records reached
+  nothing, and **not one of the six rules fired on any record**. Three of them could
+  never have:
+
+  - `Reply-Chain Phishing Attack` and `Email Thread Hijacking Attack` were the same
+    finding written twice, in the same shape — four and six wildcard prose chains,
+    each waiting for a gateway to call a message a reply-chain hijack.
+  - `GenAI-Assisted Phishing Content Detected` asked a log to state that a message was
+    **written by a model**, and named "no typos" as the heuristic — which describes
+    most legitimate business mail.
+  - `Spear Phishing with LinkedIn Reconnaissance` needed to know which social network
+    the attacker had read first.
+
+  All three are withdrawn and declared. Whether a phish was researched, or which tool
+  helped draft it, is an attribution judgement made after the incident — not a
+  property of the event, and not something that changes what a responder does.
+
+- **The survivor reads what a gateway actually states.** A reply-chain attack is
+  visible in two facts the product publishes together: the subject claims a
+  conversation the recipient is already in, and the sender cannot prove it is who the
+  From says. Measured on two real records:
+
+  ```
+  proofpoint  threat_type=phish subject="RE: Invoice 4471 payment"
+    sender=supplier@vendor-example.net spf=fail dkim=fail dmarc=fail
+  mimecast    subject="RE: Q3 contract review" sender=jdoe@corp.example
+    senderIp=203.0.113.9 spf=fail dmarc=fail route=inbound
+  ```
+
+  The second is the nastier one — the From is a **real internal address** arriving
+  from outside. Both reached only generic spoofing and phishing rules. Internal mail
+  that passed authentication is excluded explicitly, because `RE:` is most of the mail
+  a business receives, and because internal relays frequently do not sign at all, so
+  `dkim=none` inside a company means *unsigned*, not *forged*.
+
+- **`Malicious SVG File in Email` now reads the attachment type, which is the
+  finding.** Its six chains needed the gateway to call the SVG malicious or a payload;
+  a gateway names the attachment and does not editorialise. An SVG is an XML document
+  that may carry script and may redirect, which is why it became a mainstream phishing
+  vector and why Outlook now blocks it — and the same is true of a bare `.html`
+  attachment, which is a credential page delivered as a file. They are read together
+  because they are one technique. A design agency's fully-authenticated `logo.svg` is
+  excluded, and that case is in the benign corpus: an SVG rule that fires on it is a
+  rule marketing will have switched off by Thursday.
+
+- **`Mail Server Open Relay Detected` was asking an MTA to describe itself.** Four of
+  its five chains did. An MTA either relays or refuses, and the refusal is the only
+  one it narrates — so the two real records went in opposite directions from what the
+  rule expected: postfix's `554 5.7.1 … Relay access denied` is the control **working**
+  and is correctly read by nothing, while a scanner's verdict
+  (`plugin_name="SMTP Server Open Relay" … "The remote SMTP server is an open relay"`)
+  reached nothing at all. A scanner is the right sensor: an open relay is a
+  configuration property, not an event, and the plugin id is read alongside the name
+  because a plugin can be renamed and an id cannot.
+
+- **The Mimecast parser was composing away the four facts a phishing alert is made
+  of.** The subject, the attachment name, the sender's address and the SPF/DKIM/DMARC
+  verdicts the gateway had already computed were all dropped, and `rcpt=` — one of
+  three spellings Mimecast uses for the recipient — was not read at all, so a record
+  written that way arrived with an empty identity column. A real record reading
+  `subject="RE: Q3 contract review" … spf=fail dkim=none dmarc=fail
+  attachment="scan.svg"` composed to `[mimecast] from=jdoe@corp.example to= status=`.
+  Everything that distinguishes it from ordinary mail survived only in the raw line,
+  and the responder's alert named none of it. The sending address reaches the typed
+  column now, so it can be grouped and matched against intel.
+
+### Two corpus lines were proving a rule against its own wording
+
+The efficacy suite went red on two scenarios after the rewrite, and they were right to
+fail. Both were synthetic prose written to the OLD rule's chains —
+`proofpoint: email thread hijacking detected — replied-to thread carries a
+password-protected attachment payload` — which is not a record Proofpoint writes. The
+corpus had been proving the rule by restating it. One also asserted a count ("41
+recipients") that a per-message gateway record does not carry; a fan-out is a
+threshold rule's job, not a pattern's. Both are replaced with real record shapes.
+
+### Measured
+
+Efficacy 1433 → **1436/1436**. False positives **0.00%** over 95,500 clean events;
+threshold-bench FPs **0**; multiplicity **1.38** at coverage **1301**. Prose chains
+**312 → 306**. High-severity UNTESTED debt 369 → **364**.
+
+New gate **926**, and **eleven** mutations shown red and restored — two only after the
+gate was corrected. Both were conditions whose test records the *negation* was
+stopping, so deleting the condition under test changed nothing: a Microsoft 365
+message trace carries no authentication verdict at all, and an unsigned internal reply
+is what the exclusion is really for.
+
 ## [2.1367.0] - 2026-10-06
 
 ### Fixed
