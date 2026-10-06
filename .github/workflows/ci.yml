@@ -3200,6 +3200,9 @@ jobs:
       # every tile but the total on a tenant with more agents than that.
       - name: Agent Hub's fleet tiles count every agent
         run: npx tsx tests/agent-hub-fleet-counts-every-agent.test.ts
+      # The alerts page's per-row Escalate sent the label 'security-team' into a users.id foreign key: a 500, every time.
+      - name: Escalating an alert names a user the row can hold, or nobody, and refuses a label with 400
+        run: npx tsx tests/alert-escalate-reaches-a-user.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

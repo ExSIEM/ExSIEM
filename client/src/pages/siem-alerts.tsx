@@ -5,6 +5,7 @@ import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tansta
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -60,11 +61,23 @@ interface Alert {
   acknowledgedBy?: string;
   resolvedAt?: string;
   resolvedBy?: string;
-  escalatedAt?: string;
-  escalatedTo?: string;
+  // The escalation the row really carries: a users.id (or null for "next
+  // level") and how many times it has been escalated. There is no escalatedAt
+  // column — the page used to read one and so never showed an escalation; the
+  // time of each escalation is in the alert's notes (the detail dialog).
+  escalatedTo?: string | null;
+  escalationLevel?: number;
   tenantId: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+/** What GET /api/users/assignable returns: id + name + email, nothing else. */
+interface AssignableUser {
+  id: string;
+  firstName?: string | null;
+  lastName?: string | null;
+  email?: string | null;
 }
 
 // ── Mini AI Investigation Button for alerts ───────────────────────────────────
@@ -362,13 +375,45 @@ export default function SIEMAlerts() {
     }
   });
 
+  // Escalation names a person, or nobody. alerts.escalated_to is a foreign key
+  // to users, and this page used to send the label "security-team" there, so
+  // every per-alert Escalate was a foreign-key violation and a 500. The row's
+  // button now opens a picker over /api/users/assignable (the same directory
+  // the case and offense pages assign from) and sends that user's id — or
+  // nothing, which the route takes as "escalate to the next level".
+  const { data: assignableUsers = [] as AssignableUser[] } = useQuery<AssignableUser[]>({
+    queryKey: ["/api/users/assignable"],
+    staleTime: 300_000,
+  });
+  const userLabel = (uid?: string | null) => {
+    if (!uid) return "Unassigned";
+    const u = assignableUsers.find((x) => x.id === uid);
+    if (!u) return uid.slice(0, 8) + "…";
+    if (u.firstName && u.lastName) return `${u.firstName} ${u.lastName}`;
+    return u.email ?? uid;
+  };
+  const NEXT_LEVEL = "next-level";
+  const [escalateTarget, setEscalateTarget] = useState<Alert | null>(null);
+  const [escalateTo, setEscalateTo] = useState<string>(NEXT_LEVEL);
+  const [escalateReason, setEscalateReason] = useState("Requires further investigation");
+  const openEscalate = (alert: Alert) => {
+    setEscalateTo(NEXT_LEVEL);
+    setEscalateReason("Requires further investigation");
+    setEscalateTarget(alert);
+  };
+
   const escalateMutation = useMutation({
-    mutationFn: async ({ alertId, escalateTo, reason }: { alertId: string; escalateTo: string; reason: string }) => {
-      return apiJson(`/api/siem/alerts/${alertId}/escalate`, 'POST', { escalatedTo: escalateTo, reason });
+    mutationFn: async ({ alertId, escalatedTo, reason }: { alertId: string; escalatedTo: string | null; reason: string }) => {
+      return apiJson(`/api/siem/alerts/${alertId}/escalate`, 'POST', { escalatedTo: escalatedTo ?? undefined, reason });
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
-      toast({ title: "Alert escalated", description: "The alert has been escalated." });
+    onSuccess: (_data, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/metrics/realtime'] });
+      toast({
+        title: "Alert escalated",
+        description: vars.escalatedTo ? `Escalated to ${userLabel(vars.escalatedTo)}.` : "Escalated to the next level.",
+      });
+      setEscalateTarget(null);
     },
     onError: (err: any) => {
       toast({ title: "Error", description: err?.message || "Failed to escalate alert.", variant: "destructive" });
@@ -753,10 +798,13 @@ export default function SIEMAlerts() {
                                   <span className="ml-2">{!isNaN(new Date(alert.acknowledgedAt).getTime()) ? new Date(alert.acknowledgedAt).toLocaleString() : "—"}</span>
                                 </div>
                               )}
-                              {alert.escalatedAt && (
-                                <div>
+                              {(alert.status === 'escalated' || (alert.escalationLevel ?? 0) > 0) && (
+                                <div data-testid={`alert-escalation-${alert.id}`}>
                                   <span className="text-muted-foreground">Escalated:</span>
-                                  <span className="ml-2">{!isNaN(new Date(alert.escalatedAt).getTime()) ? new Date(alert.escalatedAt).toLocaleString() : "—"}</span>
+                                  <span className="ml-2">
+                                    level {alert.escalationLevel || 1}
+                                    {alert.escalatedTo ? ` to ${userLabel(alert.escalatedTo)}` : " (no specific person)"}
+                                  </span>
                                 </div>
                               )}
                             </div>
@@ -785,7 +833,7 @@ export default function SIEMAlerts() {
                                   <Button
                                     size="sm"
                                     variant="outline"
-                                    onClick={() => escalateMutation.mutate({ alertId: alert.id, escalateTo: 'security-team', reason: 'Requires further investigation' })}
+                                    onClick={() => openEscalate(alert)}
                                     disabled={escalateMutation.isPending && escalateMutation.variables?.alertId === alert.id}
                                     data-testid={`btn-escalate-${alert.id}`}
                                   >
@@ -893,6 +941,60 @@ export default function SIEMAlerts() {
                   </Button>
                 </>
               )}
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Escalate: to whom, and why. The target is a user id the route can
+            store, or none; the reason lands in the alert's notes. */}
+        <Dialog open={!!escalateTarget} onOpenChange={(o) => { if (!o) setEscalateTarget(null); }}>
+          <DialogContent className="max-w-md" data-testid="dialog-escalate-alert">
+            <DialogHeader>
+              <DialogTitle>Escalate alert</DialogTitle>
+            </DialogHeader>
+            {escalateTarget && (
+              <div className="space-y-3 py-2">
+                <p className="text-sm text-muted-foreground truncate" title={escalateTarget.title}>{escalateTarget.title}</p>
+                <div className="space-y-1">
+                  <Label className="text-xs">Escalate to</Label>
+                  <Select value={escalateTo} onValueChange={setEscalateTo}>
+                    <SelectTrigger data-testid="select-escalate-to">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NEXT_LEVEL}>Next level (no specific person)</SelectItem>
+                      {assignableUsers.map((u) => (
+                        <SelectItem key={u.id} value={u.id}>{userLabel(u.id)}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Reason</Label>
+                  <Input
+                    value={escalateReason}
+                    onChange={(e) => setEscalateReason(e.target.value)}
+                    maxLength={1000}
+                    data-testid="input-escalate-reason"
+                  />
+                </div>
+              </div>
+            )}
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setEscalateTarget(null)} disabled={escalateMutation.isPending}>Cancel</Button>
+              <Button
+                onClick={() => escalateTarget && escalateMutation.mutate({
+                  alertId: escalateTarget.id,
+                  escalatedTo: escalateTo === NEXT_LEVEL ? null : escalateTo,
+                  reason: escalateReason,
+                })}
+                disabled={escalateMutation.isPending}
+                data-testid="button-confirm-escalate"
+              >
+                {escalateMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                <ArrowUp className="h-4 w-4 mr-1" />
+                Escalate
+              </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

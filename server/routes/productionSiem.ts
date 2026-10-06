@@ -31,6 +31,7 @@ import { isSafeRegex } from "../customParserEngine";
 import { backtestCorrelationRule, backtestDays } from "../ruleBacktest";
 import { recordAlertFeedback, correlationRuleStats, correlationRuleEfficacy } from "../alertFeedback";
 import { asyncHandler } from "../lib/asyncHandler";
+import { resolveEscalationTarget } from "./alertEscalation";
 import { isValidIp } from "../activeResponse";
 import { ALL_AI_SECURITY_RULES, aiRuleCoverage } from "../aiSecurityRules";
 import { batchLogWriter } from "../batchLogWriter";
@@ -235,10 +236,8 @@ const alertNoteSchema = z.object({
   content: z.string().min(1).max(10000)
 });
 
-const alertEscalateSchema = z.object({
-  escalatedTo: z.string().max(255).optional(),
-  reason: z.string().max(1000).optional()
-});
+// escalatedTo is a users.id (or nothing); the route resolves it through resolveEscalationTarget.
+const alertEscalateSchema = z.object({ escalatedTo: z.string().max(255).optional().nullable(), reason: z.string().max(1000).optional() });
 
 // Reject unsafe/catastrophic-backtracking regexes in any condition array. Applied
 // to BOTH `conditions` and `ruleLogic.conditions`: the persisted rule takes
@@ -1944,29 +1943,30 @@ router.post("/alerts/:id/escalate", isAuthenticated, requireAnalyst, enforceTena
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
-    
+    // escalated_to is a users.id foreign key: resolved and tenant-checked
+    // first (server/routes/alertEscalation.ts), so a bad target is a 400 here
+    // and never a foreign-key 500 from the update below.
+    const target = await resolveEscalationTarget(tenantId, validation.data.escalatedTo);
+    if (!target.ok) return res.status(400).json({ error: target.error });
     const [alert] = await db.select().from(alerts)
       .where(and(eq(alerts.id, req.params.id), eq(alerts.tenantId, tenantId)));
-    
     if (!alert) {
       return res.status(404).json({ error: "Alert not found" });
     }
-    
     const [updatedAlert] = await db.update(alerts)
       .set({
         status: 'escalated',
-        escalatedTo: validation.data.escalatedTo,
+        escalatedTo: target.userId,
         escalationLevel: (alert.escalationLevel || 0) + 1,
         updatedAt: new Date()
       })
       .where(and(eq(alerts.id, req.params.id), eq(alerts.tenantId, tenantId)))
       .returning();
-    
     await db.insert(alertNotes).values({
       alertId: req.params.id,
       userId,
       noteType: 'escalation',
-      content: `Alert escalated to ${validation.data.escalatedTo || 'next level'}. Reason: ${validation.data.reason || 'Not specified'}`
+      content: `Alert escalated to ${target.label}. Reason: ${validation.data.reason || 'Not specified'}`
     });
     
     auditLog(SecurityEvents.ALERT_UPDATED, { userId,
