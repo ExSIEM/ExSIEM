@@ -66,6 +66,12 @@ console.log("\n=== container-install-smoke: the compose nginx comes up and first
     "the bootstrap-token banner must be readable from `docker compose logs` (--no-log-prefix, so the token line is not prefixed with the service name)");
   const i = run.indexOf("setup-status"), j = run.indexOf("FIRST-ADMIN BOOTSTRAP TOKEN");
   ok(i !== -1 && j !== -1 && i < j, "…and the probe precedes the grep: the token is generated on that first GET");
+  // 2026-10-06: the banner is written by console.warn while the GET is being
+  // answered and lands in the json-file log a moment after the response; a
+  // single grep raced it and went red with the banner printed in the very
+  // next step. The read must retry, bounded, like the health probes above.
+  ok(/for i in \$\(seq 1 \d+\); do\s*\n\s*docker compose logs --no-log-prefix exsiem \| grep -q "FIRST-ADMIN BOOTSTRAP TOKEN" && break/.test(run),
+    "…and the grep is retried in a bounded loop (the log driver delivers the banner after the GET returns; one immediate grep raced it)");
   ok(/nginx -t/.test(run) && /nginx:alpine/.test(run), "deploy/nginx.conf is also parsed with the shipped image before the stack starts");
 }
 

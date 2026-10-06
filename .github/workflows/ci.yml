@@ -3477,8 +3477,16 @@ jobs:
           STATUS=$(curl -fsS http://127.0.0.1/api/auth/setup-status)
           echo "setup-status through nginx: $STATUS"
           echo "$STATUS" | grep -q '"firstInstall":true' || { echo "❌ a fresh stack does not report firstInstall through the proxy"; exit 1; }
-          docker compose logs --no-log-prefix exsiem | grep -q "FIRST-ADMIN BOOTSTRAP TOKEN" \
-            || { docker compose logs exsiem | tail -40; echo "❌ the bootstrap token banner is not in docker compose logs"; exit 1; }
+          # The banner is console.warn'd while that GET is being answered and
+          # reaches the json-file log driver a moment after the response does.
+          # One immediate grep raced it (red on 2026-10-06 with the banner
+          # printed in the very next step), so the read is retried for 30s —
+          # the same shape as the health probes above.
+          for i in $(seq 1 30); do
+            docker compose logs --no-log-prefix exsiem | grep -q "FIRST-ADMIN BOOTSTRAP TOKEN" && break
+            [ "$i" = "30" ] && { docker compose logs exsiem | tail -40; echo "❌ the bootstrap token banner is not in docker compose logs after 30s"; exit 1; }
+            sleep 1
+          done
           echo "✅ bootstrap token banner is readable from docker compose logs"
 
       # F-009: the root production stage omitted VERSION, so every runtime version
