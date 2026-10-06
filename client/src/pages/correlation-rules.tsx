@@ -370,6 +370,9 @@ export default function CorrelationRules() {
     }
   });
 
+  // The rule whose delete is being confirmed: the dialog says how many alerts
+  // it produced and that they stay linked (restorable from version history).
+  const [deleteTarget, setDeleteTarget] = useState<CorrelationRule | null>(null);
   const deleteMutation = useMutation({
     mutationFn: async (id: string) => {
       return apiJson(`/api/siem/correlation-rules/${id}`, 'DELETE');
@@ -377,7 +380,8 @@ export default function CorrelationRules() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules/stats'] });
-      toast({ title: "Rule deleted", description: "Correlation rule has been deleted." });
+      setDeleteTarget(null);
+      toast({ title: "Rule deleted", description: "Its alerts keep their link; restore it from History to reattach them." });
     },
     onError: (err: any) => {
       toast({ title: "Error", description: err?.message || "Failed to delete rule.", variant: "destructive" });
@@ -894,11 +898,7 @@ export default function CorrelationRules() {
                             size="sm"
                             variant="ghost"
                             className="text-red-500 hover:text-red-700"
-                            onClick={() => {
-                              if (confirm('Are you sure you want to delete this rule?')) {
-                                deleteMutation.mutate(rule.id);
-                              }
-                            }}
+                            onClick={() => setDeleteTarget(rule)}
                             data-testid={`btn-delete-${rule.id}`}
                             aria-label={`Delete ${rule.name}`}
                             title={`Delete ${rule.name}`}
@@ -1475,6 +1475,40 @@ export default function CorrelationRules() {
         open={!!testRule}
         onClose={() => setTestRule(null)}
       />
+
+      {/* Delete confirmation: the cost is stated — how many alerts the rule
+          produced and how many are still open — and so is what survives. */}
+      <Dialog open={!!deleteTarget} onOpenChange={(o) => { if (!o) setDeleteTarget(null); }}>
+        <DialogContent className="max-w-md" data-testid="dialog-delete-rule">
+          <DialogHeader>
+            <DialogTitle>Delete "{deleteTarget?.name}"?</DialogTitle>
+          </DialogHeader>
+          {deleteTarget && (
+            <div className="space-y-2 text-sm">
+              <p data-testid="text-delete-rule-alerts">
+                This rule has produced <strong>{deleteTarget.fired ?? 0}</strong> alert{(deleteTarget.fired ?? 0) === 1 ? "" : "s"}
+                {" "}(<strong>{deleteTarget.openAlerts ?? 0}</strong> still open).
+              </p>
+              <p className="text-muted-foreground">
+                Those alerts stay linked to it and will show the rule as deleted. Restoring the rule from its version history
+                reattaches them, with its fired and precision figures intact. The rule itself stops evaluating immediately.
+              </p>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)} data-testid="btn-delete-rule-cancel">Cancel</Button>
+            <Button
+              variant="destructive"
+              onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
+              disabled={deleteMutation.isPending}
+              data-testid="btn-delete-rule-confirm"
+            >
+              {deleteMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              Delete rule
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Backtest result viewer — how many alerts this rule would have
           produced over the chosen window, the span the replay actually

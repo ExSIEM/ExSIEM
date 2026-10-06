@@ -2701,13 +2701,11 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
       return res.status(400).json({ error: "Tenant context required" });
     }
 
-    // Detach alerts that reference this rule first. alerts.correlation_rule_id
-    // has no ON DELETE action, so once the rule has fired ≥1 alert (the normal
-    // case — alerts are only purged when resolved/closed) the bare delete threw a
-    // 23503 FK violation → 500, making most rules undeletable. Null the reference
-    // (tenant-scoped) before deleting, matching deleteOffense/deleteSoarPlaybook.
-    await db.execute(sql`UPDATE alerts SET correlation_rule_id = NULL WHERE correlation_rule_id = ${req.params.id} AND tenant_id = ${tenantId}`);
-
+    // The alerts this rule fired KEEP their correlation_rule_id: there is no
+    // foreign key any more (migrations/0036_alerts_keep_rule_link.sql), so the
+    // delete cannot be blocked by them, their efficacy and the alerts list name
+    // the rule as deleted, and a restore from the version history (same id)
+    // reattaches them.
     const [deleted] = await db.delete(correlationRules)
       .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
       .returning();
@@ -2880,8 +2878,9 @@ router.post("/correlation-rules/:id/versions/:version/restore", isAuthenticated,
         .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
         .returning();
     } else {
-      // Deleted rules come back under their original id, so alerts, offenses
-      // and the rest of the history still point at the same rule.
+      // Deleted rules come back under their original id, so the alerts they
+      // fired (which keep their correlation_rule_id — migrations/0036), the
+      // offenses and the rest of the history point at the same rule again.
       [rule] = await db.insert(correlationRules).values({
         ...fields,
         id: req.params.id,
@@ -6020,10 +6019,7 @@ router.delete("/sigma/rules/:id", isAuthenticated, requireContentDev, enforceTen
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    // Detach referencing alerts first (see correlation-rules delete) — the FK has
-    // no ON DELETE, so a fired-once Sigma-derived rule would otherwise 500 on delete.
-    await db.execute(sql`UPDATE alerts SET correlation_rule_id = NULL WHERE correlation_rule_id = ${req.params.id} AND tenant_id = ${tenantId}`);
-
+    // The alerts keep their link (see the correlation-rules delete).
     const [deleted] = await db.delete(correlationRules)
       .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
       .returning();

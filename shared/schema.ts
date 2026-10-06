@@ -3673,11 +3673,16 @@ export const alerts = pgTable("alerts", {
   
   // Source information
   sourceLogIds: text("source_log_ids").array(), // Related security log IDs
-  // ON DELETE SET NULL: deleting a rule must not be blocked by (or cascade-delete)
-  // the alerts it fired. Fresh DBs get this from drizzle-push; existing DBs are
-  // covered by the routes nulling the reference before delete (productionSiem.ts).
+  // ON DELETE SET NULL: deleting a detection rule must not be blocked by (or
+  // cascade-delete) the alerts it fired.
   sourceRuleId: varchar("source_rule_id").references(() => detectionRules.id, { onDelete: "set null" }),
-  correlationRuleId: varchar("correlation_rule_id").references(() => correlationRules.id, { onDelete: "set null" }),
+  // NO foreign key, on purpose. A correlation rule's alerts are evidence of what
+  // it did and must still name it after it is deleted: the delete routes keep
+  // the id, the efficacy join and the alerts list LEFT-join and report the rule
+  // as deleted, and a restore from the rule's version history (same id)
+  // reattaches them. The constraint that used to SET NULL here is dropped on
+  // existing installs by migrations/0036_alerts_keep_rule_link.sql.
+  correlationRuleId: varchar("correlation_rule_id"),
   
   // MITRE ATT&CK mapping
   mitreTechniqueIds: text("mitre_technique_ids").array(), // e.g., ["T1566.001", "T1204"]
