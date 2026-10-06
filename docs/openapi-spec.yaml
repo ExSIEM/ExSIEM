@@ -302,6 +302,8 @@ tags:
   -
     name: soc
   -
+    name: soc-command-center
+  -
     name: soc-metrics
   -
     name: source-health
@@ -27938,6 +27940,30 @@ paths:
         - soar
       summary: List templates
       operationId: get_api_soar_templates
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc-command-center/overview:
+    get:
+      tags:
+        - soc-command-center
+      summary: "The SOC Command Center's aggregates counted in SQL over every offense created in the last `days` days (1–30, default 7): severity timeline by day, categories, detecting sources, mean time to detect — plus the whole active queue (open or investigating) by assignee"
+      operationId: get_api_soc_command_center_overview
       responses:
         200:
           description: Success

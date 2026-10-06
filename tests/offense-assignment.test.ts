@@ -175,8 +175,11 @@ async function main() {
       ok(r.rows[0].n === 1,
         `an assigned open offense counts toward that analyst  [${r.rows[0].n}]`);
       const soc = stripComments(read("client/src/pages/soc-command-center.tsx"));
-      ok(/const analyst = o\.assignedTo \|\| "__unassigned__"/.test(soc),
-        "…and the strip buckets on exactly that field, so the two cannot drift");
+      // The bucketing moved to the server (GROUP BY assigned_to over the active queue,
+      // server/routes/socCommandCenter.ts); the page maps a null assignee to "__unassigned__".
+      const socRoute = stripComments(read("server/routes/socCommandCenter.ts"));
+      ok(/GROUP BY assigned_to/.test(socRoute) && /\[e\.assignedTo \?\? "__unassigned__", e\.count\]/.test(soc),
+        "…and the strip buckets on exactly that field (server-side, over the whole active queue), so the two cannot drift");
     }
 
     console.log("\n=== 6. the capability is reachable, and legible when it is used ===");

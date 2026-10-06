@@ -120,7 +120,9 @@ async function main() {
     ok(/\.orderBy\(\.\.\.rank, desc\(offensesTable\.lastUpdated\), desc\(offensesTable\.id\)\)\.limit\(limit\)\.offset\(offset\)/.test(routes), "…ahead of the recency order, with the id tiebreaker kept");
     const soc = read("client/src/pages/soc-command-center.tsx");
     ok(/queryKey: \["\/api\/offenses\?status=active&sort=risk&limit=15"\]/.test(soc) && /const priorityQueue = rankedOffenses;/.test(soc), "SOC's Priority Queue is the server's risk ranking over every active offense");
-    ok(/queryKey: \["\/api\/offenses\?limit=50"\]/.test(soc) && /buildTimeline\(offenses\)/.test(soc), "…and the newest-50 fetch remains for the timeline/category/workload views");
+    // The newest-50 fetch is gone too: the timeline/category/workload views are now
+    // counted in SQL by /api/soc-command-center/overview (tests/soc-command-center-counts-every-offense.test.ts).
+    ok(!/queryKey: \["\/api\/offenses\?limit=50"\]/.test(soc) && /queryKey: \[`\/api\/soc-command-center\/overview\?days=\$\{OVERVIEW_DAYS\}`\]/.test(soc), "…and the timeline/category/workload views read the server's windowed aggregates, not the newest-50 fetch");
     ok(!/\.sort\(\(a, b\) => \(b\.riskScore \?\? 0\) - \(a\.riskScore \?\? 0\)\)\s*\.slice\(0, 15\)/.test(soc), "the client-side top-15-of-50 is gone");
     const home = read("client/src/pages/home.tsx");
     ok(/queryKey: \["\/api\/offenses\?status=active&sort=severity&limit=10"\]/.test(home) && /const priorityOffenses = rankedOffenses;/.test(home), "Home's priority list is the server's severity ranking over every active offense");

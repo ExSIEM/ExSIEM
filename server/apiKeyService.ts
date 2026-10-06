@@ -525,6 +525,9 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   { prefixes: ["/api/logs", "/api/siem/logs", "/api/live-tail", "/api/livetail", "/api/security-logs", "/api/siem/security-logs", "/api/dashboard-data/security-logs"], scopes: ["read:logs", "manage:search"] },
   { prefixes: ["/api/alerts", "/api/siem/alerts"], scopes: ["read:alerts"] },
   { prefixes: ["/api/offenses", "/api/siem/offenses"], scopes: ["read:offenses"] },
+  // The SOC Command Center's aggregates are offense data (timeline, categories,
+  // sources, the queue by assignee), so they take the offense read scope.
+  { prefixes: ["/api/soc-command-center"], scopes: ["read:offenses"] },
   { prefixes: ["/api/cases", "/api/siem/cases"], scopes: ["read:cases"] },
   // SOAR playbooks — definitions embed api_call/webhook step configs (endpoint URLs,
   // auth headers/tokens) and script bodies, so reading them is sensitive. The WRITE

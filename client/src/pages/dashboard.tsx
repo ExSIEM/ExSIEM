@@ -96,7 +96,11 @@ interface RefSet {
 // Dashboard Stats Interface
 interface DashboardStats {
   threatEvents: any[];
+  /** Every offense the tenant has ever had, by severity (all time). */
   severityDistribution: { critical: number; high: number; medium: number; low: number };
+  /** Offenses still in the queue (open / investigating), by severity — what
+   *  the "current" tiles read. */
+  activeSeverityDistribution?: { critical: number; high: number; medium: number; low: number };
   totalOffenses: number;
   openOffenses: number;
   resolvedOffenses: number;
@@ -1064,17 +1068,22 @@ export default function Dashboard() {
         : [],
     [dashboardStats]
   );
+  // The ACTIVE distribution (open / investigating). `severityDistribution` is
+  // all time — every offense the tenant has ever had — and the tiles that
+  // claim the present used to read it: the Critical tile, the Threat Level
+  // gauge and this donut all counted offenses resolved months ago.
+  const activeSeverity = dashboardStats?.activeSeverityDistribution;
   const severityDonutData = useMemo(
     () =>
-      dashboardStats?.severityDistribution
+      activeSeverity
         ? [
-            { severity: "critical", count: dashboardStats.severityDistribution.critical },
-            { severity: "high", count: dashboardStats.severityDistribution.high },
-            { severity: "medium", count: dashboardStats.severityDistribution.medium },
-            { severity: "low", count: dashboardStats.severityDistribution.low },
+            { severity: "critical", count: activeSeverity.critical },
+            { severity: "high", count: activeSeverity.high },
+            { severity: "medium", count: activeSeverity.medium },
+            { severity: "low", count: activeSeverity.low },
           ]
         : [],
-    [dashboardStats]
+    [activeSeverity]
   );
   const attackVectorData = useMemo(
     () =>
@@ -1248,9 +1257,9 @@ export default function Dashboard() {
               icon="🛡️"
             />
             <MetricsCard
-              title="Critical Alerts"
-              value={(dashboardStats?.severityDistribution?.critical ?? 0).toLocaleString()}
-              subtitle={`${dashboardStats?.severityDistribution?.high ?? 0} high severity`}
+              title="Critical Offenses"
+              value={(activeSeverity?.critical ?? 0).toLocaleString()}
+              subtitle={`${activeSeverity?.high ?? 0} high · active (open / investigating)`}
               icon="⚠️"
             />
           </div>
@@ -1280,24 +1289,24 @@ export default function Dashboard() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-6 mb-6">
               <Card>
                 <CardContent className="pt-6">
-                  <SecurityGauge 
-                    value={dashboardStats ? Math.max(0, 100 - (dashboardStats.totalOffenses * 2)) : 0} 
-                    title="Security Score" 
-                    subtitle="Based on offenses"
+                  <SecurityGauge
+                    value={dashboardStats ? Math.max(0, 100 - (dashboardStats.openOffenses * 2)) : 0}
+                    title="Security Score"
+                    subtitle="100 − 2 per active offense"
                     thresholds={{ low: 40, medium: 60, high: 80 }}
                   />
                 </CardContent>
               </Card>
               <Card>
                 <CardContent className="pt-6">
-                  <SecurityGauge 
-                    value={dashboardStats?.severityDistribution ? 
-                      Math.min(100, (dashboardStats.severityDistribution.critical * 25) + 
-                      (dashboardStats.severityDistribution.high * 15) + 
-                      (dashboardStats.severityDistribution.medium * 5)) : 0
-                    } 
-                    title="Threat Level" 
-                    subtitle="Current risk"
+                  <SecurityGauge
+                    value={activeSeverity ?
+                      Math.min(100, (activeSeverity.critical * 25) +
+                      (activeSeverity.high * 15) +
+                      (activeSeverity.medium * 5)) : 0
+                    }
+                    title="Threat Level"
+                    subtitle="Current risk · active offenses"
                     thresholds={{ low: 30, medium: 50, high: 70 }}
                   />
                 </CardContent>
@@ -1351,7 +1360,7 @@ export default function Dashboard() {
               </div>
               <SeverityDonut
                 data={severityDonutData}
-                title="Alert Severity Distribution"
+                title="Active Offenses by Severity (open / investigating)"
               />
             </div>
 

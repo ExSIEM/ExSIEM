@@ -4919,8 +4919,14 @@ function goCaseWords(src: string, probe: string): string[] {
   const rt = readRouteSource();
   // The primary aggregate path counts false_positive as resolved; the catch
   // fallback dropped it, so total != open+resolved when the aggregate query failed.
-  ok(/if \(o\.status === 'open' \|\| o\.status === 'investigating'\) open\+\+;[\s\S]{0,400}else if \(o\.status === 'resolved' \|\| o\.status === 'closed' \|\| o\.status === 'false_positive'\) resolved\+\+;/.test(rt),
-    "routes.ts dashboard-stats fallback: the in-memory tally must count false_positive as resolved, mirroring the primary aggregate path");
+  // Both paths now go through ONE fold (server/lib/offenseDistributions.ts), so
+  // parity is structural: the pin reads the fallback's call and the fold's
+  // resolved set rather than a second inline tally that could drift again.
+  const fold = read("server/lib/offenseDistributions.ts");
+  ok(/catch \{[\s\S]{0,200}distributions = foldOffenseDistributions\(offenses as any\[\]\);/.test(rt)
+     && /RESOLVED_OFFENSE_STATUSES[^\n]*new Set\(\["resolved", "closed", "false_positive"\]\)/.test(fold)
+     && /else if \(RESOLVED_OFFENSE_STATUSES\.has\(st\)\) out\.resolvedOffenses \+= n;/.test(fold),
+    "routes.ts dashboard-stats fallback: the in-memory tally goes through the same fold as the aggregate path, which counts false_positive as resolved");
 }
 
 // ── 328. Dependency scan must only resolve findings for ecosystems actually assessed this run ─

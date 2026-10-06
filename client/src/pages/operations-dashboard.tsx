@@ -359,7 +359,11 @@ export default function OperationsDashboard() {
               <Card className="col-span-4" data-testid="card-severity-distribution">
                 <CardHeader>
                   <CardTitle>Severity Distribution</CardTitle>
-                  <CardDescription>Current alerts by severity</CardDescription>
+                  {/* /api/siem/metrics/realtime folds EVERY alert status, all
+                      time, into bySeverity — so this is the all-time picture,
+                      not the queue, and the label says so (it used to say
+                      "Current alerts"). */}
+                  <CardDescription>All alerts by severity — every status, all time</CardDescription>
                 </CardHeader>
                 <CardContent>
                   <div className="h-64">

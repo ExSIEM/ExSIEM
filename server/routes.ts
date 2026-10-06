@@ -235,6 +235,8 @@ import { registerRetentionPolicyRoutes } from './routes/retentionPolicies';
 import { soarPlaybookListHandler, withPlaybookNames } from "./soarPlaybookList";
 import { calculatedRoiMetricsHandler } from "./routes/roiMetrics";
 import { summarizeActiveRisk } from "./lib/activeRisk";
+import { foldOffenseDistributions } from "./lib/offenseDistributions";
+import { registerSocCommandCenterRoutes } from "./routes/socCommandCenter";
 import { getAllAgentsForTenant } from "./agentFleetQuery";
 import { registerCredentialMonitoringRoutes } from './routes/credentialMonitoring';
 import { registerPerformanceRoutes } from './routes/performance';
@@ -2792,6 +2794,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerInvestigatorRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerPurpleTeamRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBreachLikelihoodRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerSocCommandCenterRoutes(app);                  // /api/soc-command-center/overview
 
   // POST /api/offenses/:id/export-forensic — tamper-evident forensic evidence bundle
   app.post("/api/offenses/:id/export-forensic", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
@@ -8145,50 +8148,22 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // Severity + status distribution from the DB so dashboard KPIs reflect
       // ALL offenses — `offenses` above is capped at 500, so on larger tenants
       // totalOffenses maxed out at 500 and the severity/status counts only
-      // covered the first page.
-      const severityDistribution = { critical: 0, high: 0, medium: 0, low: 0 };
-      let totalOffenses = 0, openOffenses = 0, resolvedOffenses = 0;
+      // covered the first page. Folded by server/lib/offenseDistributions.ts
+      // into the all-time distribution AND the active (open/investigating)
+      // one: the tiles that claim the present read the second.
+      let distributions;
       try {
         const sevRows: any = await db.execute(sql`
           SELECT COALESCE(severity,'low') AS severity, status, COUNT(*)::int AS n
           FROM offenses WHERE ${tFilter}
           GROUP BY COALESCE(severity,'low'), status
         `);
-        for (const r of ((sevRows as any).rows ?? [])) {
-          const n = Number(r.n) || 0;
-          if (r.severity in severityDistribution) severityDistribution[r.severity as keyof typeof severityDistribution] += n;
-          totalOffenses += n;
-          if (r.status === 'open' || r.status === 'investigating') openOffenses += n;
-          // false_positive is a resolved state (matches the sibling metrics query);
-          // omitting it made total ≠ open+resolved and hid dispositioned offenses.
-          else if (r.status === 'resolved' || r.status === 'closed' || r.status === 'false_positive') resolvedOffenses += n;
-        }
+        distributions = foldOffenseDistributions((sevRows as any).rows ?? []);
       } catch {
-        // Fallback to the in-memory page if the aggregate query fails.
-        // Single-pass tally — the prior implementation ran 6 separate
-        // `.filter().length` passes over the same offenses array.
-        let critical = 0, high = 0, medium = 0, low = 0, open = 0, resolved = 0;
-        for (const o of offenses as any[]) {
-          switch (o.severity) {
-            case 'critical': critical++; break;
-            case 'high':     high++;     break;
-            case 'medium':   medium++;   break;
-            case 'low':      low++;      break;
-          }
-          if (o.status === 'open' || o.status === 'investigating') open++;
-          // false_positive is a resolved (dispositioned) state — mirror the
-          // primary aggregate path above so the DB-error fallback keeps
-          // total == open + resolved instead of silently dropping FPs.
-          else if (o.status === 'resolved' || o.status === 'closed' || o.status === 'false_positive') resolved++;
-        }
-        severityDistribution.critical = critical;
-        severityDistribution.high = high;
-        severityDistribution.medium = medium;
-        severityDistribution.low = low;
-        totalOffenses = offenses.length;
-        openOffenses = open;
-        resolvedOffenses = resolved;
+        // Fallback to the in-memory (capped) page if the aggregate query fails.
+        distributions = foldOffenseDistributions(offenses as any[]);
       }
+      const { severityDistribution, activeSeverityDistribution, totalOffenses, openOffenses, resolvedOffenses } = distributions;
 
       // Count configured log ingestion sources
       let logSources: any[] = [];
@@ -8275,6 +8250,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const statsPayload = {
         threatEvents,
         severityDistribution,
+        activeSeverityDistribution,
         totalOffenses,
         openOffenses,
         resolvedOffenses,
@@ -8293,6 +8269,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         message: "Failed to fetch dashboard stats",
         threatEvents: [],
         severityDistribution: { critical: 0, high: 0, medium: 0, low: 0 },
+        activeSeverityDistribution: { critical: 0, high: 0, medium: 0, low: 0 },
         totalOffenses: 0,
         openOffenses: 0,
         resolvedOffenses: 0,
