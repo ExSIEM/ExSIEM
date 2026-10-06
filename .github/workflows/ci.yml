@@ -1715,6 +1715,8 @@ jobs:
         run: npx tsx tests/a-field-survives-its-own-spelling.test.ts
       - name: A typed column holds a value of its type (safeProto accepted 25 of 36 non-values, safePort turned an address into its first octet)
         run: npx tsx tests/a-typed-column-holds-a-value-of-its-type.test.ts
+      - name: Both ends of a connection reach their own column (61 records named a source port, 9 stored one, and Route53 Resolver filed its source port as the destination)
+        run: npx tsx tests/both-ends-of-a-connection-reach-their-own-column.test.ts
       - name: A Sysmon record reaches the Sysmon table (eight of ten Sysmon-parsed records normalised as generic host events because isSysmon read only the channel)
         run: npx tsx tests/a-sysmon-record-reaches-the-sysmon-table.test.ts
       - name: A failed logon is classified as one in both protocols (4771 normalised as a generic host event while 4625 was an authentication failure)

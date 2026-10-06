@@ -55,7 +55,8 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const { safeIp, safePort, safeProto, safeUser, normalizeAction: normalizeActionLive } = await import("../server/parsers/common");
+const { safeIp, safePort, safeProto, safeUser, normalizeAction: normalizeActionLive,
+  normalizeOutcomeFields: normalizeOutcomeFieldsLive } = await import("../server/parsers/common");
 const { parseLogLine } = await import("../server/logParsers");
 const { normalizeParsedLine } = await import("../server/logNormalizer");
 
@@ -338,6 +339,145 @@ console.log("\na typed column holds a value of its type\n");
     ok(zeekHttpWithMethod === zeekHttp,
       `9: …and every one keeps the method in fields.httpMethod (${zeekHttpWithMethod} of ${zeekHttp})`);
   }
+}
+
+// ── 10. The outcome column holds an outcome ────────────────────────────────
+//
+// `event.outcome` is CLOSED: the field catalogue calls it "whether the action
+// succeeded or failed, where the source says so explicitly", and ECS allows
+// success / failure / unknown — of which this house already drops `unknown`.
+// Ten parsers wrote `outcome: "blocked"` anyway, which is a VERDICT and is
+// already in the action column, and two synthetic records defeated the anchored
+// lifecycle/remediation refusals with a suffix (`okx1`, `remediatedx1`).
+{
+  const refused = ["blocked", "allowed", "denied", "okx1", "remediatedx1", "unknown",
+    "{}", "pending-review", "200", "deliver", "challenge"];
+  for (const v of refused) {
+    ok(normalizeOutcomeFieldsLive({ outcome: v })?.outcome === undefined,
+      `10: ${JSON.stringify(v)} is not an outcome (got ${JSON.stringify(normalizeOutcomeFieldsLive({ outcome: v })?.outcome)})`);
+  }
+  // …and the two values that ARE outcomes survive, in one spelling each, which
+  // is what keeps the column groupable.
+  for (const v of ["success", "Success", "SUCCESSFUL", "succeeded"]) {
+    ok(normalizeOutcomeFieldsLive({ outcome: v })?.outcome === "success",
+      `10: ${JSON.stringify(v)} is the success outcome (got ${JSON.stringify(normalizeOutcomeFieldsLive({ outcome: v })?.outcome)})`);
+  }
+  for (const v of ["failure", "Failure", "FAILED", "fail"]) {
+    ok(normalizeOutcomeFieldsLive({ outcome: v })?.outcome === "failure",
+      `10: ${JSON.stringify(v)} is the failure outcome (got ${JSON.stringify(normalizeOutcomeFieldsLive({ outcome: v })?.outcome)})`);
+  }
+  // The routing the two earlier tiers do is not disturbed by the pass-list
+  // sitting after them: a lifecycle state still reaches findingState.
+  ok(normalizeOutcomeFieldsLive({ outcome: "open" })?.findingState === "open",
+    `10: a lifecycle state still routes to findingState`);
+  ok(normalizeOutcomeFieldsLive({ outcome: "Quarantine" })?.remediationAction === "Quarantine",
+    `10: a remediation verb still routes to remediationAction`);
+  // Read from the corpus, not from a copy of it: every outcome any record
+  // reaches storage with must be one of the two, and a blocked record keeps its
+  // verdict in the action column rather than losing it.
+  const dir = join(ROOT, "tests", "fixtures", "parser-corpus");
+  const seen = new Set<string>();
+  let withOutcome = 0, blockedNoAction = 0;
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) {
+    let j: any;
+    try { j = JSON.parse(readFileSync(join(dir, f), "utf8")); } catch { continue; }
+    const arr: any[] = Array.isArray(j) ? j : (j.cases || j.samples || []);
+    if (!Array.isArray(arr)) continue;
+    for (const c of arr) {
+      const line = typeof c === "string" ? c : (c?.line ?? c?.raw ?? c?.input);
+      if (typeof line !== "string") continue;
+      let p: any = null;
+      try { p = parseLogLine(line); } catch { continue; }
+      if (!p) continue;
+      let np: any;
+      try { np = normalizeParsedLine(p, undefined, line); } catch { continue; }
+      const o = np?.event?.outcome;
+      if (typeof o === "string" && o) { seen.add(o); withOutcome++; }
+      if (/\bact(?:ion)?\s*[=:]\s*"?block/i.test(line) && !np?.event?.action) blockedNoAction++;
+    }
+  }
+  ok(withOutcome > 300, `10: ${withOutcome} corpus records still reach storage with an outcome`);
+  const illegal = [...seen].filter((v) => v !== "success" && v !== "failure");
+  ok(illegal.length === 0, `10: no stored outcome is outside the column's vocabulary (${illegal.join(", ")})`);
+  ok(blockedNoAction === 0, `10: a record stating a block keeps the verdict in the action column (${blockedNoAction} lost it)`);
+}
+
+// ── 11. The HTTP response status column holds an HTTP status ───────────────
+//
+// The ingest list for `http.response.status_code` includes the bare spelling
+// `statusCode`, which on a Windows 4776 credential-validation record is an
+// NTSTATUS: `Status: "0xC000006A"` stored 3221225578 as the HTTP status of an
+// event that made no HTTP request.
+{
+  const win4776 = '{"EventID":4776,"Channel":"Security","Computer":"DC-01.corp.local",'
+    + '"TimeCreated":"2026-08-27T09:04:00.000Z","PackageName":"MICROSOFT_AUTHENTICATION_PACKAGE_V1_0",'
+    + '"TargetUserName":"administrator","Workstation":"WKS-99","Status":"0xC000006A"}';
+  const p = parseLogLine(win4776);
+  ok(String(p?.parserUsed) === "windows-security-audit-json", `11: the 4776 record reaches the Windows parser (${p?.parserUsed})`);
+  const np: any = normalizeParsedLine(p!, undefined, win4776);
+  ok(np?.http?.response?.status_code === undefined,
+    `11: an NTSTATUS is not an HTTP status (got ${JSON.stringify(np?.http?.response?.status_code)})`);
+  // …and nothing is lost by refusing it: the code stays verbatim and the
+  // record's real verdict is in the column that answers it.
+  ok(np?.labels?.statusCode === "0xC000006A", `11: the NTSTATUS is still stored verbatim (${JSON.stringify(np?.labels?.statusCode)})`);
+  ok(np?.event?.outcome === "failure", `11: the 4776 verdict is still failure (${JSON.stringify(np?.event?.outcome)})`);
+  // Every status any corpus record reaches storage with is a real one.
+  const dir = join(ROOT, "tests", "fixtures", "parser-corpus");
+  const codes = new Set<number>();
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) {
+    let j: any;
+    try { j = JSON.parse(readFileSync(join(dir, f), "utf8")); } catch { continue; }
+    const arr: any[] = Array.isArray(j) ? j : (j.cases || j.samples || []);
+    if (!Array.isArray(arr)) continue;
+    for (const c of arr) {
+      const line = typeof c === "string" ? c : (c?.line ?? c?.raw ?? c?.input);
+      if (typeof line !== "string") continue;
+      let q: any = null;
+      try { q = parseLogLine(line); } catch { continue; }
+      if (!q) continue;
+      let n: any;
+      try { n = normalizeParsedLine(q, undefined, line); } catch { continue; }
+      const s = n?.http?.response?.status_code;
+      if (typeof s === "number") codes.add(s);
+    }
+  }
+  ok(codes.size > 5, `11: ${codes.size} distinct statuses still reach storage`);
+  const outOfRange = [...codes].filter((s) => s < 100 || s > 599);
+  ok(outOfRange.length === 0, `11: no stored status is outside 100..599 (${outOfRange.join(", ")})`);
+}
+
+// ── 12. The CEF peer-host columns hold a hostname ──────────────────────────
+//
+// CEF's `shost`/`dhost` are host NAMES, and products reuse the keys: Meraki
+// sends a MAC address in `dhost`. An address has a typed column of its own and
+// must not be restated in a text one under a different meaning.
+{
+  const cefWith = (ext: string) =>
+    `CEF:0|McAfee|Endpoint Security|10.7.0|34060|Firewall traffic blocked|5|${ext} src=10.4.5.6 dst=8.8.8.8 dpt=53 proto=UDP act=blocked`;
+  const read = (ext: string) => {
+    const line = cefWith(ext);
+    const p = parseLogLine(line);
+    return { p, np: normalizeParsedLine(p!, undefined, line) as any };
+  };
+  const named = read("shost=WKS-RL01 dhost=malware.example.com");
+  ok(String(named.p?.parserUsed) === "cef", `12: the probe line reaches the CEF parser (${named.p?.parserUsed})`);
+  ok(named.np?.source?.domain === "WKS-RL01", `12: shost reaches source.domain (${JSON.stringify(named.np?.source?.domain)})`);
+  ok(named.np?.destination?.domain === "malware.example.com",
+    `12: dhost reaches destination.domain (${JSON.stringify(named.np?.destination?.domain)})`);
+  // The hyphen-separated MAC is listed on purpose. The colon form is already
+  // refused by the hostname SHAPE (no colons in a host label), so asserting
+  // only that one would leave the MAC branch unpinned — a line that cannot
+  // fail. Windows and several vendors write `00-18-0A-AA-BB-CC`, which the
+  // shape accepts and only that branch refuses.
+  for (const bad of ["00:18:0A:AA:BB:CC", "00-18-0A-AA-BB-CC", "203.0.113.9", "::1", "9001"]) {
+    const r = read(`dhost=${bad}`);
+    ok(r.np?.destination?.domain === undefined,
+      `12: ${JSON.stringify(bad)} is not a destination hostname (got ${JSON.stringify(r.np?.destination?.domain)})`);
+  }
+  // The asset column is NOT reordered by this: shost still wins the hostname
+  // chain over the reporting device, which is the choice pack01-cef records.
+  const both = read("dvchost=DESK-ENS-08 shost=WIN10-ENG-05");
+  ok(both.p?.hostname === "WIN10-ENG-05", `12: the hostname chain is unchanged (${JSON.stringify(both.p?.hostname)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

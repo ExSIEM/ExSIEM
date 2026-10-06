@@ -3441,6 +3441,41 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "A method says what was REQUESTED, not whether it was allowed, and `fields.httpMethod` is the column that means it. 17 corpus records carried GET or POST in the verdict column. webaccess and haproxy already filled httpMethod as well, so for them the action was a duplicate of a value that is not a verdict; zeek-http and cloudflare had it in NO typed column, so the fix had to give it one before the action could be refused. zeek's comment claimed 'http.log's method IS the request action' \u2014 it is not, and Zeek permits and refuses nothing, which is the property observer-parsers-invent-no-verdict exists to keep. Cloudflare's HTTP-request dataset carries no Action, and its chain ended at ClientRequestMethod, so `action=GET` claimed a verdict nothing had decided. A real WAF verdict still wins. conn_state (SF/REJ/RSTO/S0) stays an action: it is the connection's own outcome. DELETE and CONNECT are deliberately NOT refused \u2014 the blast radius is what said so: taking CONNECT out cost four records a legitimate `allow` (an MQTT client connecting, and Postgres, MySQL and osquery connections) and made the Oracle audit record's fallback produce the literal `[7`. 14 corpus fixtures pinned `action: \"*\"` on web, CDN and object-store records whose only action was the method; each is re-pointed at httpMethod, which is the column that means it."
+    },
+    {
+      "id": "a-connection-has-two-ports-and-the-house-stored-one",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "61 of the 3,255 corpus records name a source port in their own line, across 23 parsers, and `source.port` was populated on 9 \u2014 the nine whose parser happens to emit `fields.sourcePort`, which the normalizer's field passthrough already routes to the column. The destination port reached storage on 253. The cause is the flat parser result, which carries ONE port column and gives it to the destination; pack01-cef records that choice outright (\"`spt`/`sourcePort` is deliberately still absent: the schema carries ONE port and it is the destination\"), so a parser reading `spt` had nowhere to put it. The STORED schema has both: `source.port` is a first-class ExNorm field with a full ingest list naming every spelling. Backfilled at the one post-parse place, as the framing retry, the outcome routing and the hostname backfill already are \u2014 `_RAW_SOURCE_PORT` over the seven spellings the corpus actually carries (`src_port` 22, `spt` 12, `srcport` 12, iptables' `SPT` 8, `s_port` 3, `sport` 3, `source_port` 1), guarded by the same safePort the destination column uses, and only where the parser left the field empty. source.port 9 -> 70, every value verified against its own raw line. The leading boundary is load-bearing: without it `transport=tcp` and `dsport=443` would be read as source ports."
+    },
+    {
+      "id": "route53-resolver-filed-its-source-port-as-the-destination-port",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`port: safePort(obj?.srcport ?? obj?.src_port)` \u2014 the port the DNS query came FROM, written to the destination column, which is the only port column the flat result has. A Route53 Resolver record names no destination port at all (the resolver is the destination), so the stored event claimed a DNS query to port 52341: a filter for `destination.port = 53` missed the record, and a filter for an ephemeral destination port matched a destination that does not exist. Worse than an empty column, which is why it is its own entry. Moved to `fields.sourcePort`. Swept the corpus for the same shape: this was the only record where a destination port equalled a source port its line named while naming no destination port of its own."
+    },
+    {
+      "id": "the-outcome-column-is-closed-and-held-a-verdict-instead",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`event.outcome` is a CLOSED vocabulary \u2014 the field catalogue calls it \"whether the action succeeded or failed, where the source says so explicitly\", ECS allows success/failure/unknown, and this house already discards `unknown` as carrying no information. 14 corpus records stored a value outside it. Twelve held `blocked`, written literally by ten parsers. normalizeOutcomeFields' own docstring had already reasoned that moving `blocked` to success or to failure asserts an interpretation the record does not make \u2014 which is exactly why it does not belong in this column: where the record does not say whether the attempt succeeded, the column has no answer, and `_deriveOutcome` reaches the same conclusion below it, refusing to derive any outcome from a firewall deny. Nothing is lost: all twelve carry `action: \"block\"`, where EXNORM puts \"the verdict the action column carries\" (verified: 12 of 12 still do), the raw line is stored whole, and no reader anywhere compares this field to \"blocked\" \u2014 the writes were write-only. The other two held `okx1` and `remediatedx1`, synthetic suffixes that defeat the anchored lifecycle/remediation refusals; a pass-list cannot be defeated that way, which is the shape used. The pass-list is only success/failure and their inflections: mapping `allowed` or `granted` up to success would be the same assertion as mapping `blocked` down to failure, and no corpus record states either. event.outcome 357 -> 343, and the stored vocabulary is now exactly {failure: 266, success: 77}."
+    },
+    {
+      "id": "an-ntstatus-code-was-stored-as-an-http-response-status",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The ingest list for `http.response.status_code` includes the bare spelling `statusCode`, which four web parsers send \u2014 and which on a Windows 4776 credential-validation record is an NTSTATUS. `Status: \"0xC000006A\"` (STATUS_WRONG_PASSWORD) went through toInt's hex parse and stored 3221225578 as the HTTP response status of an event that made no HTTP request, in an integer column the field catalogue scopes to [\"web\"]. An Istio record sent `response_code: 1`, which is not a status either. Guarded by RANGE (100..599) at the read site rather than by trimming the ingest list, so every web parser's spelling keeps working and the next source that reuses the name is caught too. Nothing is lost: the NTSTATUS stays verbatim in `labels.statusCode` and the record's verdict is already `event.outcome: failure`. http.response.status_code 36 -> 34, and every remaining value is a real status."
+    },
+    {
+      "id": "cef-named-both-peers-and-neither-reached-its-hostname-column",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "CEF's `shost`/`dhost` are the Source and Destination HOST NAME, and this lane has one hostname column \u2014 the asset \u2014 so the peer's name reached storage only as an untyped residual label harvested out of the raw text. `source.domain` and `destination.domain` are first-class ExNorm fields that list `shost`/`dhost` among their own ingest spellings, so the values were being dropped one key-name away from the columns that mean them: four corpus CEF lines name a destination host (`www.example.com`, `malware.example.com`, `esm.corp.example`, `fileserver01`) and three a source host (`WIN10-ENG-05`, `WKS-RL01`, `host-66`), and all seven columns were empty \u2014 a WAF record whose destination host is `malware.example.com` could not be found by filtering on the destination. source.domain 0 -> 3, destination.domain 1 -> 6. Shape-guarded because products reuse the keys: Meraki sends a MAC in `dhost` and others send an IP, and an address has a typed column of its own. The hyphen-separated MAC form is the only one the shape test does not already refuse, so that is the form the gate pins. The `hostname` chain is NOT reordered \u2014 it still prefers the peer over the reporting device, which pack01-cef records as a deliberate choice with its own evidence."
     }
   ]
 }

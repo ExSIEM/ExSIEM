@@ -151,6 +151,37 @@ export function parseCEF(line: string): NormalizedLog | null {
   if (cefSrcUser) cefPut("targetUser", cefDstUser, 128);
   const cefMethod = extensions.requestMethod?.trim();
   if (cefMethod && /^[A-Za-z]{3,10}$/.test(cefMethod)) cefDetection.httpMethod = cefMethod.toUpperCase();
+  // CEF's `shost`/`dhost` are the Source and Destination HOST NAME, and this
+  // lane has one hostname column — the asset — so the PEER's name reached
+  // storage only as an untyped residual label harvested out of the raw text.
+  // `source.domain` and `destination.domain` are first-class ExNorm fields that
+  // list `shost`/`dhost` among their own ingest spellings, so the values were
+  // being dropped one key-name away from the columns that mean them: of the
+  // corpus's CEF lines, four name a destination host (`www.example.com`,
+  // `malware.example.com`, `esm.corp.example`, `fileserver01`) and three a
+  // source host (`WIN10-ENG-05`, `WKS-RL01`, `host-66`), and all seven columns
+  // were empty. A proxy or WAF record whose destination host is
+  // `malware.example.com` could not be found by filtering on the destination.
+  //
+  // The `hostname` chain below is NOT changed. It prefers the source/
+  // destination host over the reporting device, which the comment there records
+  // as a deliberate choice with its own evidence; this adds the peer columns
+  // beside it rather than reordering anything.
+  //
+  // Shape-guarded, because products do reuse these keys for something else:
+  // Meraki sends a MAC address in `dhost` and others send an IP. An address has
+  // a typed column of its own and must not be restated in a text one under a
+  // different meaning.
+  const cefHostName = (v: string | undefined): string | undefined => {
+    const s = v?.trim();
+    if (!s || s.length > 253) return undefined;
+    if (safeIp(s)) return undefined;                                           // an address, not a name
+    if (/^[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}$/.test(s)) return undefined;  // a MAC
+    if (/^\d+$/.test(s)) return undefined;                                     // an id
+    return /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(s) ? s : undefined;
+  };
+  cefPut("sourceHostName", cefHostName(extensions.shost ?? extensions.sourceHostName), 253);
+  cefPut("destinationHostName", cefHostName(extensions.dhost ?? extensions.destinationHostName), 253);
 
   // Collect any file hashes that the device emits as named CEF extensions.
   // Different vendors use different keys: fileHash (Palo Alto), oldFileHash,

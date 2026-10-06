@@ -20,7 +20,7 @@ import { foldLogCategory } from "@shared/logCategory";
 import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _parseRfc3164Utc, extractIPs, extractTimestamp, vendorTime, _OPENVPN_CLIENT_PREFIX,
   _deriveOutcome, _mergeRawCveIocs, normalizeAction, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort, 
-  _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO,
+  _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO, _RAW_SOURCE_PORT,
 } from "./parsers/common";
 import { _detectCsvHeader, _parseCsvRowWithHeader } from "./parsers/csvHeaderRows";
 import { _parseKvGenericFallback, harvestKvBackfill } from "./parsers/kvGenericFallback";
@@ -10239,6 +10239,26 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     // forbid exactly `source == hostname`, so decline rather than manufacture a
     // machine named after the vendor.
     if (h && String(h).toLowerCase() !== String(result.source ?? "").toLowerCase()) result.hostname = h;
+  }
+  // The SOURCE port, for the 23 parsers that read a line naming one and had
+  // nowhere to put it. See _RAW_SOURCE_PORT for why the column was empty on 61
+  // of the 3,255 corpus records while the destination port reached storage on
+  // 253: the flat result carries one port and it is the destination, so the
+  // source port travels in `fields`, where the normalizer's passthrough already
+  // routes `sourcePort` to `source.port` — which is how the nine records that
+  // DO have the column populated got it.
+  //
+  // Filling it here rather than in 23 parsers is the same choice the framing
+  // retry, the outcome routing and the hostname backfill above already make:
+  // one place, and only where the parser left the field empty. `safePort` is
+  // the guard the destination column uses, so `spt=0`, `spt=99999` and a
+  // non-numeric value are refused rather than stored.
+  if (result && result.fields?.sourcePort === undefined) {
+    const sp = safePort(_RAW_SOURCE_PORT.exec(line)?.[1]);
+    if (sp !== undefined) {
+      result.fields = result.fields ?? {};
+      result.fields.sourcePort = sp;
+    }
   }
   // `category` is a FILTER and GROUPING dimension, and the house convention for
   // it is already declared and already implemented — _houseCategory folds case
