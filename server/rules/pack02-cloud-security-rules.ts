@@ -900,6 +900,30 @@ export const RULES_PACK02: SeedRule[] = [
       // detection wearing two names -- the upload and the access are two halves of
       // the same rule, and they fired together on four of five webshell events.
       { field: "message", operator: "regex", value: "(?i)((shell|cmd|exec|eval|webshell|hack)\\.(php|aspx|asp|jsp|jspx|cfm)\\b|c99\\.php|r57\\.php|\\bb374k\\b|weevely|china\\s?chopper|(GET|POST)\\s[^\\n\\s]{0,120}\\.(php|aspx|asp|jsp)\\?[^\\n\\s]{0,40}\\b(cmd|exec|command|shell|c|whoami)=|[?&](cmd|exec|command|shell)=[^\\n\\s&]{0,60}(whoami|ipconfig|/c\\s|cmd\\.exe|powershell|/bin/(sh|bash)|cat\\s)|\\bPUT\\b[^\\n]{0,80}\\.(aspx|asp|php|jsp|jspx|cfm|war)\\b|(webshell|web[\\s_-]shell)[^\\n]{0,30}(upload|drop|plant|writ)|filename\\s*=\\s*\"?[^\"\\n]{0,60}\\.(aspx|asp|php|jsp|cfm)\\b)" },
+      // A 404 MEANS THERE WAS NO SHELL THERE, and this was found by a decoy written
+      // for a different rule in the same batch: `GET /wp-content/plugins/revslider/
+      // temp/update_extract/revslider/shell.php 404` — a scanner probing for the
+      // RevSlider shell on a site that does not have it — raised this CRITICAL a
+      // hundred times out of a hundred in the false-positive corpus. Scanners spray
+      // those paths at every WordPress site on the internet continuously, so this is
+      // not a corner case; it is the single commonest way the rule would fire in the
+      // field, and every one of them is wrong.
+      //
+      // A shell being ACCESSED answers 200; an upload answers 200 or 201. A 404 or a
+      // 403 is the web server saying the file is not there or not allowed, which is
+      // the reconnaissance rules' subject and not this one's. Scoped to the status
+      // appearing in the access-log position — after the request and before the byte
+      // count — so a 404 inside a URL or a user agent cannot suppress a real hit.
+      //
+      // THE CLAUSE HAD TO MATCH THE COMPOSED MESSAGE, not the raw line. A negation is
+      // evaluated against the TRUSTED field read — the message column — and never the
+      // widened surface that includes the raw record, on purpose: vendor-controlled
+      // payload content must not be able to satisfy an exclusion and suppress an
+      // alert. So the first version of this clause, written against the access log's
+      // own `HTTP/1.1" 404 162`, matched nothing, because the parser composes
+      // `GET /path 404 162 ua="…"`. Re-probed, the 404 still fired; the clause reads
+      // the parser's shape now.
+      { field: "message", operator: "not_regex", value: "(?i)(\\s(?:404|403|410)\\s+\\d{1,9}\\b|\"\\s+(?:404|403|410|400)\\s+\\d{1,9}|\\bstatus[\"\\'=:\\s]{1,4}(?:404|403|410)\\b|\\bsc-status[\\s=]{1,3}(?:404|403|410)\\b|HTTP/1\\.[01]\"\\s+(?:404|403|410))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

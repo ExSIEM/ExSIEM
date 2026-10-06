@@ -669,21 +669,28 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },
-  {
-    name: "Low-Volume Periodic Beaconing",
-    description: "Detects low-volume periodic outbound connections at regular intervals (C2 beaconing).",
-    ruleType: "aggregation",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(beacon.*interval.*detect|periodic.*connection.*external|C2.*beacon.*regular.*interval|outbound.*connection.*periodic.*low|beaconing.*pattern.*detect)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "dst_ip", uniqueField: "src_ip" },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "Low-Volume Periodic Beaconing Pattern Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
+  // "Low-Volume Periodic Beaconing" was WITHDRAWN here, and this one is a limit rather
+  // than a defect, so it is worth stating exactly.
+  //
+  // The finding is INTERVAL REGULARITY: a beacon is recognised by connections arriving
+  // every n seconds, not by how many there are. This engine evaluates a window and a
+  // count; it has no inter-arrival analysis, and a count of connections to one
+  // destination describes every CDN, telemetry endpoint and software updater on the
+  // network. The rule's own pivots said so plainly once read — `groupBy: dst_ip,
+  // uniqueField: src_ip, threshold: 5` is "five of our hosts talked to the same
+  // outside address", which is a description of Microsoft Update.
+  //
+  // Meanwhile the pattern required the log to say `beacon.*interval.*detect` or
+  // `C2.*beacon.*regular.*interval`, so measured against an ordinary firewall ACCEPT
+  // to an external address it fired on nothing, and the rule was simultaneously
+  // impossible to trigger and unsafe if it ever had been.
+  //
+  // Not replaced with a loosened version on purpose: a rule that alerts on repeated
+  // connections to one external address would be an alert cannon, and the shipped
+  // coverage for this technique stays with the rules that read a NAMED indicator —
+  // `Connection to Known Malware C2 Infrastructure` and the DNS and intel matchers,
+  // which fire on the destination rather than on the rhythm. Declared in
+  // RETIRED_RULE_NAMES.
   {
     name: "Large ICMP Payload Covert Channel",
     description: "Detects large ICMP packets used as covert data exfiltration channels.",
@@ -1182,21 +1189,19 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1213"],
   },
-  {
-    name: "Anomalous Data Transfer Volume for User",
-    description: "Detects data transfer volumes significantly above a user's historical average.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(data.*transfer.*anomaly.*volume|upload.*exceed.*baseline.*user|bandwidth.*anomaly.*user.*spike|user.*data.*egress.*above.*norm|UEBA.*transfer.*volume.*anomaly)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Anomalous Data Transfer Volume Above User Baseline",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
+  // "Anomalous Data Transfer Volume for User" was WITHDRAWN here. Five wildcard prose
+  // chains at threshold 1 — `data.*transfer.*anomaly.*volume`,
+  // `upload.*exceed.*baseline.*user`, `UEBA.*transfer.*volume.*anomaly` — every one of
+  // which waits for something else to have done the detecting and published a verdict.
+  // This product computes no per-user baseline, and no customer telemetry carries one,
+  // so the premise did not exist on either side.
+  //
+  // What it was reaching for is counting, and counting is what a threshold rule does.
+  // `Abnormal Data Access Volume by User` (100 file reads per user in the window) and
+  // `High Volume of HTTPS POST to Single External IP` (100 uploads per destination)
+  // both had the identical defect — a pattern demanding the conclusion the threshold
+  // exists to compute — and both are fixed in this release to count ordinary records.
+  // Declared in RETIRED_RULE_NAMES.
 
   // ── Ransomware as a Service (RaaS) ────────────────────────────────────────
   {

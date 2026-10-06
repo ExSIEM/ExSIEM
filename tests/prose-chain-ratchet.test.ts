@@ -23,7 +23,14 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch: 312 → 306. Six left the class — the phishing-delivery
+// The count as of this batch: 306 → 300, and the pattern behind it is worth naming.
+// Four of the six were THRESHOLD rules whose own regex demanded the conclusion the
+// threshold exists to compute — "volume spike", "above baseline", "high volume POST",
+// "beaconing detected" — so each could fire only on records that made it redundant.
+// Two were fixed to count ordinary records; two were withdrawn, one of them because
+// interval regularity is the finding and this engine has no inter-arrival analysis.
+//
+// Before that: 312 → 306. Six left the class — the phishing-delivery
 // family. Three were rewritten onto what a mail gateway states (the subject line, the
 // authentication result, the attachment type, a scanner's open-relay verdict) and
 // three were withdrawn: two that were the same finding written twice, and one that
@@ -86,7 +93,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 306;
+const BASELINE = 300;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

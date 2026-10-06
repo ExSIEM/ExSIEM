@@ -2643,6 +2643,19 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"event_type":"authentication","result":"success","reason":"user_approved","factor":"duo_push","username":"bnorm{i}","access_device":{"ip":"10.0.0.{i}"},"integration":"Microsoft 365"}` },
   { id: "antifraud-product-self-report", bucket: "clean", why: "A payment anti-fraud product describing its own configuration. Its subject is fraud, so the word is on every line it writes, including the ones that found nothing.",
     line: `<13>Oct 03 11:0{i}:00 pay1 fraudguard: fraud_engine=v4 fraud_score=2 result=clean transaction=inv-55{i} user=bnorm{i}@corp.example` },
+  // The ordinary records the volumetric and config rules must not single out.
+  { id: "router-config-to-internal-backup", bucket: "clean", why: "The nightly configuration backup to the estate's own TFTP server. Every managed network runs this, and a rule that alerts on it is one somebody mutes in week one — which is why the destination has to be external.",
+    line: `<13>Oct 06 09:0{i}:00 rtr1 123{i}: %SYS-6-CFG_COPY: copy running-config tftp://10.0.0.5/rtr{i}-config by backup from vty0 (10.0.0.5)` },
+  { id: "wordpress-plugin-static-asset", bucket: "clean", why: "A WooCommerce stylesheet under /wp-content/plugins/. Every plugin ships CSS, JavaScript and images on exactly that path, and a shop serves thousands an hour — the commonest line in a WordPress access log.",
+    line: `<13>Oct 06 09:1{i}:00 web1 nginx: 10.0.0.3{i} - - [06/Oct/2026:09:1{i}:00 +0000] "GET /wp-content/plugins/woocommerce/assets/css/woocommerce.css HTTP/1.1" 200 24112 "https://shop.corp.example/" "Mozilla/5.0"` },
+  { id: "woocommerce-ajax-cart-refresh", bucket: "clean", why: "The commonest AJAX call on a WooCommerce site — every shopper triggers it on every page. It matches the WordPress-surface condition, carries no static extension and answers 200, so the exploitation marker is the only thing keeping it quiet.",
+    line: `<13>Oct 06 09:5{i}:00 web1 nginx: 10.0.0.3{i} - - [06/Oct/2026:09:5{i}:00 +0000] "POST /wp-admin/admin-ajax.php?action=woocommerce_get_refreshed_fragments HTTP/1.1" 200 1842 "https://shop.corp.example/cart" "Mozilla/5.0"` },
+  { id: "wordpress-plugin-404-scan", bucket: "clean", why: "…and a scanner probing a plugin path that does not exist. A 404 means it found nothing, and the reconnaissance rules own scans.",
+    line: `<13>Oct 06 09:2{i}:00 web1 nginx: 203.0.113.{i} - - [06/Oct/2026:09:2{i}:00 +0000] "GET /wp-content/plugins/revslider/temp/update_extract/revslider/shell.php HTTP/1.1" 404 162 "-" "python-requests/2.31"` },
+  { id: "proxy-post-to-internal-app", bucket: "clean", why: "A POST to an application inside the estate. An internal destination is not an egress, however many of them there are.",
+    line: `<13>Oct 06 09:3{i}:00 proxy1 zscaler: user=bnorm{i}@corp.example action=Allowed url="https://10.0.0.60/api/timesheet" method=POST reqsize=812 urlcategory="Internal" dstip=10.0.0.60` },
+  { id: "backup-agent-reads-share", bucket: "clean", why: "The backup agent walking the file share. It reads every file there is, which is precisely why counting file reads per user needs it excluded.",
+    line: `<13>Oct 06 09:4{i}:00 fs1 audit: type=PATH msg=audit(1759740120.4:88{i}): item=0 name="/srv/share/customers/row_04{i}1.pdf" nametype=NORMAL uid=996 auid=996 comm="rsync"` },
   // Mail that looks like the phishing family and is not. `RE:` is most of the mail a
   // business receives, and an SVG is a logo far more often than it is a payload.
   { id: "internal-reply-authenticated", bucket: "clean", why: "An internal reply that passed SPF, DKIM and DMARC. `RE:` on its own is most of a company's mail, which is why the reply-chain rule requires the sender to have failed to prove itself.",
