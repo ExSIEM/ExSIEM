@@ -19,6 +19,8 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "GET /api/siem/correlation-rules/efficacy":
+    "Every rule that has fired with its analyst verdicts — false positives, true positives, untriaged and precision — counted from the alert rows and the offenses they were stitched into, noisiest first",
   "POST /api/cases/:id/tuning-proposals":
     "Propose suppression rules built from this case's own event, each measured against real history first (read-only; creating stays on POST /api/siem/suppression-rules)",
   "POST /api/siem/offenses/:id/tuning-proposals":

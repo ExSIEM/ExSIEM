@@ -49,7 +49,7 @@ func TestVendorParsers(t *testing.T) {
 		{
 			name:       "paloalto traffic csv (f7/f8/f25 positions)",
 			line:       "1,2026/07/21 10:00:00,013201001234,TRAFFIC,end,2561,2026/07/21 10:00:00,10.2.3.4,8.8.8.8,0.0.0.0,0.0.0.0,rule1,corp\\alice,,dns,vsys1,trust,untrust,ethernet1/2,ethernet1/1,fwd,2026/07/21 10:00:00,55555,1,53211,53,0,0,0x19,udp,allow,196,98,98,2,2026/07/21 10:00:00,0,any,0",
-			parserUsed: "paloalto", sourceIP: "10.2.3.4", destIP: "8.8.8.8", port: 53, user: "corp\\alice",
+			parserUsed: "paloalto", sourceIP: "10.2.3.4", destIP: "8.8.8.8", port: 53, user: "alice",
 		},
 		{
 			name:       "fortigate traffic kv",

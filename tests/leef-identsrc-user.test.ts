@@ -56,12 +56,18 @@ const IDENT_IP = "192.168.50.77";
 }
 
 // (3) Regression guard: a real usrName still becomes the user (Cortex XDR style).
+// A domain-qualified principal is split at the end of parseLogLine
+// (server/parsers/identityHygiene.ts): `corp\wpayne` and `wpayne` were two
+// grouping keys for one person, so `user` carries the account and the domain
+// moves to fields.userDomain. The point of this case is that the account
+// reaches `user` at all — it did not when identSrc won.
 {
   const line =
     "LEEF:2.0|Palo Alto Networks|Cortex XDR|3.0|Malware|" +
     "cat=Malware\tsev=8\tsrc=10.60.13.5\tusrName=corp\\wpayne\tresource=WIN10-XDR-22";
   const r = parseLogLine(line);
-  check("usrName -> user", r.user === "corp\\wpayne", `user=${JSON.stringify(r.user)}`);
+  check("usrName -> user (account part)", r.user === "wpayne", `user=${JSON.stringify(r.user)}`);
+  check("…and the domain is kept in fields.userDomain", r.fields?.userDomain === "corp", `userDomain=${JSON.stringify(r.fields?.userDomain)}`);
   check("src -> sourceIp", r.sourceIp === "10.60.13.5", `sourceIp=${JSON.stringify(r.sourceIp)}`);
 }
 

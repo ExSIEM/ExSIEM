@@ -73,6 +73,8 @@ const ok = (cond: any, msg: string) => {
  */
 const UNCLASSIFIED_BASELINE: Record<string, string> = {
   "/api/health": "Liveness for load balancers; served before authentication exists.",
+  "/api/exnorm": "The ExNorm field model (names, aliases, types, categories) — product schema identical for every tenant; authenticated, holds no tenant data.",
+  "/api/exnorm/resolve": "Resolves one spelling against that same model; same product-schema read, no tenant data.",
   "/api/health/detailed": "Component liveness; deliberately withholds version and build detail.",
   "/api/liveness": "Orchestrator liveness probe.",
   "/api/readiness": "Orchestrator readiness probe.",

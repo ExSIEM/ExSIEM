@@ -3,6 +3,33 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1370.0] - 2026-10-06
+
+### Fixed
+
+- **The source port.** 61 of the 3,255 corpus records name a source port in their own line, across 23 parsers, and `source.port` reached storage on 9 — the nine whose parser happens to emit `fields.sourcePort`, which the normalizer already routes to the column. The flat parser result carries one port column and gives it to the destination, so every other parser dropped it. Backfilled at the one post-parse place, over the seven spellings the corpus carries, with the same `safePort` guard the destination column uses: `source.port` 9 → 70, each value verified against its own raw line.
+- **Route53 Resolver stored its source port as the destination port.** That record names no destination port at all, so the stored event claimed a DNS query to an ephemeral port that was never a destination — a filter for `destination.port = 53` missed it. Moved to the column that means it.
+- **`event.outcome` is a closed vocabulary and held a verdict.** Ten parsers wrote `outcome: "blocked"`, which answers neither half of "did it succeed"; all twelve records already carry `action: "block"`, and nothing anywhere read the outcome field for that value. Two more held `okx1`/`remediatedx1`, suffixes that defeated the anchored refusals. Now a pass-list: the column's values are exactly `success` and `failure`, in one spelling each.
+- **An NTSTATUS was stored as an HTTP response status.** A Windows 4776 credential-validation record sends `Status: "0xC000006A"`, and the bare `statusCode` ingest spelling put 3221225578 in the HTTP status column of an event that made no HTTP request. Range-guarded at the read site, so every web parser's spelling keeps working; the code stays verbatim in `labels.statusCode`.
+- **CEF named both peers and neither reached a hostname column.** `shost`/`dhost` survived only as untyped residual labels, one key-name away from `source.domain`/`destination.domain` — so a WAF record whose destination host is `malware.example.com` could not be found by filtering on the destination. Shape-guarded, because products send a MAC or an IP in those keys.
+
+### Added
+
+- `tests/both-ends-of-a-connection-reach-their-own-column.test.ts` reads the corpus both ways: every source port a line names must reach the column, and no destination port may hold a source port its line never stated.
+- `tests/a-typed-column-holds-a-value-of-its-type.test.ts` grew three sections (187 assertions) for the outcome vocabulary, the status range and the CEF peer-host shape guard.
+
+## [2.1369.0] - 2026-10-06
+
+### Fixed
+
+- `normalizeAction` refused three shapes that are not verdicts: a bare number (seven parsers were sending a case id, an HTTP status or a numeric code into the action column), a serialiser artifact (`{}`, `[]`, `[object Object]`, `(none)`, `..`), and an HTTP request method (`GET`, `POST`, `PUT`, `HEAD`, `PATCH`, `OPTIONS`, `TRACE`). `DELETE` and `CONNECT` are kept — four records state them as real verdicts.
+- Eleven records whose action column held a number now fall back to the verdict their own line states (`action=blocked`), instead of storing `9001`, `200` or `7`.
+- The HTTP method now reaches `http.request.method` from the two lanes that had nowhere else to put it: `zeek-http` and `cloudflare` set `fields.httpMethod`, so the verb survives without squatting in the verdict column.
+
+### Added
+
+- `tests/a-typed-column-holds-a-value-of-its-type.test.ts` grew four sections (148 assertions) pinning each refusal against the corpus, including the method-bearing Zeek and Cloudflare records read through the real parser.
+
 ## [2.1368.0] - 2026-10-06
 
 ### Fixed

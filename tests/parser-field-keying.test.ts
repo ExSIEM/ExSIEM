@@ -55,6 +55,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** Assertions are on the TYPED COLUMN, never on message text — the whole point
  *  is that a rule can key on it, and `message` is exactly what it could not. */
 type Expect = Record<string, string | number>;
+// A domain-qualified principal (`CORP\\mallory`) is split at ingest by
+// server/parsers/identityHygiene.ts: `user` keeps the account and the domain
+// moves to `fields.userDomain`, so one person is one grouping key wherever the
+// directory was or was not reported. Cases that carry a qualified user expect
+// both halves, through the dotted key `at()` already resolves.
 
 async function main() {
   const { parseLogLine } = await import("../server/logParsers.ts");
@@ -129,7 +134,7 @@ async function main() {
       expect: { sourceIp: "203.0.113.9", action: "block" },
       why: "Fastly names the client `client_ip`, and the gate admitted the line on the very `fastly_waf_action` the body dropped" },
     { label: "varonis-dfir", parser: "parseVaronisB227Json",
-      expect: { user: "CORP\\mallory", hostname: "FIN-WS-014", action: "Read" },
+      expect: { user: "mallory", "fields.userDomain": "CORP", hostname: "FIN-WS-014", action: "Read" },
       why: "Varonis' alert API is camelCase; reading only snake_case left an insider-threat alert with an EMPTY message, no user and no device" },
     { label: "dragos-ot-threat", parser: "parseDragosJson",
       expect: { sourceIp: "10.30.1.5", destinationIp: "10.30.4.11", protocol: "ethernet/ip", hostname: "PLC-Line-3" },
@@ -207,7 +212,7 @@ async function main() {
   // just quieter.
   const PARTIAL_CASES: Array<{ label: string; contains?: string; parser: string; expect: Expect; why: string }> = [
     { label: "sysmon-dns-query-eid22-json", parser: "parseSysmonJson",
-      expect: { destinationIp: "91.240.118.168", hostname: "WKS-SYSMON-09", user: "CORP\\dwhite" },
+      expect: { destinationIp: "91.240.118.168", hostname: "WKS-SYSMON-09", user: "dwhite", "fields.userDomain": "CORP" },
       why: "Sysmon event 22 (DnsQuery) has no DestinationIp — the answer is in `QueryResults` (\"91.240.118.168;\"), which was never read, so a DNS query to a C2 domain reached the database with the resolved address discarded" },
     { label: "parseJuniperSRXJson", parser: "parseJuniperSRXJson",
       expect: { hostname: "srx-edge-01", sourceIp: "203.0.113.45", port: 445 },
@@ -258,7 +263,7 @@ async function main() {
   }
   const PARTIAL_CASES_2: Array<{ label: string; parser: string; expect: Expect; why: string }> = [
     { label: "elastic-agent-winlog", parser: "parseWindowsLogonJson",
-      expect: { action: "fail", user: "CORP\\amcguire", sourceIp: "10.44.2.117" },   // normalised downstream from "failure"
+      expect: { action: "fail", user: "amcguire", "fields.userDomain": "CORP", sourceIp: "10.44.2.117" },   // normalised downstream from "failure"
       why: "4624-vs-4625 is the most rule-carrying distinction in Windows, and the outcome was set as no field — every brute-force and spray rule keyed on `action` was blind to parsed Windows security logs" },
     { label: "mvision-casb-share", parser: "parseMcAfeeMvisionCasbJson",
       expect: { action: "block", application: "Box" },

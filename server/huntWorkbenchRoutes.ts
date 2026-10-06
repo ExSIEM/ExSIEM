@@ -430,7 +430,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
           });
           log.info("Hunt alert created (manual run)", { huntId: hunt.id, name: hunt.name, results: resultCount });
         } catch (alertErr: any) {
-          log.error(`Failed to create hunt alert (manual, huntId=${hunt.id}): ${alertErr?.message ?? String(alertErr)}`, { stack: alertErr?.stack });
+          log.error("Failed to create hunt alert (manual)", { huntId: hunt.id, error: alertErr?.message ?? String(alertErr), stack: alertErr?.stack });
         }
       }
 

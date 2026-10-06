@@ -3,7 +3,7 @@
 openapi: 3.0.3
 info:
   title: ExSIEM API
-  version: 2.1368.0
+  version: 2.1370.0
   description: "Complete REST API for the ExSIEM SIEM platform. Every endpoint the server serves is listed here (generated from the live route table via GET /api/meta/routes). All responses are JSON; the API is rate-limited, audited, and tenant-isolated."
   license:
     name: GPL-2.0
@@ -25090,6 +25090,30 @@ paths:
           application/json:
             schema:
               type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/siem/correlation-rules/efficacy:
+    get:
+      tags:
+        - siem
+      summary: "Every rule that has fired with its analyst verdicts — false positives, true positives, untriaged and precision — counted from the alert rows and the offenses they were stitched into, noisiest first"
+      operationId: get_api_siem_correlation_rules_efficacy
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
       security:
         -
           cookieAuth: []

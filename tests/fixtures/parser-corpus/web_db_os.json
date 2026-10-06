@@ -3,13 +3,13 @@
     "label": "apache-access-combined",
     "line": "192.0.2.10 - frank [10/Oct/2023:13:55:36 -0700] \"GET /apache_pb.gif HTTP/1.1\" 200 2326 \"http://www.example.com/start.html\" \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36\"",
     "wantSourceIp": "192.0.2.10",
-    "wantFields": { "category": "*", "action": "*", "user": "*" }
+    "wantFields": { "category": "*", "user": "*", "httpMethod": "*"}
   },
   {
     "label": "apache-access-common",
     "line": "203.0.113.42 - - [12/Oct/2023:06:14:02 -0400] \"POST /login.php HTTP/1.1\" 302 512",
     "wantSourceIp": "203.0.113.42",
-    "wantFields": { "category": "*", "action": "*" }
+    "wantFields": { "category": "*", "httpMethod": "*"}
   },
   {
     "label": "apache-error-log",
@@ -27,13 +27,13 @@
     "label": "nginx-access-combined",
     "line": "198.51.100.23 - - [14/Oct/2023:19:01:44 +0000] \"GET /index.html HTTP/2.0\" 200 3421 \"https://example.org/\" \"Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/119.0\"",
     "wantSourceIp": "198.51.100.23",
-    "wantFields": { "category": "*", "action": "*" }
+    "wantFields": { "category": "*", "httpMethod": "*"}
   },
   {
     "label": "nginx-access-upstream",
     "line": "10.0.5.12 - - [15/Oct/2023:08:44:19 +0200] \"GET /api/v2/users HTTP/1.1\" 502 166 \"-\" \"curl/8.1.2\" \"-\" upstream_response_time 0.001 request_time 0.002",
     "wantSourceIp": "10.0.5.12",
-    "wantFields": { "category": "*", "action": "*" }
+    "wantFields": { "category": "*", "httpMethod": "*"}
   },
   {
     "label": "nginx-error-log",
@@ -57,19 +57,19 @@
     "label": "haproxy-http-log",
     "line": "Oct 15 14:22:31 lb01 haproxy[2145]: 192.0.2.130:54213 [15/Oct/2023:14:22:31.456] http-in~ backend-web/web03 0/0/1/12/13 200 4523 - - ---- 12/12/3/1/0 0/0 \"GET /home HTTP/1.1\"",
     "wantSourceIp": "192.0.2.130",
-    "wantFields": { "category": "*", "action": "*", "port": "*" }
+    "wantFields": { "category": "*", "port": "*", "httpMethod": "*"}
   },
   {
     "label": "haproxy-http-503",
     "line": "Oct 16 08:11:02 lb02 haproxy[3312]: 203.0.113.240:38812 [16/Oct/2023:08:11:02.101] https-in~ be-api/<NOSRV> -1/-1/-1/-1/0 503 212 - - SC-- 5/5/0/0/0 0/0 \"GET /api/health HTTP/1.1\"",
     "wantSourceIp": "203.0.113.240",
-    "wantFields": { "category": "*", "action": "*", "port": "*" }
+    "wantFields": { "category": "*", "port": "*", "httpMethod": "*"}
   },
   {
     "label": "tomcat-access-valve",
     "line": "192.0.2.201 - - [15/Oct/2023:16:45:12 +0000] \"GET /myapp/status HTTP/1.1\" 200 1024 45",
     "wantSourceIp": "192.0.2.201",
-    "wantFields": { "category": "*", "action": "*" }
+    "wantFields": { "category": "*", "httpMethod": "*"}
   },
   {
     "label": "caddy-json-access",
@@ -81,7 +81,7 @@
     "label": "traefik-access-clf",
     "line": "203.0.113.15 - - [15/Oct/2023:17:22:41 +0000] \"GET /dashboard/ HTTP/1.1\" 200 1876 \"-\" \"Mozilla/5.0\" 45123 \"dashboard@internal\" \"http://127.0.0.1:8080\" 3ms",
     "wantSourceIp": "203.0.113.15",
-    "wantFields": { "category": "*", "action": "*" }
+    "wantFields": { "category": "*", "httpMethod": "*"}
   },
   {
     "label": "traefik-json-log",
@@ -93,7 +93,7 @@
     "label": "litespeed-access",
     "line": "198.51.100.88 - - [16/Oct/2023:09:00:11 +0000] \"GET /wp-login.php HTTP/1.1\" 200 4210 \"-\" \"Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)\"",
     "wantSourceIp": "198.51.100.88",
-    "wantFields": { "category": "*", "action": "*" }
+    "wantFields": { "category": "*", "httpMethod": "*"}
   },
   {
     "label": "litespeed-error",
@@ -347,7 +347,7 @@
     "label": "apache-access-403",
     "line": "203.0.113.150 - - [16/Oct/2023:11:22:33 -0700] \"GET /../../etc/passwd HTTP/1.1\" 403 199 \"-\" \"Mozilla/5.0 (compatible; Nmap Scripting Engine)\"",
     "wantSourceIp": "203.0.113.150",
-    "wantFields": { "category": "*", "action": "*" }
+    "wantFields": { "category": "*", "httpMethod": "*"}
   },
   {
     "label": "nginx-error-limit",

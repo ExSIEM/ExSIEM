@@ -205,7 +205,7 @@ console.log("\na failed logon is classified as one in both protocols\n");
     for (const c of arr) {
       const line = typeof c === "string" ? c : (c?.line ?? c?.raw ?? c?.input);
       if (typeof line !== "string") continue;
-      let p: any = null;
+      let p: any;
       try { p = parseLogLine(line); } catch { continue; }
       const eid = p?.fields?.eventId;
       if (typeof eid !== "number") continue;

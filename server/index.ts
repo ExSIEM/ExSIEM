@@ -1611,7 +1611,9 @@ async function startServer(): Promise<void> {
     // Elastic Beats / Lumberjack listener (Filebeat, Winlogbeat, …). A network
     // LISTENER, so every worker binds via SO_REUSEPORT exactly like syslog above
     // — the kernel load-balances connections and more workers means more
-    // capacity. Off unless BEATS_ENABLED / a port is configured.
+    // capacity. ON by default (BEATS_ENABLED=false turns it off) and, like
+    // syslog, unauthenticated unless BEATS_SHARED_TOKEN / BEATS_TLS_CLIENT_CA /
+    // BEATS_REQUIRE_SOURCE_MATCH is set — enforceStartupSecurity warns at boot.
     if (shouldBindIngestListeners()) startBeatsReceiver();
 
     // Server-side file tailer. Gated to ONE worker per NODE — not leader-gated:

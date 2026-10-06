@@ -1101,7 +1101,22 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     : dnsAnswersRaw ? [{ data: str(dnsAnswersRaw) }] : undefined;
 
   const httpMethod = str(pick(raw, I["http.request.method"]));
-  const httpStatusCode = toInt(pick(raw, I["http.response.status_code"]));
+  // An HTTP response status is a three-digit code in 100..599, and the ingest
+  // list that fills this integer column includes the bare spelling `statusCode`.
+  // On a Windows 4776 credential-validation record that key is an NTSTATUS:
+  // `Status: "0xC000006A"` (STATUS_WRONG_PASSWORD) went through toInt's hex
+  // parse and stored 3221225578 as the HTTP response status of an event that
+  // made no HTTP request — in a column the field catalogue scopes to `["web"]`.
+  // An Istio record sent `response_code: 1`, which is not a status either.
+  //
+  // Nothing is lost by refusing them: the NTSTATUS stays verbatim in
+  // `labels.statusCode`, and the record's verdict is already in
+  // `event.outcome: failure`. Refusing here rather than trimming the ingest
+  // list keeps every web parser's spelling working — `statusCode` is what four
+  // of them send — and catches the next source that reuses the name.
+  const httpStatusRaw = toInt(pick(raw, I["http.response.status_code"]));
+  const httpStatusCode =
+    httpStatusRaw !== undefined && httpStatusRaw >= 100 && httpStatusRaw <= 599 ? httpStatusRaw : undefined;
   const httpUserAgent = str(pick(raw, I["user_agent.original"]));
   const httpReferrer = str(pick(raw, I["http.request.referrer"]));
   const urlParsed = resolveUrl(raw);

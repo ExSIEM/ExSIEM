@@ -490,8 +490,28 @@ export function enforceStartupSecurity(): void {
     process.env.HTTPS_ENABLED ||
     process.env.COOKIE_SECURE === "true" ||
     process.env.BEHIND_PROXY_HTTPS === "true";
+  // Both boot-time SECURITY warnings below go through console.warn, not
+  // log.warn: in production the winston console transport passes only
+  // `error`, so a log.warn here reached the JSON log file and nothing an
+  // operator tails (journalctl, docker logs). The HTTPS warning had been
+  // invisible that way since it was written — the same trap the first-admin
+  // bootstrap-token banner (server/localAuth.ts) hit and avoids the same way.
   if (process.env.NODE_ENV === "production" && !httpsConfigured) {
-    log.warn("Running in production without HTTPS. Configure SSL/TLS for security.");
+    console.warn("SECURITY: running in production without HTTPS. Configure SSL/TLS (or COOKIE_SECURE=true / BEHIND_PROXY_HTTPS=true behind a TLS terminator).");
+  }
+
+  // The Beats/Lumberjack listener (server/beatsReceiver.ts) is ON by default
+  // and, unless one of three things is configured, accepts events from any
+  // sender that can reach the port — a documented posture ("bind it to a
+  // trusted network"), the same one UDP syslog has by protocol design, so it
+  // is a warning rather than a refusal. But nothing said so at boot: the only
+  // mention was `token=optional` inside the listener's own start line. Name
+  // the exposure and the three ways to close it where the operator looks.
+  const beatsOn = process.env.BEATS_ENABLED !== "false";
+  const beatsAuth = !!process.env.BEATS_SHARED_TOKEN || process.env.BEATS_REQUIRE_TOKEN === "1" ||
+    !!process.env.BEATS_TLS_CLIENT_CA || process.env.BEATS_REQUIRE_SOURCE_MATCH === "1";
+  if (beatsOn && !beatsAuth) {
+    console.warn(`SECURITY: the Beats (Lumberjack) listener on ${process.env.BEATS_BIND ?? "0.0.0.0"}:${process.env.BEATS_PORT ?? "5044"} accepts events from ANY sender that can reach it — no BEATS_SHARED_TOKEN, BEATS_TLS_CLIENT_CA or BEATS_REQUIRE_SOURCE_MATCH is set (ingest/combined workers bind it). Fine on a trusted network segment; otherwise set one of those, or BEATS_ENABLED=false.`);
   }
 
   if (issues.length > 0) {

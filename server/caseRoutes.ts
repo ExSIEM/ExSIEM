@@ -140,7 +140,10 @@ export const caseEvidence = pgTable("case_evidence", {
   // overwhelmingly common single-tenant case. Not itself an access-control
   // boundary (the row was already visible under the analyst's grant); it's
   // the provenance record that was previously silently dropped.
-  sourceTenantId: varchar("source_tenant_id").references(() => tenants.id),
+  // ON DELETE CASCADE like every other tenant reference: deleting the source
+  // tenant takes the evidence whose provenance it was, rather than blocking
+  // DELETE FROM tenants (tests/tenant-delete-cascades).
+  sourceTenantId: varchar("source_tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
 }, (table) => [
   index("idx_case_evidence_case").on(table.caseId),
 ]);
@@ -596,7 +599,7 @@ export async function ensureCaseTables(): Promise<void> {
         collected_by VARCHAR,
         collected_at TIMESTAMP DEFAULT NOW(),
         created_at TIMESTAMP DEFAULT NOW(),
-        source_tenant_id VARCHAR REFERENCES tenants(id)
+        source_tenant_id VARCHAR REFERENCES tenants(id) ON DELETE CASCADE
       )
     `);
     await db.execute(sql`

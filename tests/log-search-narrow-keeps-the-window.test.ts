@@ -42,17 +42,29 @@ function ok(cond: boolean, msg: string) {
 const ls = read("client/src/pages/log-search.tsx");
 
 console.log("\n=== 1. one builder carries the window, the filters and the scope ===");
-ok(/const currentSearchFields = \(query: string\) => \(\{\s*query,\s*timeRange,\s*startDate: timeRange === "custom" \? localInputToIso\(customStartDate\) : undefined,\s*endDate:\s*timeRange === "custom" \? localInputToIso\(customEndDate\)\s*: undefined,\s*logLevel: logLevel === "all" \? "" : logLevel,\s*category: categoryFilter === "all" \? undefined : categoryFilter,\s*source: sourceFilter === "all" \? undefined : sourceFilter,\s*\.\.\.tenantScopeFields\(\),\s*\}\);/.test(ls),
+ok(/const currentSearchFields = \(query: string\): SearchRunFields => \(\{\s*query,\s*timeRange,\s*startDate: timeRange === "custom" \? localInputToIso\(customStartDate\) : undefined,\s*endDate:\s*timeRange === "custom" \? localInputToIso\(customEndDate\)\s*: undefined,\s*logLevel: logLevel === "all" \? "" : logLevel,\s*category: categoryFilter === "all" \? undefined : categoryFilter,\s*source: sourceFilter === "all" \? undefined : sourceFilter,[\s\S]{0,800}?\.\.\.tenantScopeFields\(\),\s*\}\);/.test(ls),
   "currentSearchFields(query) builds the custom bounds, level, category, source and tenant scope in one place");
 ok(/category\?: string;\s*source\?: string;\s*scopeAll\?: boolean;\s*tenantIds\?: string\[\];/.test(ls),
   "…and the mutation's own type names category and source, so no site needs an `as any` to send them");
 
 console.log("\n=== 2. every request site sends what the builder returns ===");
+// Since the canonical search-run receipt (CC-05/06/07, 2026-10-01) the search
+// button, the post-create refetch and the hits-by-tenant chip all go through
+// ONE runSearch(), which sends the builder's body and writes the URL from the
+// very fields it sent. The URL restore (which feeds the decoded link, never
+// not-yet-updated component state) and narrow-to (a stable callback reading
+// the builder off a ref) are the only other request sites. Five sites became
+// three plus one shared path; the property — every request carries the
+// window, the filters and the scope — is the same.
 const sites = ls.match(/searchMutation\.mutate\(/g) ?? [];
-ok(sites.length === 5, `five request sites: URL restore, post-create refetch, search button, narrow-to, tenant chip  [${sites.length}]`);
-ok(/if \(searchQuery\) searchMutation\.mutate\(currentSearchFields\(searchQuery\)\);/.test(ls),
+ok(sites.length === 3, `three request sites: URL restore, runSearch, narrow-to  [${sites.length}]`);
+const runs = ls.match(/\brunSearch\(/g) ?? [];
+ok(runs.length === 3 && /const runSearch = \(query: string/.test(ls), `runSearch is defined once and called from exactly the post-create refetch, the search button and the tenant chip  [${runs.length} calls]`);
+ok(/const runSearch = \(query: string, scopeOverride\?: \{ scopeAll\?: true; tenantIds\?: string\[\] \}\) => \{\s*const fields: SearchRunFields = scopeOverride\s*\?\s*\{ \.\.\.currentSearchFields\(query\), scopeAll: scopeOverride\.scopeAll, tenantIds: scopeOverride\.tenantIds \}\s*:\s*currentSearchFields\(query\);\s*searchMutation\.mutate\(fields\);\s*rememberRun\(fields\);/.test(ls),
+  "runSearch sends the builder's body and records exactly the fields it sent");
+ok(/if \(ranQuery\) runSearch\(ranQuery\);/.test(ls),
   "the refetch after Create Offense re-runs the search the analyst had on screen — window, filters and scope included");
-ok(/const fields = currentSearchFields\(effectiveQuery\);\s*searchMutation\.mutate\(fields\);\s*rememberRun\(effectiveQuery, fields\.startDate, fields\.endDate\);/.test(ls),
+ok(/runSearch\(effectiveQuery\);/.test(ls),
   "the search button sends the builder's body and records the bounds it actually sent");
 ok(/const searchFieldsRef = useRef\(currentSearchFields\);\s*searchFieldsRef\.current = currentSearchFields;/.test(ls),
   "narrow-to reads the builder off a ref, so the window and filters are current without being dependencies");
@@ -60,13 +72,15 @@ ok(/const fields = searchFieldsRef\.current\(next\);\s*searchMutation\.mutate\(f
   "…narrowing sends the narrowed query WITH the current window, filters and scope");
 ok(/\}, \[searchMutation\.mutate, toast\]\);/.test(ls),
   "…and its identity no longer changes when the range or level does (the memoised result list keeps one onPivot)");
-ok(/from: fields\.startDate \?\? "", to: fields\.endDate \?\? "", case: fromCaseIdRef\.current/.test(ls),
+ok(/from: fields\.timeRange === "custom" \? \(fields\.startDate \?\? ""\) : "",\s*to: fields\.timeRange === "custom" \? \(fields\.endDate \?\? ""\) : "",/.test(ls)
+   && /const rememberRun = \(fields: SearchRunFields\) => \{\s*lastRunRef\.current = fields\.query;\s*syncQueueUrl\(encodeQueueState\(searchRunToQueueState\(fields,/.test(ls),
   "…and the URL it writes carries the custom bounds, not empty strings");
 ok(!/searchMutation\.mutate\(\{ query: next, timeRange, logLevel \}\)/.test(ls),
   "the bare { query, timeRange, logLevel } body is gone");
-ok(/searchMutation\.mutate\(\{ \.\.\.currentSearchFields\(searchQuery\), scopeAll: undefined, tenantIds: \[t\.tenantId\] \}\);/.test(ls),
-  "the hits-by-tenant chip narrows ONLY the tenant set; the window and filters ride along and scopeAll is cleared");
-ok(!/\bas any\);\s*(?:rememberRun|\}\s*\}\s*,\s*onError)/.test(ls), "no request site is cast to `any` any more");
+ok(/runSearch\(searchResults\.query, \{ tenantIds: \[t\.tenantId\] \}\);/.test(ls),
+  "the hits-by-tenant chip narrows ONLY the tenant set; the window and filters ride along and scopeAll is cleared (the override carries none)");
+ok(!/\bas any\);\s*(?:rememberRun|\}\s*\}\s*,\s*onError)/.test(ls) && !/searchMutation\.mutate\([^;]*\bas any\b/.test(ls) && !/\} as any\);\s*\/\/ The dependency list/.test(ls),
+  "no request site is cast to `any` any more");
 
 console.log("\n=== 3. the server fallback that made the omission silent is a known quantity ===");
 const rt = read("server/routes.ts");

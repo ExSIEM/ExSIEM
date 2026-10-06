@@ -24,7 +24,12 @@ async function main() {
     // `rt` is the whole route corpus, which INCLUDES productionSiem.ts — so the
     // shared helper appears twice there (the /api route and the /api/siem twin)
     // and exactly once in productionSiem alone.
-    ok((rt.match(/recordAlertFeedback\(/g) ?? []).length === 2 && (ps.match(/recordAlertFeedback\(/g) ?? []).length === 1, "both alert-feedback routes call the shared recordAlertFeedback");
+    // Three writers now, one implementation: the two /feedback routes and —
+    // since the Alerts page's own Resolve / Mark-as-false-positive verdict was
+    // found to reach neither metadata.feedback nor the rule's counter —
+    // POST /api/siem/alerts/:id/resolve as well (tests/rule-efficacy-from-
+    // dispositions). Two of the three live in productionSiem.ts.
+    ok((rt.match(/recordAlertFeedback\(/g) ?? []).length === 3 && (ps.match(/recordAlertFeedback\(/g) ?? []).length === 2, "every alert-verdict route (both /feedback routes and /resolve) calls the shared recordAlertFeedback");
     ok(!/jsonb_set\(COALESCE\(metadata, '\{\}' ::jsonb\), '\{feedback\}'/.test(rt), "routes.ts no longer keeps its own metadata-only feedback write");
     ok((rt.match(/correlationRuleStats\(/g) ?? []).length === 2 && (ps.match(/correlationRuleStats\(/g) ?? []).length === 1, "both rule-stats routes return the shared correlationRuleStats object");
     ok((rt.match(/backtestCorrelationRule\(/g) ?? []).length === 2 && (ps.match(/backtestCorrelationRule\(/g) ?? []).length === 1, "both backtest routes run the shared in-process backtest");

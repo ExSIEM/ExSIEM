@@ -39,10 +39,13 @@ export async function recordAlertFeedback(input: AlertFeedbackInput): Promise<Al
   // Status, metadata and the FP counter move together, in one transaction, so
   // the stats read below can never see a half-applied feedback.
   const result = await db.transaction(async (tx: typeof db) => {
+    // A dispositioned alert is a resolved one: stamp resolved_at on the first
+    // verdict and keep it (MTTR measures time to the first resolution).
     const updated: any = await tx.execute(sql`
       UPDATE alerts
          SET status = ${status},
              metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{feedback}', ${feedback}::jsonb),
+             resolved_at = COALESCE(resolved_at, NOW()),
              updated_at = NOW()
        WHERE id = ${input.alertId} AND tenant_id = ${input.tenantId}
        RETURNING correlation_rule_id
@@ -99,6 +102,82 @@ export interface CorrelationRuleStats {
   triggerCount: number;
   falsePositiveCount: number;
   avgDailyAlerts: number;
+}
+
+/**
+ * Per-rule efficacy for a whole tenant, from ground truth rather than the
+ * rule row's counters: every alert the rule produced, joined to the offense
+ * it was stitched into. A verdict counts wherever the analyst gave it —
+ *
+ *   false positive: the alert's own status, its metadata.feedback, OR the
+ *                   offense it belongs to marked false_positive;
+ *   true positive:  the alert resolved/closed or given explicit feedback
+ *                   that is not FP, OR its offense resolved/closed — and
+ *                   the alert not already counted as FP above.
+ *
+ * Offense-level verdicts are the common case (analysts work the offense
+ * queue, not the alert list) and never reach the alert rows or the rule's
+ * false_positive_count; deriving them here is what makes the ranking true
+ * without a cascade of writes. `precision` is TP / (TP + FP), null until
+ * the rule has a verdict at all; `untriaged` is what nobody has judged yet.
+ */
+export interface RuleEfficacyRow {
+  ruleId: string;
+  ruleName: string;
+  isEnabled: boolean;
+  severity: string | null;
+  fired: number;
+  last7d: number;
+  lastFired: string | null;
+  falsePositives: number;
+  truePositives: number;
+  untriaged: number;
+  /** TP / (TP + FP), 0..1, or null with no verdict yet. */
+  precision: number | null;
+}
+
+export async function correlationRuleEfficacy(tenantId: string, limit = 100): Promise<RuleEfficacyRow[]> {
+  // COALESCE(…, false): an alert with no offense (o.* NULL) or no feedback
+  // makes the OR chain NULL, not false, and `NOT NULL AND <tp>` is NULL — so
+  // without it a plain resolved alert never counted as a true positive.
+  const isFp = sql`COALESCE(a.status = 'false_positive'
+      OR (a.metadata->'feedback'->>'isFalsePositive')::boolean = true
+      OR o.status = 'false_positive', false)`;
+  const isTp = sql`COALESCE(a.status IN ('resolved', 'closed')
+      OR a.metadata->'feedback' IS NOT NULL
+      OR o.status IN ('resolved', 'closed'), false)`;
+  const res: any = await db.execute(sql`
+    SELECT r.id, r.name, r.is_enabled, r.output_severity,
+           COUNT(a.id)::int AS fired,
+           COUNT(a.id) FILTER (WHERE a.created_at >= NOW() - INTERVAL '7 days')::int AS last_7d,
+           MAX(a.created_at) AS last_fired,
+           COUNT(a.id) FILTER (WHERE ${isFp})::int AS false_positives,
+           COUNT(a.id) FILTER (WHERE NOT ${isFp} AND ${isTp})::int AS true_positives
+      FROM correlation_rules r
+      JOIN alerts a ON a.correlation_rule_id = r.id AND a.tenant_id = r.tenant_id
+      LEFT JOIN offenses o ON o.id = a.offense_id AND o.tenant_id = r.tenant_id
+     WHERE r.tenant_id = ${tenantId}
+     GROUP BY r.id, r.name, r.is_enabled, r.output_severity
+  `);
+  const rows: RuleEfficacyRow[] = ((res.rows ?? res) as any[]).map((x) => {
+    const fired = Number(x.fired ?? 0), fp = Number(x.false_positives ?? 0), tp = Number(x.true_positives ?? 0);
+    return {
+      ruleId: String(x.id), ruleName: String(x.name ?? ""), isEnabled: !!x.is_enabled,
+      severity: x.output_severity ?? null,
+      fired, last7d: Number(x.last_7d ?? 0),
+      lastFired: x.last_fired ? new Date(x.last_fired).toISOString() : null,
+      falsePositives: fp, truePositives: tp, untriaged: Math.max(0, fired - fp - tp),
+      precision: fp + tp > 0 ? parseFloat((tp / (fp + tp)).toFixed(4)) : null,
+    };
+  });
+  // Noisiest first: most false positives, then the lowest precision, then the
+  // busiest. A rule nobody has judged yet (precision null) sorts after one
+  // with a verdict.
+  rows.sort((a, b) => b.falsePositives - a.falsePositives
+    || (a.precision ?? 2) - (b.precision ?? 2)
+    || b.fired - a.fired
+    || a.ruleName.localeCompare(b.ruleName));
+  return rows.slice(0, limit);
 }
 
 export async function correlationRuleStats(tenantId: string, ruleId: string): Promise<CorrelationRuleStats | null> {

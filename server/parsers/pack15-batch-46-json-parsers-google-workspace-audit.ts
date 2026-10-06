@@ -363,7 +363,15 @@ export function parseAWSRoute53ResolverJson(obj: any): NormalizedLog | null {
     // is worth keeping rather than leaving in the raw line. Route53 Resolver
     // spells it `transport`, which nothing was reading.
     protocol: typeof obj?.transport === "string" && obj.transport ? obj.transport.toLowerCase() : undefined,
-    port: safePort(obj?.srcport ?? obj?.src_port),
+    // `srcport` is the port the QUERY CAME FROM, and it was written to the
+    // destination column — the only column the flat result has. A Route53
+    // Resolver record names no destination port at all (the resolver is the
+    // destination), so the stored event claimed a DNS query to port 52341,
+    // which never happened: a filter for `destination.port = 53` missed the
+    // record and a filter for an ephemeral destination port matched a
+    // destination that does not exist. `fields.sourcePort` is the column that
+    // means it — see _RAW_SOURCE_PORT.
+    fields: ((p) => (p === undefined ? undefined : { sourcePort: p }))(safePort(obj?.srcport ?? obj?.src_port)),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAWSRoute53ResolverJson",
   };

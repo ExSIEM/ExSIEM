@@ -12130,8 +12130,19 @@ function goCaseWords(src: string, probe: string): string[] {
   // rewritten rather than withdrawn: one condition on the identity provider's
   // own verdict. Probing it found an Okta velocity behaviour raised NO alert
   // from any rule in the library, so this closed a gap as well as a dead rule.
-  ok(/impossible\[ _-\]\?travel/.test(oob) && /New Geo-Location/.test(oob),
-    "impossible-travel reads the provider verdict (Azure riskEventType, Okta behaviours), not a login+verdict AND");
+  //
+  // Pinned on the rule's CONDITION, not on prose. This used to also require
+  // the text `New Geo-Location` somewhere in the rule source; after the rule
+  // stopped reading that Okta behaviour (a first-time country is one sign-in,
+  // not two places no journey connects) the words survived only in the
+  // comment explaining why — and the comment-only ratchet caught the pin
+  // passing on prose. The regex the engine runs must carry the impossible-
+  // travel wording and Okta's Velocity=POSITIVE verdict, and must NOT carry
+  // New Geo-Location, which is the rule's documented exclusion.
+  const itRule = /name: "Impossible Travel Login Detected"[\s\S]{0,8000}?conditions: \[[\s\S]{0,4000}?\{ field: "message", operator: "regex", value: "([^"]*)" \}/.exec(oob);
+  const itRegex = itRule?.[1] ?? "";
+  ok(/impossible\[ _-\]\?travel/.test(itRegex) && /Velocity\[\^\\\\n\]\{0,8\}POSITIVE/.test(itRegex) && !/Geo-Location/.test(itRegex),
+    "impossible-travel reads the provider verdict (Azure riskEventType, Okta Velocity=POSITIVE) in ONE condition — and not Okta's New Geo-Location, which is a first country, not impossible travel");
 
   // ── Rules must read OBSERVATIONS, not conclusions ─────────────────────────
   // Eleven rules this session carried a technique's name and could not match that
