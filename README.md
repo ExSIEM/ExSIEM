@@ -7326,6 +7326,10 @@ through the queue:
 | `?` | Show this list |
 
 So a shift is `t` → work → `r` → `t`, without the pointer and without the list.
+And opening a different case is a new page: nothing typed into the previous one
+— a half-written resolution, a comment draft, a question for HR — follows you
+to the next. (It used to: the router re-pointed one page at the new id and
+every draft on it survived, so one Enter could write case A's verdict onto B.)
 Every key also has a button, because a shortcut nobody is told about is a
 shortcut nobody uses — and those buttons are the **first card** on the case,
 not the sixth: status, assignee, Take next and Tune sit at the top of the right

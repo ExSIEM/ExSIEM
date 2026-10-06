@@ -1886,6 +1886,10 @@ jobs:
       # the server's 500-id limit, and the one-slot toast let "N new alerts" replace the bulk outcome.
       - name: The alerts selection follows the filter, select-all stops at the bulk limit, and outcomes stay readable
         run: npx tsx tests/alert-selection-follows-the-filter.test.ts
+      # /cases/:id was mounted unkeyed, so `t` re-pointed ONE page at the next case and the Resolve
+      # dialog carried the previous case's disposition and notes onto it.
+      - name: Opening a different case or offense is a new page, not the old one re-pointed
+        run: npx tsx tests/case-page-remounts-per-case.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service
