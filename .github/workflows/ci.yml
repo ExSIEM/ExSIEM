@@ -1893,6 +1893,9 @@ jobs:
       # Artifacts offered Enrich/Block/Copy and no search; the offense IOC list stopped at ten while its badge counted all.
       - name: Every artifact pivots into Log Search, and the offense IOC list can show them all
         run: npx tsx tests/artifacts-pivot-to-log-search.test.ts
+      # Both queues kept the keyboard cursor as a row index; after `a` or `i` the list reordered under it and Enter opened another record.
+      - name: The queue cursor is the row's id, so a reorder under it cannot move it to another record
+        run: npx tsx tests/queue-cursor-is-an-id.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

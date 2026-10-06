@@ -7297,7 +7297,7 @@ Everything else on the queue is a key, so eyes stay on the screen:
 | Key | What it does |
 |---|---|
 | `t` | Take the next case — claim the top of the queue and open it |
-| `j` / `k` (or `↓` / `↑`) | Move down / up the queue; the focused row is highlighted |
+| `j` / `k` (or `↓` / `↑`) | Move down / up the queue; the focused row is highlighted — and it stays on the same case when the list reorders under it (after `a` the rescored queue re-sorts; the cursor used to be a row number and could land on a different case) |
 | `Enter` | Open the focused case |
 | `a` | Assign the focused case to me, without leaving the queue |
 | `x` | Select the focused case for a bulk action |
