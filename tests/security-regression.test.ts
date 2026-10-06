@@ -4591,8 +4591,13 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 304. Dashboard offense stats must bucket false_positive as resolved (total = open + resolved) ─
 {
+  // The stats route folds through server/lib/offenseDistributions.ts now (both the
+  // aggregate path and its fallback), so the resolved set is read from the fold.
   const rt = readRouteSource();
-  ok(/r\.status === 'resolved' \|\| r\.status === 'closed' \|\| r\.status === 'false_positive'/.test(rt),
+  const fold304 = read("server/lib/offenseDistributions.ts");
+  ok(/distributions = foldOffenseDistributions\(\(sevRows as any\)\.rows \?\? \[\]\);/.test(rt)
+     && /RESOLVED_OFFENSE_STATUSES[^\n]*new Set\(\["resolved", "closed", "false_positive"\]\)/.test(fold304)
+     && /else if \(RESOLVED_OFFENSE_STATUSES\.has\(st\)\) out\.resolvedOffenses \+= n;/.test(fold304),
     "routes.ts dashboard offense stats: false_positive must count as resolved (matches the sibling metrics query) so total = open + resolved");
 }
 
@@ -13428,9 +13433,12 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(!/report_type === "weekly" \? 7 : 30/.test(sched)
      && /export function periodDaysForSchedule\(/.test(sched),
     "reportScheduler: the report period is derived from the schedule cadence, not from report_type");
-  ok((sched.match(/periodDaysForSchedule\(sched\.schedule\)/g) ?? []).length >= 2
+  // The two paths share ONE executeSchedule (tests/scheduled-report-run-tells-the-truth.test.ts),
+  // so the cadence is read once, where both go through.
+  ok((sched.match(/periodDaysForSchedule\(sched\.schedule\)/g) ?? []).length === 1
+     && /await executeSchedule\(sched, "cron"\)/.test(sched) && /await executeSchedule\(sched, "on-demand", deps\)/.test(sched)
      && /recipients, tenant_id, schedule FROM scheduled_reports/.test(sched),
-    "…on both the cron and on-demand paths, with `schedule` actually SELECTed so it is not undefined");
+    "…on both the cron and on-demand paths (one shared run step), with `schedule` actually SELECTed so it is not undefined");
   ok(/periodDays: number;/.test(gen) && /export function periodLabel\(/.test(gen),
     "reportGenerator: the `7 | 30` union that made a correct daily period unrepresentable is widened");
   // persistReportArtifact stores AND emails /download.pdf for a pdf-format schedule.
