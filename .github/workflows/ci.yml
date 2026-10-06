@@ -3212,6 +3212,12 @@ jobs:
       # Log Search's dropdown window never reached a pipe-first query, and the Level/Category/Source prefix rerouted `alerts …` to logs.
       - name: Log Search's dropdowns reach the query the engine parses
         run: npx tsx tests/log-search-dropdowns-reach-the-parsed-query.test.ts
+      # A refused hunt query was stored as 0 events and the threshold checked against that 0.
+      - name: A hunt run records a refused query as refused, not as 0 events
+        run: npx tsx tests/hunt-run-records-a-refused-query.test.ts
+      # Inactive, blocked and unreachable federated instances read as "no results".
+      - name: A federated search reports what happened to every selected instance
+        run: npx tsx tests/federated-search-reports-every-instance.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
