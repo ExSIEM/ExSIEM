@@ -11,6 +11,7 @@ import {
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
 import { NAV_SECTIONS, effectiveMinRole, titleCaseRoute, defaultCollapsedSections } from "@/lib/navigation";
+import { documentTitleFor } from "@/lib/documentTitle";
 import { ReadinessStrip } from "@/components/ReadinessCard";
 import { GlobalSearch } from "@/components/GlobalSearch";
 import { DashboardTabs } from "@/components/DashboardTabs";
@@ -468,6 +469,14 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
   // Playbooks", "Siem Alerts", "Mitre Coverage" — on 21 routes, each one
   // directly above a page header that spelled the same name correctly.
   const pageLabel = titleCaseRoute(location);
+
+  // The browser tab follows the route — "Cases · 9f3c1a2b · ExSIEM" — from
+  // the same title helper as the header above, so the two cannot disagree.
+  // Nothing in the client ever set document.title before: every tab, history
+  // entry and bookmark read index.html's one static title.
+  useEffect(() => {
+    document.title = documentTitleFor(location);
+  }, [location]);
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-3 px-3 bg-background border-b border-border">

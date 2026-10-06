@@ -1886,6 +1886,10 @@ jobs:
       # operations trend chart never polled and Refresh skipped half the page.
       - name: Freshness indicators say what the page is actually doing
         run: npx tsx tests/freshness-indicators-tell-the-truth.test.ts
+      # Nothing set document.title, so every tab read the same; record hits pushed
+      # pages out of the palette's six-slot Recent list and never showed there.
+      - name: Tabs are named for what they show, and the palette keeps recent pages and records apart
+        run: npx tsx tests/tab-titles-and-recent-records.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

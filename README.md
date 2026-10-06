@@ -7455,6 +7455,16 @@ detector — lists the matching records under **Cases** and **Offenses** as you
 type (after a short pause, at least two characters), and Enter opens the one you
 meant. The lists come from the same search the queue pages run, so a case is
 found by anything hanging off it: a comment, an evidence record, a Jira key.
+A record you open from the palette is remembered under **Recent records**, its
+own group above the recent pages — it used to be pushed into the six-slot page
+list, where it could never be shown and only evicted a page.
+
+**Every tab is named for what it shows.** The browser tab reads "Cases ·
+9f3c1a2b · ExSIEM", "Log Search · ExSIEM", and so on — the same name as the
+page header, with the record id where there is one — so a case, an offense and
+a search open side by side are three tabs you can tell apart, and history and
+bookmarks say what they are. Every tab used to carry index.html's one static
+title.
 
 **One search bar, not three tabs.** Log Search used to split Filters and ExQL
 into their own tabs — both exact, neither ever touching a model, yet an

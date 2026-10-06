@@ -146,6 +146,11 @@ export function searchCatalog(
 const RECENTS_KEY = "exsiem:search-recents";
 const RECENTS_MAX = 6;
 
+/** True for a page the catalogue knows — the only kind of href the Recent (pages) list can show. */
+export function isCatalogHref(href: string): boolean {
+  return CATALOG.some((e) => e.href === href);
+}
+
 export function loadRecents(): string[] {
   try {
     const raw = localStorage.getItem(RECENTS_KEY);
@@ -156,9 +161,48 @@ export function loadRecents(): string[] {
   }
 }
 
+/**
+ * Remember a PAGE. A record href (`/cases/<id>`) is refused rather than
+ * stored: the Recent group resolves hrefs against the catalogue, so a record
+ * could never be shown there — it only pushed a page out of the six slots.
+ * Records have their own list below.
+ */
 export function pushRecent(href: string): string[] {
+  if (!isCatalogHref(href)) return loadRecents();
   const next = [href, ...loadRecents().filter((h) => h !== href)].slice(0, RECENTS_MAX);
   try { localStorage.setItem(RECENTS_KEY, JSON.stringify(next)); } catch {}
+  return next;
+}
+
+/* ─── Recent records (cases and offenses opened from the palette) ─── */
+
+const RECENT_RECORDS_KEY = "exsiem:search-recent-records";
+const RECENT_RECORDS_MAX = 6;
+
+export interface RecentRecord {
+  kind: "case" | "offense";
+  href: string;
+  label: string;
+}
+
+export function loadRecentRecords(): RecentRecord[] {
+  try {
+    const raw = localStorage.getItem(RECENT_RECORDS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((r): r is RecentRecord =>
+          r && typeof r === "object" && (r.kind === "case" || r.kind === "offense")
+          && typeof r.href === "string" && typeof r.label === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Remember a record, most recent first, deduplicated by href, six at most — in its own list. */
+export function pushRecentRecord(record: RecentRecord): RecentRecord[] {
+  const next = [record, ...loadRecentRecords().filter((r) => r.href !== record.href)].slice(0, RECENT_RECORDS_MAX);
+  try { localStorage.setItem(RECENT_RECORDS_KEY, JSON.stringify(next)); } catch {}
   return next;
 }
 

@@ -40,8 +40,11 @@ import {
   searchCatalog,
   loadRecents,
   pushRecent,
+  loadRecentRecords,
+  pushRecentRecord,
   classifyObservable,
   OBSERVABLE_LABEL,
+  type RecentRecord,
 } from "@/lib/searchIndex";
 import type { CatalogEntry } from "@/lib/navigation";
 
@@ -86,6 +89,10 @@ export function GlobalSearch() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [recents, setRecents] = useState<string[]>(() => loadRecents());
+  // Records opened from the palette live in their OWN list: pushing them into
+  // the page list only evicted pages, since the Recent group resolves hrefs
+  // against the catalogue and a /cases/<id> is not in it.
+  const [recentRecords, setRecentRecords] = useState<RecentRecord[]>(() => loadRecentRecords());
   const { canAccess } = useRole();
   const [, navigate] = useLocation();
 
@@ -126,6 +133,7 @@ export function GlobalSearch() {
     if (open) {
       setQuery("");
       setRecents(loadRecents());
+      setRecentRecords(loadRecentRecords());
     }
   }, [open]);
 
@@ -190,6 +198,13 @@ export function GlobalSearch() {
     setQuery("");
     navigate(href);
   }, [navigate]);
+  /** A record hit: remembered in the records list, then opened. */
+  const goRecord = useCallback((record: RecentRecord) => {
+    setRecentRecords(pushRecentRecord(record));
+    setOpen(false);
+    setQuery("");
+    navigate(record.href);
+  }, [navigate]);
 
   return (
     <>
@@ -239,6 +254,29 @@ export function GlobalSearch() {
                 </CommandEmpty>
               )}
 
+              {query.trim() === "" && recentRecords.length > 0 && (
+                <CommandGroup heading="Recent records">
+                  {recentRecords.map((r) => (
+                    <CommandItem
+                      key={`recent:${r.href}`}
+                      value={`recent:${r.href}`}
+                      onSelect={() => goRecord(r)}
+                      className="cursor-pointer"
+                      data-testid={`global-search-recent-record-${r.kind}`}
+                    >
+                      {r.kind === "case"
+                        ? <Briefcase className="h-4 w-4 shrink-0 text-emerald-500 dark:text-emerald-400" />
+                        : <ShieldAlert className="h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400" />}
+                      <span className="truncate">{r.label}</span>
+                      <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-gray-400 dark:text-slate-600">
+                        <Clock className="h-3 w-3" />
+                        <span className="hidden sm:inline">{r.href}</span>
+                      </span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
+
               {groups.map(([section, entries]) => (
                 <CommandGroup key={section} heading={section}>
                   {entries.map((entry) => (
@@ -273,7 +311,7 @@ export function GlobalSearch() {
                     <CommandItem
                       key={`case:${c.id}`}
                       value={`case:${c.id}`}
-                      onSelect={() => go(caseHref(c.id))}
+                      onSelect={() => goRecord({ kind: "case", href: caseHref(c.id), label: c.title })}
                       className="cursor-pointer"
                       data-testid={`global-search-case-${c.id}`}
                     >
@@ -295,7 +333,7 @@ export function GlobalSearch() {
                     <CommandItem
                       key={`offense:${o.id}`}
                       value={`offense:${o.id}`}
-                      onSelect={() => go(offenseHref(o.id))}
+                      onSelect={() => goRecord({ kind: "offense", href: offenseHref(o.id), label: o.title })}
                       className="cursor-pointer"
                       data-testid={`global-search-offense-${o.id}`}
                     >
