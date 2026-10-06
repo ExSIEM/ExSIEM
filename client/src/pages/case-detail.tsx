@@ -691,17 +691,28 @@ function ResolveCaseDialog({
   onResolve,
   pending,
   targetStatus = "resolved",
+  linkedOffense,
 }: {
   open: boolean;
   onClose: () => void;
-  onResolve: (disposition: string, resolutionNotes: string) => void;
+  onResolve: (disposition: string, resolutionNotes: string, settleOffense: boolean) => void;
   pending: boolean;
   /** Which terminal state the verdict settles the case into: the dialog is the
    *  ONE path to both, since PATCH refuses either without a disposition. */
   targetStatus?: "resolved" | "closed";
+  /** The offense this case was opened for, when it has one and it is still open. */
+  linkedOffense?: { id: string; status?: string; title?: string } | null;
 }) {
   const [disposition, setDisposition] = useState("true_positive");
   const [notes, setNotes] = useState("");
+  // Settling the case used to leave its offense open in the queue, and the
+  // analyst went to the offense page to say the same thing again. Offered
+  // here, on by default when there is an offense to settle; a false-positive
+  // disposition marks the offense a false positive (terminal), anything else
+  // resolves it. The server does it in the same request, under tenant checks.
+  const [settleOffense, setSettleOffense] = useState(true);
+  const offenseSettleable = !!linkedOffense && linkedOffense.status !== "closed" && linkedOffense.status !== "false_positive";
+  const offenseTarget = disposition === "false_positive" ? "false positive" : "resolved";
   const verb = targetStatus === "closed" ? "Close" : "Resolve";
 
   return (
@@ -737,11 +748,27 @@ function ResolveCaseDialog({
               rows={4}
             />
           </div>
+          {offenseSettleable && (
+            <label className="flex items-start gap-2 text-sm cursor-pointer" data-testid="settle-offense-option">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 rounded"
+                checked={settleOffense}
+                onChange={(e) => setSettleOffense(e.target.checked)}
+                data-testid="checkbox-settle-offense"
+              />
+              <span>
+                Also mark the linked offense <span className="font-medium">{offenseTarget}</span>
+                {disposition === "false_positive" && <span className="text-muted-foreground"> (terminal: it cannot be reopened)</span>}
+                <span className="block text-xs text-muted-foreground truncate">{linkedOffense?.title ?? linkedOffense?.id}</span>
+              </span>
+            </label>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={pending}>Cancel</Button>
           <Button
-            onClick={() => onResolve(disposition, notes)}
+            onClick={() => onResolve(disposition, notes, offenseSettleable && settleOffense)}
             disabled={pending}
             data-testid="button-confirm-resolve"
           >
@@ -1212,6 +1239,15 @@ export default function CaseDetailPage() {
     enabled: !!caseId,
   });
   const openQuestionCount = infoRequests.filter((r) => r.status === "pending").length;
+
+  // The linked offense, for the Resolve dialog's "also settle it" option —
+  // the same key LinkedOffenseCard reads, so this is the cached row, not a
+  // second request.
+  const { data: linkedOffense } = useQuery<OffenseSummary>({
+    queryKey: [`/api/offenses/${caseData?.offenseId}`],
+    queryFn: () => apiJson<OffenseSummary>(`/api/offenses/${caseData?.offenseId}`),
+    enabled: !!caseData?.offenseId,
+  });
 
   const { data: soarRuns = [], isLoading: soarLoading } = useQuery<SoarRun[]>({
     queryKey: [`/api/cases/${caseId}/soar`],
@@ -1912,10 +1948,23 @@ export default function CaseDetailPage() {
           onClose={() => setResolveOpen(false)}
           pending={updateMutation.isPending}
           targetStatus={settleStatus}
-          onResolve={(disposition, resolutionNotes) => {
+          linkedOffense={caseData.offenseId ? (linkedOffense ?? { id: caseData.offenseId }) : null}
+          onResolve={(disposition, resolutionNotes, settleOffense) => {
             updateMutation.mutate(
-              { status: settleStatus, disposition, resolutionNotes },
-              { onSuccess: () => setResolveOpen(false) },
+              { status: settleStatus, disposition, resolutionNotes, settleOffense },
+              {
+                onSuccess: (res: any) => {
+                  setResolveOpen(false);
+                  if (caseData.offenseId) {
+                    void queryClient.invalidateQueries({ queryKey: [`/api/offenses/${caseData.offenseId}`] });
+                    void queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
+                    void queryClient.invalidateQueries({ queryKey: ["/api/offenses/counts"] });
+                  }
+                  if (res?.offenseSettled) {
+                    toast({ title: `Linked offense marked ${String(res.offenseSettled.to).replace("_", " ")}` });
+                  }
+                },
+              },
             );
           }}
         />

@@ -147,7 +147,8 @@ async function main() {
         "the Change Status select's terminal choices open the disposition dialog (unless a verdict already exists)");
       ok(!/onValueChange=\{\(v\) => updateMutation\.mutate\(\{ status: v \}\)\}/.test(detail),
         "…the bare { status: v } write from the select is gone");
-      ok(/targetStatus=\{settleStatus\}/.test(detail) && /\{ status: settleStatus, disposition, resolutionNotes \}/.test(detail),
+      // The body also carries settleOffense since tests/case-settles-its-offense.test.ts.
+      ok(/targetStatus=\{settleStatus\}/.test(detail) && /\{ status: settleStatus, disposition, resolutionNotes, settleOffense \}/.test(detail),
         "the dialog settles into the chosen state with the disposition");
       ok(/case "r":[\s\S]{0,400}?setSettleStatus\("resolved"\);\s*setResolveOpen\(true\);/.test(detail),
         "`r` still opens the dialog, as a resolve");

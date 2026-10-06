@@ -20,6 +20,7 @@ import { buildCaseQuery } from "./caseQuery";
 import { proposeTuning } from "./tuning";
 import { creditAnalystAction } from "./socGamificationRoutes";
 import { caseFieldChangeRows } from "./caseFieldChanges";
+import { settleLinkedOffense } from "./caseSettlesOffense";
 
 const caseLog = createChildLogger("case-routes");
 
@@ -1483,7 +1484,7 @@ export function registerCaseRoutes(app: any) {
       const {
         title, description, status, priority, severity,
         category, assignedTo, offenseId, tags, slaDeadline,
-        resolutionNotes, closedBy, disposition,
+        resolutionNotes, closedBy, disposition, settleOffense,
       } = req.body;
 
       // Validate enum fields before persisting. The Drizzle `enum` on these
@@ -1639,6 +1640,26 @@ export function registerCaseRoutes(app: any) {
           userId, "false", "true");
       }
 
+      // "Also settle the linked offense": a case resolved or closed in this
+      // request, with settleOffense: true, settles the offense it was opened
+      // for in the same request (server/caseSettlesOffense.ts) — false_positive
+      // → false_positive, anything else → resolved — under this tenant, and
+      // says so on the case's timeline. Nothing to do is not an error.
+      let offenseSettled: { from: string | null; to: string } | null = null;
+      const linkedOffenseId: string | null = ("offenseId" in updates ? updates.offenseId : prev.offenseId) ?? null;
+      if (statusChanged && TERMINAL_CASE_STATUSES.has(status) && settleOffense === true && linkedOffenseId) {
+        const outcome = await settleLinkedOffense({
+          tenantId, offenseId: linkedOffenseId,
+          disposition: "disposition" in updates ? updates.disposition : prev.disposition,
+          actorUserId: userId ?? null,
+        });
+        if (outcome.changed) {
+          offenseSettled = { from: outcome.from, to: outcome.to };
+          await logActivity(id, tenantId, "linked_offense",
+            `Linked offense marked ${outcome.to} with the case`, userId, outcome.from ?? "", outcome.to);
+        }
+      }
+
       // Rescore before reading the row back, so the response carries the score
       // for the case as it is NOW rather than as it was before this edit — an
       // analyst who lowers a priority and sees the old number assumes the
@@ -1673,7 +1694,7 @@ export function registerCaseRoutes(app: any) {
         // moved no counter, because nothing ever called the scoring path.
         creditAnalystAction(tenantId, userId, "case_resolved", id);
       }
-      res.json(updated[0]);
+      res.json(offenseSettled ? { ...updated[0], offenseSettled } : updated[0]);
     } catch (error: any) {
       caseLog.error(`PATCH /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to update case" });

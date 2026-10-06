@@ -1945,7 +1945,7 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
 const OFFENSE_SHORTCUTS: ReadonlyArray<Shortcut> = [
   ["a", "Assign to me"],
   ["i", "Mark investigating (acknowledge)"],
-  ["r", "Mark resolved"],
+  ["r", "Settle: resolve, mark a false positive or close (opens a picker)"],
   ["s", "Search the logs for this offense's first observable"],
   ["t", "Tune — propose a suppression rule from this offense"],
   ["c", "Open the investigation case, or open one"],
@@ -1959,6 +1959,9 @@ export default function OffenseDetail() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [tuneOpen, setTuneOpen] = useState(false);
+  // `r` opens this: resolve / false positive / close, each a different thing
+  // (a false positive is terminal and feeds tuning). It used to resolve blind.
+  const [settleOpen, setSettleOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [isArtifactDialogOpen, setIsArtifactDialogOpen] = useState(false);
   const linkedCaseAction = useRef<(() => void) | null>(null);
@@ -2116,7 +2119,7 @@ export default function OffenseDetail() {
       // Every dialog this page can open. A key pressed with focus on a dialog's
       // button or radio is not "typed into" anything, so the tag check above
       // does not catch it — "a" assigned the offense from inside Add Artifact.
-      if (tuneOpen || shortcutsOpen || isArtifactDialogOpen) return;
+      if (tuneOpen || shortcutsOpen || isArtifactDialogOpen || settleOpen) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (!offense) return;
       const frozen = isFrozenStatus(offense.status);
@@ -2137,7 +2140,7 @@ export default function OffenseDetail() {
         case "r":
           e.preventDefault();
           if (frozen) { refuse(); return; }
-          if (offense.status !== "resolved") setStatus.mutate("resolved");
+          setSettleOpen(true);
           return;
         case "s":
           e.preventDefault();
@@ -2165,7 +2168,7 @@ export default function OffenseDetail() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [offense, myUserId, firstObservable, tuneOpen, shortcutsOpen, isArtifactDialogOpen, assign, setStatus, setLocation, toast]);
+  }, [offense, myUserId, firstObservable, tuneOpen, shortcutsOpen, isArtifactDialogOpen, settleOpen, assign, setStatus, setLocation, toast]);
 
   // Adding a manually-observed indicator to the offense — the one write path
   // IOC Enrichment below had no way to reach (it can only display what
@@ -2666,6 +2669,37 @@ export default function OffenseDetail() {
           <ThreatAttributionCard offenseId={id!} />
         </PageContainer>
 
+        {/* The settle picker `r` opens: three different conclusions, through
+            the same status mutation the control in the action row uses. */}
+        <Dialog open={settleOpen} onOpenChange={(o) => { if (!o) setSettleOpen(false); }}>
+          <DialogContent className="max-w-md" data-testid="dialog-settle-offense">
+            <DialogHeader>
+              <DialogTitle>Settle this offense</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-muted-foreground truncate">{offense.title}</p>
+            <div className="grid gap-2 py-2">
+              {([
+                { value: "resolved", label: "Resolve", hint: STATUS_CHANGED.resolved.description },
+                { value: "false_positive", label: "False positive", hint: STATUS_CHANGED.false_positive.description },
+                { value: "closed", label: "Close", hint: STATUS_CHANGED.closed.description },
+              ] as Array<{ value: OffenseStatus; label: string; hint: string }>).map((opt) => (
+                <Button
+                  key={opt.value}
+                  variant="outline"
+                  className="h-auto justify-start py-2 text-left"
+                  disabled={setStatus.isPending || offense.status === opt.value}
+                  onClick={() => setStatus.mutate(opt.value, { onSettled: () => setSettleOpen(false) })}
+                  data-testid={`settle-${opt.value}`}
+                >
+                  <span className="flex flex-col">
+                    <span className="font-medium">{opt.label}</span>
+                    <span className="text-xs text-muted-foreground">{opt.hint}</span>
+                  </span>
+                </Button>
+              ))}
+            </div>
+          </DialogContent>
+        </Dialog>
         <TuneDialog
           open={tuneOpen}
           onClose={() => setTuneOpen(false)}
