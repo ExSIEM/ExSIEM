@@ -69,9 +69,9 @@ async function waitForHealth(ms: number) {
   return false;
 }
 
-async function runFeatures() {
+async function runFeatures(bootstrapToken: string) {
   // ── Auth & bootstrap (as the first user = superadmin) ──
-  await step("POST", "/api/auth/register", { email: "admin@e2e.test", password: "E2ePassw0rd!23", firstName: "E2E", lastName: "Admin" });
+  await step("POST", "/api/auth/register", { email: "admin@e2e.test", password: "E2ePassw0rd!23", firstName: "E2E", lastName: "Admin", bootstrapToken });
   await step("POST", "/api/auth/login", { email: "admin@e2e.test", password: "E2ePassw0rd!23" });
   await step("GET", "/api/auth/user");
   await step("GET", "/api/health");
@@ -205,14 +205,31 @@ async function main() {
     stdio: ["ignore", "pipe", "pipe"],
   });
   const tail: string[] = [];
-  const cap = (b: Buffer) => { tail.push(b.toString()); if (tail.length > 80) tail.shift(); };
+  // The whole boot transcript, not just its tail: the first-admin bootstrap
+  // token is printed ONCE, at boot, and the seeding that follows would push it
+  // out of an 80-chunk window before registration runs.
+  let bootLog = "";
+  const cap = (b: Buffer) => { const s = b.toString(); tail.push(s); if (tail.length > 80) tail.shift(); if (bootLog.length < 4_000_000) bootLog += s; };
   server.stdout?.on("data", cap); server.stderr?.on("data", cap);
   const shutdown = () => { try { server.kill("SIGTERM"); } catch {} try { mock.close(); } catch {} };
   process.on("exit", shutdown);
 
   if (!(await waitForHealth(90_000))) { console.error("Server never healthy:\n" + tail.join("")); shutdown(); process.exit(1); }
+  // Registering the first admin requires the bootstrap token. The server
+  // generates and prints it LAZILY — on the first GET /api/auth/setup-status
+  // of a fresh install (what the registration page requests on load) — to
+  // console.warn, so it survives NODE_ENV=production's error-only logger.
+  // Prime it the way the page does, then read it from the boot transcript
+  // (same regex as tests/first-run-journey.mjs; the write can lag the reply).
+  await fetch(`${BASE}/api/auth/setup-status`).catch(() => undefined);
+  let bootstrapToken: string | undefined;
+  for (let i = 0; i < 20 && !bootstrapToken; i++) {
+    bootstrapToken = /FIRST-ADMIN BOOTSTRAP TOKEN[^\n]*\n+\s*(\S+)/.exec(bootLog.replace(/\x1b\[[0-9;]*m/g, ""))?.[1];
+    if (!bootstrapToken) await new Promise(r => setTimeout(r, 500));
+  }
+  if (!bootstrapToken) { console.error("No FIRST-ADMIN BOOTSTRAP TOKEN in the server's output — registration cannot proceed:\n" + tail.join("")); shutdown(); process.exit(1); }
   console.log("Healthy. Driving features …\n");
-  await runFeatures();
+  await runFeatures(bootstrapToken);
   await new Promise(r => setTimeout(r, 1500)); // let async server logs flush
   shutdown();
 

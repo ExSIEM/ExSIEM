@@ -82,16 +82,33 @@ async function main() {
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  server.stderr?.on("data", () => {});
+  // Keep the boot transcript: the first-admin bootstrap token is printed once,
+  // at boot, to console.warn (stderr under NODE_ENV=production). Both pipes
+  // are drained so a chatty boot can never block the child on a full pipe.
+  let bootLog = "";
+  const cap = (b: Buffer) => { if (bootLog.length < 4_000_000) bootLog += b.toString(); };
+  server.stdout?.on("data", cap); server.stderr?.on("data", cap);
   const shutdown = () => { try { server.kill("SIGTERM"); } catch {} };
 
   try {
     if (!(await waitForHealth(90_000))) { console.error("Server did not become healthy in 90s"); shutdown(); process.exit(2); }
 
     // First-install registration (loopback → superadmin), then accept EULA so no modal blocks clicks.
+    // Registration requires the bootstrap token, which the server generates
+    // and prints lazily on the first GET /api/auth/setup-status of a fresh
+    // install (the registration page's own first request). Prime it the way
+    // the page does, then read it from the boot transcript (same regex as
+    // tests/first-run-journey.mjs; the write can lag the reply).
+    await fetch(`${BASE}/api/auth/setup-status`).catch(() => undefined);
+    let bootstrapToken: string | undefined;
+    for (let i = 0; i < 20 && !bootstrapToken; i++) {
+      bootstrapToken = /FIRST-ADMIN BOOTSTRAP TOKEN[^\n]*\n+\s*(\S+)/.exec(bootLog.replace(/\x1b\[[0-9;]*m/g, ""))?.[1];
+      if (!bootstrapToken) await new Promise(r => setTimeout(r, 500));
+    }
+    ok(!!bootstrapToken, "the server printed a FIRST-ADMIN BOOTSTRAP TOKEN at boot");
     let cookie = "";
     const reg = await fetch(`${BASE}/api/auth/register`, {
-      method: "POST", headers: { "content-type": "application/json", "x-requested-with": "XMLHttpRequest" }, body: JSON.stringify(ADMIN),
+      method: "POST", headers: { "content-type": "application/json", "x-requested-with": "XMLHttpRequest" }, body: JSON.stringify({ ...ADMIN, bootstrapToken }),
     });
     for (const c of reg.headers.getSetCookie?.() ?? []) cookie += (cookie ? "; " : "") + c.split(";")[0];
     ok(reg.ok, `superadmin registration (${reg.status})`);
