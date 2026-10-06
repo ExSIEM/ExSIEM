@@ -3212,6 +3212,10 @@ jobs:
       # workload in the browser from the 50 most recently updated offenses.
       - name: The SOC Command Center's charts count every offense in a stated window
         run: npx tsx tests/soc-command-center-counts-every-offense.test.ts
+      # The team summary's 7-day coverage heatmap was a fixed weekday 08–18 fill, and
+      # the "no coverage between midnight and 6am" weakness followed from that fill.
+      - name: The analyst coverage heatmap is measured from recorded work
+        run: npx tsx tests/analyst-coverage-is-measured.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

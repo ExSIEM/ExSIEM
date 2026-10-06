@@ -131,7 +131,10 @@ interface TeamSummary {
   avgFalsePositiveRate: number;
   totalScore: number;
   topPerformer: { userId: string; displayName: string; score: number; rank: string } | null;
+  /** Distinct analysts with recorded activity per weekday × hour (UTC), last 7 days. */
   coverageGrid: { day: string; hour: number; count: number }[];
+  /** How the grid was measured; `measured` false (activityRows 0) means there is nothing to show. */
+  coverage?: { windowDays: number; since: string; timezone: string; activityRows: number; analysts: number; sources: string[]; measured: boolean };
   weaknesses: string[];
 }
 
@@ -750,13 +753,22 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
         ))}
       </div>
 
-      {/* Coverage heatmap */}
+      {/* Coverage heatmap — measured from recorded case, offense and alert
+          activity. It used to be a fixed weekday 08–18 fill rendered as data. */}
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-sm font-medium text-foreground/80">Analyst Coverage Heatmap (7-Day)</CardTitle>
-          <CardDescription className="text-xs text-muted-foreground">Number of active analysts per hour</CardDescription>
+          <CardDescription className="text-xs text-muted-foreground">
+            Distinct analysts with recorded case, offense or alert activity per hour ({teamSummary.coverage?.timezone ?? "UTC"}), last {teamSummary.coverage?.windowDays ?? 7} days
+            {teamSummary.coverage?.measured ? ` — ${teamSummary.coverage.activityRows} actions by ${teamSummary.coverage.analysts} analyst${teamSummary.coverage.analysts === 1 ? "" : "s"}` : ""}
+          </CardDescription>
         </CardHeader>
         <CardContent>
+          {!teamSummary.coverage?.measured ? (
+            <div className="py-8 text-center text-sm text-muted-foreground" data-testid="coverage-no-activity">
+              No analyst activity recorded in the last {teamSummary.coverage?.windowDays ?? 7} days — the heatmap measures case, offense and alert activity, and there is none yet to show.
+            </div>
+          ) : (
           <div className="overflow-x-auto">
             <div className="flex items-start gap-1 min-w-[600px]">
               {/* Hour axis label */}
@@ -801,6 +813,7 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
               <span>High coverage</span>
             </div>
           </div>
+          )}
         </CardContent>
       </Card>
 
