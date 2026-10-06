@@ -2,7 +2,8 @@ import { useState, useCallback, useMemo, useEffect } from "react";
 import { ThreatWorldMap } from "@/components/ThreatWorldMap";
 import { RoleGuard } from "@/components/RoleGuard";
 import { ExecutiveReportButton } from "@/components/ExecutiveReportButton";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { slaChipFor } from "@/lib/slaRemaining";
 import { useLocation } from "wouter";
 import {
   AreaChart,
@@ -64,6 +65,8 @@ interface Offense {
   firstSeen: string;
   lastUpdated: string;
   createdAt: string;
+  /** Set by the offense list route from the tenant's SLA policy; absent when none applies. */
+  slaDeadline?: string | null;
 }
 
 interface AttackChain {
@@ -151,28 +154,6 @@ function timeAgo(iso: string): string {
   if (mins < 60)  return `${mins}m ago`;
   if (hours < 24) return `${hours}h ago`;
   return `${days}d ago`;
-}
-
-/** SLA hours by severity. Returns hours remaining (negative = breached). */
-function slaHoursRemaining(offense: Offense): number {
-  const slaMap: Record<string, number> = {
-    critical: 8,
-    high:     24,
-    medium:   72,
-    low:      168,
-  };
-  const slaHours = slaMap[offense.severity?.toLowerCase()] ?? 72;
-  const createdMs = offense.createdAt ? new Date(offense.createdAt).getTime() : NaN;
-  if (isNaN(createdMs)) return 0;
-  const deadline = createdMs + slaHours * 3_600_000;
-  return (deadline - Date.now()) / 3_600_000;
-}
-
-function formatSla(hours: number): { label: string; color: string } {
-  if (hours < 0)  return { label: `BREACHED ${Math.abs(hours).toFixed(1)}h`, color: "text-red-500" };
-  if (hours < 2)  return { label: `${(hours * 60).toFixed(0)}m left`, color: "text-red-400" };
-  if (hours < 8)  return { label: `${hours.toFixed(1)}h left`, color: "text-orange-400" };
-  return { label: `${hours.toFixed(0)}h left`, color: "text-green-400" };
 }
 
 /**
@@ -283,10 +264,27 @@ function TimelineTooltip({ active, payload, label }: { active?: boolean; payload
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
+/** The queries this page owns — what "Refresh" refetches and the badge speaks for. */
+const SOC_QUERY_PREFIXES = [
+  "/api/soc-command-center/overview",
+  "/api/offenses/counts",
+  "/api/offenses?status=active&sort=risk",
+  "/api/attack-chains/active",
+  "/api/breach-likelihood",
+];
+
 export default function SocCommandCenter() {
   const [, setLocation] = useLocation();
+  const queryClient = useQueryClient();
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
+  // Re-render every 30s so "Refreshed Nm ago" keeps counting while nothing
+  // else changes — it used to be stamped once and then stand still.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 30_000);
+    return () => clearInterval(t);
+  }, []);
 
   const refetchInterval = autoRefresh ? 15_000 : false;
   // Attack-chain correlation and breach-likelihood are expensive server-side and
@@ -418,7 +416,14 @@ export default function SocCommandCenter() {
   const breach1h   = (breachData?.probability1h  ?? 0) * 100;
   const factors    = breachData?.drivingFactors?.slice(0, 3) ?? [];
 
-  const handleManualRefresh = useCallback(() => setLastRefresh(new Date()), []);
+  // A manual refresh REFETCHES every query this page owns; the stamp then
+  // follows the data (the effect above). It used to only reset the stamp, so
+  // "Refreshed just now" could sit over 15-minute-old numbers.
+  const handleManualRefresh = useCallback(() => {
+    void queryClient.invalidateQueries({
+      predicate: (q) => SOC_QUERY_PREFIXES.some((p) => String(q.queryKey[0] ?? "").startsWith(p)),
+    });
+  }, [queryClient]);
 
   const isInitialLoad = overviewLoading && !overview;
 
@@ -429,29 +434,49 @@ export default function SocCommandCenter() {
       {/* ── Navigation ── */}
       <SIEMNavigation title="SOC Command Center" showRefresh={false}>
         <div className="flex items-center gap-3">
-          {/* Live badge */}
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-green-500/10 border border-green-500/30">
+          {/* Freshness badge — LIVE only while the page is actually polling;
+              it used to read LIVE unconditionally, paused or not. */}
+          <div
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-full border ${autoRefresh ? "bg-green-500/10 border-green-500/30" : "bg-muted border-border"}`}
+            data-testid="soc-freshness-badge"
+          >
             <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500" />
+              {autoRefresh && <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75" />}
+              <span className={`relative inline-flex rounded-full h-2 w-2 ${autoRefresh ? "bg-green-500" : "bg-muted-foreground"}`} />
             </span>
-            <span className="text-xs font-semibold text-green-400 tracking-wider">LIVE</span>
+            <span className={`text-xs font-semibold tracking-wider ${autoRefresh ? "text-green-400" : "text-muted-foreground"}`}>
+              {autoRefresh ? "LIVE" : "PAUSED"}
+            </span>
           </div>
 
-          {/* Last refresh */}
-          <span className="text-xs text-muted-foreground">
+          {/* Last refresh — the overview's dataUpdatedAt, re-read every 30s */}
+          <span className="text-xs text-muted-foreground" data-testid="soc-last-refresh">
             Refreshed {timeAgo(lastRefresh.toISOString())}
           </span>
 
-          {/* Auto-refresh toggle */}
+          {/* Auto-refresh toggle: pausing pauses, nothing else */}
           <Button
             size="sm"
             variant={autoRefresh ? "default" : "outline"}
-            onClick={() => { setAutoRefresh((v) => !v); handleManualRefresh(); }}
+            onClick={() => setAutoRefresh((v) => !v)}
             className="h-8 gap-1.5 text-xs"
+            aria-label={autoRefresh ? "Pause auto-refresh" : "Resume auto-refresh"}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${autoRefresh ? "animate-spin [animation-duration:3s]" : ""}`} />
             {autoRefresh ? "Auto" : "Paused"}
+          </Button>
+
+          {/* Manual refresh: refetches every query on the page */}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleManualRefresh}
+            className="h-8 gap-1.5 text-xs"
+            aria-label="Refresh now"
+            data-testid="soc-refresh-now"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh
           </Button>
 
           {/* Executive report download */}
@@ -628,8 +653,10 @@ export default function SocCommandCenter() {
                 ) : (
                   <div className="max-h-[460px] overflow-y-auto divide-y divide-border">
                     {priorityQueue.map((offense) => {
-                      const sla     = slaHoursRemaining(offense);
-                      const slaFmt  = formatSla(sla);
+                      // The chip is the SERVER's deadline (tenant SLA policy), or
+                      // nothing: the page used to invent one from a fixed
+                      // 8/24/72/168h table counted from createdAt.
+                      const slaChip = slaChipFor(offense.slaDeadline);
                       const score   = offense.riskScore ?? 0;
 
                       return (
@@ -663,9 +690,11 @@ export default function SocCommandCenter() {
                                   {offense.source}
                                 </span>
                               )}
-                              <span className={`text-xs font-medium ml-auto ${slaFmt.color}`}>
-                                SLA: {slaFmt.label}
-                              </span>
+                              {slaChip && (
+                                <span className={`text-xs font-medium ml-auto ${slaChip.color}`} title="From the tenant's SLA policy" data-testid="offense-sla-chip">
+                                  SLA: {slaChip.label}
+                                </span>
+                              )}
                             </div>
                             <div className="flex items-center gap-2 mt-2">
                               <span className="text-xs text-muted-foreground w-14 flex-shrink-0">Risk {score}</span>

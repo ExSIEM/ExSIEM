@@ -1878,6 +1878,14 @@ jobs:
       # did.
       - name: Creating, deleting, testing, or editing an integration refreshes its own tiles
         run: npx tsx tests/integrations-stats-invalidation.test.ts
+      # The SOC Command Center counted its own 8/24/72/168h SLA from createdAt — a third
+      # clock beside the offense page's and the tenant policy's.
+      - name: The SOC Command Center's SLA chip is the server's deadline, or nothing
+        run: npx tsx tests/sla-chip-reads-the-servers-deadline.test.ts
+      # The SOC LIVE badge was unconditional and pausing only re-stamped the clock; the
+      # operations trend chart never polled and Refresh skipped half the page.
+      - name: Freshness indicators say what the page is actually doing
+        run: npx tsx tests/freshness-indicators-tell-the-truth.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

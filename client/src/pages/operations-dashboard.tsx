@@ -3,6 +3,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { useRole } from "@/hooks/useRole";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
+import { timeAgo } from "@/lib/safeDate";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -82,7 +83,7 @@ interface AlertTrends {
 export default function OperationsDashboard() {
   const [refreshInterval, setRefreshInterval] = useState(30000);
 
-  const { data: summary, isLoading: summaryLoading, isError: summaryError, refetch: refetchSummary } = useQuery<DashboardSummary>({
+  const { data: summary, isLoading: summaryLoading, isError: summaryError, refetch: refetchSummary, dataUpdatedAt: summaryUpdatedAt } = useQuery<DashboardSummary>({
     queryKey: ['/api/siem/dashboard/summary'],
     refetchInterval: refreshInterval,
   });
@@ -98,11 +99,15 @@ export default function OperationsDashboard() {
     enabled: isAdmin,
   });
 
-  const { data: trends, isLoading: trendsLoading } = useQuery<AlertTrends>({
+  // One interval for every widget on the page. The trend chart had none, so
+  // it stood at its first fetch while its neighbours polled every 30s — and
+  // Refresh skipped it and the realtime metrics too.
+  const { data: trends, isLoading: trendsLoading, refetch: refetchTrends } = useQuery<AlertTrends>({
     queryKey: ['/api/siem/metrics/alert-trends'],
+    refetchInterval: refreshInterval,
   });
 
-  const { data: realtimeMetrics, isLoading: metricsLoading } = useQuery<any>({
+  const { data: realtimeMetrics, isLoading: metricsLoading, refetch: refetchMetrics } = useQuery<any>({
     queryKey: ['/api/siem/metrics/realtime'],
     refetchInterval: refreshInterval,
   });
@@ -257,7 +262,10 @@ export default function OperationsDashboard() {
                       : 'System Status Unknown'}
                   </span>
                 </div>
-                <Button variant="outline" onClick={() => { refetchSummary(); refetchHealth(); }}>
+                <span className="text-xs text-muted-foreground" data-testid="ops-last-updated">
+                  Updated {summaryUpdatedAt ? timeAgo(summaryUpdatedAt) : "—"}
+                </span>
+                <Button variant="outline" onClick={() => { void refetchSummary(); void refetchHealth(); void refetchTrends(); void refetchMetrics(); }} data-testid="ops-refresh">
                   <RefreshCw className="h-4 w-4 mr-2" />
                   Refresh
                 </Button>
