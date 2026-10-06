@@ -162,9 +162,24 @@ export function extractIPs(line: string): string[] {
 // parser that extracts a port + at the writer as a belt-and-suspenders.
 export function safePort(val: unknown): number | undefined {
   if (val === null || val === undefined || val === "") return undefined;
-  const n = typeof val === "number" ? val : parseInt(String(val), 10);
+  let n: number;
+  if (typeof val === "number") n = val;
+  else {
+    // `parseInt` reads a LEADING number and discards the rest, so a parser that
+    // hands this an address stores its first octet as a port: "1.2.3" became 1,
+    // "255.255.255.255" became 255 and "0.0.0.0" became 0. A port is an
+    // integer and nothing else, so require the whole string to be one.
+    const t = String(val).trim();
+    if (!/^[+-]?\d{1,5}$/.test(t)) return undefined;
+    n = parseInt(t, 10);
+  }
   if (!Number.isFinite(n)) return undefined;
-  if (n < 0 || n > 65535) return undefined;
+  // Port 0 is reserved and is never an endpoint. Firewalls and netflow
+  // exporters write it for a flow that HAS no port — an ICMP ping, which is
+  // exactly the corpus's SonicWall "Ping of death blocked" record — so storing
+  // it as the destination port is a wrong value where an absent one is the
+  // truth. It also groups every portless flow in the estate under one bucket.
+  if (n < 1 || n > 65535) return undefined;
   return Math.trunc(n);
 }
 
@@ -212,18 +227,65 @@ export const _IANA_PROTO: Record<string, string> = {
  * application protocols (http, ssh, radius, …) are kept — they are real information,
  * just lowercased so they compare consistently.
  */
+/**
+ * Protocol names this column may hold — a PASS-LIST, for the same reason
+ * `_houseCategory` is one.
+ *
+ * `safeProto` accepted any string of 24 characters or less that was not a
+ * placeholder, so the column that answers "what protocol" held whatever a
+ * vendor happened to put in the field. Probed with 36 non-values, 25 were
+ * accepted: `v1`, `x`, `{}`, `[]`, `true`, `false`, `(none)`, `NaN` (lowercased
+ * to `nan`), `sslx1`, `logon-type-3`. Four of those are in the corpus today —
+ * `v1` from two VPN parsers, `x` from Stamus, `sslx1` from FortiClient and
+ * `logon-type-3` from Snare, which is a WINDOWS LOGON TYPE sitting in the
+ * protocol column.
+ *
+ * The list is every name the IANA table already maps, plus the transport,
+ * application-layer and OT protocol names the corpus actually carries. A name
+ * nobody listed resolves to an EMPTY column rather than a wrong one, which is
+ * the direction this guard exists to enforce — and the same trade the category
+ * pass-list made: an unrecognised value falls through instead of being written
+ * through.
+ */
+const _PROTO_NAMES = new Set<string>([
+  ...Object.values(_IANA_PROTO),
+  // Transport and network, including the spellings vendors use.
+  "tcp", "udp", "icmp", "icmpv6", "icmp6", "igmp", "ip", "ipv4", "ipv6", "arp", "rarp",
+  "gre", "esp", "ah", "sctp", "dccp", "ospf", "bgp", "rip", "eigrp", "vrrp", "hsrp",
+  "l2tp", "pptp", "ipsec", "ike", "ikev1", "ikev2", "vxlan", "geneve", "mpls", "pim",
+  "stp", "lacp", "cdp", "lldp", "tcp/udp", "ip-in-ip", "ipip", "quic",
+  // Application layer, as vendors label a flow.
+  "http", "https", "http/1.0", "http/1.1", "http/2.0", "http/2", "http/3", "spdy",
+  "dns", "dnssec", "doh", "dot", "dhcp", "dhcpv6", "bootp", "ntp", "snmp", "syslog",
+  "ftp", "ftps", "sftp", "tftp", "ssh", "telnet", "rlogin", "rsh",
+  "smtp", "esmtp", "smtps", "submission", "pop", "pop3", "pop3s", "imap", "imaps",
+  "ldap", "ldaps", "kerberos", "ntlm", "radius", "tacacs", "tacacs+", "diameter",
+  "smb", "smb1", "smb2", "smb3", "cifs", "nfs", "afp", "iscsi", "webdav",
+  "rdp", "vnc", "rfb", "x11", "ssl", "tls", "ssl/tls", "dtls", "sip", "rtp", "rtcp", "rtsp",
+  "mysql", "mssql", "tds", "oracle", "tns", "postgres", "postgresql", "mongodb", "redis",
+  "amqp", "mqtt", "kafka", "grpc", "soap", "rpc", "msrpc", "dcerpc", "wmi", "winrm",
+  "nbns", "nbt", "netbios", "wins", "finger", "whois", "gopher", "irc", "xmpp",
+  // OT and ICS, which the corpus carries from four products.
+  "modbus", "modbus/tcp", "s7", "s7comm", "dnp3", "iec104", "iec-104", "bacnet",
+  "profinet", "ethernet/ip", "cip", "opcua", "opc-ua", "goose", "mms", "hart",
+]);
 export function safeProto(val: unknown): string | undefined {
   if (typeof val === "number") {
     if (!Number.isFinite(val)) return undefined;
+    // Protocol 0 is HOPOPT, an IPv6 extension header that no vendor means when
+    // it writes `proto=0` — firewalls and netflow exporters write it for
+    // "unspecified". Mapping it to a real protocol name was a confident wrong
+    // value; an empty column says what the record said.
+    if (val === 0) return undefined;
     return _IANA_PROTO[String(val)] ?? undefined;
   }
   if (typeof val !== "string") return undefined;
   const s = val.trim();
   if (!s) return undefined;
-  if (/^\d+$/.test(s)) return _IANA_PROTO[s] ?? undefined;
+  if (/^\d+$/.test(s)) return s === "0" ? undefined : (_IANA_PROTO[s] ?? undefined);
   const lower = s.toLowerCase();
   if (_USER_PLACEHOLDER.test(lower)) return undefined;
-  return lower.length > 24 ? undefined : lower;
+  return _PROTO_NAMES.has(lower) ? lower : undefined;
 }
 
 export function safeIp(val: unknown): string | undefined {
@@ -309,7 +371,12 @@ export function hostOnly(val: unknown): string | undefined {
   return s || undefined;
 }
 
-export const _USER_PLACEHOLDER = /^(?:-+|n\/?a|null|none|unknown|undefined|nil|\?+|\*+|empty|<none>|not_available)$/i;
+// …plus the shapes that are not a name at all: an empty JS object or array
+// stringified into the field (`{}`, `[]`, `[object Object]`), a NaN, an ellipsis,
+// and a pair of quotes with nothing between them. No account is called any of
+// these, and each one groups as its own principal if it reaches the column.
+// None appear in the corpus; this closes the class rather than a known loss.
+export const _USER_PLACEHOLDER = /^(?:-+|n\/?a|null|none|unknown|undefined|nil|\?+|\*+|empty|<none>|not_available|\{\}|\[\]|\[object Object\]|nan|\.{2,}|""|''|``)$/i;
 export function safeUser(val: unknown): string | undefined {
   if (typeof val !== "string") return undefined;
   const s = val.trim();

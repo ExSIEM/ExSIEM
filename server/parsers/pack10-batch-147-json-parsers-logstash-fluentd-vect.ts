@@ -1265,7 +1265,9 @@ export function parseStamusNetworksJson(obj: any): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(obj.dest_port ?? obj.dst_port ?? obj.destPort),
-    protocol: typeof proto === "string" && proto ? proto.toLowerCase() : undefined,
+    // Through safeProto like every other parser: a direct lowercase bypassed
+    // the guard, so Stamus's own placeholder `x` reached the protocol column.
+    protocol: safeProto(proto),
     rawLine: JSON.stringify(obj), parserUsed: "parseStamusNetworksJson",
   };
 }
