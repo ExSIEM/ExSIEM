@@ -163,7 +163,7 @@ console.log("\na typed column holds a value of its type\n");
     for (const c of arr) {
       const line = typeof c === "string" ? c : (c?.line ?? c?.raw ?? c?.input);
       if (typeof line !== "string") continue;
-      let p: any = null;
+      let p: any;
       try { p = parseLogLine(line); } catch { continue; }
       if (!p) continue;
       if (typeof p.protocol === "string") { protocols.add(p.protocol); withProtocol++; }
