@@ -3427,6 +3427,20 @@
       "status": "fixed",
       "hasRealisticFixture": false,
       "note": "_USER_PLACEHOLDER refused the words a vendor writes for 'no user' (n/a, null, none, unknown, nil, empty, <none>, not_available) but not the shapes a SERIALISER writes when there was no value: `{}`, `[]`, `[object Object]`, `NaN`, `...`, and a bare pair of quotes. No account is called any of those, and each one groups as its own principal if it reaches the column. Filed LOW and with hasRealisticFixture=false deliberately: no corpus record carries one, so this closes a class rather than a measured loss, and it is stated that way. The plausible-but-odd values are deliberately still accepted \u2014 `0`, `x`, `true`, `localhost`, `example.com` can all be real account names, and refusing them would invent a rule about what a username may look like."
+    },
+    {
+      "id": "normalizeaction-returned-a-number-as-the-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "normalizeAction returns an unrecognised value AS-IS \u2014 'so no data is lost' in its own words, which is the right call for a vendor word nobody has mapped yet. It also meant the column rules match on accepted anything: probed with 29 non-values, 19 came back unchanged. Seven corpus parsers put a NUMBER there \u2014 Trivy and Defender for Cloud 9001, Puppet, Siemplify, Tekton and Entra ID 200, cosign 7 \u2014 and the library had already written the argument for the LEEF lane: 'a PURELY NUMERIC EventID is an identifier, not a verdict. action=\"41\" matches no rule and, being per-event, gives the outcome column unbounded cardinality.' Refused at the chokepoint now, along with the serialiser artifacts the placeholder guard did not cover ({}, [], [object Object], an ellipsis, a bracketed none, a bare pair of quotes). The eleven numeric records did not end up with an empty column: their lines state `action=blocked` one field over and the key=value harvest supplies it, so refusing the number let each record's OWN words through \u2014 verified against the fixture text, not assumed."
+    },
+    {
+      "id": "an-http-method-is-not-a-verdict-and-three-parsers-filed-it-as-one",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A method says what was REQUESTED, not whether it was allowed, and `fields.httpMethod` is the column that means it. 17 corpus records carried GET or POST in the verdict column. webaccess and haproxy already filled httpMethod as well, so for them the action was a duplicate of a value that is not a verdict; zeek-http and cloudflare had it in NO typed column, so the fix had to give it one before the action could be refused. zeek's comment claimed 'http.log's method IS the request action' \u2014 it is not, and Zeek permits and refuses nothing, which is the property observer-parsers-invent-no-verdict exists to keep. Cloudflare's HTTP-request dataset carries no Action, and its chain ended at ClientRequestMethod, so `action=GET` claimed a verdict nothing had decided. A real WAF verdict still wins. conn_state (SF/REJ/RSTO/S0) stays an action: it is the connection's own outcome. DELETE and CONNECT are deliberately NOT refused \u2014 the blast radius is what said so: taking CONNECT out cost four records a legitimate `allow` (an MQTT client connecting, and Postgres, MySQL and osquery connections) and made the Oracle audit record's fallback produce the literal `[7`. 14 corpus fixtures pinned `action: \"*\"` on web, CDN and object-store records whose only action was the method; each is re-pointed at httpMethod, which is the column that means it."
     }
   ]
 }

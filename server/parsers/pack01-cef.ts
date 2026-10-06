@@ -3886,10 +3886,19 @@ export function parseZeek(line: string): NormalizedLog | null {
   // the connection outcome — the closest thing conn records have to an
   // action. http.log's method IS the request action.
   const connState = fields[off + 11];
-  const zeekAction = logTypeResolved === "http" ? httpMethod
-    : logTypeResolved === "conn" && connState && connState !== "-" && /^[A-Za-z0-9]{1,8}$/.test(connState)
-      ? connState
-      : undefined;
+  // The comment above claimed "http.log's method IS the request action". It is
+  // not: a method says what was requested, not whether it was allowed, and Zeek
+  // is an OBSERVER — it permits and refuses nothing, which is the property
+  // tests/observer-parsers-invent-no-verdict.ts exists to keep. So `action=GET`
+  // read as a verdict, on a record whose verdict is that there is none. The
+  // method moves to the column that means it (fields.httpMethod) and the action
+  // stays empty. conn_state is different and stays: SF, REJ, RSTO and S0 are
+  // the connection's own outcome, which is the closest thing a conn record has.
+  const zeekAction = logTypeResolved === "conn" && connState && connState !== "-" && /^[A-Za-z0-9]{1,8}$/.test(connState)
+    ? connState
+    : undefined;
+  const zeekMethod = logTypeResolved === "http" && typeof httpMethod === "string"
+    && /^[A-Za-z]{3,10}$/.test(httpMethod) ? httpMethod.toUpperCase() : undefined;
 
   return {
     timestamp: vendorTime(ts * 1000),
@@ -3905,6 +3914,7 @@ export function parseZeek(line: string): NormalizedLog | null {
     // corrupted protocol analytics; the version stays in the message.
     protocol: safeProto(logTypeResolved === "http" ? "http" : logTypeResolved === "ssl" ? "tcp" : protoToken),
     action: zeekAction,
+    ...(zeekMethod ? { fields: { httpMethod: zeekMethod } } : {}),
     rawLine: line,
     parserUsed: `zeek-${logTypeResolved}`,
   };
@@ -4866,10 +4876,17 @@ export function parseCloudflare(obj: any): NormalizedLog | null {
       obj.EdgeResponseStatus ? ` status=${obj.EdgeResponseStatus}` : ""}`,
     sourceIp: safeIp(obj.ClientIP),
     // HTTP-request datasets carry no Action field: use the WAF verdict when
-    // meaningful ("unknown" = WAF not engaged), else the request method.
+    // meaningful ("unknown" = WAF not engaged). The REQUEST METHOD used to be
+    // the last resort here, and it is not a verdict — `action=GET` said the
+    // request was permitted when nothing had decided anything. It moves to the
+    // column that means it, below, which is also where it was MISSING: this
+    // record stated `ClientRequestMethod: "GET"` and nothing read it, so when
+    // the action column stopped accepting a method the value had nowhere left
+    // to be.
     action: obj.Action
-      ?? (obj.WAFAction && obj.WAFAction !== "unknown" ? obj.WAFAction : undefined)
-      ?? obj.ClientRequestMethod,
+      ?? (obj.WAFAction && obj.WAFAction !== "unknown" ? obj.WAFAction : undefined),
+    ...(typeof obj.ClientRequestMethod === "string" && /^[A-Za-z]{3,10}$/.test(obj.ClientRequestMethod)
+      ? { fields: { httpMethod: obj.ClientRequestMethod.toUpperCase() } } : {}),
     protocol: "http",
     rawLine: JSON.stringify(obj),
     parserUsed: "cloudflare",

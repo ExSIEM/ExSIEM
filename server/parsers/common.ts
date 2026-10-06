@@ -817,6 +817,37 @@ export function normalizeAction(action: unknown): string | undefined {
   // "none"/"noaction" are deliberately NOT here — those mean the product
   // considered the event and took no action, which is an outcome.
   if (/^(?:unknown|unspecified|undefined|null|nil|n\/?a|not.?applicable|-{1,3}|\?+)$/.test(a)) return undefined;
+  // …and the three shapes that are not a verdict at all, measured over the
+  // corpus's 188 distinct action values.
+  //
+  // A NUMBER. Seven parsers put one in this column — Trivy and Defender for
+  // Cloud `9001`, Puppet, Siemplify, Tekton and Entra ID `200`, cosign `7`. The
+  // library already made this argument for LEEF's numeric EventID, in its own
+  // words: "a PURELY NUMERIC EventID is an identifier, not a verdict.
+  // `action="41"` matches no rule and, being per-event, gives the outcome
+  // column unbounded cardinality." The same is true whichever field the number
+  // came from, so it is refused at the chokepoint every parser's action passes
+  // through rather than one parser at a time. The number stays in the message
+  // and the raw line.
+  if (/^[-+]?\d+(?:\.\d+)?$/.test(a)) return undefined;
+  // A SERIALISER ARTIFACT. What a producer writes when there was no value:
+  // `{}`, `[]`, `[object Object]`, an ellipsis, a bracketed placeholder. The
+  // guard above covers the WORDS a vendor writes for "no action" and not these.
+  if (/^(?:\{\}|\[\]|\[object object\]|\.{2,}|\(none\)|<none>|not_available|""|'')$/.test(a)) return undefined;
+  // AN HTTP METHOD. A method says what was requested, not whether it was
+  // allowed, and it has a column that means it — `fields.httpMethod`, which
+  // the two corpus parsers emitting `action=GET` already fill, so the action
+  // column was holding a duplicate of a value that is not a verdict.
+  //
+  // DELETE and CONNECT are deliberately NOT in this list, and the blast radius
+  // is what said so. Both are real verbs: broadcom-email-syslog reports
+  // `delete` as what it did to a message (nine parsers use it), and `connect`
+  // is in the allow-mapping below — refusing it took a legitimate `allow` off
+  // four records, a MQTT client connecting and Postgres, MySQL and osquery
+  // connections, and on the Oracle audit record the fallback then produced the
+  // literal `[7`. Refusing a genuine action to catch an HTTP one is the wrong
+  // trade; these two are left to the mapping that already understands them.
+  if (/^(?:get|post|put|head|patch|options|trace)$/.test(a)) return undefined;
   // `deliver` is an email-flow value in its own right (receive / deliver /
   // reject / process — exim, postfix and sendmail all emit it, and the parser
   // corpus pins it). a9a63e19 folded it into `allow` and the corpus went red
