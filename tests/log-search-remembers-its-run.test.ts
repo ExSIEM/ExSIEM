@@ -138,8 +138,14 @@ console.log("\n=== 2. the page writes the run and re-runs from it ===");
   ok(/\(view\.scope === "all" \? \{ scopeAll: true \}\s*: view\.scope === "custom" && tenants\.length > 0 \? \{ tenantIds: tenants \}\s*: \{\}\)/.test(ls),
     "…and the decoded tenant scope, translated to the same scopeAll/tenantIds shape every other search sends");
 
+  // Three since a team saved search became runnable in one click: runSavedSearch
+  // writes its own receipt because it records the run as a Search-mode run on
+  // the preset the stored text carries, before the mode/range state has caught
+  // up (tests/saved-search-round-trip.test.ts).
   const writes = ls.match(/syncQueueUrl\(encodeQueueState\(/g) ?? [];
-  ok(writes.length === 2, `the URL is written from exactly the run sites: the shared runSearch (rememberRun) and narrow-to (refineSearch)  [${writes.length}]`);
+  ok(writes.length === 3, `the URL is written from exactly the run sites: the shared runSearch (rememberRun), narrow-to (refineSearch) and a saved-search run (runSavedSearch)  [${writes.length}]`);
+  ok(/const runSavedSearch = \(query: string\) => \{[\s\S]{0,900}?syncQueueUrl\(encodeQueueState\(searchRunToQueueState\(fields, fromCaseId \?\? "", "search"\), LOG_SEARCH_SPEC\)\);/.test(ls),
+    "…and the saved-search run records itself as a Search-mode run of exactly the stored query");
   ok(/const runSearch = \(query: string, scopeOverride\?: \{ scopeAll\?: true; tenantIds\?: string\[\] \}\) => \{/.test(ls),
     "CC-05/06/07: ONE function runs a search and remembers its receipt — the search button, the tenant-digest drill-down and the post-offense-create refresh all call it, instead of each assembling its own partial copy");
   ok(/setShowSuggestions\(false\);\s*runSearch\(effectiveQuery\);\s*\};/.test(ls),

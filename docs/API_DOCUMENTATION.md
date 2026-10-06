@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1368.0 · 1173 endpoints · generated from the live route table.
+> Version 2.1368.0 · 1174 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -124,7 +124,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [objects](#objects) (1)
 - [offense-artifacts](#offense-artifacts) (5)
 - [offense-notes](#offense-notes) (5)
-- [offenses](#offenses) (29)
+- [offenses](#offenses) (30)
 - [onboarding](#onboarding) (3)
 - [ori](#ori) (8)
 - [otlp](#otlp) (3)
@@ -1431,6 +1431,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/offenses/:id/export` | Get export export |
 | `POST` | `/api/offenses/:id/export-forensic` | Export forensic export forensic |
 | `POST` | `/api/offenses/:id/investigate` | Investigate investigate |
+| `POST` | `/api/offenses/:id/logs` | Link log rows to an existing offense (tenant-checked: every id must be a log in the caller's tenant, or the request is refused with the ids named); returns how many were newly linked |
 | `GET` | `/api/offenses/:id/narrative` | Get narrative narrative |
 | `POST` | `/api/offenses/:id/narrative` | Narrative narrative |
 | `POST` | `/api/offenses/:id/restore` | Restore restore |

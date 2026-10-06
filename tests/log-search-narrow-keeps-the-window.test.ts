@@ -56,8 +56,14 @@ console.log("\n=== 2. every request site sends what the builder returns ===");
 // the builder off a ref) are the only other request sites. Five sites became
 // three plus one shared path; the property — every request carries the
 // window, the filters and the scope — is the same.
+// Four since a team saved search became runnable in one click (runSavedSearch,
+// tests/saved-search-round-trip.test.ts): it sends the builder's body too, with
+// the preset range the stored text carries, so the property — every request
+// carries the window, the filters and the scope — still holds at every site.
 const sites = ls.match(/searchMutation\.mutate\(/g) ?? [];
-ok(sites.length === 3, `three request sites: URL restore, runSearch, narrow-to  [${sites.length}]`);
+ok(sites.length === 4, `four request sites: URL restore, runSearch, narrow-to, saved-search run  [${sites.length}]`);
+ok(/const fields: SearchRunFields = \{\s*\.\.\.currentSearchFields\(q\),\s*\.\.\.\(preset \? \{ timeRange: preset, startDate: undefined, endDate: undefined \} : \{\}\),\s*executionMode: "deterministic",\s*\};\s*searchMutation\.mutate\(fields\);/.test(ls),
+  "…the saved-search run sends the builder's body with the stored query's own preset range");
 const runs = ls.match(/\brunSearch\(/g) ?? [];
 ok(runs.length === 3 && /const runSearch = \(query: string/.test(ls), `runSearch is defined once and called from exactly the post-create refetch, the search button and the tenant chip  [${runs.length} calls]`);
 // runSearch first refuses a custom range with neither bound — the server reads

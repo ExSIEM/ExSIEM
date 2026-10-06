@@ -19509,6 +19509,43 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/offenses/{id}/logs:
+    post:
+      tags:
+        - offenses
+      summary: "Link log rows to an existing offense (tenant-checked: every id must be a log in the caller's tenant, or the request is refused with the ids named); returns how many were newly linked"
+      operationId: post_api_offenses_id_logs
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/offenses/{id}/narrative:
     get:
       tags:

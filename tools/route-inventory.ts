@@ -108,6 +108,7 @@ export const BOOT_REGISTRARS = {
     ["registerDeceptionRoutes", "../server/deceptionRoutes"],
     ["registerFederatedRoutes", "../server/federatedSearch"],
     ["registerThreatHuntingRoutes", "../server/threatHuntingRoutes"],
+    ["registerOffenseLogLinkRoutes", "../server/offenseLogLinkRoutes"],
     ["registerBreachCalculatorRoutes", "../server/breachCalculator"],
     ["registerHuntWorkbenchRoutes", "../server/huntWorkbenchRoutes"],
     ["registerSOCGamificationRoutes", "../server/socGamificationRoutes"],
