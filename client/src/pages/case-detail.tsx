@@ -311,6 +311,8 @@ function activityIcon(type: string) {
       return <Zap className="h-4 w-4 text-amber-500" />;
     case "field_change":
       return <Pencil className="h-4 w-4 text-muted-foreground" />;
+    case "containment":
+      return <Ban className="h-4 w-4 text-red-500" />;
     case "ai_summary":
       return <Bot className="h-4 w-4 text-purple-500" />;
     default:

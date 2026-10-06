@@ -112,19 +112,27 @@ export function CaseInvestigationPanel({
 
   const containMutation = useMutation({
     mutationFn: async ({ action, target }: { action: string; target: string }) =>
-      apiJson<any>("/api/soar/execute", "POST", { actionType: action, target, offenseId }),
+      // caseId: the route writes the outcome onto the case's timeline (its
+      // "To containment" tile and Activity Timeline said nothing ran before).
+      apiJson<any>("/api/soar/execute", "POST", { actionType: action, target, offenseId, caseId }),
     onSuccess: (res: any) => {
       // The route reports honestly when nothing could enforce the action; surface
       // that as a FAILURE toast rather than a green tick, matching the server.
+      // It answers { id, status, result, completedAt } — `result` is the text.
       const ok = res?.status === "success";
       toast({
         title: ok ? "Containment carried out" : "Not contained",
-        description: res?.resultMessage || res?.message || (ok ? "Done" : "No effector could carry this out."),
+        description: res?.result || res?.message || (ok ? "Done" : "No effector could carry this out."),
         variant: ok ? undefined : "destructive",
       });
       queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
     },
-    onError: (e: any) => toast({ title: "Containment failed", description: String(e?.message ?? e), variant: "destructive" }),
+    // A 502 ("recorded but did NOT take effect") arrives here, not in onSuccess:
+    // the row is on the case's timeline either way, so refresh it.
+    onError: (e: any) => {
+      toast({ title: "Not contained", description: String(e?.message ?? e), variant: "destructive" });
+      void queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
+    },
   });
 
   const copy = (v: string) => {

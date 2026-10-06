@@ -13,7 +13,18 @@
  */
 import { Clock, UserCheck, ShieldCheck, MessageSquareQuote } from "lucide-react";
 
-interface Activity { activityType: string; createdAt?: string; performedBy?: string | null }
+interface Activity { activityType: string; createdAt?: string; performedBy?: string | null; newValue?: string | null }
+
+/**
+ * The first moment the case was contained: a playbook run, or a manual
+ * containment from the Artifacts panel that an effector carried out (its
+ * row's newValue is the dispatch status). A containment that no effector
+ * could carry out is attempted, not achieved, and does not stop the clock.
+ * Exported for the gate.
+ */
+export function firstContainmentOf(ordered: Activity[]): Activity | undefined {
+  return ordered.find((a) => a.activityType === "playbook_run" || (a.activityType === "containment" && a.newValue === "success"));
+}
 
 function minutesBetween(a?: string | null, b?: string | null): number | null {
   if (!a || !b) return null;
@@ -50,7 +61,8 @@ export function CaseMetricsStrip({
   // an analyst doing something, and counting them would flatter the number.
   const ENGINE_TYPES = new Set(["linked_offense", "playbook_run", "ai_summary", "sla_breach"]);
   const firstHuman = ordered.find((a) => !ENGINE_TYPES.has(a.activityType));
-  const firstContainment = ordered.find((a) => a.activityType === "playbook_run");
+  const firstContainment = firstContainmentOf(ordered);
+  const containmentAttempted = ordered.some((a) => a.activityType === "containment");
 
   const age = minutesBetween(createdAt, new Date().toISOString());
   const toFirstAction = firstHuman ? minutesBetween(createdAt, firstHuman.createdAt) : null;
@@ -66,7 +78,9 @@ export function CaseMetricsStrip({
     {
       key: "contained", Icon: ShieldCheck, label: "To containment",
       value: humanDuration(toContainment),
-      sub: toContainment == null ? (playbookRuns > 0 ? "automation ran, none contained" : "no containment run") : null,
+      sub: toContainment == null
+        ? (containmentAttempted ? "attempted, none carried out" : playbookRuns > 0 ? "automation ran, none contained" : "no containment run")
+        : null,
     },
     {
       key: "questions", Icon: MessageSquareQuote, label: "Open questions",

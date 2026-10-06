@@ -166,7 +166,7 @@ async function main() {
       const routes = read("server/caseRoutes.ts");
       ok(/for \(const row of caseFieldChangeRows\(prev, updates, req\.body\)\) \{\s*await logActivity\(id, tenantId, row\.activityType, row\.content, userId, row\.oldValue, row\.newValue\);/.test(routes),
         "the route writes the rows after the case row changes, through the same logActivity");
-      ok(/"field_change"\]/.test(routes.slice(routes.indexOf("caseActivities = pgTable"), routes.indexOf("caseEvidence = pgTable"))),
+      ok(/"field_change"[,\]]/.test(routes.slice(routes.indexOf("caseActivities = pgTable"), routes.indexOf("caseEvidence = pgTable"))),
         "field_change is a declared activity type");
       const allow = /const VALID_ACTIVITY_TYPES = new Set\(\[[^\]]*\]\)/.exec(routes)?.[0] ?? "";
       ok(allow.length > 0 && !/field_change/.test(allow), "…that the analyst-facing allowlist does not accept");

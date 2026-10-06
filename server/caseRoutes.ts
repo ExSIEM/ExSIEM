@@ -115,7 +115,10 @@ export const caseActivities = pgTable("case_activities", {
     // caseFieldChanges.ts) for the edits that used to leave no row — priority,
     // severity, SLA deadline, tags, title, category, linked offense; the
     // analyst-facing POST /:id/activities rejects it like the engine types.
-    enum: ["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note", "playbook_run", "ai_summary", "info_request", "suppression_created", "field_change"],
+    // "containment" rows are written ONLY by POST /api/soar/execute (server/
+    // caseContainmentLog.ts) when the action was dispatched for a case; the
+    // analyst-facing POST /:id/activities rejects it like the engine types.
+    enum: ["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note", "playbook_run", "ai_summary", "info_request", "suppression_created", "field_change", "containment"],
   }).notNull(),
   content: text("content"),
   oldValue: text("old_value"),

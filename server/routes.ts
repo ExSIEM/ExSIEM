@@ -244,6 +244,7 @@ import { registerAttackPathRoutes } from './routes/attackPaths';
 import { registerUebaRoutes } from './routes/ueba';
 import { applyOffenseStatusChange } from './routes/offenseStatusTransition';
 import { recordOffenseChanges } from './offenseActivityLog';
+import { resolveContainmentCase, recordCaseContainment } from './caseContainmentLog';
 import { recordInvestigationInsight } from './routes/investigationInsight';
 import { registerAiAgentRoutes } from './routes/aiAgent';
 import { registerScheduledReportRoutes } from './routes/scheduledReports';
@@ -19332,7 +19333,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = req.tenantId as string;
       const userId = req.user?.claims?.sub || req.user?.id || "system";
-      const { actionType, target, alertId, offenseId, playbookName } = req.body;
+      const { actionType, target, alertId, offenseId, playbookName, caseId } = req.body;
 
       const validActionTypes = ["block_ip", "create_ticket", "isolate_host", "quarantine_file", "disable_user"];
       if (!actionType || !validActionTypes.includes(actionType)) {
@@ -19342,14 +19343,15 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "target is required" });
       }
 
+      // The case this is taken for (optional) must be this tenant's — checked
+      // BEFORE anything is dispatched (server/caseContainmentLog.ts).
+      const forCase = await resolveContainmentCase(tenantId, caseId);
+      if (!forCase.ok) return res.status(400).json({ message: forCase.error });
       // ── Execute the action for real ────────────────────────────────────────
-      // This endpoint used to FABRICATE the outcome: it ran no code, wrote
-      // status:"success", and returned messages like "Disabled user account X in
-      // Active Directory" / "Sent isolation command to endpoint agent on X". An
-      // analyst clicking Isolate saw success while the host stayed compromised,
-      // and the audit trail recorded a containment that never happened — the most
-      // dangerous possible lie in a SIEM. It now dispatches through the real
-      // containment path and reports exactly what did or did not take effect.
+      // This endpoint used to FABRICATE the outcome (ran no code, wrote
+      // status:"success", returned "Sent isolation command to endpoint agent on X"):
+      // a containment that never happened, recorded as one. It now dispatches
+      // through the real containment path and reports exactly what took effect.
       const trimmedTarget = target.trim();
       let status: "success" | "failed" | "pending";
       let resultMessage: string;
@@ -19395,11 +19397,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       }).returning();
 
       routeLog.info(`SOAR action ${actionType} on ${trimmedTarget} by ${userId} (tenant ${tenantId}): ${status}`);
-      // 201 only when something actually happened; 502 tells the caller the
-      // action was recorded but did NOT take effect, so the UI cannot render a
-      // green tick over a no-op.
-      res.status(status === "success" ? 201 : 502)
-        .json({ id: action.id, status: action.status, result: action.result, completedAt: action.completedAt });
+      await recordCaseContainment({ tenantId, caseId: forCase.caseId, userId: userId === "system" ? null : userId, actionType, target: trimmedTarget, status, result: resultMessage }); // onto the case's timeline
+      // 201 only when something actually happened; 502 tells the caller the action
+      // was recorded but did NOT take effect, so the UI cannot render a green tick over a no-op.
+      res.status(status === "success" ? 201 : 502).json({ id: action.id, status: action.status, result: action.result, completedAt: action.completedAt });
     } catch (error: any) {
       routeLog.error(`POST /api/soar/execute failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to execute SOAR action" });
