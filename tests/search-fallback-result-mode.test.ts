@@ -108,7 +108,10 @@ async function main(): Promise<void> {
   {
     ok(/searchResults\.hotStoreFallback \? "Evidence-Store Matches" : "Total Logs"/.test(page),
       "the count tile names which count it is showing");
-    ok(/searchResults\.hotStoreFallback \? "Evidence-Store Entries" : "Log Entries"/.test(page),
+    // The card title grew a count and two more modes (a sweep, an
+    // unverified-zero run) ahead of the fallback branch; the label contract
+    // is the same — the fallback is named, and the plain run is "Log Entries".
+    ok(/searchResults\.hotStoreFallback\s*\?\s*`Evidence-Store Entries \(/.test(page) && /:\s*`Log Entries \(\$\{\(searchResults\.logs \?\? \[\]\)\.length\}\)`\}/.test(page),
       "…as does the results card");
     ok(/hotStoreFallback\s*\n?\s*\? `The query matched 0 directly — showing \$\{data\.totalCount\} evidence-store match/.test(page),
       "…and the search toast, which otherwise announced a plain 'Found 3 matching logs'");
