@@ -234,6 +234,7 @@ import { registerPlaybookRoutes } from './routes/playbooks';
 import { registerRetentionPolicyRoutes } from './routes/retentionPolicies';
 import { soarPlaybookListHandler, withPlaybookNames } from "./soarPlaybookList";
 import { calculatedRoiMetricsHandler } from "./routes/roiMetrics";
+import { summarizeActiveRisk } from "./lib/activeRisk";
 import { getAllAgentsForTenant } from "./agentFleetQuery";
 import { registerCredentialMonitoringRoutes } from './routes/credentialMonitoring';
 import { registerPerformanceRoutes } from './routes/performance';
@@ -7713,6 +7714,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       let dbStats = statusCache.get<{
         aiModelsActive: number; aiModelsTotal: number;
         recentAlerts: number; threatScore: number;
+        topActiveSeverity: string | null; riskLevel: string;
       }>('query', statusCacheKey);
 
       if (!dbStats) {
@@ -7724,17 +7726,11 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // page status indicator showed "0/N models active" indefinitely.
         const activeModels = aiModels.filter((m: any) => m.isEnabled === true).length;
 
-        // Active-offense count + severity-weighted score, aggregated in the DB.
-        // storage.getOffenses() pulled up to 500 full rows per hit (and capped
-        // the count at 500 on larger tenants) purely to derive these scalars.
-        const severityWeights: { [key: string]: number } = {
-          critical: 10,
-          high: 7,
-          medium: 4,
-          low: 1
-        };
-        let activeCount = 0;
-        let totalWeight = 0;
+        // Active-offense count + the risk light, aggregated in the DB and folded
+        // by server/lib/activeRisk.ts: the light is the MOST SEVERE active
+        // offense, not a mean (one critical among twenty lows used to read
+        // NOMINAL). storage.getOffenses() pulled up to 500 full rows per hit
+        // (and capped the count at 500 on larger tenants) purely for these scalars.
         const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
         const offRows: any = await db.execute(sql`
           SELECT COALESCE(severity,'low') AS severity, COUNT(*)::int AS n
@@ -7742,20 +7738,15 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           WHERE ${tFilter} AND status IN ('open','new','investigating')
           GROUP BY COALESCE(severity,'low')
         `);
-        for (const r of ((offRows as any).rows ?? [])) {
-          const n = Number(r.n) || 0;
-          activeCount += n;
-          totalWeight += (severityWeights[String(r.severity).toLowerCase()] || 2) * n;
-        }
-        const threatScore = activeCount > 0
-          ? Math.min(10, Math.round((totalWeight / activeCount) * 10) / 10)
-          : 0;
+        const risk = summarizeActiveRisk((offRows as any).rows ?? []);
 
         dbStats = {
           aiModelsActive: activeModels,
           aiModelsTotal: aiModels.length,
-          recentAlerts: activeCount,
-          threatScore: threatScore || 0,
+          recentAlerts: risk.activeCount,
+          threatScore: risk.threatScore,
+          topActiveSeverity: risk.topActiveSeverity,
+          riskLevel: risk.riskLevel,
         };
         statusCache.set('query', statusCacheKey, dbStats, 15_000);
       }
@@ -7799,7 +7790,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           totalDropped:    clusterSnapshot.totalDropped,
         }),
         recentAlerts: dbStats.recentAlerts,
-        threatScore: dbStats.threatScore
+        threatScore: dbStats.threatScore,
+        topActiveSeverity: dbStats.topActiveSeverity,
+        riskLevel: dbStats.riskLevel,
       }, ["pipeline", "ingestion"]));
     } catch (error: any) {
       routeLog.error(`Error fetching system status: ${error?.message ?? String(error)}`, { stack: error?.stack });

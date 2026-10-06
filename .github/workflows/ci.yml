@@ -3200,6 +3200,10 @@ jobs:
       # every tile but the total on a tenant with more agents than that.
       - name: Agent Hub's fleet tiles count every agent
         run: npx tsx tests/agent-hub-fleet-counts-every-agent.test.ts
+      # /api/system-status averaged severity weights, so one critical offense
+      # among twenty lows lit the top bar NOMINAL; the bell said "SIEM alerts".
+      - name: The top-bar risk light is the worst active offense, and the bell and badge open the queue they count
+        run: npx tsx tests/risk-light-reads-the-worst-offense.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

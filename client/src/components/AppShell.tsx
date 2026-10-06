@@ -208,33 +208,50 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
             {!sectionFolded && section.items.map((item) => {
               const isActive = location === item.href || location.startsWith(item.href + "/");
               const isCriticalBadge = item.badge === "critical";
+              const showBadge = isCriticalBadge && criticalCount > 0;
+              const badgeTitle = `${criticalCount} critical active offense${criticalCount === 1 ? "" : "s"} — open the critical queue`;
               return (
-                <Link key={`${section.label}-${item.href}`} href={item.href}>
-                  <a
-                    className={cn(
-                      "relative flex items-center gap-2.5 mx-1.5 rounded",
-                      "text-xs font-medium transition-colors duration-100",
-                      collapsed ? "justify-center h-9 w-9 mx-auto" : "h-8 px-2.5",
-                      isActive
-                        ? "bg-sky-500/10 text-sky-400"
-                        : "text-slate-400 hover:bg-sidebar-accent hover:text-slate-200",
-                    )}
-                    title={collapsed ? item.label : undefined}
-                  >
-                    <item.icon className={cn("shrink-0", collapsed ? "h-4 w-4" : "h-3.5 w-3.5")} />
-                    {!collapsed && (
-                      <span className="flex-1 truncate">{item.label}</span>
-                    )}
-                    {!collapsed && isCriticalBadge && criticalCount > 0 && (
-                      <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold bg-red-500/20 text-red-400 font-mono">
-                        {criticalCount > 99 ? "99+" : criticalCount}
-                      </span>
-                    )}
-                    {collapsed && isCriticalBadge && criticalCount > 0 && (
-                      <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-red-500" />
-                    )}
-                  </a>
-                </Link>
+                <div key={`${section.label}-${item.href}`} className={cn("relative", collapsed && "w-9 mx-auto")}>
+                  <Link href={item.href}>
+                    <a
+                      className={cn(
+                        "relative flex items-center gap-2.5 mx-1.5 rounded",
+                        "text-xs font-medium transition-colors duration-100",
+                        collapsed ? "justify-center h-9 w-9 mx-auto" : "h-8 px-2.5",
+                        !collapsed && showBadge && "pr-10",
+                        isActive
+                          ? "bg-sky-500/10 text-sky-400"
+                          : "text-slate-400 hover:bg-sidebar-accent hover:text-slate-200",
+                      )}
+                      title={collapsed ? item.label : undefined}
+                    >
+                      <item.icon className={cn("shrink-0", collapsed ? "h-4 w-4" : "h-3.5 w-3.5")} />
+                      {!collapsed && (
+                        <span className="flex-1 truncate">{item.label}</span>
+                      )}
+                    </a>
+                  </Link>
+                  {/* The badge is its own link — the critical queue, not the
+                      page the row opens — placed beside the row rather than
+                      nested in it (an anchor inside an anchor is not HTML). */}
+                  {showBadge && (
+                    <Link href={offenseQueueHref("critical")}>
+                      <a
+                        className={cn(
+                          "absolute",
+                          collapsed
+                            ? "-top-0.5 -right-0.5 h-2 w-2 rounded-full bg-red-500"
+                            : "right-3 top-1/2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[9px] font-bold bg-red-500/20 text-red-400 font-mono hover:bg-red-500/40",
+                        )}
+                        title={badgeTitle}
+                        aria-label={badgeTitle}
+                        data-testid="sidebar-critical-badge"
+                      >
+                        {!collapsed && (criticalCount > 99 ? "99+" : criticalCount)}
+                      </a>
+                    </Link>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -263,7 +280,21 @@ interface TopBarProps {
 interface SystemStatus {
   threatScore: number;
   systemStatus: string;
+  /** Active offenses (open / new / investigating) — what the bell counts. */
   recentAlerts: number;
+  /** The most severe ACTIVE offense; the light reads this, not an average. */
+  topActiveSeverity?: "critical" | "high" | "medium" | "low" | null;
+  riskLevel?: "high" | "elevated" | "nominal";
+}
+
+/**
+ * Where the top-bar risk light and the sidebar badge send a click: the offense
+ * queue narrowed to the severity that lit them. The queue's URL state
+ * (OFFENSE_QUEUE_SPEC) takes one `severity`; its bare path is every active
+ * status, so no `status` key is needed to mean "the active queue".
+ */
+export function offenseQueueHref(severity?: string | null): string {
+  return severity === "critical" || severity === "high" ? `/offenses?severity=${severity}` : "/offenses";
 }
 
 // Superadmin-only tenant view switcher. Lets a superadmin scope the whole app
@@ -407,11 +438,21 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
     retry: false,
   });
 
-  const score = (systemStatus?.threatScore ?? 0) * 10;
+  // The light is the MOST SEVERE active offense, read off the server's
+  // `riskLevel`. It used to scale an AVERAGE severity weight (×10, >70 high,
+  // >40 elevated), so one critical among twenty lows read NOMINAL and every
+  // low offense that arrived lowered the light.
+  const topSeverity = systemStatus?.topActiveSeverity ?? null;
+  const riskLevel = systemStatus?.riskLevel ?? "nominal";
   const threat =
-    score > 70 ? { dot: "bg-red-500",   text: "text-red-700 dark:text-red-400",   label: "HIGH RISK" }
-    : score > 40 ? { dot: "bg-amber-500", text: "text-amber-700 dark:text-amber-400", label: "ELEVATED" }
+    riskLevel === "high" ? { dot: "bg-red-500",   text: "text-red-700 dark:text-red-400",   label: "HIGH RISK" }
+    : riskLevel === "elevated" ? { dot: "bg-amber-500", text: "text-amber-700 dark:text-amber-400", label: "ELEVATED" }
     : { dot: "bg-green-500", text: "text-green-700 dark:text-green-400", label: "NOMINAL" };
+  const threatTitle =
+    topSeverity === "critical" ? "A critical offense is active — open the critical queue"
+    : topSeverity === "high" ? "A high offense is active — open the high queue"
+    : topSeverity ? `Highest active offense severity: ${topSeverity}`
+    : "No active offenses";
 
   const initials = (() => {
     const u = user as { firstName?: string; lastName?: string; email?: string } | undefined;
@@ -457,13 +498,19 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
           role === "superadmin" ? <TenantSwitcher /> : <GrantedTenantSwitcher />
         )}
 
-        {/* Threat level */}
-        <div className="flex items-center gap-1.5">
+        {/* Threat level — a link into the queue that lit it */}
+        <Link
+          href={offenseQueueHref(topSeverity)}
+          className="flex items-center gap-1.5 rounded px-1 hover:bg-muted/60"
+          title={threatTitle}
+          aria-label={`${threat.label} — ${threatTitle}`}
+          data-testid="risk-light"
+        >
           <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", threat.dot)} />
           <span className={cn("text-[10px] font-semibold uppercase tracking-wider hidden sm:block", threat.text)}>
             {threat.label}
           </span>
-        </div>
+        </Link>
 
         {/* Refresh */}
         <Button
@@ -476,12 +523,17 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
           <RefreshCw className={cn("h-3.5 w-3.5", isRefreshing && "animate-spin")} />
         </Button>
 
-        {/* Alert count */}
+        {/* Active offense count. `recentAlerts` is the server's count of
+            OFFENSES still in the queue (open / new / investigating), so the
+            bell says offenses and opens the active offense queue — it used to
+            say "SIEM alerts" and open the unfiltered alert list. */}
         {(systemStatus?.recentAlerts ?? 0) > 0 && (
           <Link
-            href="/siem-alerts"
+            href={offenseQueueHref(null)}
             className="relative flex items-center"
-            aria-label={`SIEM alerts — ${systemStatus?.recentAlerts ?? 0} recent`}
+            title={`${systemStatus?.recentAlerts ?? 0} active offense${(systemStatus?.recentAlerts ?? 0) === 1 ? "" : "s"}`}
+            aria-label={`Active offenses — ${systemStatus?.recentAlerts ?? 0} in the queue`}
+            data-testid="active-offense-bell"
           >
             <Bell className="h-4 w-4 text-muted-foreground hover:text-foreground transition-colors" />
             <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-amber-500" />
@@ -594,13 +646,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // list. Fetching up to 500 offenses on every page just to count criticals was
   // wasteful app-wide AND wrong (the client tally over the capped page
   // under-reported on busy tenants). `/api/offenses/counts` aggregates in SQL.
-  const { data: offenseCounts } = useQuery<{ activeCritical?: number }>({
+  //
+  // It is the CRITICAL badge (navigation.ts: `badge: "critical"`, rendered red),
+  // so it counts critical active offenses — `activeBySeverity.critical`, not
+  // `activeCritical`, which folds high in — and its click opens the queue
+  // narrowed to exactly that. The shell's default is refetchOnWindowFocus:false
+  // with no interval, so without the interval below the number was whatever it
+  // read when the tab was opened, for the whole shift.
+  const { data: offenseCounts } = useQuery<{ activeCritical?: number; activeBySeverity?: { critical?: number } }>({
     queryKey: ["/api/offenses/counts"],
     staleTime: 60_000,
+    refetchInterval: 60_000,
     retry: false,
   });
 
-  const criticalCount = offenseCounts?.activeCritical ?? 0;
+  const criticalCount = offenseCounts?.activeBySeverity?.critical ?? 0;
 
   const toggle = () => {
     setCollapsed((prev) => {
