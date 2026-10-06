@@ -17,7 +17,6 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiDownload } from "@/lib/queryClient";
-import { copyText } from "@/lib/copyText";
 import {
   Plus,
   Search,
@@ -33,20 +32,12 @@ import {
   Sparkles,
   Brain,
   Code,
-  Eye,
-  HelpCircle,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  Check,
   FlaskConical,
   History,
   Clock,
   RotateCcw,
   FileDown,
 } from "lucide-react";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { RuleTesterDialog, type TestableRule } from "@/components/RuleTesterDialog";
@@ -115,9 +106,6 @@ const OPERATOR_LABEL: Record<string, string> = {
 // (rule.conditions ?? ruleLogic.conditions; ruleLogic.timeWindow is minutes).
 function summarizeRuleLogic(rule: CorrelationRule): string {
   const rl = rule.ruleLogic || {};
-  if (rl.customExpression && String(rl.customExpression).trim()) {
-    return String(rl.customExpression).trim();
-  }
   const conditions: any[] = (rule.conditions?.length ? rule.conditions : rl.conditions) || [];
   const parts = conditions
     .filter((c: any) => c && c.field)
@@ -142,94 +130,6 @@ function summarizeRuleLogic(rule: CorrelationRule): string {
   return meta.length ? `${logic}  ·  ${meta.join(", ")}` : logic;
 }
 
-// Sample logic expressions for users to learn from
-const LOGIC_EXAMPLES = [
-  {
-    name: "Brute Force Detection",
-    expression: `event.type == "login_failed" AND 
-count(event.source_ip, 5m) >= 5`,
-    description: "Triggers when 5+ failed logins from the same IP within 5 minutes"
-  },
-  {
-    name: "Port Scan Detection",
-    expression: `event.type == "connection_attempt" AND 
-distinct_count(event.dest_port, 1m) >= 10 AND
-event.source_ip == source_ip`,
-    description: "Detects when a single IP tries to connect to 10+ different ports within 1 minute"
-  },
-  {
-    name: "Privilege Escalation",
-    expression: `(event.action == "sudo" OR event.action == "su") AND
-event.result == "success" AND
-event.user NOT IN ["root", "admin"]`,
-    description: "Detects successful privilege escalation by non-admin users"
-  },
-  {
-    name: "Data Exfiltration",
-    expression: `event.type == "network_transfer" AND
-event.bytes_out > 10000000 AND
-event.dest_ip NOT IN internal_networks AND
-event.time BETWEEN "22:00" AND "06:00"`,
-    description: "Large outbound transfers to external IPs during off-hours"
-  },
-  {
-    name: "Lateral Movement",
-    expression: `event.type == "remote_login" AND
-sequence(
-  event.source_ip AS origin,
-  event.dest_ip AS target,
-  target == next.source_ip,
-  3, 10m
-)`,
-    description: "Detects chain of remote logins across 3+ hosts within 10 minutes"
-  }
-];
-
-const AVAILABLE_FIELDS = [
-  { field: "event.type", description: "Type of event (login, logout, connection, transfer, etc.)" },
-  { field: "event.action", description: "Action performed (create, delete, modify, execute)" },
-  { field: "event.result", description: "Result of action (success, failure, denied)" },
-  { field: "event.source_ip", description: "Source IP address" },
-  { field: "event.dest_ip", description: "Destination IP address" },
-  { field: "event.source_port", description: "Source port number" },
-  { field: "event.dest_port", description: "Destination port number" },
-  { field: "event.user", description: "Username associated with event" },
-  { field: "event.hostname", description: "Hostname where event occurred" },
-  { field: "event.process", description: "Process name" },
-  { field: "event.bytes_in", description: "Bytes received" },
-  { field: "event.bytes_out", description: "Bytes sent" },
-  { field: "event.time", description: "Time of event (HH:MM format)" },
-  { field: "event.severity", description: "Event severity level" },
-];
-
-const OPERATORS_HELP = [
-  { op: "==", description: "Equals" },
-  { op: "!=", description: "Not equals" },
-  { op: ">", description: "Greater than" },
-  { op: ">=", description: "Greater than or equal" },
-  { op: "<", description: "Less than" },
-  { op: "<=", description: "Less than or equal" },
-  { op: "IN", description: "Value is in list" },
-  { op: "NOT IN", description: "Value is not in list" },
-  { op: "CONTAINS", description: "String contains value" },
-  { op: "MATCHES", description: "Regex pattern match" },
-  { op: "AND", description: "Logical AND" },
-  { op: "OR", description: "Logical OR" },
-  { op: "NOT", description: "Logical NOT" },
-];
-
-const FUNCTIONS_HELP = [
-  { fn: "count(field, window)", description: "Count occurrences of field within time window" },
-  { fn: "distinct_count(field, window)", description: "Count distinct values of field within time window" },
-  { fn: "sum(field, window)", description: "Sum values of field within time window" },
-  { fn: "avg(field, window)", description: "Average of field values within time window" },
-  { fn: "max(field, window)", description: "Maximum value of field within time window" },
-  { fn: "min(field, window)", description: "Minimum value of field within time window" },
-  { fn: "first(field, window)", description: "First value of field within time window" },
-  { fn: "last(field, window)", description: "Last value of field within time window" },
-  { fn: "sequence(...)", description: "Detect ordered sequence of events" },
-];
-
 // Editor rows need stable identity. With an index key, deleting condition #1 makes
 // React reuse its DOM node for #2, dragging focus/caret and the operator dropdown
 // onto the wrong row. `_key` is client-only and is stripped before every write.
@@ -249,9 +149,9 @@ export default function CorrelationRules() {
   const [aiGeneratedRule, setAiGeneratedRule] = useState<any>(null);
   const [aiExplanation, setAiExplanation] = useState("");
   const [selectedRule, setSelectedRule] = useState<CorrelationRule | null>(null);
-  const [logicMode, setLogicMode] = useState<'visual' | 'custom'>('visual');
-  const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
-  const [copiedExample, setCopiedExample] = useState<string | null>(null);
+  // A rule saved before the Custom Logic tab was removed may still carry an
+  // expression no engine evaluates; the editor says so and clears it on save.
+  const [legacyExpression, setLegacyExpression] = useState("");
   // A saved rule row, or the editor's unsaved body (see formRuleBody below).
   const [testRule, setTestRule] = useState<TestableRule | null>(null);
   const [historyRule, setHistoryRule] = useState<CorrelationRule | null>(null);
@@ -265,6 +165,8 @@ export default function CorrelationRules() {
       conditions: [newCondition()],
       timeWindow: 5,
       threshold: 1,
+      groupBy: null as string | null,
+      uniqueField: null as string | null,
       customExpression: ""
     },
     isEnabled: true
@@ -543,16 +445,14 @@ export default function CorrelationRules() {
           // field is MINUTES — writing it raw saved a 300s rule as 300 minutes (5h).
           timeWindow: Math.max(1, Math.round((aiGeneratedRule.timeWindow || 300) / 60)),
           threshold: aiGeneratedRule.threshold || 1,
-          customExpression: aiGeneratedRule.customExpression || ""
+          groupBy: aiGeneratedRule.groupBy || null,
+          uniqueField: aiGeneratedRule.uniqueField || null,
+          // An expression no engine evaluates is never carried into the form.
+          customExpression: ""
         },
         isEnabled: true
       });
-      // If AI generated a custom expression, switch to custom mode
-      if (aiGeneratedRule.customExpression) {
-        setLogicMode('custom');
-      } else {
-        setLogicMode('visual');
-      }
+      setLegacyExpression("");
       setIsAIGenerateOpen(false);
       setIsCreateOpen(true);
       setAiGeneratedRule(null);
@@ -572,23 +472,13 @@ export default function CorrelationRules() {
         conditions: [newCondition()],
         timeWindow: 5,
         threshold: 1,
+        groupBy: null,
+        uniqueField: null,
         customExpression: ""
       },
       isEnabled: true
     });
-    setLogicMode('visual');
-    setShowSyntaxHelp(false);
-  };
-
-  const copyToClipboard = async (text: string, id: string) => {
-    // Only claim "copied" when the clipboard write actually succeeded —
-    // copyText resolves false on denied permission / insecure origin.
-    if (!(await copyText(text))) {
-      toast({ title: "Copy failed", description: "Could not access the clipboard. Select the text and copy it manually.", variant: "destructive" });
-      return;
-    }
-    setCopiedExample(id);
-    setTimeout(() => setCopiedExample(null), 2000);
+    setLegacyExpression("");
   };
 
   const safeRules = Array.isArray(rules) ? rules : [];
@@ -846,15 +736,13 @@ export default function CorrelationRules() {
                                 ruleLogic: {
                                   ...ruleLogicData,
                                   conditions: withConditionKeys(existingConditions),
-                                  customExpression: ruleLogicData.customExpression || ""
+                                  // Always "" on save: the server refuses a non-empty one, and a
+                                  // legacy expression is inert anyway (notice below).
+                                  customExpression: ""
                                 },
                                 isEnabled: rule.isEnabled
                               });
-                              if (ruleLogicData.customExpression) {
-                                setLogicMode('custom');
-                              } else {
-                                setLogicMode('visual');
-                              }
+                              setLegacyExpression(String(ruleLogicData.customExpression ?? "").trim());
                             }}
                             data-testid={`btn-edit-${rule.id}`}
                             aria-label={`Edit ${rule.name}`}
@@ -1025,21 +913,15 @@ export default function CorrelationRules() {
             <div className="border rounded-lg p-4 space-y-4">
               <div className="flex items-center justify-between">
                 <Label className="text-base font-semibold">Detection Logic</Label>
-                <Tabs value={logicMode} onValueChange={(v) => setLogicMode(v as 'visual' | 'custom')}>
-                  <TabsList className="grid grid-cols-2 w-[240px]">
-                    <TabsTrigger value="visual" className="flex items-center gap-1" data-testid="tab-visual-mode">
-                      <Eye className="h-3 w-3" />
-                      Visual
-                    </TabsTrigger>
-                    <TabsTrigger value="custom" className="flex items-center gap-1" data-testid="tab-custom-mode">
-                      <Code className="h-3 w-3" />
-                      Custom Logic
-                    </TabsTrigger>
-                  </TabsList>
-                </Tabs>
+                <span className="text-xs text-muted-foreground">conditions AND-ed, then counted per window</span>
               </div>
+              {legacyExpression && (
+                <div className="rounded border-l-4 border-amber-500 bg-amber-500/10 p-2 text-xs" data-testid="notice-legacy-custom-expression">
+                  This rule carried a Custom Logic expression that no engine evaluates (<code className="font-mono">{legacyExpression.slice(0, 120)}</code>).
+                  Only the conditions below are run. Saving clears the expression.
+                </div>
+              )}
 
-              {logicMode === 'visual' ? (
                 <div className="space-y-4">
                   {/* Condition builder */}
                   <div className="space-y-2">
@@ -1175,7 +1057,7 @@ export default function CorrelationRules() {
                     })}
                   </div>
 
-                  {/* Threshold / time window */}
+                  {/* Threshold / time window / grouping — the four knobs the engine reads from ruleLogic */}
                   <div className="grid grid-cols-2 gap-4 pt-2 border-t">
                     <div>
                       <Label htmlFor="timeWindow">Time Window (minutes)</Label>
@@ -1203,114 +1085,38 @@ export default function CorrelationRules() {
                         data-testid="input-threshold"
                       />
                     </div>
+                    <div>
+                      <Label htmlFor="group-by">Group by <span className="text-muted-foreground font-normal">(count per entity)</span></Label>
+                      <ComboboxInput
+                        className="text-xs"
+                        placeholder="none — count across the tenant"
+                        value={formData.ruleLogic.groupBy ?? ""}
+                        onValueChange={(v) => setFormData({
+                          ...formData,
+                          ruleLogic: { ...formData.ruleLogic, groupBy: v || null }
+                        })}
+                        options={CORRELATION_FIELDS}
+                        data-testid="select-group-by"
+                      />
+                      <p className="text-[11px] text-muted-foreground mt-1">e.g. sourceIp — "N events from the same source", one alert per source per window.</p>
+                    </div>
+                    <div>
+                      <Label htmlFor="unique-field">Distinct field <span className="text-muted-foreground font-normal">(count distinct values)</span></Label>
+                      <ComboboxInput
+                        className="text-xs"
+                        placeholder="none — count events"
+                        value={formData.ruleLogic.uniqueField ?? ""}
+                        onValueChange={(v) => setFormData({
+                          ...formData,
+                          ruleLogic: { ...formData.ruleLogic, uniqueField: v || null }
+                        })}
+                        options={CORRELATION_FIELDS}
+                        data-testid="select-unique-field"
+                      />
+                      <p className="text-[11px] text-muted-foreground mt-1">e.g. user — the threshold counts DISTINCT users, not events (password spray, port scan).</p>
+                    </div>
                   </div>
                 </div>
-              ) : (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <p className="text-sm text-muted-foreground">Write custom detection logic using the expression language</p>
-                    <Button 
-                      variant="ghost" 
-                      size="sm" 
-                      onClick={() => setShowSyntaxHelp(!showSyntaxHelp)}
-                      className="text-blue-600"
-                    >
-                      <HelpCircle className="h-4 w-4 mr-1" />
-                      {showSyntaxHelp ? 'Hide' : 'Show'} Syntax Help
-                    </Button>
-                  </div>
-                  
-                  <Textarea
-                    value={formData.ruleLogic.customExpression}
-                    onChange={(e) => setFormData({ 
-                      ...formData, 
-                      ruleLogic: { ...formData.ruleLogic, customExpression: e.target.value }
-                    })}
-                    placeholder={`Example:\nevent.type == "login_failed" AND\ncount(event.source_ip, 5m) >= 5`}
-                    rows={6}
-                    className="font-mono text-sm bg-sidebar text-green-400"
-                    data-testid="textarea-custom-expression"
-                  />
-                  
-                  <Collapsible open={showSyntaxHelp} onOpenChange={setShowSyntaxHelp}>
-                    <CollapsibleContent className="space-y-4">
-                      <div className="bg-muted rounded-lg p-4 space-y-4">
-                        {/* Available Fields */}
-                        <div>
-                          <h4 className="font-medium text-sm mb-2 flex items-center gap-1">
-                            <Code className="h-4 w-4" />
-                            Available Fields
-                          </h4>
-                          <div className="grid grid-cols-2 gap-2 text-xs">
-                            {AVAILABLE_FIELDS.map((f) => (
-                              <div key={f.field} className="flex items-start gap-1">
-                                <code className="text-blue-600 dark:text-blue-400 font-semibold shrink-0">{f.field}</code>
-                                <span className="text-muted-foreground">- {f.description}</span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Operators */}
-                        <div>
-                          <h4 className="font-medium text-sm mb-2">Operators</h4>
-                          <div className="flex flex-wrap gap-2 text-xs">
-                            {OPERATORS_HELP.map((o) => (
-                              <span key={o.op} className="bg-card px-2 py-1 rounded border">
-                                <code className="text-purple-600 dark:text-purple-400 font-semibold">{o.op}</code>
-                                <span className="text-muted-foreground ml-1">{o.description}</span>
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Functions */}
-                        <div>
-                          <h4 className="font-medium text-sm mb-2">Aggregation Functions</h4>
-                          <div className="grid grid-cols-2 gap-2 text-xs">
-                            {FUNCTIONS_HELP.map((f) => (
-                              <div key={f.fn} className="flex items-start gap-1">
-                                <code className="text-green-600 dark:text-green-400 font-semibold shrink-0">{f.fn}</code>
-                                <span className="text-muted-foreground">- {f.description}</span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Examples */}
-                        <div>
-                          <h4 className="font-medium text-sm mb-2">Example Rules</h4>
-                          <div className="space-y-2">
-                            {LOGIC_EXAMPLES.map((ex, idx) => (
-                              <div key={idx} className="bg-card rounded border p-3">
-                                <div className="flex items-center justify-between mb-1">
-                                  <span className="font-medium text-sm">{ex.name}</span>
-                                  <Button 
-                                    variant="ghost" 
-                                    size="sm"
-                                    onClick={() => copyToClipboard(ex.expression, ex.name)}
-                                    className="h-7"
-                                  >
-                                    {copiedExample === ex.name ? (
-                                      <><Check className="h-3 w-3 mr-1 text-green-500" />Copied</>
-                                    ) : (
-                                      <><Copy className="h-3 w-3 mr-1" />Copy</>
-                                    )}
-                                  </Button>
-                                </div>
-                                <p className="text-xs text-muted-foreground mb-2">{ex.description}</p>
-                                <pre className="text-xs bg-sidebar p-2 rounded overflow-x-auto font-mono text-green-400">
-                                  {ex.expression}
-                                </pre>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    </CollapsibleContent>
-                  </Collapsible>
-                </div>
-              )}
             </div>
 
             <div className="flex items-center gap-2">

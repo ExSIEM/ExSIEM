@@ -144,6 +144,7 @@ import { promises as fsp } from "fs";
 import { unsupportedRuleFieldUses } from "../dataFieldCatalog";
 import { rejectedRegexConditions } from "../realtimePipeline";
 import { mergeRuleLogicPatch, mergeGroupingIntoRuleLogic } from "../correlationRuleLogic";
+import { refineRuleConditions, customExpressionSchema } from "../correlationRuleValidation";
 import {
   parseMultipleSigmaYaml,
   convertSigmaToCorrelationRule,
@@ -241,33 +242,17 @@ const alertEscalateSchema = z.object({
   reason: z.string().max(1000).optional()
 });
 
-// Reject unsafe/catastrophic-backtracking regexes in any condition array. Applied
-// to BOTH `conditions` and `ruleLogic.conditions`: the persisted rule takes
-// whichever is non-empty (`conditions?.length ? conditions : ruleLogic.conditions`),
-// so guarding only the top-level array let a caller smuggle a ReDoS pattern through
-// `ruleLogic.conditions` (empty top-level → strict gate a no-op) that then compiles
-// onto the shared ingest hot path — a cross-tenant DoS. Both paths are now gated.
-const refineRegexConditions = (conds: Array<Record<string, unknown>>, ctx: z.RefinementCtx) => {
-  conds.forEach((cond, i) => {
-    const op = cond.operator as string | undefined;
-    const val = cond.value as string | undefined;
-    if ((op === "regex" || op === "not_regex") && val && !isSafeRegex(val)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Condition ${i}: unsafe or invalid regex pattern`, path: [i, "value"] });
-    }
-  });
-};
-
 // The engine's JSON column carries more than the editor shows — sigmaId,
 // sigmaStatus, provenance, suppressedUntil, … — so the known keys are validated
 // and the rest KEPT (.passthrough()); a plain z.object stripped them on every
 // edit (server/correlationRuleLogic.ts).
 const ruleLogicSchema = z.object({
-  conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRegexConditions),
+  conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRuleConditions),
   timeWindow: z.number().optional().default(300),
   threshold: z.number().optional().default(1),
   groupBy: z.string().max(100).nullable().optional(),
   uniqueField: z.string().max(100).nullable().optional(),
-  customExpression: z.string().max(10000).optional().default("")
+  customExpression: customExpressionSchema,
 }).passthrough();
 
 const correlationRuleSchema = z.object({
@@ -277,7 +262,7 @@ const correlationRuleSchema = z.object({
   isEnabled: z.boolean().optional().default(true),
   severity: z.enum(['critical', 'high', 'medium', 'low']).optional().default('medium'),
   category: z.string().max(100).optional().default('threat_detection'),
-  conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRegexConditions),
+  conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRuleConditions),
   timeWindow: z.number().int().min(1).max(86400).optional().default(300),
   threshold: z.number().int().min(1).optional().default(1),
   mitreTechniqueIds: z.array(z.string()).optional(),
@@ -2636,7 +2621,8 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
     if (explicitThreshold !== undefined || baseLogic.threshold === undefined) {
       baseLogic.threshold = explicitThreshold ?? threshold ?? 1;
     }
-    const persistedRuleLogic = mergeGroupingIntoRuleLogic(baseLogic, groupBy, uniqueField);
+    // mergeRuleLogicPatch({}, …) drops the nulls the editor sends to mean "no grouping".
+    const persistedRuleLogic = mergeGroupingIntoRuleLogic(mergeRuleLogicPatch({}, baseLogic), groupBy, uniqueField);
 
     const [rule] = await db.insert(correlationRules).values({
       ...rest,

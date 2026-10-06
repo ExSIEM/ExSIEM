@@ -2471,9 +2471,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // the top-level array let a ReDoS pattern smuggle through ruleLogic.conditions
   // and compile onto the shared ingest hot path (cross-tenant DoS). Both arrays
   // must run the isSafeRegex refinement.
-  ok(/const refineRegexConditions =/.test(ps) &&
-     (ps.match(/superRefine\(refineRegexConditions\)/g) || []).length >= 2,
-    "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRegexConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
+  // The refinement moved to server/correlationRuleValidation.ts
+  // (refineRuleConditions: the same isSafeRegex gate plus the inert-condition
+  // refusals — tests/rule-save-refuses-inert-logic.test.ts); both arrays must
+  // still run it.
+  const crv = stripComments(read("server/correlationRuleValidation.ts"));
+  ok(/\(operator === "regex" \|\| operator === "not_regex"\) && !isSafeRegex\(value\)/.test(crv)
+     && (ps.match(/superRefine\(refineRuleConditions\)/g) || []).length >= 2,
+    "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRuleConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
 }
 
 // ── 159. Sigma-import dedup key must be a bounded walk, not JSON.stringify(DAG) ────

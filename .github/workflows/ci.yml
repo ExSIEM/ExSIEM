@@ -3208,6 +3208,10 @@ jobs:
       # provenance, a rule-level suppression) and zod defaults wiped a partial edit.
       - name: Editing a rule keeps the ruleLogic keys the editor does not show
         run: npx tsx tests/rule-edit-keeps-rule-logic.test.ts
+      # A Custom Logic expression, an empty-valued contains and an unknown operator
+      # all stored with a 201 and were never evaluated; grouping had no picker.
+      - name: A rule the engine would never evaluate is refused at save
+        run: npx tsx tests/rule-save-refuses-inert-logic.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
