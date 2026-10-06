@@ -33,6 +33,7 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { randomBytes } from "crypto";
 import { readRouteSource } from "./_route-source";
+import { EXNORM_INGEST } from "../shared/exnorm";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -94,11 +95,20 @@ async function main(): Promise<void> {
   console.log("\n=== the fix is in the shared normalizer, not only at two call sites ===");
   {
     const norm = read("server/logNormalizer.ts");
-    const srcList = /const sourceIp = str\(pick\(raw, \[([^\]]*)\]/.exec(norm)?.[1] ?? "";
-    const dstList = /const destinationIp = str\(pick\(raw, \[([^\]]*)\]/.exec(norm)?.[1] ?? "";
-    ok(srcList.includes('"sourceIp"'), "the source alias list carries the camelCase spelling");
-    ok(dstList.includes('"destinationIp"'), "…and so does the destination list, which is what was missing");
-    ok(dstList.includes('"destIp"'), "…including the abbreviated camelCase form");
+    // The alias lists used to be literal arrays in doNormalize(); since ExNorm
+    // (2026-09-27) every key list comes from the model — shared/exnorm.ts, each
+    // field's `ingest`, read here through the same EXNORM_INGEST table the
+    // normalizer picks from. The old regex matched nothing and these three
+    // assertions were red for nine days behind an earlier failure in the same
+    // CI job; the property they pin is unchanged.
+    ok(/const sourceIp = str\(pick\(raw, I\["source\.ip"\]\)\)/.test(norm)
+       && /const destinationIp = str\(pick\(raw, I\["destination\.ip"\]\)\)/.test(norm),
+      "the normalizer reads both address lists from the ExNorm ingest table");
+    const srcList = EXNORM_INGEST["source.ip"] ?? [];
+    const dstList = EXNORM_INGEST["destination.ip"] ?? [];
+    ok(srcList.includes("sourceIp"), "the source alias list carries the camelCase spelling");
+    ok(dstList.includes("destinationIp"), "…and so does the destination list, which is what was missing");
+    ok(dstList.includes("destIp"), "…including the abbreviated camelCase form");
     // pick() is a literal property read, so a missing spelling is a silent miss
     // rather than a near-match. Keep that fact next to the lists.
     ok(/pick\(\) is CASE-SENSITIVE/.test(norm),
@@ -107,10 +117,16 @@ async function main(): Promise<void> {
 
   console.log("\n=== the webhook mappers keep their own fallbacks (defence in depth) ===");
   {
+    // Both mappers used to assemble their row inline, each with its own
+    // fallback; the row is now ONE function, server/lib/pushIngestRow.ts,
+    // which both call — so the fallback is pinned where it lives, and the
+    // two call sites are pinned to still go through it.
+    const row = read("server/lib/pushIngestRow.ts");
     const siem = read("server/routes/productionSiem.ts");
-    const hits = siem.match(/destinationIp:\s*norm\.destinationIp \?\?/g) ?? [];
-    ok(hits.length >= 2,
-      `both structured webhook mappers fall back to the raw destination aliases (${hits.length} found)`);
+    const fallback = row.match(/destinationIp:\s*norm\.destinationIp \?\?/g) ?? [];
+    const callers = siem.match(/pushedLogRow\(/g) ?? [];
+    ok(fallback.length >= 1 && callers.length >= 2,
+      `both structured webhook mappers fall back to the raw destination aliases (${fallback.length} fallback in the shared row, ${callers.length} mappers calling it)`);
   }
 
   console.log("\n=== the agent transport carries its structured fields into the shared writer ===");
