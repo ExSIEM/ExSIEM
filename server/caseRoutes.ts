@@ -1234,7 +1234,10 @@ export function registerCaseRoutes(app: any) {
         assignedTo: assignedTo ?? null,
         offenseId: offenseId ?? null,
         tags: Array.isArray(tags) ? tags.filter((t: any) => typeof t === "string") : [],
-        slaDeadline: safeDate(slaDeadline),
+        // A deadline from the tenant's policy when the caller supplies none —
+        // the same getCaseSlaMinutes the offense-created path uses. It used
+        // to be null, so a manual case never reached SLA At Risk.
+        slaDeadline: safeDate(slaDeadline) ?? new Date(now.getTime() + (await getCaseSlaMinutes(tenantId, severity ?? "medium")) * 60_000),
         slaBreached: false,
         evidenceCount: 0,
         activityCount: 0,

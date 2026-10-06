@@ -113,6 +113,9 @@ interface Offense {
   createdAt: string;
   relatedOffenses?: string[];
   mispTags?: string[];
+  /** ISO deadline from the tenant's SLA policy (server/offenseSla.ts), or null. */
+  slaDeadline?: string | null;
+  sourceIp?: string | null;
 }
 
 /** What GET /api/users/assignable returns: id + name + email, nothing else. */
@@ -370,11 +373,12 @@ function SLACountdown({ offense }: { offense: Offense }) {
     return () => clearInterval(id);
   }, []);
 
-  const createdAtMs = offense.createdAt ? new Date(offense.createdAt).getTime() : NaN;
-  if (!offense.createdAt || isNaN(createdAtMs)) return null;
-  const slaHours =
-    offense.severity === "critical" ? 8 : offense.severity === "high" ? 24 : 72;
-  const deadline = createdAtMs + slaHours * 3600 * 1000;
+  // The deadline is the server's, from the tenant's SLA policy — the same
+  // one the case page and the SLA settings use. This badge used to hard-code
+  // 8/24/72h from createdAt, a third clock for the same incident. No
+  // deadline on the row means nothing to count down, not a made-up one.
+  const deadline = offense.slaDeadline ? new Date(offense.slaDeadline).getTime() : NaN;
+  if (!offense.slaDeadline || isNaN(deadline)) return null;
   const remaining = deadline - now;
 
   // A terminal (resolved/closed) offense's SLA clock stopped when it closed —

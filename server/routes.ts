@@ -245,6 +245,7 @@ import { registerUebaRoutes } from './routes/ueba';
 import { applyOffenseStatusChange } from './routes/offenseStatusTransition';
 import { recordOffenseChanges } from './offenseActivityLog';
 import { resolveContainmentCase, recordCaseContainment } from './caseContainmentLog';
+import { offenseSlaDeadline, withOffenseSlaDeadlines } from './offenseSla';
 import { recordInvestigationInsight } from './routes/investigationInsight';
 import { registerAiAgentRoutes } from './routes/aiAgent';
 import { registerScheduledReportRoutes } from './routes/scheduledReports';
@@ -12047,9 +12048,8 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/offenses", apiLimiter, isAuthenticated, requireScope("read:offenses"), enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      // Pagination: ?limit (1..500, default 500) + ?offset (>=0). Previously
-      // both were ignored, so a client could never page past the first slice
-      // even though X-Total-Count advertised more rows.
+      // Pagination: ?limit (1..500, default 500) + ?offset (>=0). Previously both were
+      // ignored, so a client could never page past the first slice X-Total-Count advertised.
       const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 500, 1), 500);
       const offset = Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
 
@@ -12105,7 +12105,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         // (B48-UI-P2-02). Load protection is the in-process CacheService, which POST invalidates.
         res.set("Cache-Control", "private, no-store");
         res.setHeader("X-Total-Count", String(total));
-        return res.json(items);
+        return res.json(await withOffenseSlaDeadlines(tenantId, items)); // slaDeadline from the tenant policy (server/offenseSla.ts)
       }
 
       // Only the default full page is cached (its invalidation key is
@@ -12122,7 +12122,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           const total = (cached as any)._total ?? cached.length;
           res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
           res.setHeader("X-Total-Count", String(total));
-          return res.json((cached as any)._items ?? cached);
+          return res.json(await withOffenseSlaDeadlines(tenantId, (cached as any)._items ?? cached));
         }
       }
       // Run page + total count concurrently. The count uses the same tenant
@@ -12135,7 +12135,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (isDefaultPage) cache.set('query', cacheKey, { _items: items, _total: total } as any);
       res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
       res.setHeader("X-Total-Count", String(total));
-      res.json(items);
+      res.json(await withOffenseSlaDeadlines(tenantId, items));
     } catch (error: any) {
       routeLog.error(`Error fetching offenses: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch offenses" });
@@ -12325,7 +12325,7 @@ Be specific, actionable, and concise. Use security terminology.`;
            GROUP BY l.source_ip ORDER BY n DESC LIMIT 1`);
         sourceIp = (top.rows ?? top)[0]?.ip ?? null;
       } catch { /* evidence lookup is best-effort */ }
-      res.json({ ...offense, sourceIp });
+      res.json({ ...offense, sourceIp, slaDeadline: await offenseSlaDeadline(offense.tenantId, offense) });
     } catch (error: any) {
       routeLog.error(`Error fetching offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch offense" });
