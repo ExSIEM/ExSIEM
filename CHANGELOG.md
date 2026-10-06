@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1369.0] - 2026-10-06
+
+### Fixed
+
+- `normalizeAction` refused three shapes that are not verdicts: a bare number (seven parsers were sending a case id, an HTTP status or a numeric code into the action column), a serialiser artifact (`{}`, `[]`, `[object Object]`, `(none)`, `..`), and an HTTP request method (`GET`, `POST`, `PUT`, `HEAD`, `PATCH`, `OPTIONS`, `TRACE`). `DELETE` and `CONNECT` are kept — four records state them as real verdicts.
+- Eleven records whose action column held a number now fall back to the verdict their own line states (`action=blocked`), instead of storing `9001`, `200` or `7`.
+- The HTTP method now reaches `http.request.method` from the two lanes that had nowhere else to put it: `zeek-http` and `cloudflare` set `fields.httpMethod`, so the verb survives without squatting in the verdict column.
+
+### Added
+
+- `tests/a-typed-column-holds-a-value-of-its-type.test.ts` grew four sections (148 assertions) pinning each refusal against the corpus, including the method-bearing Zeek and Cloudflare records read through the real parser.
+
 ## [2.1368.0] - 2026-10-06
 
 ### Fixed
