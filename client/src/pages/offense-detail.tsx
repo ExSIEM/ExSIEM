@@ -30,6 +30,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
 import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { extractObservablesFrom, logSearchHref } from "@/lib/observables";
+import { mergeOffenseFeed, type OffenseActivity } from "@/lib/offenseFeed";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { OffenseKillChain } from "@/components/OffenseKillChain";
@@ -152,6 +153,7 @@ interface NoteEntry {
   createdAt: string;
   noteType?: string;
 }
+
 
 interface AIReport {
   summary?: string;
@@ -1520,9 +1522,15 @@ const noteTypeColor: Record<string, string> = {
   action: "bg-green-900/50 text-green-300 border-green-800",
   escalation: "bg-red-900/50 text-red-300 border-red-800",
   status_change: "bg-purple-900/50 text-purple-300 border-purple-800",
+  status_changed: "bg-purple-900/50 text-purple-300 border-purple-800",
+  assigned: "bg-green-900/50 text-green-300 border-green-800",
+  updated: "bg-amber-900/50 text-amber-300 border-amber-800",
 };
 
-function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: NoteEntry[] }) {
+function CaseActivityFeed({ offenseId, notes, activities = [], userLabel }: {
+  offenseId: string; notes: NoteEntry[]; activities?: OffenseActivity[]; userLabel?: (uid?: string | null) => string;
+}) {
+  const feed = mergeOffenseFeed(notes, activities, userLabel);
   const [showInput, setShowInput] = useState(false);
   const [noteText, setNoteText] = useState("");
   const { toast } = useToast();
@@ -1547,7 +1555,7 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <p className="text-sm font-medium text-foreground/80">
-          {notes.length} {notes.length === 1 ? "entry" : "entries"}
+          {feed.length} {feed.length === 1 ? "entry" : "entries"}
         </p>
         <Button
           size="sm"
@@ -1584,7 +1592,7 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
         </div>
       )}
 
-      {notes.length === 0 ? (
+      {feed.length === 0 ? (
         <div className="py-10 text-center text-muted-foreground">
           <FileText className="h-10 w-10 mx-auto mb-3 opacity-40" />
           <p className="text-sm font-medium">No activity yet</p>
@@ -1593,28 +1601,28 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
       ) : (
         <ScrollArea className="h-[320px]">
           <div className="space-y-4 pr-2">
-            {[...notes]
-              .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-              .map((note) => (
-                <div key={note.id} className="flex gap-3">
-                  <div className="flex-shrink-0 w-8 h-8 rounded-full bg-gradient-to-br from-blue-600 to-purple-600 flex items-center justify-center">
-                    <span className="text-xs font-bold text-foreground">{getInitials(note.authorName || note.authorId)}</span>
+            {feed.map((entry) => (
+                <div key={entry.id} className="flex gap-3" data-testid={`feed-${entry.kind}`}>
+                  <div className={`flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center ${entry.kind === "activity" ? "bg-muted border border-border" : "bg-gradient-to-br from-blue-600 to-purple-600"}`}>
+                    {entry.kind === "activity"
+                      ? <Activity className="h-4 w-4 text-muted-foreground" />
+                      : <span className="text-xs font-bold text-foreground">{getInitials(entry.author)}</span>}
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-1">
-                      <span className="text-xs font-medium text-foreground/80">{note.authorName || note.authorId || "System"}</span>
-                      {note.noteType && (
+                      <span className="text-xs font-medium text-foreground/80">{entry.author || "System"}</span>
+                      {entry.type && (
                         <Badge
                           variant="outline"
-                          className={`text-xs px-1 py-0 ${noteTypeColor[note.noteType] || noteTypeColor.comment}`}
+                          className={`text-xs px-1 py-0 ${noteTypeColor[entry.type] || noteTypeColor.comment}`}
                         >
-                          {note.noteType}
+                          {entry.type.replace(/_/g, " ")}
                         </Badge>
                       )}
-                      <span className="text-xs text-muted-foreground ml-auto">{timeAgo(note.createdAt)}</span>
+                      <span className="text-xs text-muted-foreground ml-auto">{timeAgo(entry.createdAt)}</span>
                     </div>
                     <p className="text-sm text-foreground/80 leading-relaxed bg-muted/40 border border-border/60 rounded-lg p-2.5">
-                      {note.content}
+                      {entry.content}
                     </p>
                   </div>
                 </div>
@@ -1656,6 +1664,8 @@ function getStatusBadge(status: string) {
 // investigating and is deliberately not offered. closed and false_positive are
 // terminal on the server — any further change to the offense is a 400 — which
 // is why both controls in the action row are disabled once it reaches either.
+/** How often the offense page re-reads the offense, its evidence, notes and activities. */
+const OFFENSE_PAGE_POLL_MS = 30_000;
 type OffenseStatus = "open" | "investigating" | "resolved" | "closed" | "false_positive";
 const OFFENSE_STATUSES: ReadonlyArray<{ value: OffenseStatus; label: string }> = [
   { value: "open", label: "Open" },
@@ -1965,24 +1975,41 @@ export default function OffenseDetail() {
     queryKey: [`/api/offenses/${id}`],
     queryFn: () => apiJson<Offense>(`/api/offenses/${id}`),
     enabled: !!id,
+    // The page is kept open while the offense is worked, and nothing pushed
+    // changes into it: the global staleTime is five minutes and focus does
+    // not refetch, so a colleague's status change or a new alert rolling in
+    // stayed invisible until a reload. Every query here polls.
+    refetchInterval: OFFENSE_PAGE_POLL_MS,
   });
 
   const { data: artifacts = [] } = useQuery<OffenseArtifact[]>({
     queryKey: [`/api/offense-artifacts`, id],
     queryFn: () => apiJson<OffenseArtifact[]>(`/api/offense-artifacts?offenseId=${id}`),
     enabled: !!id,
+    refetchInterval: OFFENSE_PAGE_POLL_MS,
   });
 
   const { data: logs = [] } = useQuery<LogEntry[]>({
     queryKey: [`/api/offenses/${id}/logs`],
     queryFn: () => apiJson<LogEntry[]>(`/api/offenses/${id}/logs`),
     enabled: !!id,
+    refetchInterval: OFFENSE_PAGE_POLL_MS,
   });
 
   const { data: notes = [] } = useQuery<NoteEntry[]>({
     queryKey: [`/api/offenses/${id}/notes`],
     queryFn: () => apiJson<NoteEntry[]>(`/api/offenses/${id}/notes`),
     enabled: !!id,
+    refetchInterval: OFFENSE_PAGE_POLL_MS,
+  });
+
+  // The offense's own history — status, severity and owner changes the server
+  // records (server/offenseActivityLog.ts). The route existed with no caller.
+  const { data: offenseActivities = [] } = useQuery<OffenseActivity[]>({
+    queryKey: [`/api/offenses/${id}/activities`],
+    queryFn: () => apiJson<OffenseActivity[]>(`/api/offenses/${id}/activities`),
+    enabled: !!id,
+    refetchInterval: OFFENSE_PAGE_POLL_MS,
   });
 
   // ── Ownership ───────────────────────────────────────────────────────────
@@ -2019,7 +2046,7 @@ export default function OffenseDetail() {
   // Priority Offenses and the SOC Command Center) — an offense closed here stayed
   // listed as open on Home until its 2-minute stale window passed.
   const invalidateOffenseViews = () => {
-    for (const key of [`/api/offenses/${id}`, "/api/offenses", "/api/offenses/counts", "/api/offenses?limit=50"]) {
+    for (const key of [`/api/offenses/${id}`, `/api/offenses/${id}/activities`, "/api/offenses", "/api/offenses/counts", "/api/offenses?limit=50"]) {
       void queryClient.invalidateQueries({ queryKey: [key] });
     }
   };
@@ -2604,7 +2631,7 @@ export default function OffenseDetail() {
               </CardTitle>
             </CardHeader>
             <CardContent className="px-4 pb-4">
-              <CaseActivityFeed offenseId={id!} notes={notes} />
+              <CaseActivityFeed offenseId={id!} notes={notes} activities={offenseActivities} userLabel={userLabel} />
             </CardContent>
           </Card>
 

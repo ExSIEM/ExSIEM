@@ -243,6 +243,7 @@ import { registerReferenceSetRoutes } from './routes/referenceSets';
 import { registerAttackPathRoutes } from './routes/attackPaths';
 import { registerUebaRoutes } from './routes/ueba';
 import { applyOffenseStatusChange } from './routes/offenseStatusTransition';
+import { recordOffenseChanges } from './offenseActivityLog';
 import { recordInvestigationInsight } from './routes/investigationInsight';
 import { registerAiAgentRoutes } from './routes/aiAgent';
 import { registerScheduledReportRoutes } from './routes/scheduledReports';
@@ -13508,12 +13509,9 @@ Be specific, actionable, and concise. Use security terminology.`;
               resolvedAt, firstSeen, lastUpdated, offenseData, tags, mispTags,
               riskScore, impactAssessment, responseActions } = req.body;
       // Terminal offenses (closed/false_positive) are frozen — enforced BEFORE the
-      // field-whitelist so a mutation that omits `status` can't slip past. The
-      // per-status transition guard below only runs when `status` is supplied, so a
-      // severity-only PATCH used to mutate a closed offense AND (on escalation to
-      // critical/high) spawn a fresh open, SLA-bound case via autoCreateCaseForOffense
-      // for an already-closed incident. Any field change on a terminal offense is
-      // rejected here; only re-transitioning its status is handled below.
+      // field-whitelist so a mutation that omits `status` can't slip past (a
+      // severity-only PATCH used to mutate a closed offense and, on escalation,
+      // spawn a fresh open case for it). Only re-transitioning its status is handled below.
       const terminalStates = ["closed", "false_positive"];
       if (terminalStates.includes(existingOffense.status ?? "") && status === undefined) {
         return res.status(400).json({ message: `Offense is ${existingOffense.status} and cannot be modified` });
@@ -13582,6 +13580,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (lastUpdated !== undefined) updateData.lastUpdated = safeDate(lastUpdated);
 
       const offense = await storage.updateOffense(id, updateData);
+      await recordOffenseChanges(id, req.user?.id ?? req.user?.claims?.sub ?? null, existingOffense as any, updateData, "patch"); // the offense's own feed (server/offenseActivityLog.ts)
       // Auto-create a linked case if severity was escalated to critical or high
       if (updateData.severity === "critical" || updateData.severity === "high") {
         const tenantId: string = (existingOffense as any).tenantId;
