@@ -29,7 +29,8 @@ import { encryptWebhookEndpoint, decryptWebhookEndpoint, requestTenantId } from 
 import { encryptConfigSecrets } from "../integrationRoutes";
 import { isSafeRegex } from "../customParserEngine";
 import { backtestCorrelationRule, backtestDays } from "../ruleBacktest";
-import { recordAlertFeedback, correlationRuleStats } from "../alertFeedback";
+import { recordAlertFeedback, correlationRuleStats, correlationRuleEfficacy } from "../alertFeedback";
+import { asyncHandler } from "../lib/asyncHandler";
 import { isValidIp } from "../activeResponse";
 import { ALL_AI_SECURITY_RULES, aiRuleCoverage } from "../aiSecurityRules";
 import { batchLogWriter } from "../batchLogWriter";
@@ -2042,7 +2043,7 @@ const alertResolveSchema = z.object({
   isFalsePositive: z.boolean().optional().default(false)
 });
 
-router.post("/alerts/:id/resolve", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/alerts/:id/resolve", isAuthenticated, requireAnalyst, enforceTenantIsolation, asyncHandler(async (req: Request, res: Response) => {
   try {
     const userId = (req.user as any)?.id;
     const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
@@ -2065,41 +2066,41 @@ router.post("/alerts/:id/resolve", isAuthenticated, requireAnalyst, enforceTenan
       return res.status(404).json({ error: "Alert not found" });
     }
     
-    if (alert.status === 'resolved' || alert.status === 'closed') {
+    // false_positive is a disposition too: a second verdict here would bump
+    // the rule's false_positive_count again for the same alert.
+    if (alert.status === 'resolved' || alert.status === 'closed' || alert.status === 'false_positive') {
       return res.status(400).json({ error: "Alert already resolved or closed" });
     }
     
+    // This is the route the SIEM Alerts page calls for both "Resolve" and
+    // "Mark as false positive". It used to set the status and write a note
+    // and nothing else — so an analyst's verdict never reached
+    // metadata.feedback or the rule's false_positive_count, and every
+    // per-rule statistic (/correlation-rules/:id/stats, /noisy) was blind to
+    // the one place verdicts are actually given. One writer for all verdicts.
     const newStatus = validation.data.isFalsePositive ? 'false_positive' : 'resolved';
-    
-    const [updatedAlert] = await db.update(alerts)
-      .set({
-        status: newStatus,
-        resolvedAt: new Date(),
-        updatedAt: new Date()
-      })
-      .where(and(eq(alerts.id, req.params.id), eq(alerts.tenantId, tenantId)))
-      .returning();
-    
-    await db.insert(alertNotes).values({
-      alertId: req.params.id,
-      userId,
-      noteType: 'action',
-      content: `Resolution: ${validation.data.resolution}${validation.data.rootCause ? `\nRoot Cause: ${validation.data.rootCause}` : ''}`
+    const r = await recordAlertFeedback({
+      tenantId, alertId: req.params.id, isFalsePositive: validation.data.isFalsePositive,
+      reason: `${validation.data.resolution}${validation.data.rootCause ? `\nRoot Cause: ${validation.data.rootCause}` : ''}`,
+      userId, userEmail: (req.user as any)?.email ?? (req.user as any)?.claims?.email ?? null,
     });
-    
+    if (!r.found) return res.status(404).json({ error: "Alert not found" });
+    const [updatedAlert] = await db.select().from(alerts)
+      .where(and(eq(alerts.id, req.params.id), eq(alerts.tenantId, tenantId)));
+
     auditLog(SecurityEvents.ALERT_UPDATED, { userId,
       action: 'alert_resolved',
       alertId: req.params.id,
       status: newStatus,
       tenantId
     });
-    
+
     res.json(updatedAlert);
   } catch (error: any) {
     siemLog.error(`Error resolving alert: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to resolve alert" });
   }
-});
+}));
 
 // Compute SLA acknowledge/resolve breaches + warnings for a set of open alerts
 // against a SINGLE tenant SLA policy row. `slaConfig` is one `sla_configurations`
@@ -6285,6 +6286,24 @@ router.get("/correlation-rules/noisy", isAuthenticated, enforceTenantIsolation, 
     res.status(500).json({ error: "Failed to fetch noisy rules" });
   }
 });
+
+// GET /api/siem/correlation-rules/efficacy — every rule that has fired, with
+// its verdicts (alert-level AND offense-level), ranked noisiest first. The
+// Correlation Rules page reads this; /noisy above reads only the rule row's
+// counters, which the offense queue never touches. Declared before
+// /correlation-rules/:id so "efficacy" is not read as a rule id.
+router.get("/correlation-rules/efficacy", isAuthenticated, enforceTenantIsolation, asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const raw = Number(req.query.limit);
+    const limit = Number.isFinite(raw) && raw >= 1 ? Math.min(500, Math.floor(raw)) : 100;
+    const rules = await correlationRuleEfficacy(tenantId, limit);
+    res.json({ rules, computedAt: new Date().toISOString() });
+  } catch (err: any) {
+    siemLog.error(`Rule efficacy error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    res.status(500).json({ error: "Failed to compute rule efficacy" });
+  }
+}));
 
 // ===== TASK 2: COMPLIANCE REPORT GENERATION =====
 

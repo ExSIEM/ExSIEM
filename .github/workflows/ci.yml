@@ -2552,6 +2552,19 @@ jobs:
       # "Registration is closed" regardless of the token presented.
       - name: 'First-admin registration requires the printed bootstrap token (MEDIUM #10)'
         run: npx tsx tests/first-admin-bootstrap-token.test.ts
+      # Same harness, real routes: POST /api/siem/alerts/:id/resolve with
+      # isFalsePositive=true reaches the rule that fired (false_positive_count
+      # +1, metadata.feedback written, resolved_at stamped, one alert note) —
+      # the route used to write the alert row only, so the rule's counter and
+      # the FP-rate stats never moved for a verdict given from the Alerts page.
+      # Then GET /api/siem/correlation-rules/efficacy derives per-rule FP / TP
+      # / untriaged / precision from the alert rows AND the offense each was
+      # stitched into (an offense marked false_positive counts against the
+      # rule), ranks the noisiest first, honours ?limit, and never shows
+      # another tenant's rule; the page is pinned to that URL and to showing
+      # the numbers.
+      - name: An analyst's verdict reaches the rule that fired, and rules rank by precision
+        run: npx tsx tests/rule-efficacy-from-dispositions.test.ts
       # Drives GET /api/logs/ai-search-available (the same resolver a real Ask
       # AI call would use) across zero-models / enabled / disabled / other-
       # tenant states, and pins the client to hiding the Ask AI tab, its

@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1366.0 · 1172 endpoints · generated from the live route table.
+> Version 2.1366.0 · 1173 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -148,7 +148,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [security-brief](#security-brief) (1)
 - [security-logs](#security-logs) (1)
 - [setup](#setup) (3)
-- [siem](#siem) (119)
+- [siem](#siem) (120)
 - [soar](#soar) (28)
 - [soc](#soc) (23)
 - [soc-metrics](#soc-metrics) (7)
@@ -1740,6 +1740,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/siem/correlation-rules/:id/versions/:version` | Get version by version |
 | `POST` | `/api/siem/correlation-rules/:id/versions/:version/restore` | Restore restore |
 | `POST` | `/api/siem/correlation-rules/ai-generate` | Ai generate ai generate |
+| `GET` | `/api/siem/correlation-rules/efficacy` | Every rule that has fired with its analyst verdicts — false positives, true positives, untriaged and precision — counted from the alert rows and the offenses they were stitched into, noisiest first |
 | `GET` | `/api/siem/correlation-rules/noisy` | Get noisy noisy |
 | `POST` | `/api/siem/correlation-rules/sigma-export` | Sigma export sigma export |
 | `GET` | `/api/siem/correlation-rules/stats` | Get stat stat |

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useSearch, Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -71,6 +71,24 @@ interface CorrelationRule {
   createdAt: string;
   updatedAt?: string;
 }
+
+/** One row of GET /api/siem/correlation-rules/efficacy. */
+interface RuleEfficacy {
+  ruleId: string;
+  ruleName: string;
+  isEnabled: boolean;
+  severity: string | null;
+  fired: number;
+  last7d: number;
+  lastFired: string | null;
+  falsePositives: number;
+  truePositives: number;
+  untriaged: number;
+  /** TP / (TP + FP), 0..1, or null with no verdict yet. */
+  precision: number | null;
+}
+
+const pct = (p: number | null | undefined) => (p == null ? "—" : `${Math.round(p * 100)}%`);
 
 const severityColors: Record<string, string> = {
   critical: "bg-red-500 text-zinc-50",
@@ -298,6 +316,24 @@ export default function CorrelationRules() {
   const { data: rulesStats } = useQuery<{ total: number; active: number; mitreTechniques: number }>({
     queryKey: ['/api/siem/correlation-rules/stats'],
   });
+
+  // Per-rule verdicts from the alerts a rule produced AND the offenses they
+  // were stitched into, ranked noisiest first — the feedback loop from the
+  // analyst's "false positive" back to the rule that fired. Verdicts are given
+  // on other pages, so this is refetched on every visit rather than cached.
+  const { data: efficacyResp } = useQuery<{ rules: RuleEfficacy[]; computedAt: string }>({
+    queryKey: ['/api/siem/correlation-rules/efficacy'],
+    staleTime: 0,
+  });
+  const efficacyById = useMemo(() => {
+    const m = new Map<string, RuleEfficacy>();
+    for (const r of efficacyResp?.rules ?? []) m.set(r.ruleId, r);
+    return m;
+  }, [efficacyResp]);
+  const noisiest = useMemo(
+    () => (efficacyResp?.rules ?? []).filter((r) => r.falsePositives > 0).slice(0, 5),
+    [efficacyResp],
+  );
 
   // Version history for the rule whose History dialog is open. Every change to
   // a rule's detection shape is an immutable snapshot + diff on the server; the
@@ -622,6 +658,33 @@ export default function CorrelationRules() {
             </Card>
           </div>
 
+          <Card className="mb-6" data-testid="card-noisiest-rules">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">Noisiest rules</CardTitle>
+              <CardDescription>
+                Ranked by analyst verdicts — a false positive on an alert, or on the offense it was stitched into, counts against the rule that fired. Precision is true positives over every verdict.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {noisiest.length === 0 ? (
+                <p className="text-sm text-muted-foreground" data-testid="noisiest-empty">
+                  No rule has a false-positive verdict yet. Marking an alert or an offense as a false positive ranks its rule here.
+                </p>
+              ) : (
+                <ul className="divide-y" data-testid="noisiest-list">
+                  {noisiest.map((r) => (
+                    <li key={r.ruleId} className="flex items-center justify-between gap-4 py-2 text-sm" data-testid={`noisiest-${r.ruleId}`}>
+                      <span className="truncate font-medium">{r.ruleName}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {r.falsePositives} false positive{r.falsePositives === 1 ? "" : "s"} · {r.truePositives} true · precision {pct(r.precision)} · {r.untriaged} untriaged of {r.fired} fired
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+
           <Card className="mb-6">
             <CardContent className="pt-6">
               <div className="relative">
@@ -698,6 +761,11 @@ export default function CorrelationRules() {
                               </span>
                             )}
                             <span>Matches: {rule.matchCount || 0}</span>
+                            {efficacyById.get(rule.id) && (
+                              <span data-testid={`rule-efficacy-${rule.id}`} title="Analyst verdicts on this rule's alerts and the offenses they were stitched into">
+                                False positives: {efficacyById.get(rule.id)!.falsePositives} · Precision: {pct(efficacyById.get(rule.id)!.precision)}
+                              </span>
+                            )}
                             {rule.lastTriggered && !isNaN(new Date(rule.lastTriggered).getTime()) && (
                               <span>Last triggered: {new Date(rule.lastTriggered).toLocaleString()}</span>
                             )}
