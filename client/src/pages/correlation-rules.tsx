@@ -333,10 +333,12 @@ export default function CorrelationRules() {
         conditions,
       });
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules/stats'] });
       toast({ title: "Rule created", description: "Correlation rule has been created." });
+      // The server saves a well-formed MITRE id it does not know, and says so.
+      if (Array.isArray(data?.warnings) && data.warnings.length) toast({ title: "Saved with a warning", description: data.warnings.join(" "), variant: "destructive" });
       setIsCreateOpen(false);
       resetForm();
     },
@@ -360,10 +362,11 @@ export default function CorrelationRules() {
         conditions,
       });
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules/stats'] });
       toast({ title: "Rule updated", description: "Correlation rule has been updated." });
+      if (Array.isArray(data?.warnings) && data.warnings.length) toast({ title: "Saved with a warning", description: data.warnings.join(" "), variant: "destructive" });
       setSelectedRule(null);
     },
     onError: (err: any) => {

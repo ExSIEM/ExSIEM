@@ -1,4 +1,5 @@
 import { sql, eq } from "drizzle-orm";
+import { rollUpToGrid, canonicalTechniqueId } from "./mitreTechniqueIds";
 import { db } from "./db";
 import { correlationRules, tenants } from "@shared/schema";
 import { isAuthenticated } from "./auth";
@@ -518,9 +519,17 @@ export async function getTelemetryVerdict(tenantId: string): Promise<TelemetryVe
   }
 }
 
-export async function computeCoverage(tenantId: string): Promise<Map<string, TechniqueStats>> {
+/**
+ * Per-technique rule and alert counts over the heatmap grid. An id the grid
+ * does not list is rolled up to its parent technique (T1027.002 counts under
+ * T1027) — it used to count under nothing — and an id that neither the grid
+ * nor a parent covers is reported through `out.unknownTechniqueIds` instead of
+ * being dropped silently (server/mitreTechniqueIds.ts).
+ */
+export async function computeCoverage(tenantId: string, out?: { unknownTechniqueIds: Set<string> }): Promise<Map<string, TechniqueStats>> {
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
   const stats = new Map<string, TechniqueStats>();
+  const cellFor = (id: string): string | null => rollUpToGrid(id, (c) => stats.has(c));
 
   // Initialise all techniques to zero
   for (const tactic of MITRE_FRAMEWORK) {
@@ -545,13 +554,9 @@ export async function computeCoverage(tenantId: string): Promise<Map<string, Tec
       if (!rule.isEnabled) continue;
       const techIds: string[] = rule.mitreTechniqueIds ?? [];
       for (const tid of techIds) {
-        const canonical = tid.trim().toUpperCase();
-        // Match T1234 or T1234.001 patterns — normalise
-        const key = canonical.replace(/^(T\d{4}(?:\.\d{3})?).*$/, "$1");
-        const existing = stats.get(key);
-        if (existing) {
-          existing.ruleCount += 1;
-        }
+        const cell = cellFor(tid);
+        if (!cell) { out?.unknownTechniqueIds.add(canonicalTechniqueId(tid)); continue; }
+        stats.get(cell)!.ruleCount += 1;
       }
     }
   } catch (_e) {
@@ -582,7 +587,9 @@ export async function computeCoverage(tenantId: string): Promise<Map<string, Tec
       GROUP BY 1
     `);
     for (const r of (aggRows.rows ?? aggRows) as Array<{ key: string; cnt: number; last_detected: any }>) {
-      const existing = stats.get(String(r.key));
+      const cell = cellFor(String(r.key));
+      if (!cell) { out?.unknownTechniqueIds.add(canonicalTechniqueId(String(r.key))); continue; }
+      const existing = stats.get(cell);
       if (existing) {
         existing.alertCount += Number(r.cnt) || 0;
         const ld = r.last_detected ? new Date(r.last_detected as any).toISOString() : null;
@@ -616,7 +623,8 @@ export function registerMitreCoverageRoutes(app: Express): void {
         return res.json(cached);
       }
 
-      const stats = await computeCoverage(tenantId);
+      const unknown = { unknownTechniqueIds: new Set<string>() };
+      const stats = await computeCoverage(tenantId, unknown);
       const verdict = await getTelemetryVerdict(tenantId);
 
       let totalTechniques = 0;
@@ -694,6 +702,11 @@ export function registerMitreCoverageRoutes(app: Express): void {
           overstatementPoints: Math.max(0, naiveCoveragePercent - coveragePercent),
           telemetryVerified: verdict.verified,
           ...(verdict.warning ? { warning: verdict.warning } : {}),
+          // Ids on rules or alerts that no grid cell (nor a parent) can place:
+          // reported, so a typo or an id outside the shipped library is visible
+          // rather than silently uncounted.
+          unknownTechniqueIds: [...unknown.unknownTechniqueIds].sort().slice(0, 50),
+          unknownTechniqueIdCount: unknown.unknownTechniqueIds.size,
           criticalGaps: criticalGaps.slice(0, 20),
           strongCoverage: strongCoverage.slice(0, 20),
         },

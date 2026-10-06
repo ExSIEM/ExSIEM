@@ -22,6 +22,9 @@
  */
 import { z } from "zod";
 import { isSafeRegex } from "./customParserEngine";
+import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
+import { rejectedRegexConditions } from "./realtimePipeline";
+import { reportTechniqueIds, unknownTechniqueWarning } from "./mitreTechniqueIds";
 
 /** Every operator realtimePipeline.compileRule has a case for. */
 export const ENGINE_OPERATORS = [
@@ -77,6 +80,56 @@ export const refineRuleConditions = (conds: Array<Record<string, unknown>>, ctx:
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: issue.message, path: [issue.index, issue.operator === "regex" || issue.operator === "not_regex" ? "value" : "operator"] });
   }
 };
+
+/**
+ * The 400 body for a rule that uses a catalogued field in a way the engine
+ * cannot evaluate, or a regex the safety gate refuses — or null when it can be
+ * saved. Lived as a 14-line block copied into the create, PATCH and restore
+ * handlers (productionSiem.ts); one place now.
+ */
+export function unsupportedRuleRefusal(conditions: unknown, groupBy?: unknown, uniqueField?: unknown): Record<string, unknown> | null {
+  const badRe = rejectedRegexConditions(conditions);
+  if (badRe.length) {
+    return {
+      error: "Rejected by the regex safety gate",
+      message: `${badRe.map((r) => `condition ${r.index} (${r.field} ${r.operator})`).join(", ")} — a rule with an unusable regex would never match.`,
+      rejectedRegex: badRe,
+    };
+  }
+  const bad = unsupportedRuleFieldUses(conditions, groupBy, uniqueField);
+  if (bad.length) {
+    return {
+      error: "Unsupported field/operator combination",
+      message: `${bad.map((f) => `${f.field} ${f.use}`).join(", ")} — a rule using one would never match.`,
+      unsupported: bad,
+    };
+  }
+  return null;
+}
+
+/**
+ * MITRE ids on the save path: a malformed id (not T#### / T####.###) is a 400;
+ * a well-formed id the shipped library does not know — not even by its parent
+ * technique — is accepted and reported as a warning on the response, because
+ * the library is a curated subset of ATT&CK and a real id outside it is not an
+ * error. The coverage views roll a sub-technique up to its parent, so a known
+ * parent is enough to place the rule.
+ */
+export function techniqueIdRefusal(ids: unknown): Record<string, unknown> | null {
+  const report = reportTechniqueIds(ids);
+  if (!report.invalid.length) return null;
+  return {
+    error: "Invalid MITRE technique id",
+    message: `${report.invalid.join(", ")}: a technique id is T#### or T####.### (e.g. T1110 or T1110.001).`,
+    invalid: report.invalid,
+  };
+}
+
+/** The saved rule's response, with `warnings` when an id is unknown to the library. */
+export function withTechniqueWarnings<T extends Record<string, unknown>>(payload: T, ids: unknown): T & { warnings?: string[] } {
+  const warning = unknownTechniqueWarning(reportTechniqueIds(ids).unknown);
+  return warning ? { ...payload, warnings: [warning] } : payload;
+}
 
 export const CUSTOM_EXPRESSION_REFUSED =
   "Custom Logic expressions are not evaluated by the detection engine; express the rule as conditions (the expression is stored by nothing and fires nothing).";

@@ -147,7 +147,7 @@ import { promises as fsp } from "fs";
 import { unsupportedRuleFieldUses } from "../dataFieldCatalog";
 import { rejectedRegexConditions } from "../realtimePipeline";
 import { mergeRuleLogicPatch, mergeGroupingIntoRuleLogic } from "../correlationRuleLogic";
-import { refineRuleConditions, customExpressionSchema } from "../correlationRuleValidation";
+import { refineRuleConditions, customExpressionSchema, unsupportedRuleRefusal, techniqueIdRefusal, withTechniqueWarnings } from "../correlationRuleValidation";
 import {
   parseMultipleSigmaYaml,
   convertSigmaToCorrelationRule,
@@ -2497,24 +2497,12 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
     // problem — this is the canonical correlation-rule table, so it is the path
     // the rule editor actually writes through.
     {
+      // The refusals the engine's limits dictate (server/correlationRuleValidation.ts),
+      // then the MITRE id shape; an id the library does not know is a warning on the response.
       const d = validation.data as any;
-      const bad = unsupportedRuleFieldUses(
-        d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy, d.uniqueField);
-      const badRe = rejectedRegexConditions(d.conditions?.length ? d.conditions : d.ruleLogic?.conditions);
-      if (badRe.length) {
-        return res.status(400).json({
-          error: "Rejected by the regex safety gate",
-          message: `${badRe.map((r: { index: number; field: string; operator: string }) => `condition ${r.index} (${r.field} ${r.operator})`).join(", ")} — a rule with an unusable regex would never match.`,
-          rejectedRegex: badRe,
-        });
-      }
-      if (bad.length) {
-        return res.status(400).json({
-          error: "Unsupported field/operator combination",
-          message: `${bad.map((f) => `${f.field} ${f.use}`).join(", ")} — a rule using one would never match.`,
-          unsupported: bad,
-        });
-      }
+      const refusal = unsupportedRuleRefusal(d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy, d.uniqueField)
+        ?? techniqueIdRefusal(d.mitreTechniqueIds ?? d.mitreAttackIds);
+      if (refusal) return res.status(400).json(refusal);
     }
 
     const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, groupBy, uniqueField, ...rest } = validation.data as any;
@@ -2573,7 +2561,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
     await recordRuleVersion({ tenantId, ruleId: rule.id, rule, action: "created", actor: actorFromRequest(req) });
 
     CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
-    res.status(201).json(presentCorrelationRule(rule));
+    res.status(201).json(withTechniqueWarnings(presentCorrelationRule(rule), rule.mitreTechniqueIds));
   } catch (error: any) {
     siemLog.error(`Error creating correlation rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create rule" });
@@ -2599,24 +2587,12 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     // problem — this is the canonical correlation-rule table, so it is the path
     // the rule editor actually writes through.
     {
+      // The refusals the engine's limits dictate (server/correlationRuleValidation.ts),
+      // then the MITRE id shape; an id the library does not know is a warning on the response.
       const d = validation.data as any;
-      const bad = unsupportedRuleFieldUses(
-        d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy, d.uniqueField);
-      const badRe = rejectedRegexConditions(d.conditions?.length ? d.conditions : d.ruleLogic?.conditions);
-      if (badRe.length) {
-        return res.status(400).json({
-          error: "Rejected by the regex safety gate",
-          message: `${badRe.map((r: { index: number; field: string; operator: string }) => `condition ${r.index} (${r.field} ${r.operator})`).join(", ")} — a rule with an unusable regex would never match.`,
-          rejectedRegex: badRe,
-        });
-      }
-      if (bad.length) {
-        return res.status(400).json({
-          error: "Unsupported field/operator combination",
-          message: `${bad.map((f) => `${f.field} ${f.use}`).join(", ")} — a rule using one would never match.`,
-          unsupported: bad,
-        });
-      }
+      const refusal = unsupportedRuleRefusal(d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy, d.uniqueField)
+        ?? techniqueIdRefusal(d.mitreTechniqueIds ?? d.mitreAttackIds);
+      if (refusal) return res.status(400).json(refusal);
     }
 
 
@@ -2686,7 +2662,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     await recordRuleVersion({ tenantId, ruleId: rule.id, rule, previousRule: previousRow, action: "updated", actor: actorFromRequest(req) });
 
     CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
-    res.json(presentCorrelationRule(rule));
+    res.json(withTechniqueWarnings(presentCorrelationRule(rule), rule.mitreTechniqueIds));
   } catch (error: any) {
     siemLog.error(`Error updating correlation rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to update rule" });

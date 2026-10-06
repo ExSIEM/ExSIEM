@@ -230,7 +230,13 @@ console.log("\n=== V91-CORRELATION: grouping survives the schema and reaches the
   // 4. The V87-001 guard is reachable at all. It is handed d.groupBy /
   //    d.uniqueField; before the declaration above both were always undefined,
   //    so that half of the guard was unreachable rather than merely unused.
-  ok(/unsupportedRuleFieldUses\(\s*[\s\S]{0,160}d\.groupBy, d\.uniqueField\)/.test(siem),
+  // The create and PATCH handlers now reach the guard through
+  // unsupportedRuleRefusal (server/correlationRuleValidation.ts, one copy of
+  // the refusal block instead of three — tests/mitre-coverage-rolls-up-
+  // subtechniques.test.ts); both fields travel through it unchanged.
+  const crv = read("server/correlationRuleValidation.ts");
+  ok(/unsupportedRuleRefusal\([\s\S]{0,160}d\.groupBy, d\.uniqueField\)/.test(siem)
+     && /unsupportedRuleFieldUses\(conditions, groupBy, uniqueField\)/.test(crv),
     "the V87-001 guard is still handed both fields");
   const cat = read("server/dataFieldCatalog.ts");
   ok(/\[\["groupBy", groupBy\], \["uniqueField", uniqueField\]\]/.test(cat),
