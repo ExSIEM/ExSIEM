@@ -552,9 +552,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // replays every condition in process; the regex still runs against every row
 // in the window, so the guard lives there now.
 {
+  // Moved again: the backtest now compiles through server/ruleEvaluator.ts,
+  // whose regexes go through the ENGINE's safeRegex (shape gate + execution
+  // budget) — the same gate production runs — and the backtest module builds no
+  // RegExp of its own (tests/backtest-tester-and-engine-agree.test.ts).
   const rb = stripComments(read("server/ruleBacktest.ts"));
-  ok(/condRegex = isSafeRegex\(val\) \? new RegExp\(val, "i"\) : null/.test(rb) && /ruleLogic\?\.pattern && isSafeRegex\(ruleLogic\.pattern\)/.test(rb),
-    "ruleBacktest.ts: condition and ruleLogic regexes must pass isSafeRegex before compiling");
+  const ev = stripComments(read("server/ruleEvaluator.ts"));
+  ok(!/new RegExp\(/.test(rb) && /compileRuleBody\(/.test(rb)
+     && /regex: \(c\?\.operator === "regex" \|\| c\?\.operator === "not_regex"\) \? safeRegex\(/.test(ev) && !/new RegExp\(/.test(ev),
+    "ruleBacktest.ts: rule regexes are compiled only through the engine's safeRegex gate (server/ruleEvaluator.ts), never a bare RegExp");
   const rt = stripComments(readRouteSource());
   ok(/backtestCorrelationRule\(tenantId, req\.params\.id, backtestDays\(req\.body\?\.days\)\)/.test(rt) && !/\~\* \$\{val\}/.test(rt),
     "routes.ts: the API backtest delegates to the shared implementation (no first-condition SQL approximation)");
@@ -10470,9 +10476,12 @@ function goCaseWords(src: string, probe: string): string[] {
   const cor = stripComments(read("client/src/pages/correlation-rules.tsx"));
   ok(/CORRELATION_OPERATORS\.map/.test(cor) && /CORRELATION_FIELDS/.test(cor),
     "correlation-rules.tsx: the operator/field pickers render the full shared option lists");
+  // The tester no longer carries an operator switch at all: it sends the rule
+  // body and the lines to POST /api/siem/correlation-rules/test, which runs the
+  // engine's own compiled closure (tests/backtest-tester-and-engine-agree.test.ts).
   const rtd = stripComments(read("client/src/components/RuleTesterDialog.tsx"));
-  ok(/case "starts_with"/.test(rtd) && /case "ends_with"/.test(rtd) && /case "not_equals"/.test(rtd),
-    "RuleTesterDialog.tsx: the client tester evaluates the expanded operator set (matches the engine)");
+  ok(/"\/api\/siem\/correlation-rules\/test", "POST"/.test(rtd) && !/case "starts_with"/.test(rtd) && !/function evalCondition/.test(rtd),
+    "RuleTesterDialog.tsx: the client tester asks the server dry-run (the engine's evaluator) instead of keeping an operator copy");
 }
 
 // ── 737. OTel resource attributes must be searchable, not only stored (Round 363) ──

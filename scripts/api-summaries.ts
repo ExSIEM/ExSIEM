@@ -19,6 +19,12 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "POST /api/siem/correlation-rules/backtest":
+    "Backtest an UNSAVED rule body over the last N days with the production evaluator — matches, simulated firings (window, group, distinct), the span actually covered and whether the replay was truncated",
+  "POST /api/siem/correlation-rules/test":
+    "Dry-run a rule body against pasted raw lines (parsed and normalised as at ingest) or event objects, with the engine's own compiled closure — per-line verdict, per-condition verdicts and what the parser saw",
+  "POST /api/siem/correlation-rules/:id/backtest":
+    "Backtest a saved rule over the last N days with the production evaluator — matches, simulated firings, the span actually covered and whether the replay was truncated",
   "GET /api/siem/correlation-rules/efficacy":
     "Every rule that has fired with its analyst verdicts — false positives, true positives, untriaged and precision — counted from the alert rows and the offenses they were stitched into, noisiest first",
   "POST /api/cases/:id/tuning-proposals":

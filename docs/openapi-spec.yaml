@@ -24780,7 +24780,7 @@ paths:
     post:
       tags:
         - siem
-      summary: Backtest backtest
+      summary: "Backtest a saved rule over the last N days with the production evaluator — matches, simulated firings, the span actually covered and whether the replay was truncated"
       operationId: post_api_siem_correlation_rules_id_backtest
       responses:
         200:
@@ -25095,6 +25095,35 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/siem/correlation-rules/backtest:
+    post:
+      tags:
+        - siem
+      summary: "Backtest an UNSAVED rule body over the last N days with the production evaluator — matches, simulated firings (window, group, distinct), the span actually covered and whether the replay was truncated"
+      operationId: post_api_siem_correlation_rules_backtest
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/siem/correlation-rules/efficacy:
     get:
       tags:
@@ -25191,6 +25220,35 @@ paths:
           description: Not found
         500:
           description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/siem/correlation-rules/test:
+    post:
+      tags:
+        - siem
+      summary: "Dry-run a rule body against pasted raw lines (parsed and normalised as at ingest) or event objects, with the engine's own compiled closure — per-line verdict, per-condition verdicts and what the parser saw"
+      operationId: post_api_siem_correlation_rules_test
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
       security:
         -
           cookieAuth: []

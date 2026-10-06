@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1368.0 · 1173 endpoints · generated from the live route table.
+> Version 2.1368.0 · 1175 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -148,7 +148,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [security-brief](#security-brief) (1)
 - [security-logs](#security-logs) (1)
 - [setup](#setup) (3)
-- [siem](#siem) (120)
+- [siem](#siem) (122)
 - [soar](#soar) (28)
 - [soc](#soc) (23)
 - [soc-metrics](#soc-metrics) (7)
@@ -1731,7 +1731,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `DELETE` | `/api/siem/correlation-rules/:id` | Delete correlation rule by id |
 | `GET` | `/api/siem/correlation-rules/:id` | Get correlation rule by id |
 | `PATCH` | `/api/siem/correlation-rules/:id` | Update correlation rule |
-| `POST` | `/api/siem/correlation-rules/:id/backtest` | Backtest backtest |
+| `POST` | `/api/siem/correlation-rules/:id/backtest` | Backtest a saved rule over the last N days with the production evaluator — matches, simulated firings, the span actually covered and whether the replay was truncated |
 | `GET` | `/api/siem/correlation-rules/:id/sigma` | Get sigma sigma |
 | `GET` | `/api/siem/correlation-rules/:id/stats` | Get stat stat |
 | `POST` | `/api/siem/correlation-rules/:id/suppress` | Suppres suppres |
@@ -1740,10 +1740,12 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/siem/correlation-rules/:id/versions/:version` | Get version by version |
 | `POST` | `/api/siem/correlation-rules/:id/versions/:version/restore` | Restore restore |
 | `POST` | `/api/siem/correlation-rules/ai-generate` | Ai generate ai generate |
+| `POST` | `/api/siem/correlation-rules/backtest` | Backtest an UNSAVED rule body over the last N days with the production evaluator — matches, simulated firings (window, group, distinct), the span actually covered and whether the replay was truncated |
 | `GET` | `/api/siem/correlation-rules/efficacy` | Every rule that has fired with its analyst verdicts — false positives, true positives, untriaged and precision — counted from the alert rows and the offenses they were stitched into, noisiest first |
 | `GET` | `/api/siem/correlation-rules/noisy` | Get noisy noisy |
 | `POST` | `/api/siem/correlation-rules/sigma-export` | Sigma export sigma export |
 | `GET` | `/api/siem/correlation-rules/stats` | Get stat stat |
+| `POST` | `/api/siem/correlation-rules/test` | Dry-run a rule body against pasted raw lines (parsed and normalised as at ingest) or event objects, with the engine's own compiled closure — per-line verdict, per-condition verdicts and what the parser saw |
 | `GET` | `/api/siem/dashboard/summary` | Get summary summary |
 | `GET` | `/api/siem/data-fields` | List data fields |
 | `POST` | `/api/siem/data-fields` | Create data field |

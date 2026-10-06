@@ -28,7 +28,7 @@ import { createChildLogger } from "../logger";
 import { encryptWebhookEndpoint, decryptWebhookEndpoint, requestTenantId } from "../security";
 import { encryptConfigSecrets } from "../integrationRoutes";
 import { isSafeRegex } from "../customParserEngine";
-import { backtestCorrelationRule, backtestDays } from "../ruleBacktest";
+import { registerRuleEvaluationRoutes } from "./ruleEvaluationRoutes";
 import { recordAlertFeedback, correlationRuleStats, correlationRuleEfficacy } from "../alertFeedback";
 import { asyncHandler } from "../lib/asyncHandler";
 import { isValidIp } from "../activeResponse";
@@ -3014,19 +3014,10 @@ router.post("/correlation-rules/:id/versions/:version/restore", isAuthenticated,
   }
 });
 
-router.post("/correlation-rules/:id/backtest", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = requestTenantId(req);
-    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    // Shared with /api/correlation-rules/:id/backtest (server/ruleBacktest.ts).
-    const result = await backtestCorrelationRule(tenantId, req.params.id, backtestDays(req.body?.days));
-    if (!result) return res.status(404).json({ error: "Correlation rule not found" });
-    res.json(result);
-  } catch (error: any) {
-    siemLog.error(`Error running correlation rule backtest: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Correlation rule backtest failed" });
-  }
-});
+// Backtest (saved or unsaved rule) and the dry-run tester, on the production
+// evaluator — server/routes/ruleEvaluationRoutes.ts. Registered here so the
+// saved-rule backtest keeps its place in the route order.
+registerRuleEvaluationRoutes(router);
 
 // ===== MITRE ATT&CK REFERENCE =====
 

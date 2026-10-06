@@ -27,11 +27,9 @@ import {
   Edit,
   RefreshCw,
   Loader2,
-  Shield,
   AlertTriangle,
   CheckCircle,
   XCircle,
-  Zap,
   Sparkles,
   Brain,
   Code,
@@ -51,7 +49,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
-import { RuleTesterDialog } from "@/components/RuleTesterDialog";
+import { RuleTesterDialog, type TestableRule } from "@/components/RuleTesterDialog";
 import { RoleGuard } from "@/components/RoleGuard";
 
 interface CorrelationRule {
@@ -254,7 +252,8 @@ export default function CorrelationRules() {
   const [logicMode, setLogicMode] = useState<'visual' | 'custom'>('visual');
   const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
   const [copiedExample, setCopiedExample] = useState<string | null>(null);
-  const [testRule, setTestRule] = useState<CorrelationRule | null>(null);
+  // A saved rule row, or the editor's unsaved body (see formRuleBody below).
+  const [testRule, setTestRule] = useState<TestableRule | null>(null);
   const [historyRule, setHistoryRule] = useState<CorrelationRule | null>(null);
   const [formData, setFormData] = useState({
     name: "",
@@ -485,26 +484,50 @@ export default function CorrelationRules() {
     }
   });
 
-  // Backtest the rule against past N days of logs without firing alerts.
-  // Returns matching event count + sample matches + a recommendation.
-  // Content devs use this before enabling a new rule for live traffic.
+  // Backtest a rule against the past N days of logs without firing alerts. A
+  // saved rule goes by id; the editor's unsaved body goes as-is — both run the
+  // production evaluator on the server (server/ruleEvaluator.ts), so what this
+  // reports is what the engine would have done. The window is the analyst's
+  // choice; it used to be a hard-coded 7 days.
   const [backtestResult, setBacktestResult] = useState<any | null>(null);
   const [backtestOpen, setBacktestOpen] = useState(false);
+  const [backtestDays, setBacktestDays] = useState(7);
+  const [lastBacktestTarget, setLastBacktestTarget] = useState<{ ruleId?: string; body?: Record<string, unknown> } | null>(null);
   const backtestMutation = useMutation({
-    mutationFn: async (ruleId: string) =>
-      apiJson(`/api/siem/correlation-rules/${ruleId}/backtest`, "POST", { days: 7 }),
-    onSuccess: (data: any) => {
+    mutationFn: async ({ ruleId, body, days }: { ruleId?: string; body?: Record<string, unknown>; days: number }) =>
+      ruleId
+        ? apiJson(`/api/siem/correlation-rules/${ruleId}/backtest`, "POST", { days })
+        : apiJson(`/api/siem/correlation-rules/backtest`, "POST", { rule: body, days }),
+    onSuccess: (data: any, vars) => {
       setBacktestResult(data);
+      setLastBacktestTarget({ ruleId: vars.ruleId, body: vars.body });
       setBacktestOpen(true);
       toast({
-        title: `Backtest: ${data?.matchingEvents ?? 0} match(es) over ${data?.period ?? "?"}`,
-        description: data?.recommendation || `${data?.wouldHaveFired ?? 0} alert(s) would have fired.`,
+        title: `Backtest: ${data?.matchingEvents ?? 0} match(es), ${data?.wouldHaveFired ?? 0} firing(s) over ${data?.period ?? "?"}`,
+        description: data?.truncated
+          ? `Only the newest ${data?.totalEvents?.toLocaleString?.() ?? data?.totalEvents} events were replayed — see the covered span.`
+          : (data?.recommendation || `${data?.wouldHaveFired ?? 0} alert(s) would have fired.`),
       });
     },
     onError: (error: any) => {
       toast({ title: "Backtest failed", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });
+  // The editor's current body in the shape the evaluator compiles (the same
+  // shape createMutation/updateMutation persist), so an unsaved rule can be
+  // tested and backtested before it exists.
+  const formRuleBody = (): Record<string, unknown> => {
+    const conditions = stripConditionKeys(formData.ruleLogic?.conditions ?? []);
+    return {
+      id: selectedRule?.id ?? null,
+      name: formData.name || "unsaved rule",
+      conditions,
+      ruleLogic: { ...formData.ruleLogic, conditions },
+      timeWindowMinutes: formData.ruleLogic?.timeWindow,
+      severity: formData.severity,
+    };
+  };
+  const BACKTEST_WINDOWS = [1, 3, 7, 14, 30, 90];
 
   const applyAIGeneratedRule = () => {
     if (aiGeneratedRule) {
@@ -697,6 +720,21 @@ export default function CorrelationRules() {
                   data-testid="input-search"
                 />
               </div>
+              <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+                <History className="h-3.5 w-3.5" />
+                <Label htmlFor="backtest-days" className="text-xs font-normal">Backtest window</Label>
+                <Select value={String(backtestDays)} onValueChange={(v) => setBacktestDays(Number(v))}>
+                  <SelectTrigger id="backtest-days" className="h-7 w-28 text-xs" data-testid="select-backtest-days">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {BACKTEST_WINDOWS.map((d) => (
+                      <SelectItem key={d} value={String(d)}>{d === 1 ? "1 day" : `${d} days`}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <span>— the span each row's backtest replays, using the production evaluator</span>
+              </div>
             </CardContent>
           </Card>
 
@@ -828,12 +866,12 @@ export default function CorrelationRules() {
                             size="sm"
                             variant="ghost"
                             className="text-purple-500 hover:text-purple-700"
-                            onClick={() => backtestMutation.mutate(rule.id)}
-                            disabled={backtestMutation.isPending && backtestMutation.variables === rule.id}
-                            title="Backtest against last 7 days of logs — see how many alerts this rule would have produced"
+                            onClick={() => backtestMutation.mutate({ ruleId: rule.id, days: backtestDays })}
+                            disabled={backtestMutation.isPending && backtestMutation.variables?.ruleId === rule.id}
+                            title={`Backtest against the last ${backtestDays} day(s) of logs with the production evaluator — how many alerts this rule would have produced`}
                             data-testid={`btn-backtest-${rule.id}`}
                           >
-                            {backtestMutation.isPending && backtestMutation.variables === rule.id ? (
+                            {backtestMutation.isPending && backtestMutation.variables?.ruleId === rule.id ? (
                               <Loader2 className="h-4 w-4 animate-spin" />
                             ) : (
                               <History className="h-4 w-4" />
@@ -1284,7 +1322,36 @@ export default function CorrelationRules() {
               <Label>Enable Rule</Label>
             </div>
           </div>
-          <DialogFooter>
+          <DialogFooter className="sm:justify-between">
+            {/* The body on screen can be tested and backtested before it is
+                saved: both run the production evaluator on the server. */}
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                onClick={() => setTestRule({ ...formRuleBody(), mitreAttackIds: formData.mitreAttackIds.split(",").map((s) => s.trim()).filter(Boolean) } as any)}
+                disabled={!(formData.ruleLogic?.conditions ?? []).length}
+                data-testid="btn-test-unsaved-rule"
+                title="Paste log lines and see the engine's verdict on this rule as it is on screen"
+              >
+                <FlaskConical className="h-4 w-4 mr-2" />
+                Test
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => backtestMutation.mutate({ body: formRuleBody(), days: backtestDays })}
+                disabled={backtestMutation.isPending || !(formData.ruleLogic?.conditions ?? []).length}
+                data-testid="btn-backtest-unsaved-rule"
+                title={`Replay the last ${backtestDays} day(s) of this tenant's logs through this rule as it is on screen`}
+              >
+                {backtestMutation.isPending && !backtestMutation.variables?.ruleId ? (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                ) : (
+                  <History className="h-4 w-4 mr-2" />
+                )}
+                Backtest {backtestDays}d
+              </Button>
+            </div>
+            <div className="flex gap-2">
             <Button variant="outline" onClick={() => {
               setIsCreateOpen(false);
               setSelectedRule(null);
@@ -1308,6 +1375,7 @@ export default function CorrelationRules() {
               )}
               {selectedRule ? 'Update Rule' : 'Create Rule'}
             </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1487,11 +1555,11 @@ export default function CorrelationRules() {
         onClose={() => setTestRule(null)}
       />
 
-      {/* Backtest result viewer — shows how many alerts this rule would have
-          produced against the last 7 days of logs, with sample matches and
-          a tuning recommendation. */}
+      {/* Backtest result viewer — how many alerts this rule would have
+          produced over the chosen window, the span the replay actually
+          covered, the simulated firings and a tuning recommendation. */}
       <Dialog open={backtestOpen} onOpenChange={setBacktestOpen}>
-        <DialogContent className="max-w-3xl">
+        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               Backtest — {backtestResult?.ruleName ?? ""}
@@ -1499,6 +1567,43 @@ export default function CorrelationRules() {
           </DialogHeader>
           {backtestResult && (
             <div className="space-y-3 text-sm">
+              {backtestResult.truncated && (
+                <div className="rounded border-l-4 border-amber-500 bg-amber-500/10 p-2 text-xs" data-testid="backtest-truncated">
+                  <AlertTriangle className="inline h-3.5 w-3.5 mr-1 text-amber-600" />
+                  Truncated: only the newest {backtestResult.totalEvents?.toLocaleString?.() ?? backtestResult.totalEvents} events were replayed,
+                  so this covers {new Date(backtestResult.coveredFrom).toLocaleString()} → {new Date(backtestResult.coveredTo).toLocaleString()}
+                  {" "}({backtestResult.coveredDays} of the {backtestResult.period} requested). Per-day figures use the covered span.
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="backtest-covered-span">
+                <span>
+                  Covered {new Date(backtestResult.coveredFrom).toLocaleString()} → {new Date(backtestResult.coveredTo).toLocaleString()} ({backtestResult.coveredDays} day{backtestResult.coveredDays === 1 ? "" : "s"})
+                  {" · "}threshold {backtestResult.threshold} in {backtestResult.timeWindowMinutes}m
+                  {backtestResult.groupBy ? ` per ${backtestResult.groupBy}` : ""}
+                  {backtestResult.uniqueField ? ` across distinct ${backtestResult.uniqueField}` : ""}
+                </span>
+                <span className="ml-auto flex items-center gap-1">
+                  Re-run over
+                  <Select
+                    value={String(backtestDays)}
+                    onValueChange={(v) => {
+                      const days = Number(v);
+                      setBacktestDays(days);
+                      if (lastBacktestTarget) backtestMutation.mutate({ ...lastBacktestTarget, days });
+                    }}
+                  >
+                    <SelectTrigger className="h-7 w-24 text-xs" data-testid="select-backtest-rerun-days">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {BACKTEST_WINDOWS.map((d) => (
+                        <SelectItem key={d} value={String(d)}>{d === 1 ? "1 day" : `${d} days`}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {backtestMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                </span>
+              </div>
               <div className="grid grid-cols-4 gap-2 text-xs">
                 <div className="rounded border p-2 text-center">
                   <div className="text-muted-foreground">Period</div>
@@ -1520,6 +1625,22 @@ export default function CorrelationRules() {
               {backtestResult.recommendation && (
                 <div className="rounded border-l-4 border-blue-500 bg-blue-500/10 p-2 text-xs">
                   💡 {backtestResult.recommendation}
+                </div>
+              )}
+              {backtestResult.firings?.length > 0 && (
+                <div data-testid="backtest-firings">
+                  <div className="text-xs font-medium text-muted-foreground mb-1">
+                    Simulated firings (first {Math.min(backtestResult.firings.length, 20)} of {backtestResult.wouldHaveFired})
+                  </div>
+                  <div className="space-y-1 max-h-40 overflow-y-auto text-xs">
+                    {backtestResult.firings.map((f: any, i: number) => (
+                      <div key={i} className="rounded border px-2 py-1 flex items-center gap-3">
+                        <span className="font-mono">{new Date(f.at).toLocaleString()}</span>
+                        {f.groupValue && <span className="text-muted-foreground">group <span className="font-mono text-foreground">{f.groupValue}</span></span>}
+                        <span className="ml-auto text-muted-foreground">{f.count} in window</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
               {backtestResult.sampleMatches?.length > 0 && (
