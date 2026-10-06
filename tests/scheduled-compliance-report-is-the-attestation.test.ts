@@ -154,7 +154,11 @@ async function main() {
     ok(/if \(isComplianceSchedule\(sched\)\) \{\s*const framework = normalizeComplianceFramework\(sched\?\.framework\);\s*if \(!framework\) \{\s*throw new ScheduleMisconfigured\(/.test(sched), "the scheduler's type switch renders a compliance schedule or withholds it");
     ok(/return renderComplianceReportPdf\(await buildComplianceReport\(tenantId, framework\), \{ tenantName, generatedBy \}\);/.test(sched), "…with the attestation builder the Compliance page uses");
     ok(/const url = publicUrlFor\(`\/api\/reports\/\$\{\(report as any\)\.id\}\/download\.\$\{fmt\}\$\{framework \? `\?framework=\$\{framework\}` : ""\}`\);/.test(sched), "the artifact's link carries the framework");
-    ok((sched.match(/generateReport\(\{/g) || []).length === 1 && (sched.match(/await renderScheduledPdf\(/g) || []).length === 2, "both run paths still go through the one type switch");
+    // Both paths share executeSchedule, whose renderer dependency defaults to renderScheduledPdf —
+    // one type switch, reached through one call (tests/scheduled-report-run-tells-the-truth.test.ts).
+    ok((sched.match(/generateReport\(\{/g) || []).length === 1 && /render: renderScheduledPdf,/.test(sched) && (sched.match(/await deps\.render\(/g) || []).length === 1
+       && /await executeSchedule\(sched, "cron"\)/.test(sched) && /await executeSchedule\(sched, "on-demand", deps\)/.test(sched),
+      "both run paths still go through the one type switch");
     const dialog = read("client/src/pages/scheduled-reports.tsx");
     ok(!/value="GDPR"/.test(dialog) && !/value="PCI-DSS"/.test(dialog) && !/value="NIST-CSF"/.test(dialog), "the dialog no longer offers GDPR or the hyphenated ids");
     for (const fw of ["SOC2", "HIPAA", "PCI_DSS", "NIST_CSF", "ISO27001"]) ok(new RegExp(`<SelectItem value="${fw}">`).test(dialog), `…and offers ${fw}`);

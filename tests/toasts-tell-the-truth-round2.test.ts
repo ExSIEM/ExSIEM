@@ -104,7 +104,9 @@ async function main() {
       ok(/setTestResult\(\{ ok: res\.ok, ms, status: res\.status \}\);/.test(fed) && !/ok: res\.status < 500/.test(fed), "federated-search: only a 2xx is Connected");
       ok(/testResult\.status === 401 \|\| testResult\.status === 403[\s\S]*?Reachable, but refused/.test(fed) && /testResult\.status === 404[\s\S]*?no ExSIEM health endpoint/.test(fed), "…refused and not-found are named");
       const sched = read("client/src/pages/scheduled-reports.tsx");
-      ok(/title: data\?\.success === false \? "Report did not run" : "Report generated",[\s\S]*?action: data\?\.downloadUrl \? \(\s*<ToastAction altText="Download report"/.test(sched) && !/Report is running now/.test(sched),
+      // A run whose e-mail did not go out answers success:false WITH a downloadUrl; the title
+      // tells that from a run that did not happen (tests/scheduled-report-run-tells-the-truth.test.ts).
+      ok(/title: data\?\.success === false \? \(data\?\.downloadUrl \? "Report generated — not emailed" : "Report did not run"\) : "Report generated",[\s\S]*?action: data\?\.downloadUrl \? \(\s*<ToastAction altText="Download report"/.test(sched) && !/Report is running now/.test(sched),
         "scheduled-reports: Run now reports the outcome and offers the download");
       const ac = read("client/src/pages/attack-chains.tsx");
       ok(/void queryClient\.invalidateQueries\(\{ queryKey: \["\/api\/attack-chains"\] \}\);\s*toast\(\{ title: "Analysis complete", description: `\$\{data\?\.activeChains \?\? 0\} active chain/.test(ac) && !/setTimeout\(\(\) => queryClient\.invalidateQueries/.test(ac),
