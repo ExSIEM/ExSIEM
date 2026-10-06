@@ -32,6 +32,7 @@ import { backtestCorrelationRule, backtestDays } from "../ruleBacktest";
 import { recordAlertFeedback, correlationRuleStats, correlationRuleEfficacy } from "../alertFeedback";
 import { asyncHandler } from "../lib/asyncHandler";
 import { resolveEscalationTarget } from "./alertEscalation";
+import { foldSeverityRows } from "./alertSeverityCounts";
 import { isValidIp } from "../activeResponse";
 import { ALL_AI_SECURITY_RULES, aiRuleCoverage } from "../aiSecurityRules";
 import { batchLogWriter } from "../batchLogWriter";
@@ -4850,7 +4851,8 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
         GROUP BY status
       `).then((r: any) => r.rows ?? []),
       db.execute(sql`
-        SELECT severity, COUNT(*)::int AS n
+        SELECT severity, COUNT(*)::int AS n,
+               COUNT(*) FILTER (WHERE status IN ('new','acknowledged','investigating','escalated'))::int AS active
         FROM alerts WHERE tenant_id = ${tenantId}
         GROUP BY severity
       `).then((r: any) => r.rows ?? []),
@@ -4875,11 +4877,7 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
       const st = String(r.status);
       if (st in byStatus) (byStatus as any)[st] += n;
     }
-    const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, informational: 0 };
-    for (const r of severityRows) {
-      const sev = String(r.severity);
-      if (sev in bySeverity) (bySeverity as any)[sev] += Number(r.n) || 0;
-    }
+    const { bySeverity, active: activeAlerts } = foldSeverityRows(severityRows);
 
     const payload = {
       timestamp: now.toISOString(),
@@ -4889,6 +4887,7 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
         last24Hours: last24h,
         byStatus,
         bySeverity,
+        active: activeAlerts, // not yet settled (new/acknowledged/investigating/escalated), per severity
       },
       correlationRules: { active: Number((activeAgg as any)?.rules) || 0 },
       logIngestion: {

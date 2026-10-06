@@ -450,8 +450,12 @@ export default function SIEMAlerts() {
     () => safeAlerts.filter((a: Alert) => !['resolved', 'closed', 'false_positive'].includes(a?.status || '')),
     [safeAlerts]
   );
+  // Critical AND still active — the same population the metrics route's
+  // `active` block counts, so the tile means one thing before and after the
+  // metrics load. It used to count critical AND new here, then every critical
+  // alert ever once the (all-status) metrics arrived.
   const criticalAlerts = useMemo(
-    () => safeAlerts.filter((a: Alert) => a?.severity === 'critical' && a?.status === 'new'),
+    () => safeAlerts.filter((a: Alert) => a?.severity === 'critical' && !['resolved', 'closed', 'false_positive'].includes(a?.status || '')),
     [safeAlerts]
   );
 
@@ -460,7 +464,11 @@ export default function SIEMAlerts() {
   // "Open"/"Critical" read 0 and "Total" cap at 200. Drive the cards from the
   // unfiltered /metrics/realtime query, falling back to the list while it loads.
   const mAlerts = metrics?.alerts;
-  const kpiCritical = mAlerts?.bySeverity?.critical ?? criticalAlerts.length;
+  // ACTIVE critical alerts (new/acknowledged/investigating/escalated), not
+  // every critical alert the tenant has ever had: bySeverity is grouped over
+  // all statuses and belongs to the all-time pie, not to a "what needs me"
+  // tile.
+  const kpiCritical = mAlerts?.active?.bySeverity?.critical ?? criticalAlerts.length;
   const kpiOpen = mAlerts?.byStatus
     // Include `acknowledged` (a valid open status the list-derived count already
     // treats as open) and coalesce each term — a missing key made the whole sum NaN.
@@ -502,6 +510,7 @@ export default function SIEMAlerts() {
                     <div>
                       <p className="text-sm font-medium text-muted-foreground">Critical Alerts</p>
                       <p className="text-3xl font-bold text-red-600">{kpiCritical}</p>
+                      <p className="text-xs text-muted-foreground" data-testid="critical-alerts-scope">active — not yet resolved or closed</p>
                     </div>
                     <AlertTriangle className="h-8 w-8 text-red-500" />
                   </div>
@@ -524,6 +533,7 @@ export default function SIEMAlerts() {
                     <div>
                       <p className="text-sm font-medium text-muted-foreground">Total Alerts</p>
                       <p className="text-3xl font-bold text-blue-600">{kpiTotal}</p>
+                      <p className="text-xs text-muted-foreground">all time, every status</p>
                     </div>
                     <Shield className="h-8 w-8 text-blue-500" />
                   </div>

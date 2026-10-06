@@ -3203,6 +3203,9 @@ jobs:
       # The alerts page's per-row Escalate sent the label 'security-team' into a users.id foreign key: a 500, every time.
       - name: Escalating an alert names a user the row can hold, or nobody, and refuses a label with 400
         run: npx tsx tests/alert-escalate-reaches-a-user.test.ts
+      # The SIEM Alerts "Critical Alerts" tile read bySeverity.critical, grouped over every status: every critical alert ever.
+      - name: The SIEM Alerts critical tile counts the critical alerts still being worked
+        run: npx tsx tests/alerts-critical-tile-counts-active.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
