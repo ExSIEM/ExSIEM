@@ -25,6 +25,10 @@ export const OVERRIDES: Record<string, string> = {
     "Dry-run a rule body against pasted raw lines (parsed and normalised as at ingest) or event objects, with the engine's own compiled closure — per-line verdict, per-condition verdicts and what the parser saw",
   "POST /api/siem/correlation-rules/:id/backtest":
     "Backtest a saved rule over the last N days with the production evaluator — matches, simulated firings, the span actually covered and whether the replay was truncated",
+  "GET /api/siem/correlation-rules":
+    "The tenant's correlation rules, paginated, with each rule's efficacy (fired, open alerts, false/true positives, precision, last fired) joined in; sort=fired|lastFired|precision|falsePositives|name|created, order, severity, enabled, mitre (a base technique matches its sub-techniques), search over name, description and technique ids",
+  "GET /api/siem/alerts":
+    "The tenant's alerts, paginated and filtered by severity, status, search and ruleId; each row names the correlation rule that produced it (ruleName, ruleId, ruleDeleted when the rule is gone but restorable)",
   "GET /api/siem/correlation-rules/efficacy":
     "Every rule that has fired with its analyst verdicts — false positives, true positives, untriaged and precision — counted from the alert rows and the offenses they were stitched into, noisiest first",
   "POST /api/cases/:id/tuning-proposals":

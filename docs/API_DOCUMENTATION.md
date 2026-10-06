@@ -1702,7 +1702,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/siem/ai-task-types` | List ai task types |
 | `GET` | `/api/siem/ai-token-budget` | List ai token budgets |
 | `PUT` | `/api/siem/ai-token-budget` | Update ai token budget |
-| `GET` | `/api/siem/alerts` | List alerts |
+| `GET` | `/api/siem/alerts` | The tenant's alerts, paginated and filtered by severity, status, search and ruleId; each row names the correlation rule that produced it (ruleName, ruleId, ruleDeleted when the rule is gone but restorable) |
 | `POST` | `/api/siem/alerts` | Create alert |
 | `GET` | `/api/siem/alerts/:id` | Get alert by id |
 | `PATCH` | `/api/siem/alerts/:id` | Update alert |
@@ -1726,7 +1726,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/siem/compliance-reports/from-template` | From template from template |
 | `GET` | `/api/siem/compliance/coverage-matrix` | Get coverage matrix coverage matrix |
 | `POST` | `/api/siem/compliance/report` | Report report |
-| `GET` | `/api/siem/correlation-rules` | List correlation rules |
+| `GET` | `/api/siem/correlation-rules` | The tenant's correlation rules, paginated, with each rule's efficacy (fired, open alerts, false/true positives, precision, last fired) joined in; sort=fired|lastFired|precision|falsePositives|name|created, order, severity, enabled, mitre (a base technique matches its sub-techniques), search over name, description and technique ids |
 | `POST` | `/api/siem/correlation-rules` | Create correlation rule |
 | `DELETE` | `/api/siem/correlation-rules/:id` | Delete correlation rule by id |
 | `GET` | `/api/siem/correlation-rules/:id` | Get correlation rule by id |

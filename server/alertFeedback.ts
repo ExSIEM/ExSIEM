@@ -10,7 +10,7 @@
  * to submit. Both routes now call this; both stats routes return the same object.
  */
 import { db } from "./db";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { creditAnalystAction } from "./socGamificationRoutes";
 
 export interface AlertFeedbackInput {
@@ -136,16 +136,28 @@ export interface RuleEfficacyRow {
   precision: number | null;
 }
 
-export async function correlationRuleEfficacy(tenantId: string, limit = 100): Promise<RuleEfficacyRow[]> {
-  // COALESCE(…, false): an alert with no offense (o.* NULL) or no feedback
-  // makes the OR chain NULL, not false, and `NOT NULL AND <tp>` is NULL — so
-  // without it a plain resolved alert never counted as a true positive.
+/**
+ * What counts as a verdict on an alert row `a` LEFT-joined to its offense `o`.
+ * The one definition the Noisiest card (correlationRuleEfficacy) and the rules
+ * list's per-row efficacy (server/correlationRuleList.ts) both rank by, so the
+ * two cannot disagree about what a false positive is.
+ *
+ * COALESCE(…, false): an alert with no offense (o.* NULL) or no feedback
+ * makes the OR chain NULL, not false, and `NOT NULL AND <tp>` is NULL — so
+ * without it a plain resolved alert never counted as a true positive.
+ */
+export function alertVerdictSql(): { isFp: SQL; isTp: SQL } {
   const isFp = sql`COALESCE(a.status = 'false_positive'
       OR (a.metadata->'feedback'->>'isFalsePositive')::boolean = true
       OR o.status = 'false_positive', false)`;
   const isTp = sql`COALESCE(a.status IN ('resolved', 'closed')
       OR a.metadata->'feedback' IS NOT NULL
       OR o.status IN ('resolved', 'closed'), false)`;
+  return { isFp, isTp };
+}
+
+export async function correlationRuleEfficacy(tenantId: string, limit = 100): Promise<RuleEfficacyRow[]> {
+  const { isFp, isTp } = alertVerdictSql();
   const res: any = await db.execute(sql`
     SELECT r.id, r.name, r.is_enabled, r.output_severity,
            COUNT(a.id)::int AS fired,

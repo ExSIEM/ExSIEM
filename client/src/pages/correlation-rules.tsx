@@ -59,7 +59,27 @@ interface CorrelationRule {
   createdBy?: string;
   createdAt: string;
   updatedAt?: string;
+  // Joined server-side by GET /api/siem/correlation-rules (server/correlationRuleList.ts):
+  // the verdicts on the alerts this rule produced, on every row, however many rules there are.
+  fired: number;
+  openAlerts: number;
+  last7d: number;
+  lastFired: string | null;
+  falsePositives: number;
+  truePositives: number;
+  untriaged: number;
+  /** TP / (TP + FP), 0..1, or null with no verdict yet. */
+  precision: number | null;
 }
+
+const RULE_SORTS = [
+  { value: "created", label: "Newest first" },
+  { value: "fired", label: "Most fired" },
+  { value: "lastFired", label: "Last fired" },
+  { value: "falsePositives", label: "Most false positives" },
+  { value: "precision", label: "Lowest precision" },
+  { value: "name", label: "Name" },
+] as const;
 
 /** One row of GET /api/siem/correlation-rules/efficacy. */
 interface RuleEfficacy {
@@ -182,6 +202,10 @@ export default function CorrelationRules() {
   // param (offenses.tsx, cases.tsx, log-search.tsx) already uses it.
   const searchString = useSearch();
   const initialMitre = new URLSearchParams(searchString).get("mitre") ?? "";
+  // ?rule=<id> — the round trip from an alert: open that rule's editor and
+  // highlight its row if it is on the page.
+  const initialRuleId = new URLSearchParams(searchString).get("rule") ?? "";
+  const [highlightedRuleId, setHighlightedRuleId] = useState<string>("");
 
   useEffect(() => {
     if (initialMitre) {
@@ -196,19 +220,37 @@ export default function CorrelationRules() {
   const PAGE_SIZE = 100;
   const [page, setPage] = useState(0);
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  // Sort and filters are applied by the server (the list is paginated there),
+  // so ranking by fired / precision covers every rule, not the page in hand.
+  const [sortBy, setSortBy] = useState<(typeof RULE_SORTS)[number]["value"]>("created");
+  const [severityFilter, setSeverityFilter] = useState("all");
+  const [enabledFilter, setEnabledFilter] = useState<"all" | "true" | "false">("all");
+  const [mitreFilter, setMitreFilter] = useState("");
   useEffect(() => {
     const t = setTimeout(() => { setDebouncedSearch(searchQuery.trim()); setPage(0); }, 300);
     return () => clearTimeout(t);
   }, [searchQuery]);
+  useEffect(() => { setPage(0); }, [sortBy, severityFilter, enabledFilter, mitreFilter]);
 
   const { data: rulesResp, isLoading, isError: rulesError } = useQuery<{ rules: CorrelationRule[]; total: number }>({
-    queryKey: ['/api/siem/correlation-rules', page, debouncedSearch],
+    queryKey: ['/api/siem/correlation-rules', page, debouncedSearch, sortBy, severityFilter, enabledFilter, mitreFilter],
     queryFn: () => {
-      const qs = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) });
+      const qs = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE), sort: sortBy });
       if (debouncedSearch) qs.set('search', debouncedSearch);
+      if (severityFilter !== "all") qs.set('severity', severityFilter);
+      if (enabledFilter !== "all") qs.set('enabled', enabledFilter);
+      if (mitreFilter.trim()) qs.set('mitre', mitreFilter.trim());
       return apiJson(`/api/siem/correlation-rules?${qs.toString()}`);
     },
     placeholderData: (prev) => prev, // keep the current page visible while the next loads
+  });
+
+  // The rule a deep link names, fetched on its own so it opens even when it is
+  // not on the current page.
+  const { data: linkedRule } = useQuery<CorrelationRule>({
+    queryKey: ['/api/siem/correlation-rules', 'linked', initialRuleId],
+    queryFn: () => apiJson(`/api/siem/correlation-rules/${initialRuleId}`),
+    enabled: !!initialRuleId,
   });
   const rules: CorrelationRule[] = rulesResp?.rules ?? [];
   const totalRules = rulesResp?.total ?? 0;
@@ -226,11 +268,6 @@ export default function CorrelationRules() {
     queryKey: ['/api/siem/correlation-rules/efficacy'],
     staleTime: 0,
   });
-  const efficacyById = useMemo(() => {
-    const m = new Map<string, RuleEfficacy>();
-    for (const r of efficacyResp?.rules ?? []) m.set(r.ruleId, r);
-    return m;
-  }, [efficacyResp]);
   const noisiest = useMemo(
     () => (efficacyResp?.rules ?? []).filter((r) => r.falsePositives > 0).slice(0, 5),
     [efficacyResp],
@@ -484,6 +521,41 @@ export default function CorrelationRules() {
   const safeRules = Array.isArray(rules) ? rules : [];
   const activeRules = safeRules.filter((r: CorrelationRule) => r?.isEnabled).length;
 
+  // One way to open the editor on a rule: the row's Edit button and the ?rule= link both use it.
+  const openEditor = (rule: CorrelationRule) => {
+    setSelectedRule(rule);
+    const ruleLogicData = rule.ruleLogic || { conditions: [], timeWindow: 5, threshold: 1, customExpression: "" };
+    // Prefer top-level conditions over ruleLogic.conditions
+    const existingConditions =
+      (rule.conditions?.length ? rule.conditions : null) ??
+      (ruleLogicData.conditions?.length ? ruleLogicData.conditions : null) ??
+      [newCondition()];
+    setFormData({
+      name: rule.name,
+      description: rule.description || "",
+      severity: rule.severity,
+      category: rule.category,
+      mitreAttackIds: rule.mitreAttackIds?.join(', ') || "",
+      ruleLogic: {
+        ...ruleLogicData,
+        conditions: withConditionKeys(existingConditions),
+        // Always "" on save: the server refuses a non-empty one, and a
+        // legacy expression is inert anyway (notice below).
+        customExpression: ""
+      },
+      isEnabled: rule.isEnabled
+    });
+    setLegacyExpression(String(ruleLogicData.customExpression ?? "").trim());
+  };
+  useEffect(() => {
+    if (!linkedRule) return;
+    openEditor(linkedRule);
+    setHighlightedRuleId(linkedRule.id);
+    // Scroll the row into view when it is on this page; a later page keeps the editor only.
+    setTimeout(() => document.querySelector(`[data-testid="rule-row-${linkedRule.id}"]`)?.scrollIntoView({ block: "center" }), 50);
+    // Keyed on the fetched rule alone: openEditor reads only the rule passed to it.
+  }, [linkedRule]);
+
   return (
     <RoleGuard minimum="content_developer" fallback="page">
     <div>
@@ -610,6 +682,47 @@ export default function CorrelationRules() {
                   data-testid="input-search"
                 />
               </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2" data-testid="rules-list-controls">
+                <Select value={sortBy} onValueChange={(v) => setSortBy(v as (typeof RULE_SORTS)[number]["value"])}>
+                  <SelectTrigger className="h-8 w-48 text-xs" data-testid="select-rules-sort" aria-label="Sort rules">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {RULE_SORTS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <Select value={severityFilter} onValueChange={setSeverityFilter}>
+                  <SelectTrigger className="h-8 w-36 text-xs" data-testid="select-rules-severity" aria-label="Filter by severity">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All severities</SelectItem>
+                    <SelectItem value="critical">Critical</SelectItem>
+                    <SelectItem value="high">High</SelectItem>
+                    <SelectItem value="medium">Medium</SelectItem>
+                    <SelectItem value="low">Low</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Select value={enabledFilter} onValueChange={(v) => setEnabledFilter(v as "all" | "true" | "false")}>
+                  <SelectTrigger className="h-8 w-36 text-xs" data-testid="select-rules-enabled" aria-label="Filter by state">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Enabled and disabled</SelectItem>
+                    <SelectItem value="true">Enabled only</SelectItem>
+                    <SelectItem value="false">Disabled only</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Input
+                  value={mitreFilter}
+                  onChange={(e) => setMitreFilter(e.target.value)}
+                  placeholder="Technique, e.g. T1110"
+                  className="h-8 w-44 text-xs font-mono"
+                  data-testid="input-rules-mitre"
+                  aria-label="Filter by MITRE technique"
+                  title="A base technique also matches its sub-techniques; the search box matches technique ids too"
+                />
+              </div>
               <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
                 <History className="h-3.5 w-3.5" />
                 <Label htmlFor="backtest-days" className="text-xs font-normal">Backtest window</Label>
@@ -657,7 +770,7 @@ export default function CorrelationRules() {
                   {rules.map((rule: CorrelationRule) => (
                     <div
                       key={rule.id}
-                      className="border rounded-lg p-4 hover:bg-muted/50 transition-colors"
+                      className={`border rounded-lg p-4 hover:bg-muted/50 transition-colors${highlightedRuleId === rule.id ? " ring-2 ring-primary" : ""}`}
                       data-testid={`rule-row-${rule.id}`}
                     >
                       <div className="flex items-start justify-between">
@@ -689,12 +802,22 @@ export default function CorrelationRules() {
                               </span>
                             )}
                             <span>Matches: {rule.matchCount || 0}</span>
-                            {efficacyById.get(rule.id) && (
-                              <span data-testid={`rule-efficacy-${rule.id}`} title="Analyst verdicts on this rule's alerts and the offenses they were stitched into">
-                                False positives: {efficacyById.get(rule.id)!.falsePositives} · Precision: {pct(efficacyById.get(rule.id)!.precision)}
-                              </span>
+                            <span data-testid={`rule-efficacy-${rule.id}`} title="Analyst verdicts on this rule's alerts and the offenses they were stitched into — joined on every row by the list">
+                              Fired: {rule.fired ?? 0} · False positives: {rule.falsePositives ?? 0} · Precision: {pct(rule.precision)}
+                            </span>
+                            {(rule.fired ?? 0) > 0 && (
+                              <Link
+                                href={`/siem-alerts?ruleId=${rule.id}`}
+                                className="text-primary underline-offset-2 hover:underline"
+                                data-testid={`link-rule-alerts-${rule.id}`}
+                                title="The alerts this rule produced, on the SIEM Alerts page"
+                              >
+                                Recent alerts ({rule.openAlerts ?? 0} open)
+                              </Link>
                             )}
-                            {rule.lastTriggered && !isNaN(new Date(rule.lastTriggered).getTime()) && (
+                            {rule.lastFired && !isNaN(new Date(rule.lastFired).getTime()) ? (
+                              <span>Last fired: {new Date(rule.lastFired).toLocaleString()}</span>
+                            ) : rule.lastTriggered && !isNaN(new Date(rule.lastTriggered).getTime()) && (
                               <span>Last triggered: {new Date(rule.lastTriggered).toLocaleString()}</span>
                             )}
                           </div>
@@ -719,31 +842,7 @@ export default function CorrelationRules() {
                           <Button
                             size="sm"
                             variant="ghost"
-                            onClick={() => {
-                              setSelectedRule(rule);
-                              const ruleLogicData = rule.ruleLogic || { conditions: [], timeWindow: 5, threshold: 1, customExpression: "" };
-                              // Prefer top-level conditions over ruleLogic.conditions
-                              const existingConditions =
-                                (rule.conditions?.length ? rule.conditions : null) ??
-                                (ruleLogicData.conditions?.length ? ruleLogicData.conditions : null) ??
-                                [newCondition()];
-                              setFormData({
-                                name: rule.name,
-                                description: rule.description || "",
-                                severity: rule.severity,
-                                category: rule.category,
-                                mitreAttackIds: rule.mitreAttackIds?.join(', ') || "",
-                                ruleLogic: {
-                                  ...ruleLogicData,
-                                  conditions: withConditionKeys(existingConditions),
-                                  // Always "" on save: the server refuses a non-empty one, and a
-                                  // legacy expression is inert anyway (notice below).
-                                  customExpression: ""
-                                },
-                                isEnabled: rule.isEnabled
-                              });
-                              setLegacyExpression(String(ruleLogicData.customExpression ?? "").trim());
-                            }}
+                            onClick={() => openEditor(rule)}
                             data-testid={`btn-edit-${rule.id}`}
                             aria-label={`Edit ${rule.name}`}
                             title={`Edit ${rule.name}`}
@@ -846,6 +945,22 @@ export default function CorrelationRules() {
           <DialogHeader>
             <DialogTitle>{selectedRule ? 'Edit Rule' : 'Create Correlation Rule'}</DialogTitle>
           </DialogHeader>
+          {selectedRule && (
+            <div className="flex flex-wrap items-center gap-3 rounded border bg-muted/40 px-3 py-2 text-xs" data-testid="editor-efficacy-row">
+              <span className="font-medium">What this rule has done:</span>
+              <span>fired {selectedRule.fired ?? 0}</span>
+              <span>· {selectedRule.falsePositives ?? 0} false positive{(selectedRule.falsePositives ?? 0) === 1 ? "" : "s"}</span>
+              <span>· {selectedRule.truePositives ?? 0} true</span>
+              <span>· precision {pct(selectedRule.precision)}</span>
+              <span>· {selectedRule.untriaged ?? 0} untriaged</span>
+              {selectedRule.lastFired && !isNaN(new Date(selectedRule.lastFired).getTime()) && (
+                <span>· last fired {new Date(selectedRule.lastFired).toLocaleString()}</span>
+              )}
+              <Link href={`/siem-alerts?ruleId=${selectedRule.id}`} className="ml-auto text-primary underline-offset-2 hover:underline" data-testid="link-editor-rule-alerts">
+                Recent alerts ({selectedRule.openAlerts ?? 0} open) →
+              </Link>
+            </div>
+          )}
           <div className="space-y-4">
             <div>
               <Label htmlFor="name">Rule Name</Label>

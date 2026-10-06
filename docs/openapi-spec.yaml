@@ -23901,7 +23901,7 @@ paths:
     get:
       tags:
         - siem
-      summary: List alerts
+      summary: "The tenant's alerts, paginated and filtered by severity, status, search and ruleId; each row names the correlation rule that produced it (ruleName, ruleId, ruleDeleted when the rule is gone but restorable)"
       operationId: get_api_siem_alerts
       responses:
         200:
@@ -24629,7 +24629,7 @@ paths:
     get:
       tags:
         - siem
-      summary: List correlation rules
+      summary: "The tenant's correlation rules, paginated, with each rule's efficacy (fired, open alerts, false/true positives, precision, last fired) joined in; sort=fired|lastFired|precision|falsePositives|name|created, order, severity, enabled, mitre (a base technique matches its sub-techniques), search over name, description and technique ids"
       operationId: get_api_siem_correlation_rules
       responses:
         200:

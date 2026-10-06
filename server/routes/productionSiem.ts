@@ -29,6 +29,9 @@ import { encryptWebhookEndpoint, decryptWebhookEndpoint, requestTenantId } from 
 import { encryptConfigSecrets } from "../integrationRoutes";
 import { isSafeRegex } from "../customParserEngine";
 import { registerRuleEvaluationRoutes } from "./ruleEvaluationRoutes";
+import { registerCorrelationRuleListRoutes } from "./correlationRuleListRoutes";
+import { presentCorrelationRule } from "../correlationRulePresenter";
+import { ruleNameMap, ruleFieldsFor } from "../alertRuleNames";
 import { recordAlertFeedback, correlationRuleStats, correlationRuleEfficacy } from "../alertFeedback";
 import { asyncHandler } from "../lib/asyncHandler";
 import { isValidIp } from "../activeResponse";
@@ -1456,10 +1459,12 @@ router.get("/alerts", isAuthenticated, requireScope("read:alerts"), enforceTenan
     const severity = req.query.severity as string | undefined;
     const status = req.query.status as string | undefined;
     const search = req.query.search as string | undefined;
+    const ruleId = req.query.ruleId as string | undefined;
 
     const conditions: any[] = [eq(alerts.tenantId, tenantId)];
     if (severity && severity !== 'all') conditions.push(eq(alerts.severity, severity as any));
     if (status && status !== 'all') conditions.push(eq(alerts.status, status as any));
+    if (ruleId) conditions.push(eq(alerts.correlationRuleId, ruleId)); // the rule → alerts half of the round trip
     if (search) conditions.push( // title, description, category: what the page's old client-side search matched
       or(
         ilike(alerts.title, `%${escapeLike(String(search))}%`),
@@ -1481,6 +1486,8 @@ router.get("/alerts", isAuthenticated, requireScope("read:alerts"), enforceTenan
     ]);
     const total = Number((countResult as any)[0]?.n ?? 0);
 
+    // The real rule name for every row, resolved with ONE query for the page (server/alertRuleNames.ts).
+    const ruleNames = await ruleNameMap(tenantId, pageResult.map((a: any) => a.correlationRuleId));
     // Transform to include fields the frontend expects
     const enriched = pageResult.map((alert: any) => {
       // Extract IPs from description
@@ -1492,8 +1499,7 @@ router.get("/alerts", isAuthenticated, requireScope("read:alerts"), enforceTenan
         sourceIp: ips[0] || null,
         destinationIp: ips[1] || null,
         source: alert.category || "alert",
-        ruleName: alert.correlationRuleId ? `Rule ${alert.correlationRuleId}` : null,
-        ruleId: alert.correlationRuleId || alert.sourceRuleId,
+        ...ruleFieldsFor(alert, ruleNames),
         mitreAttackId: techniques[0] || null,
         mitreAttackIds: techniques,
       };
@@ -1629,8 +1635,7 @@ router.get("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req: R
       sourceIp: ips[0] || null,
       destinationIp: ips[1] || null,
       source: alert.category || "alert",
-      ruleName: alert.correlationRuleId ? `Rule ${alert.correlationRuleId}` : null,
-      ruleId: alert.correlationRuleId || alert.sourceRuleId,
+      ...ruleFieldsFor(alert, await ruleNameMap(tenantId, [alert.correlationRuleId])),
       mitreAttackId: techniques[0] || null,
       mitreAttackIds: techniques,
     });
@@ -2372,66 +2377,10 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
 
 // ===== CORRELATION RULES =====
 
-router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = requestTenantId(req);
-    if (!tenantId) {
-      return res.status(400).json({ error: "Tenant context required" });
-    }
-    const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 500);
-    const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
-    const search = ((req.query.search as string) || "").trim();
-
-    // Optional case-insensitive search over name/description so the UI can find
-    // rules across the WHOLE set (server-side), not just the current page.
-    const whereClause = search
-      ? and(
-          eq(correlationRules.tenantId, tenantId),
-          or(
-            ilike(correlationRules.name, `%${escapeLike(String(search))}%`),
-            ilike(correlationRules.description, `%${escapeLike(String(search))}%`),
-          ),
-        )
-      : eq(correlationRules.tenantId, tenantId);
-
-    const cache = CacheService.getInstance();
-    const cacheKey = `corrules:${tenantId}:${limit}:${offset}:${search}`;
-    const cached = cache.get<any>('query', cacheKey);
-    if (cached) {
-      // no-store, not max-age. Create, edit, delete and enable/disable all
-      // invalidate ['/api/siem/correlation-rules'], and a browser-cacheable
-      // response makes that invalidation a no-op for as long as the max-age
-      // says: the refetch is answered from the browser's own cache, so a
-      // deleted rule stays on the page under the toast announcing its deletion
-      // (B56-CONFIG-001, the same shape). The SERVER-side CacheService entry
-      // below is untouched, so dropping the browser directive costs no query.
-      res.set("Cache-Control", "no-store");
-      return res.json(cached);
-    }
-
-    // total reflects the (optionally search-filtered) set so the client can paginate
-    const [{ total }] = await db.select({ total: sql<number>`count(*)::int` })
-      .from(correlationRules)
-      .where(whereClause);
-
-    const rules = await db.select().from(correlationRules)
-      .where(whereClause)
-      .orderBy(desc(correlationRules.createdAt))
-      .limit(limit)
-      .offset(offset);
-
-    // Map DB column names to what the frontend expects
-    const enriched = rules.map((rule: any) => presentCorrelationRule(rule));
-
-    const payload = { rules: enriched, total, limit, offset };
-    cache.set('query', cacheKey, payload);
-    res.set("Cache-Control", "no-store");
-    res.json(payload);
-  } catch (error: any) {
-    siemLog.error(`Error fetching correlation rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Failed to fetch rules" });
-  }
-});
+// GET /correlation-rules — paginated, sorted and filtered on the server with
+// each rule's efficacy joined in (server/correlationRuleList.ts). Registered
+// here so it keeps its place in the route order.
+registerCorrelationRuleListRoutes(router);
 
 // Correlation rules stats (total + active counts)
 router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -2527,26 +2476,6 @@ function conflictingGrouping(d: any): string | null {
     if (top !== undefined && nested !== undefined && top !== nested) return k;
   }
   return null;
-}
-
-/**
- * The engine reads grouping and threshold from ruleLogic; the editor and the
- * API's own create contract speak of them at the top level. Every read surface
- * (create, patch, list, get) mirrors them up so a client never has to know
- * which JSON column the engine happens to compile from.
- */
-function presentCorrelationRule(rule: any): any {
-  const rl = (rule?.ruleLogic && typeof rule.ruleLogic === "object") ? rule.ruleLogic : {};
-  return {
-    ...rule,
-    severity: rule.outputSeverity || 'medium',
-    category: rule.outputCategory || 'threat_detection',
-    matchCount: rule.triggerCount || 0,
-    mitreAttackIds: rule.mitreTechniqueIds || [],
-    groupBy: rl.groupBy ?? null,
-    uniqueField: rl.uniqueField ?? null,
-    threshold: Number.isFinite(Number(rl.threshold)) && Number(rl.threshold) >= 1 ? Number(rl.threshold) : 1,
-  };
 }
 
 router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
