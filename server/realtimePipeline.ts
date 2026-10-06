@@ -43,7 +43,7 @@ import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { ClusterRateLimiter } from "./clusterRateLimiter";
-import { getSuppressionRules, shouldSuppress, recordSuppressionHit, buildSuppressionAlert } from "./suppressionEngine";
+import { getSuppressionRules, shouldSuppress, recordSuppressionHit, recordRuleSuppressionHit, buildSuppressionAlert } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { autoCreateCaseForOffense } from "./caseRoutes";
 import { offenseCreationAllowed, aiInsightBroadcastAllowed } from "./offenseStormBreaker";
@@ -3936,9 +3936,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       if (ruleLogic.suppressedUntil) {
         const suppressedUntil = new Date(ruleLogic.suppressedUntil);
         if (suppressedUntil > new Date()) {
-          plog.info("Alert suppressed by rule-level suppression", {
-            ruleId: rule.id, suppressedUntil: suppressedUntil.toISOString(),
-          });
+          recordRuleSuppressionHit(rule.id, tenantId); // counted on the rule, like recordSuppressionHit below
           return;
         }
       }

@@ -27083,6 +27083,42 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+    patch:
+      tags:
+        - siem
+      summary: "Change a suppression rule's expiry (an ISO instant, or null for never), active flag, name, description or reason without recreating it; expiry must be in the future and at most a year out"
+      operationId: patch_api_siem_suppression_rules_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/siem/suppression-rules/suggest:
     post:
       tags:

@@ -6646,9 +6646,10 @@ router.get("/compliance/coverage-matrix", isAuthenticated, requireAnalyst, enfor
 // ===== TASK 3: ALERT SUPPRESSION RULE ENGINE =====
 
 import {
-  getSuppressionRules, createSuppressionRule, deleteSuppressionRule, suggestSuppressionRule,
+  getSuppressionRules, createSuppressionRule, suggestSuppressionRule,
   suggestSuppressionRulesFromHistory, isSuppressionField, SUPPRESSION_ALERT_FIELDS } from "../suppressionEngine";
 import { registerTuningRoutes } from "../tuningRoutes";
+import { registerSuppressionRuleRoutes } from "./suppressionRuleRoutes";
 import { recordSuppressionOrigin } from "../suppressionOrigin";
 registerTuningRoutes(router);   // POST /offenses/:id/tuning-proposals — server/tuningRoutes.ts
 
@@ -6744,17 +6745,10 @@ router.post("/suppression-rules", isAuthenticated, requireContentDev, enforceTen
   }
 });
 
-// DELETE /api/siem/suppression-rules/:id — delete a rule
-router.delete("/suppression-rules/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    await deleteSuppressionRule(req.params.id, tenantId);
-    res.status(204).send();
-  } catch (err: any) {
-    siemLog.error(`Delete suppression rule error: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    res.status(500).json({ error: "Failed to delete suppression rule" });
-  }
-});
+// PATCH (expiry, enable/disable, text) and DELETE /suppression-rules/:id —
+// server/routes/suppressionRuleRoutes.ts, registered here so DELETE keeps its
+// place in the route order.
+registerSuppressionRuleRoutes(router);
 
 // POST /api/siem/suppression-rules/suggest — suggest a suppression rule based on FP history
 router.post("/suppression-rules/suggest", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {

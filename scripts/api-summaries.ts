@@ -29,6 +29,8 @@ export const OVERRIDES: Record<string, string> = {
     "The tenant's correlation rules, paginated, with each rule's efficacy (fired, open alerts, false/true positives, precision, last fired) joined in; sort=fired|lastFired|precision|falsePositives|name|created, order, severity, enabled, mitre (a base technique matches its sub-techniques), search over name, description and technique ids",
   "GET /api/siem/alerts":
     "The tenant's alerts, paginated and filtered by severity, status, search and ruleId; each row names the correlation rule that produced it (ruleName, ruleId, ruleDeleted when the rule is gone but restorable)",
+  "PATCH /api/siem/suppression-rules/:id":
+    "Change a suppression rule's expiry (an ISO instant, or null for never), active flag, name, description or reason without recreating it; expiry must be in the future and at most a year out",
   "GET /api/siem/correlation-rules/efficacy":
     "Every rule that has fired with its analyst verdicts — false positives, true positives, untriaged and precision — counted from the alert rows and the offenses they were stitched into, noisiest first",
   "POST /api/cases/:id/tuning-proposals":

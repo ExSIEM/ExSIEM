@@ -7257,7 +7257,10 @@ and **each one is measured against real history before it exists**:
 The case you are tuning *from* is excluded from that second count — it is always
 hit, so counting it would make every option read "1 affected" and tell you
 nothing. A different live case resting on the same events is counted **and
-named**.
+named**. The rule it creates **expires in 30 days by default** — 7, 90 or
+"permanent" are explicit choices in the dialog — and can be extended, shortened
+or disabled later from Suppression Rules; a tuning made mid-investigation used to
+become a permanent rule without saying so.
 
 Three things it will not do:
 
@@ -8432,7 +8435,7 @@ is honest — and the docs say so in the same words.
 | **Deception** | Honeypot deployment, honey token management, attacker intelligence. Per-trap **Activate / Test / Delete** and per-token **Delete** are scoped to their own row. The attacker-intel summary cards refresh on a honeypot hit, beside the toast that announces it. The **Total Traps and Active Traps cards refresh on a trap edit and a token delete**, not only on create |
 | **Entity Profiling** | Behavioral profiles for hosts, users, and IPs; sighting history. A profile's status buttons are disabled only while that profile's own update is in flight |
 | **SOAR** | Playbook automation, 16 action types, 52 seeded playbooks + 5 builder templates, import/export, real async execution engine; **visual drag-drop canvas builder** with ReactFlow nodes. **Run** on an approval-gated playbook (every AI draft with containment steps is one) now says "queued — awaiting approval, nothing has run yet" instead of "execution has been started"; Run/Approve/Reject are each scoped to the row they were clicked on. The **approval queue sees every waiting run** (`GET /api/soar/executions?status=waiting_approval`) — it used to be filtered out of the newest 500 executions, so a containment run waiting for a human vanished from the queue under newer automated runs until its approval window expired. The **playbook list searches and pages on the server** (`?search` over name, description and category; `?category`, `?enabled`, `?template`; `limit`/`offset` with `X-Total-Count`) — it used to be the newest 200 per tenant searched in the browser, so an older playbook was armed but could not be found, toggled or disabled; and **a run names its playbook** from the server, so a run of a playbook beyond the loaded page no longer reads "Unknown Playbook" |
-| **Suppression Rules** (`/suppression-rules`) | Manage alert suppression with condition builder; false-positive-based auto-suggest |
+| **Suppression Rules** (`/suppression-rules`) | Manage alert suppression with condition builder; false-positive-based auto-suggest. **Every rule can be reviewed:** its status is computed from its expiry (Active · permanent / Expires in … / Expired / Disabled), the table shows when it expires, who created it, its hit count and when it last fired, and each row can be disabled, re-enabled, or given a new expiry (7/30/90 days or never) without being recreated; a new rule defaults to a 30-day expiry (permanent is an explicit 0). A rule-level snooze (Correlation Rules → Snooze) counts the alerts it swallows on the rule itself |
 | **Community Threat Network** | Anonymized threat sharing, community IOC feed, trending threats. **Sync** refreshes "Last synced" and the trending list, not only the feed. The contributions list shows a load error instead of "No contributions yet" when its fetch fails |
 | **Dark Web Monitor** | Monitored domains, leaked-credential breach findings, and dark-web mentions via HIBP/Firefox Monitor, gated by a shared circuit breaker, a per-domain scan cooldown and DNS-ownership verification; **Refresh breach data** now triggers the real manual scan and reports its actual outcome — new breach count on success, the endpoint's own guard reason (circuit open / cooldown / domain not verified) on failure — instead of only re-reading the cache and claiming a check had run |
 | **Compliance** (`/compliance`) | SOC2, HIPAA, PCI-DSS, NIST CSF, ISO27001 — one-click report generation with live DB evidence and CSV export |

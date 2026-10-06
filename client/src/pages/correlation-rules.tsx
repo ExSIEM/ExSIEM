@@ -37,6 +37,7 @@ import {
   Clock,
   RotateCcw,
   FileDown,
+  BellOff,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -369,6 +370,33 @@ export default function CorrelationRules() {
       toast({ title: "Error", description: err?.message || "Failed to update rule.", variant: "destructive" });
     }
   });
+
+  // Rule-level snooze: POST /correlation-rules/:id/suppress stores
+  // suppressedUntil / suppressReason in ruleLogic and the engine skips the
+  // rule until then, counting what it swallowed (ruleLogic.suppressedHits).
+  // The route existed with no caller; this is it.
+  const [snoozeTarget, setSnoozeTarget] = useState<CorrelationRule | null>(null);
+  const [snoozeHours, setSnoozeHours] = useState(24);
+  const [snoozeReason, setSnoozeReason] = useState("");
+  const snoozeMutation = useMutation({
+    mutationFn: async ({ id, hours, reason }: { id: string; hours: number; reason: string }) =>
+      apiJson(`/api/siem/correlation-rules/${id}/suppress`, "POST", { hours, reason }),
+    onSuccess: (data: any) => {
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
+      setSnoozeTarget(null);
+      setSnoozeReason("");
+      toast({ title: "Rule snoozed", description: `No alerts from it until ${new Date(data?.suppressedUntil).toLocaleString()}; the alerts it swallows are counted on the row.` });
+    },
+    onError: (err: any) => {
+      toast({ title: "Snooze failed", description: err?.message || "Could not snooze the rule.", variant: "destructive" });
+    },
+  });
+  const snoozedUntil = (rule: CorrelationRule): Date | null => {
+    const raw = rule.ruleLogic?.suppressedUntil;
+    if (!raw) return null;
+    const d = new Date(raw);
+    return !isNaN(d.getTime()) && d.getTime() > Date.now() ? d : null;
+  };
 
   // The rule whose delete is being confirmed: the dialog says how many alerts
   // it produced and that they stay linked (restorable from version history).
@@ -786,6 +814,12 @@ export default function CorrelationRules() {
                             {!rule.isEnabled && (
                               <Badge variant="secondary">Disabled</Badge>
                             )}
+                            {snoozedUntil(rule) && (
+                              <Badge variant="outline" className="text-amber-600 border-amber-500/50" data-testid={`badge-snoozed-${rule.id}`}
+                                title={`Snoozed: ${rule.ruleLogic?.suppressReason || "no reason given"} — ${rule.ruleLogic?.suppressedHits ?? 0} alert(s) swallowed so far`}>
+                                Snoozed until {snoozedUntil(rule)!.toLocaleString()} · {rule.ruleLogic?.suppressedHits ?? 0} swallowed
+                              </Badge>
+                            )}
                           </div>
                           <p className="text-sm text-muted-foreground mb-2">{rule.description}</p>
                           <div
@@ -883,6 +917,17 @@ export default function CorrelationRules() {
                             title="Export as Sigma YAML"
                           >
                             <FileDown className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-amber-600 hover:text-amber-700"
+                            onClick={() => { setSnoozeTarget(rule); setSnoozeHours(24); setSnoozeReason(""); }}
+                            data-testid={`btn-snooze-${rule.id}`}
+                            aria-label={`Snooze ${rule.name}`}
+                            title="Snooze — the engine skips this rule for a while and counts what it would have alerted on"
+                          >
+                            <BellOff className="h-4 w-4" />
                           </Button>
                           <Button
                             size="sm"
@@ -1476,6 +1521,49 @@ export default function CorrelationRules() {
         onClose={() => setTestRule(null)}
       />
 
+      {/* Snooze: the rule-level suppression, with a reason and a bounded window. */}
+      <Dialog open={!!snoozeTarget} onOpenChange={(o) => { if (!o) setSnoozeTarget(null); }}>
+        <DialogContent className="max-w-md" data-testid="dialog-snooze-rule">
+          <DialogHeader>
+            <DialogTitle>Snooze "{snoozeTarget?.name}"</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <p className="text-muted-foreground">
+              The engine keeps evaluating the rule but creates no alert from it until the snooze ends; every alert it would have
+              created is counted on the row, so the cost of the snooze is visible. Editing the rule does not lift it.
+            </p>
+            <div>
+              <Label htmlFor="snooze-hours">For</Label>
+              <Select value={String(snoozeHours)} onValueChange={(v) => setSnoozeHours(Number(v))}>
+                <SelectTrigger id="snooze-hours" data-testid="select-snooze-hours"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="1">1 hour</SelectItem>
+                  <SelectItem value="4">4 hours</SelectItem>
+                  <SelectItem value="24">24 hours</SelectItem>
+                  <SelectItem value="168">7 days</SelectItem>
+                  <SelectItem value="720">30 days</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label htmlFor="snooze-reason">Why (kept on the rule)</Label>
+              <Input id="snooze-reason" value={snoozeReason} onChange={(e) => setSnoozeReason(e.target.value)} placeholder="e.g. vulnerability scan window until Friday" data-testid="input-snooze-reason" />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSnoozeTarget(null)}>Cancel</Button>
+            <Button
+              onClick={() => snoozeTarget && snoozeMutation.mutate({ id: snoozeTarget.id, hours: snoozeHours, reason: snoozeReason.trim() })}
+              disabled={snoozeMutation.isPending || !snoozeReason.trim()}
+              data-testid="btn-snooze-confirm"
+            >
+              {snoozeMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              Snooze
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Delete confirmation: the cost is stated — how many alerts the rule
           produced and how many are still open — and so is what survives. */}
       <Dialog open={!!deleteTarget} onOpenChange={(o) => { if (!o) setDeleteTarget(null); }}>
@@ -1500,7 +1588,7 @@ export default function CorrelationRules() {
             <Button
               variant="destructive"
               onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
-              disabled={deleteMutation.isPending}
+              disabled={deleteMutation.isPending && deleteMutation.variables === deleteTarget?.id}
               data-testid="btn-delete-rule-confirm"
             >
               {deleteMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
