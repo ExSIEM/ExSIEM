@@ -1878,6 +1878,10 @@ jobs:
       # did.
       - name: Creating, deleting, testing, or editing an integration refreshes its own tiles
         run: npx tsx tests/integrations-stats-invalidation.test.ts
+      # The alerts page received each row's offenseId, assignedTo and correlationRuleId and rendered none;
+      # ruleName was the placeholder "Rule <uuid>" as text; the notes route had no caller.
+      - name: An alert row links to its offense and its rule, names its owner, and shows its history
+        run: npx tsx tests/alert-row-links-its-offense-rule-and-owner.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

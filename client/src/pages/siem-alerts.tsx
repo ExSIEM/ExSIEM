@@ -39,10 +39,11 @@ import {
   ShieldAlert,
   Layers,
 } from "lucide-react";
-import { Link } from "wouter";
+import { Link, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { AlertClusterView } from "@/components/AlertClusterView";
+import { alertRuleLabel, alertRuleHref, alertOffenseHref } from "@/lib/alertLinks";
 
 interface Alert {
   id: string;
@@ -55,6 +56,12 @@ interface Alert {
   destinationIp?: string;
   ruleId?: string;
   ruleName?: string;
+  // The row arrives with these (GET /alerts spreads the whole row); the page
+  // used to render none of them, so an alert's offense, owner and rule were
+  // one page away each.
+  correlationRuleId?: string | null;
+  offenseId?: string | null;
+  assignedTo?: string | null;
   mitreAttackId?: string;
   duplicateCount: number;
   acknowledgedAt?: string;
@@ -70,6 +77,15 @@ interface Alert {
   tenantId: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+/** A row of GET /api/siem/alerts/:id/notes — the alert's own history. */
+interface AlertNote {
+  id: string;
+  noteType: string;
+  content: string;
+  userId?: string | null;
+  createdAt: string;
 }
 
 /** What GET /api/users/assignable returns: id + name + email, nothing else. */
@@ -182,6 +198,18 @@ function AlertAiInvestigateButton({ alert }: { alert: Alert }) {
         </div>
       )}
     </div>
+  );
+}
+/** The alert's rule, as a link to the rules page filtered to it (or the name alone when it has no id). */
+function AlertRuleLink({ alert, fallback }: { alert: Alert; fallback?: string }) {
+  const label = alertRuleLabel(alert);
+  const href = alertRuleHref(alert);
+  if (!label) return fallback ? <span>{fallback}</span> : null;
+  if (!href) return <span>Rule: {label}</span>;
+  return (
+    <Link href={href} className="text-blue-600 hover:underline dark:text-blue-400" title={alert.correlationRuleId ?? alert.ruleId ?? undefined} data-testid={`link-alert-rule-${alert.id}`}>
+      {fallback ? label : `Rule: ${label}`}
+    </Link>
   );
 }
 // ─────────────────────────────────────────────────────────────────────────────
@@ -302,17 +330,25 @@ export default function SIEMAlerts() {
     return () => clearTimeout(t);
   }, [searchQuery]);
 
+  // A rules-page link opens this page as /siem-alerts?ruleId=<correlation rule
+  // id>. The id goes to the server as ?ruleId= and is ALSO applied to the rows
+  // here (correlationRuleId), so the filter is truthful on what is shown even
+  // where the list route does not filter by it yet.
+  const searchString = useSearch();
+  const ruleIdFilter = new URLSearchParams(searchString).get("ruleId")?.trim() ?? "";
+
   const ALERTS_FETCH = 200;
   const alertQueryParams = new URLSearchParams({ limit: String(ALERTS_FETCH) });
   if (severityFilter !== "all") alertQueryParams.set("severity", severityFilter);
   if (statusFilter !== "all") alertQueryParams.set("status", statusFilter);
   if (searchTerm) alertQueryParams.set("search", searchTerm);
+  if (ruleIdFilter) alertQueryParams.set("ruleId", ruleIdFilter);
 
   const {
     data: alertPages, isLoading, isError: alertsError, fetchNextPage, hasNextPage, isFetchingNextPage,
   } = useInfiniteQuery<{ items: Alert[]; total: number }>({
     // Prefix-matches the ['/api/siem/alerts'] invalidations the mutations fire.
-    queryKey: ['/api/siem/alerts', severityFilter, statusFilter, searchTerm],
+    queryKey: ['/api/siem/alerts', severityFilter, statusFilter, searchTerm, ruleIdFilter],
     // Tenant-aware: the raw request omitted X-Selected-Tenant, so the alert list
     // queried the default tenant and missed the selected tenant's alerts entirely.
     queryFn: async ({ pageParam }) => {
@@ -337,6 +373,13 @@ export default function SIEMAlerts() {
   const { data: metrics, isError: metricsError } = useQuery<any>({
     queryKey: ['/api/siem/metrics/realtime'],
     refetchInterval: 30_000,
+  });
+
+  // The open alert's notes — newest first from the route; fetched only while
+  // the details dialog shows that alert.
+  const { data: alertNotes = [] as AlertNote[], isLoading: notesLoading } = useQuery<AlertNote[]>({
+    queryKey: [`/api/siem/alerts/${selectedAlert?.id}/notes`],
+    enabled: isDetailOpen && !!selectedAlert,
   });
 
   const acknowledgeMutation = useMutation({
@@ -428,9 +471,10 @@ export default function SIEMAlerts() {
     return safeAlerts.filter((alert: Alert) => {
       const matchesStatus = statusFilter === "all" || alert?.status === statusFilter;
       const matchesSeverity = severityFilter === "all" || alert?.severity === severityFilter;
-      return matchesStatus && matchesSeverity;
+      const matchesRule = !ruleIdFilter || (alert?.correlationRuleId ?? alert?.ruleId) === ruleIdFilter;
+      return matchesStatus && matchesSeverity && matchesRule;
     });
-  }, [safeAlerts, statusFilter, severityFilter]);
+  }, [safeAlerts, statusFilter, severityFilter, ruleIdFilter]);
 
   // Cap what reaches the DOM. The list fetches limit:200 and mapped every row —
   // each one an expanding card with badges, action buttons, an AI-investigate
@@ -617,6 +661,16 @@ export default function SIEMAlerts() {
               </CardContent>
             </Card>
 
+            {ruleIdFilter && (
+              <div className="mb-4 flex items-center gap-2 rounded-lg border border-purple-300 bg-purple-50 px-3 py-2 text-sm dark:border-purple-800 dark:bg-purple-900/20" data-testid="rule-filter-chip">
+                <Target className="h-4 w-4 text-purple-500" />
+                <span>Showing alerts from rule <span className="font-mono">{ruleIdFilter.slice(0, 8)}…</span></span>
+                <Link href={alertRuleHref({ correlationRuleId: ruleIdFilter }) ?? "/correlation-rules"} className="text-blue-600 hover:underline dark:text-blue-400">open the rule</Link>
+                <div className="flex-1" />
+                <Link href="/siem-alerts" className="text-muted-foreground hover:underline" data-testid="rule-filter-clear">Show all alerts</Link>
+              </div>
+            )}
+
             <Card data-testid="card-alerts-list">
               <CardHeader>
                 <CardTitle>
@@ -741,7 +795,13 @@ export default function SIEMAlerts() {
                                   {alert.createdAt && !isNaN(new Date(alert.createdAt).getTime()) ? new Date(alert.createdAt).toLocaleString() : "—"}
                                 </span>
                                 {alert.source && <span>Source: {alert.source}</span>}
-                                {alert.ruleName && <span>Rule: {alert.ruleName}</span>}
+                                <AlertRuleLink alert={alert} />
+                                {alert.offenseId && (
+                                  <Link href={alertOffenseHref(alert.offenseId)} className="text-blue-600 hover:underline dark:text-blue-400" data-testid={`link-alert-offense-${alert.id}`}>
+                                    Offense #{alert.offenseId.slice(0, 8)}
+                                  </Link>
+                                )}
+                                {alert.assignedTo && <span data-testid={`alert-owner-${alert.id}`}>Owner: {userLabel(alert.assignedTo)}</span>}
                                 {alert.mitreAttackId && <span>MITRE: {alert.mitreAttackId}</span>}
                               </div>
                             </div>
@@ -921,12 +981,39 @@ export default function SIEMAlerts() {
                     }
                   </div>
                   <div><span className="text-muted-foreground">Destination IP:</span> {selectedAlert.destinationIp || 'N/A'}</div>
-                  <div><span className="text-muted-foreground">Rule:</span> {selectedAlert.ruleName || 'N/A'}</div>
+                  <div><span className="text-muted-foreground">Rule:</span> <AlertRuleLink alert={selectedAlert} fallback="N/A" /></div>
                   <div><span className="text-muted-foreground">MITRE ATT&CK:</span> {selectedAlert.mitreAttackId || 'N/A'}</div>
+                  <div>
+                    <span className="text-muted-foreground">Offense:</span>{' '}
+                    {selectedAlert.offenseId
+                      ? <Link href={alertOffenseHref(selectedAlert.offenseId)} className="text-blue-600 hover:underline dark:text-blue-400" data-testid="link-detail-offense">#{selectedAlert.offenseId.slice(0, 8)}</Link>
+                      : 'none'}
+                  </div>
+                  <div><span className="text-muted-foreground">Owner:</span> {userLabel(selectedAlert.assignedTo)}</div>
                   <div><span className="text-muted-foreground">Duplicates:</span> {selectedAlert.duplicateCount}</div>
                   <div><span className="text-muted-foreground">Created:</span> {selectedAlert.createdAt && !isNaN(new Date(selectedAlert.createdAt).getTime()) ? new Date(selectedAlert.createdAt).toLocaleString() : "—"}</div>
                   {selectedAlert.acknowledgedAt && (
                     <div><span className="text-muted-foreground">Acknowledged:</span> {!isNaN(new Date(selectedAlert.acknowledgedAt).getTime()) ? new Date(selectedAlert.acknowledgedAt).toLocaleString() : "—"}</div>
+                  )}
+                </div>
+                {/* The alert's own history: every acknowledge, escalation and
+                    resolution writes a note, and nothing on the page read them. */}
+                <div data-testid="alert-notes">
+                  <h4 className="text-sm font-medium mb-1">History</h4>
+                  {alertNotes.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">{notesLoading ? "Loading…" : "No notes yet."}</p>
+                  ) : (
+                    <ul className="space-y-1 max-h-48 overflow-y-auto text-sm">
+                      {alertNotes.map((n) => (
+                        <li key={n.id} className="flex items-start gap-2" data-testid="alert-note">
+                          <Badge variant="outline" className="shrink-0 text-[10px]">{n.noteType.replace(/_/g, ' ')}</Badge>
+                          <span className="flex-1 min-w-0">{n.content}</span>
+                          <span className="shrink-0 text-xs text-muted-foreground">
+                            {userLabel(n.userId)} · {n.createdAt && !isNaN(new Date(n.createdAt).getTime()) ? new Date(n.createdAt).toLocaleString() : "—"}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
                   )}
                 </div>
                 {/* AI Investigation */}
