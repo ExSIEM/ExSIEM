@@ -82,6 +82,7 @@ import { normalizeComplianceFramework, sendComplianceReport } from "./compliance
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
+import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import { insertUploadedFileSchema, insertReportSchema, insertTenantSchema, insertUserSchema, insertOffenseSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable, planRolloutWaves } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
@@ -557,10 +558,9 @@ async function performAiLogSearch(query: string, filters: {
       // the query stayed unbounded regardless), not by design.
       _bounds.push(filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`);
     }
-    // A pipe-first query (`where …`, `count by …`) has no base of its own:
-    // the window BECOMES its base. The engine used to prepend its own
-    // `last 24h` to such a query before this guard could see it, so the
-    // dropdown never reached it and it always ran over 24 hours.
+    // A pipe-first query (`where …`, `count by …`) has no base of its own: the
+    // window BECOMES its base. The engine used to prepend its own `last 24h` to
+    // such a query before this guard saw it, so the dropdown never reached it.
     if (_bounds.length) exqlQuery = placeInBaseSegment(exqlQuery, _bounds.join(" "));
   }
 
@@ -10701,8 +10701,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!query || typeof query !== "string") {
         return res.status(400).json({ message: "Search query is required" });
       }
-      if (query.length > 2000) {
-        return res.status(400).json({ message: "Search query too long (max 2000 characters)" });
+      if (query.length > EXQL_MAX_QUERY_CHARS) {
+        return res.status(400).json({ message: `Search query too long (max ${EXQL_MAX_QUERY_CHARS} characters)` });
       }
 
       // EXQL-005: SQL-style `SELECT … FROM <source>` with an unknown source.

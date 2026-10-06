@@ -1884,6 +1884,9 @@ jobs:
       # Narrowing built on the Ask AI box, the URL dropped the 90-day range and the custom bounds, Ctrl+Enter was dead, Pause discarded events.
       - name: Narrowing builds on the query that ran, the URL window round-trips, Ctrl+Enter runs, Pause holds the stream
         run: npx tsx tests/log-search-narrows-what-ran.test.ts
+      # Array pivots matched nothing, \" was never unescaped, the validator read one identifier, advice never reached the toast, three length limits disagreed.
+      - name: Every field pivot returns its rows, the validator reads every where leaf, advice reaches the toast, one length limit
+        run: npx tsx tests/exql-where-leaves-and-pivots.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

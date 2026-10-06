@@ -22,6 +22,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { apiJson, apiRequest, getSelectedTenant } from "@/lib/queryClient";
 import { localInputToIso, isoToLocalInput } from "@/lib/dates";
+import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles, Building2, Globe, Paperclip } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -1390,7 +1391,7 @@ export default function LogSearchPage() {
                         setExqlSuggestions([]);
                       }
                     }}
-                    maxLength={8000}
+                    maxLength={EXQL_MAX_QUERY_CHARS}
                     className="min-h-[80px] font-mono text-sm"
                   />
                   {exqlSuggestions.length > 0 && (
@@ -1495,7 +1496,7 @@ export default function LogSearchPage() {
                       handleSearch();
                     }
                   }}
-                  maxLength={8000}
+                  maxLength={EXQL_MAX_QUERY_CHARS}
                   className="min-h-[80px]"
                 />
               
@@ -2302,13 +2303,30 @@ export default function LogSearchPage() {
                       const rows = (searchResults?.logs ?? []).map(log =>
                         COLUMNS.map(c => cell(c.value(log))).join("\t")
                       );
-                      const tsv = [COLUMNS.map(c => c.header).join("\t"), ...rows].join("\n");
+                      // The server hands this page the first 200 rows of the
+                      // match; Total Logs may be tens of thousands. A partial
+                      // file says so — in its name, in a leading comment line
+                      // and in the toast — rather than reading as the whole
+                      // result once it is handed to someone else.
+                      const total = searchResults?.totalCount ?? rows.length;
+                      const partial = total > rows.length;
+                      const note = partial
+                        ? `# Partial export: the ${rows.length.toLocaleString()} rows on screen of ${total.toLocaleString()} matched. Narrow the search, or export every row from ExQL Explorer.`
+                        : null;
+                      const tsv = [...(note ? [note] : []), COLUMNS.map(c => c.header).join("\t"), ...rows].join("\n");
                       const blob = new Blob([tsv], { type: "text/tab-separated-values" });
                       const a = document.createElement("a");
                       a.href = URL.createObjectURL(blob);
-                      a.download = `exsiem-logs-${Date.now()}.tsv`;
+                      a.download = partial ? `exsiem-logs-partial-${rows.length}-of-${total}-${Date.now()}.tsv` : `exsiem-logs-${Date.now()}.tsv`;
                       a.click();
                       URL.revokeObjectURL(a.href);
+                      toast({
+                        title: partial ? "Export is partial" : "Export complete",
+                        description: partial
+                          ? `Exported the ${rows.length.toLocaleString()} rows on screen of ${total.toLocaleString()} matched — narrow the search, or export every row from ExQL Explorer.`
+                          : `Exported ${rows.length.toLocaleString()} row${rows.length === 1 ? "" : "s"}.`,
+                        ...(partial ? { variant: "destructive" as const } : {}),
+                      });
                     }}>
                       <Download className="h-4 w-4 mr-2" />
                       Export Results

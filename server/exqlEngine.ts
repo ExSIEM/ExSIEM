@@ -88,6 +88,9 @@ import { backfillJoinSourceIp } from "./exqlJoinEvidence";
 import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce, applyConcatv, applyReplace } from "./exqlRowTransforms";
 import { pipelineComputedFieldNames } from "./exqlComputedFields";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
+import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
+import { unquoteLiteral, closest, splitPipesSafe } from "./exqlTextHelpers";
+import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -798,7 +801,7 @@ export function queryHasExplicitTimeToken(query: string): boolean {
 const _PARSE_CACHE_MAX = 512;
 const _parseCache = new Map<string, ParsedQuery>();
 
-const _MAX_QUERY_LENGTH = 8_000;
+const _MAX_QUERY_LENGTH = EXQL_MAX_QUERY_CHARS;
 
 // ── Opaque observable protection (B52-EXQL-001) ─────────────────────────────
 // Keyword extraction strips routing words with dozens of \b-anchored global
@@ -2320,11 +2323,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
             const negOp = negated[inner.operator];
             return negOp ? { ...inner, operator: negOp } : inner;
           }
-          const bMatch = clause.match(/^([\w.]+)\s+between\s+(['"]?)([^'"]+?)\2\s+and\s+(['"]?)([^'"]+?)\4$/i);
+          const bMatch = clause.match(/^(@?[\w.]+)\s+between\s+(['"]?)([^'"]+?)\2\s+and\s+(['"]?)([^'"]+?)\4$/i);
           if (bMatch) { const nf = normalizeField(bMatch[1]); return { field: nf, rawField: bMatch[1] !== nf ? bMatch[1] : undefined, operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() }; }
-          const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
+          const nMatch = clause.match(/^(@?[\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
           if (nMatch) { const nf = normalizeField(nMatch[1]); return { field: nf, rawField: nMatch[1] !== nf ? nMatch[1] : undefined, operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" }; }
-          const wMatch = clause.match(/^([\w.]+)\s*(=~|!~|==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in_referenceset|in_referenceset|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
+          const wMatch = clause.match(/^(@?[\w.]+)\s*(=~|!~|==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in_referenceset|in_referenceset|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
           if (wMatch) {
             const nf = normalizeField(wMatch[1]);
             const rawOp = wMatch[2].toLowerCase().replace(/\s+/g, "_");
@@ -2337,7 +2340,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
               rawOp === "like" ? "ilike" :
               rawOp === "not_like" ? "not_ilike" : rawOp
             ) as Filter["operator"];
-            return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: op, value: wMatch[4].trim() };
+            return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: op, value: unquoteLiteral(wMatch[4].trim(), wMatch[3]) };
           }
           // field:value shortcut INSIDE a where clause (V72-AI-001). The AI
           // generator — and any analyst copying base-filter syntax — writes
@@ -2350,10 +2353,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           // Accept the colon form with the same alias map as everything else
           // (src → sourceIp); numeric/IP-shaped values compare exact, text
           // values match contains — the base-filter semantics.
-          const cMatch = clause.match(/^([\w.]+):(?:(['"])(.+?)\2|(\S+))$/);
+          const cMatch = clause.match(/^(@?[\w.]+):(?:(['"])(.+?)\2|(\S+))$/);
           if (cMatch) {
             const nf = normalizeField(cMatch[1]);
-            const val = (cMatch[3] ?? cMatch[4]).trim();
+            const val = cMatch[3] !== undefined ? unquoteLiteral(cMatch[3].trim(), cMatch[2]) : cMatch[4].trim();
             const exactish = /^[0-9.:a-fA-F]+$/.test(val) && /\d/.test(val);
             return { field: nf, rawField: cMatch[1] !== nf ? cMatch[1] : undefined, operator: exactish ? "=" : "contains", value: val };
           }
@@ -2427,7 +2430,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
         // Single between clause — must be checked BEFORE compound AND split because
         // "between N and M" contains the word "and" which would be misidentified as a compound AND
-        const betweenMatch = seg.match(/where\s+([\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
+        const betweenMatch = seg.match(/where\s+(@?[\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
         if (betweenMatch) {
           pipes.push({ type: "where", args: { field: normalizeField(betweenMatch[1]), operator: "between", value: betweenMatch[2].trim(), value2: betweenMatch[3].trim() } });
           break;
@@ -2484,7 +2487,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         }
 
         // Single clause
-        const nullMatch = seg.match(/where\s+([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
+        const nullMatch = seg.match(/where\s+(@?[\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
         if (nullMatch) {
           const op = nullMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null";
           const nf = normalizeField(nullMatch[1]);
@@ -3180,7 +3183,7 @@ function normalizeField(field: string): string {
     action: "action", act: "action",
     hostname: "hostname", host: "hostname", fqdn: "hostname",
     message: "message", msg: "message", log: "message", description: "message",
-    timestamp: "timestamp", time: "timestamp", ts: "timestamp", datetime: "timestamp",
+    timestamp: "timestamp", "@timestamp": "timestamp", time: "timestamp", ts: "timestamp", datetime: "timestamp",
     status: "status", state: "status",
     // `entity` resolves to the real `user` column (mirrors username/account/uname).
     // It previously mapped to "username", which is NOT a column on security_logs —
@@ -3485,7 +3488,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
 
   const t0 = Date.now();
 
-  if (!query || query.trim().length === 0 || query.length > 4000) {
+  if (!query || query.trim().length === 0 || query.length > EXQL_MAX_QUERY_CHARS) {
     return { success: false, query, rows: [], totalCount: 0, executionMs: 0, columns: [], error: "Query too long or empty" };
   }
 
@@ -9740,56 +9743,12 @@ export const KNOWN_PIPE_COMMANDS = new Set([
   "limit", "regex",
 ]);
 
-// Damerau optimal-string-alignment distance — counts a transposition (e.g.
-// "tabel"↔"table") as 1, so suggestions match the likely typo.
-function _levenshtein(a: string, b: string): number {
-  const m = a.length, n = b.length;
-  if (!m) return n; if (!n) return m;
-  const d: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = 0; i <= m; i++) d[i][0] = i;
-  for (let j = 0; j <= n; j++) d[0][j] = j;
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1); // transposition
-      }
-    }
-  }
-  return d[m][n];
-}
-
-/** Closest candidate within an edit distance of 2 (for "did you mean"). */
 /** What "did you mean" may offer: the engine's own fields plus ExNorm's short names. */
 const FIELD_SUGGESTION_POOL: ReadonlySet<string> = new Set([...ALLOWED_EXQL_FIELDS, ...EXNORM_FIELDS.map((x) => x.short)]);
 
 /** The column or JSONB path a field spelling is executed against — the engine's own resolution, for the ExNorm API and gate. */
 export function resolveExQLField(field: string): string {
   return normalizeField(field);
-}
-
-function _closest(word: string, candidates: Iterable<string>): string | null {
-  let best: string | null = null, bestD = 3;
-  for (const c of candidates) {
-    const d = _levenshtein(word.toLowerCase(), c.toLowerCase());
-    if (d < bestD) { bestD = d; best = c; }
-  }
-  return best;
-}
-
-function _splitPipesSafe(query: string): string[] {
-  const segments: string[] = [];
-  let seg = "", inQ: string | null = null;
-  for (let i = 0; i < query.length; i++) {
-    const c = query[i];
-    if (!inQ && (c === '"' || c === "'")) { inQ = c; seg += c; }
-    else if (inQ && c === inQ && query[i - 1] !== "\\") { inQ = null; seg += c; }
-    else if (!inQ && c === "|") { const t = seg.trim(); if (t) segments.push(t); seg = ""; }
-    else seg += c;
-  }
-  const tail = seg.trim(); if (tail) segments.push(tail);
-  return segments;
 }
 
 export interface ExQLValidation {
@@ -9832,7 +9791,7 @@ export function validateExQL(query: string): ExQLValidation {
   if (!query || !query.trim()) return { valid: true, warnings, unknownCommands, unknownFields, argErrors, suggestions };
 
   const trimmed = query.trim();
-  const segments = _splitPipesSafe(trimmed);
+  const segments = splitPipesSafe(trimmed);
   // A query that starts with "|" or with a bare pipe command (which the parser
   // gives an implicit "last 24h" base) is ALL pipe segments; otherwise the first
   // segment is the base query and validation starts at the second.
@@ -9857,7 +9816,7 @@ export function validateExQL(query: string): ExQLValidation {
       // `| level:error` / `| severity:high` / `| category:x` execute as where-filters.
       if (_SHORTHAND_PIPE_RE.test(cmd)) continue;
       unknownCommands.push(cmd);
-      const sug = _closest(cmd, KNOWN_PIPE_COMMANDS);
+      const sug = closest(cmd, KNOWN_PIPE_COMMANDS);
       if (sug) suggestions[cmd] = sug;
       warnings.push(`Unknown command "${cmd}" was ignored${sug ? ` — did you mean "${sug}"?` : ""}.`);
       continue;
@@ -9887,9 +9846,17 @@ export function validateExQL(query: string): ExQLValidation {
     }
     // Validate the field referenced by a `where` clause.
     if (cmd === "where") {
-      const m = seg.match(/where\s+([\p{L}_][\p{L}\p{N}_.]*)/iu);
-      if (m) {
-        const raw = m[1];
+      // Every leaf of the body, NOT and parens stripped (server/exqlWhereLeaves.ts).
+      // The first identifier alone read `where NOT user = "svc"` as the field
+      // "NOT" and left every later AND/OR leaf unchecked.
+      for (const leaf of whereLeaves(seg.trim().replace(/^where\s+/i, ""))) {
+        const raw = leafFieldToken(leaf);
+        if (!raw || unknownFields.includes(raw)) continue;
+        if (!EXQL_WHERE_FIELD_RX.test(raw)) {
+          unknownFields.push(raw);
+          warnings.push(`Field "${raw}" in where cannot be parsed — a field path may contain only letters, digits, "_" and "." (a leading @ as in @timestamp is allowed); the clause was ignored, so it filtered nothing.`);
+          continue;
+        }
         // EXQL-BLADE-001: a BLADE source's executor only ever recognizes its
         // own narrow field set (never ExNorm rp.*/np.* paths or pipeline-
         // computed fields, which are `logs`-only concepts) — check against
@@ -9898,7 +9865,7 @@ export function validateExQL(query: string): ExQLValidation {
         if (bladeSourceFields) {
           if (!bladeSourceFields.has(raw)) {
             unknownFields.push(raw);
-            const sug = _closest(raw, bladeSourceFields);
+            const sug = closest(raw, bladeSourceFields);
             warnings.push(`Unknown field "${raw}" in where for the ${parsedForValidation.source} source — it maps to no known column, so a positive filter matches nothing (fails closed)${sug ? `; did you mean "${sug}"?` : ""}.`);
           }
           continue;
@@ -9915,7 +9882,7 @@ export function validateExQL(query: string): ExQLValidation {
         const isPipelineComputed = computedFields.has(raw) || computedFields.has(norm);
         if (!isComputedPath && !normIsComputed && !isPipelineComputed && !ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
           unknownFields.push(raw);
-          const sug = _closest(raw, FIELD_SUGGESTION_POOL);
+          const sug = closest(raw, FIELD_SUGGESTION_POOL);
           // A genuinely unknown field maps to no column, so the engine's in-memory
           // filter FAILS CLOSED for positive comparisons (=, contains, starts_with, …)
           // — it matches nothing rather than returning unfiltered results. Say so
