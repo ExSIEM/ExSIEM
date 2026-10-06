@@ -98,9 +98,16 @@ if (!nginxBin) {
       // what this checks; the Upgrade/Connection maps and proxy_set_header lines
       // are, and they are untouched. Without this the step could only ever fail
       // in CI, which it did on every run for weeks.
+      // Likewise `nginx -t` OPENS every access_log file to prove it can write
+      // it. The templates log to /var/log/nginx/exsiem.access.log (the path-only
+      // format that keeps a ?token= out of the log), which a non-root runner
+      // cannot create: "open() failed (13: Permission denied)". The path is not
+      // what this checks either; the log FORMAT and its use are pinned by
+      // tests/credential-in-query-string-never-logged on the template text.
       writeFileSync(site, rendered
         .replace(/^(\s*listen\s+)80(\s*;)/gm, "$18080$2")
-        .replace(/^(\s*listen\s+)443(\s|;)/gm, "$18443$2"));
+        .replace(/^(\s*listen\s+)443(\s|;)/gm, "$18443$2")
+        .replace(/\/var\/log\/nginx\//g, `${dir}/`));
       const wrapper = join(dir, `${c.name}-main.conf`);
       writeFileSync(wrapper, `pid ${dir}/${c.name}.pid;\nerror_log ${dir}/${c.name}.err;\nevents {}\nhttp {\n  access_log off;\n  include ${site};\n}\n`);
       const r = spawnSync(nginxBin, ["-t", "-c", wrapper, "-p", dir], { encoding: "utf8" });
