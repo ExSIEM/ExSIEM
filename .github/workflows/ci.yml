@@ -1882,6 +1882,10 @@ jobs:
       # ruleName was the placeholder "Rule <uuid>" as text; the notes route had no caller.
       - name: An alert row links to its offense and its rule, names its owner, and shows its history
         run: npx tsx tests/alert-row-links-its-offense-rule-and-owner.test.ts
+      # The alerts selection survived a filter change (bulk Close hit hidden rows), select-all could exceed
+      # the server's 500-id limit, and the one-slot toast let "N new alerts" replace the bulk outcome.
+      - name: The alerts selection follows the filter, select-all stops at the bulk limit, and outcomes stay readable
+        run: npx tsx tests/alert-selection-follows-the-filter.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

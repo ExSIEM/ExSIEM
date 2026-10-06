@@ -44,6 +44,7 @@ import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { AlertClusterView } from "@/components/AlertClusterView";
 import { alertRuleLabel, alertRuleHref, alertOffenseHref } from "@/lib/alertLinks";
+import { BULK_ALERT_MAX, retainVisibleSelection, selectAllWithin, allSelectableSelected } from "@/lib/alertSelection";
 
 interface Alert {
   id: string;
@@ -490,6 +491,15 @@ export default function SIEMAlerts() {
   useEffect(() => { setAlertsShown(ALERTS_PAGE); }, [searchQuery, statusFilter, severityFilter]);
   const visibleAlerts = filteredAlerts.slice(0, alertsShown);
 
+  // The selection follows the list. A filter or search change refetches a
+  // different set of rows, and the ticked ids used to survive it — "3 alerts
+  // selected" over a list that showed none of them, and bulk Close closing
+  // rows the analyst could no longer see. Whenever the filtered list changes
+  // (filter, search, poll, load-more), drop whatever is no longer in it.
+  useEffect(() => {
+    setSelectedAlertIds((prev) => retainVisibleSelection(prev, filteredAlerts.map((a: Alert) => a.id)));
+  }, [filteredAlerts]);
+
   const openAlerts = useMemo(
     () => safeAlerts.filter((a: Alert) => !['resolved', 'closed', 'false_positive'].includes(a?.status || '')),
     [safeAlerts]
@@ -521,9 +531,22 @@ export default function SIEMAlerts() {
     : openAlerts.length;
   const kpiTotal = mAlerts?.total ?? alertsTotal;
 
+  // "Select all" acts on every FILTERED alert (not just the rendered window),
+  // up to what one bulk request may carry: the server refuses more than
+  // BULK_ALERT_MAX ids with a 400, and after a few Load-more pages the loaded
+  // list exceeds that. The cap is said out loud rather than discovered as a
+  // failed action.
+  const allSelected = allSelectableSelected(selectedAlertIds.size, filteredAlerts.length, BULK_ALERT_MAX);
   const selectAll = () => {
-    if (selectedAlertIds.size === filteredAlerts.length) setSelectedAlertIds(new Set());
-    else setSelectedAlertIds(new Set(filteredAlerts.map((a: Alert) => a.id)));
+    if (allSelected) { setSelectedAlertIds(new Set()); return; }
+    const r = selectAllWithin(filteredAlerts.map((a: Alert) => a.id), BULK_ALERT_MAX);
+    setSelectedAlertIds(r.ids);
+    if (r.capped) {
+      toast({
+        title: `Selected the first ${BULK_ALERT_MAX} of ${r.total}`,
+        description: `A bulk action applies to at most ${BULK_ALERT_MAX} alerts at once. Act on these, then select the rest.`,
+      });
+    }
   };
 
   return (
@@ -722,13 +745,16 @@ export default function SIEMAlerts() {
                   <div className="mb-2 flex items-center gap-2 px-4 py-2 text-xs text-muted-foreground border-b">
                     <input
                       type="checkbox"
-                      checked={selectedAlertIds.size === filteredAlerts.length && filteredAlerts.length > 0}
+                      checked={allSelected}
                       onChange={selectAll}
                       className="h-4 w-4 rounded cursor-pointer"
                       data-testid="checkbox-select-all"
-                      aria-label={`Select all ${filteredAlerts.length} alerts`}
+                      aria-label={filteredAlerts.length > BULK_ALERT_MAX ? `Select the first ${BULK_ALERT_MAX} of ${filteredAlerts.length} alerts` : `Select all ${filteredAlerts.length} alerts`}
                     />
-                    <span>Select all {filteredAlerts.length}{alertsTotal > filteredAlerts.length ? ` loaded (${alertsTotal - filteredAlerts.length} more on the server)` : ""}</span>
+                    <span>
+                      {filteredAlerts.length > BULK_ALERT_MAX ? `Select the first ${BULK_ALERT_MAX} of ${filteredAlerts.length}` : `Select all ${filteredAlerts.length}`}
+                      {alertsTotal > filteredAlerts.length ? ` loaded (${alertsTotal - filteredAlerts.length} more on the server)` : ""}
+                    </span>
                   </div>
                 )}
 
