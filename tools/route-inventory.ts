@@ -103,6 +103,7 @@ export const BOOT_REGISTRARS = {
   /** Registered AFTER it. */
   after: [
     ["registerCaseRoutes", "../server/caseRoutes"],
+    ["registerUserNotificationRoutes", "../server/userNotifications"],
     ["registerReadinessRoutes", "../server/readinessRoutes"],
     ["registerNetflowRoutes", "../server/netflowRoutes"],
     ["registerDeceptionRoutes", "../server/deceptionRoutes"],

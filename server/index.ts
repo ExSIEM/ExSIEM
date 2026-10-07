@@ -112,6 +112,7 @@ import { registerFederatedRoutes, startFederatedPingCycle } from "./federatedSea
 import { startAttackChainAnalyzer } from "./attackChainPredictor";
 import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
 import { registerOffenseLogLinkRoutes } from "./offenseLogLinkRoutes";
+import { registerUserNotificationRoutes, ensureUserNotificationsSchema } from "./userNotifications";
 import { registerBreachCalculatorRoutes } from "./breachCalculator";
 import { registerHuntWorkbenchRoutes } from "./huntWorkbenchRoutes";
 import { registerSOCGamificationRoutes } from "./socGamificationRoutes";
@@ -556,6 +557,10 @@ async function startServer(): Promise<void> {
   // install has them before the first IdP call (fresh installs get them from
   // db:push; both are declared in shared/schema.ts).
   ensureScimSchema().catch((e: any) => startLog.warn(`scim schema ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // The personal inbox (user_notifications): declared in shared/schema.ts and
+  // migrations/0037; ensured here so a worker restarting onto this code before
+  // either has run can still write a case assignment to its owner's bell.
+  ensureUserNotificationsSchema().catch((e: any) => startLog.warn(`user_notifications ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Passkeys: webauthn_credentials, so an upgraded install has it before the
   // first registration (fresh installs get it from db:push, managed upgrades
   // from migrations/0029; all three are declared in shared/schema.ts).
@@ -937,6 +942,7 @@ async function startServer(): Promise<void> {
 
   // Register new feature route modules
   registerCaseRoutes(app);
+  registerUserNotificationRoutes(app); // the personal inbox behind the bell (server/userNotifications.ts)
   registerReadinessRoutes(app);
   registerNetflowRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerDeceptionRoutes(app);

@@ -249,6 +249,7 @@ import { registerAttackPathRoutes } from './routes/attackPaths';
 import { registerUebaRoutes } from './routes/ueba';
 import { applyOffenseStatusChange } from './routes/offenseStatusTransition';
 import { recordOffenseChanges } from './offenseActivityLog';
+import { notifyOffenseAssigned } from './userNotifications';
 import { resolveContainmentCase, recordCaseContainment } from './caseContainmentLog';
 import { offenseSlaDeadline, withOffenseSlaDeadlines } from './offenseSla';
 import { recordInvestigationInsight } from './routes/investigationInsight';
@@ -316,7 +317,6 @@ import { generateReport, ReportDataUnavailable, clampPromptField } from './repor
 import { foldLogCategory } from "@shared/logCategory";
 import { autoGenerateArtifactsFromOffense } from "./offenseArtifacts";
 import { generateLogAnalytics } from "./logAnalytics";
-
 
 // CSV Processing function
 
@@ -407,7 +407,6 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
     throw new Error(`CSV processing failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
-
 
 
 
@@ -13552,6 +13551,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const offense = await storage.updateOffense(id, updateData);
       await recordOffenseChanges(id, req.user?.id ?? req.user?.claims?.sub ?? null, existingOffense as any, updateData, "patch"); // the offense's own feed (server/offenseActivityLog.ts)
+      if ("assignedTo" in updateData) await notifyOffenseAssigned({ tenantId: (existingOffense as any).tenantId, id, title: (existingOffense as any).title, assigneeId: updateData.assignedTo, previousAssigneeId: (existingOffense as any).assignedTo, actorId: req.user?.id ?? req.user?.claims?.sub ?? null }); // the new owner's inbox, never the actor's (server/userNotifications.ts)
       // Auto-create a linked case if severity was escalated to critical or high
       if (updateData.severity === "critical" || updateData.severity === "high") {
         const tenantId: string = (existingOffense as any).tenantId;

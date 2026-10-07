@@ -21,6 +21,7 @@ import { proposeTuning } from "./tuning";
 import { creditAnalystAction } from "./socGamificationRoutes";
 import { caseFieldChangeRows } from "./caseFieldChanges";
 import { settleLinkedOffense } from "./caseSettlesOffense";
+import { notifyCaseAssigned, notifyInfoRequestAnswered } from "./userNotifications";
 
 const caseLog = createChildLogger("case-routes");
 
@@ -1626,6 +1627,8 @@ export function registerCaseRoutes(app: any) {
         await logActivity(id, tenantId, "assignment",
           `Case ${assignedTo ? `assigned to ${assignedTo}` : "unassigned"}`,
           userId, prev.assignedTo ?? "", assignedTo ?? "");
+        // The new owner's inbox (server/userNotifications.ts) — never the actor's.
+        await notifyCaseAssigned({ tenantId, id, title: updates.title ?? prev.title, assigneeId: assignedTo, previousAssigneeId: prev.assignedTo, actorId: userId });
       }
       // Every other edit that changes the case gets its own row — priority,
       // severity, SLA deadline, tags, title, category, linked offense — and
@@ -1953,6 +1956,12 @@ export function registerCaseRoutes(app: any) {
           ? `${row.recipient} answered: ${answer.slice(0, 200)}${answer.length > 200 ? "…" : ""}`
           : `Information request to ${row.recipient} marked ${status}`,
         userId, "pending", status);
+      // The analyst who asked hears the outcome in their inbox
+      // (server/userNotifications.ts) — unless they recorded it themselves.
+      await notifyInfoRequestAnswered({
+        tenantId, caseId: id, caseTitle: kase.title, requestId: row.id, requesterId: row.requestedBy,
+        actorId: userId, recipient: row.recipient, status, answer: row.answer,
+      });
 
       // An answer arriving is the case moving, whoever typed it.
       await rescoreCases([id]);
@@ -2537,6 +2546,9 @@ export function registerCaseRoutes(app: any) {
       await logActivity(id, tenantId, "assignment",
         `Case ${assignedTo ? `assigned to ${assignedTo}` : "unassigned"}`,
         userId, prev.assignedTo ?? "", assignedTo ?? "");
+      // The new owner's inbox (server/userNotifications.ts) — never the actor's,
+      // and not again when the same owner is restated.
+      await notifyCaseAssigned({ tenantId, id, title: prev.title, assigneeId: assignedTo, previousAssigneeId: prev.assignedTo, actorId: userId });
 
       // Taking or dropping ownership moves the score by the `unassigned` factor,
       // so the row the assigner gets back is scored for who owns it now.

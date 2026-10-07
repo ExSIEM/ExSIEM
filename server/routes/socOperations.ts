@@ -17,6 +17,7 @@
 
 import { Router, Request, Response } from "express";
 import { db } from "../db";
+import { notifyOffenseAssigned } from "../userNotifications";
 import {
   alerts, offenses, iocEntries, securityLogs, networkAssets,
   uebaUserProfiles, uebaAnomalies, tenants, users,
@@ -147,9 +148,23 @@ router.post("/offenses/bulk/update", isAuthenticated, requireAnalyst, enforceTen
     const statusGuard = status
       ? sql`(${offenses.status} NOT IN ('closed','false_positive') OR ${offenses.status} = ${status})`
       : sql`true`;
+    // Who owned each target BEFORE the write, so afterwards only a NEW owner
+    // hears about it (server/userNotifications.ts) — not one restated, and
+    // not the actor assigning the page to themselves.
+    const owners = updates.assignedTo
+      ? await db.select({ id: offenses.id, title: offenses.title, assignedTo: offenses.assignedTo }).from(offenses)
+          .where(and(eq(offenses.tenantId, tenantId), inArray(offenses.id, offenseIds)))
+      : [];
     const changed = await db.update(offenses).set(updates)
       .where(and(eq(offenses.tenantId, tenantId), inArray(offenses.id, offenseIds), statusGuard))
       .returning({ id: offenses.id });
+    if (owners.length) {
+      const changedIds = new Set(changed.map((r) => r.id));
+      const actorId = (req as any).user?.id ?? (req as any).user?.claims?.sub ?? null;
+      for (const o of owners) {
+        if (changedIds.has(o.id)) await notifyOffenseAssigned({ tenantId, id: o.id, title: o.title, assigneeId: updates.assignedTo, previousAssigneeId: o.assignedTo, actorId });
+      }
+    }
 
     // Report the ACTUAL rows changed — statusGuard skips rows already terminal,
     // so offenseIds.length overstated the result.

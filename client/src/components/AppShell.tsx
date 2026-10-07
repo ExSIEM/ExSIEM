@@ -5,7 +5,7 @@ import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import {
-  Shield, Bell, Globe, Settings, ChevronLeft, ChevronRight, ChevronDown,
+  Shield, Globe, Settings, ChevronLeft, ChevronRight, ChevronDown,
   RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
@@ -15,6 +15,7 @@ import { documentTitleFor } from "@/lib/documentTitle";
 import { ReadinessStrip } from "@/components/ReadinessCard";
 import { GlobalSearch } from "@/components/GlobalSearch";
 import { DashboardTabs } from "@/components/DashboardTabs";
+import { InboxBell } from "@/components/InboxBell";
 import { useTheme } from "@/contexts/ThemeContext";
 import { Button } from "@/components/ui/button";
 // Lazy: LiveEpsWidget pulls recharts + framer-motion (~560K of JS) that the
@@ -532,22 +533,13 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
           <RefreshCw className={cn("h-3.5 w-3.5", isRefreshing && "animate-spin")} />
         </Button>
 
-        {/* Active offense count. `recentAlerts` is the server's count of
-            OFFENSES still in the queue (open / new / investigating), so the
-            bell says offenses and opens the active offense queue — it used to
-            say "SIEM alerts" and open the unfiltered alert list. */}
-        {(systemStatus?.recentAlerts ?? 0) > 0 && (
-          <Link
-            href={offenseQueueHref(null)}
-            className="relative flex items-center"
-            title={`${systemStatus?.recentAlerts ?? 0} active offense${(systemStatus?.recentAlerts ?? 0) === 1 ? "" : "s"}`}
-            aria-label={`Active offenses — ${systemStatus?.recentAlerts ?? 0} in the queue`}
-            data-testid="active-offense-bell"
-          >
-            <Bell className="h-4 w-4 text-muted-foreground hover:text-foreground transition-colors" />
-            <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-amber-500" />
-          </Link>
-        )}
+        {/* The bell is the caller's personal inbox (InboxBell): unread count,
+            the latest notifications with their links, mark-read, mark-all.
+            `recentAlerts` — the server's count of OFFENSES still in the queue
+            (open / new / investigating) — is what the bell alone used to show;
+            it is the menu's last row now, and the amber dot when nothing is
+            unread, so the tenant-wide signal is kept beside the personal one. */}
+        <InboxBell activeOffenses={systemStatus?.recentAlerts ?? 0} offenseQueueHref={offenseQueueHref(null)} />
 
         {/* User avatar + dropdown with logout */}
         <DropdownMenu>

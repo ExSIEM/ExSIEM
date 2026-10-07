@@ -20,9 +20,15 @@
  *      badge), and ONE digest notification per tenant per sweep through the
  *      configured integrations (Slack/Teams/email/…) — per-case fan-out during
  *      a mass breach would be a notification storm.
+ *   4. Tell the OWNER: a personal-inbox row for each breached case that has an
+ *      assignee (server/userNotifications.ts), and — every tick, breach or no
+ *      breach — one warning per assigned case inside the queue's own at-risk
+ *      window (SLA_AT_RISK, under four hours to go). Both deduped per case,
+ *      so a warning the analyst has read is not raised again next minute.
  *
- * Bounded: at most MAX_FLIPS_PER_SWEEP cases latch per pass; a larger backlog
- * drains over subsequent minutes rather than hammering one tick.
+ * Bounded: at most MAX_FLIPS_PER_SWEEP cases latch per pass and at most
+ * SLA_WARNINGS_PER_SWEEP warnings are written; a larger backlog drains over
+ * subsequent minutes rather than hammering one tick.
  */
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
@@ -32,6 +38,7 @@ import { wsManager } from "./websocket";
 import { SLA_BREACHED_SQL } from "./caseRoutes";
 import { sendNotificationToAllIntegrations } from "./integrationService";
 import { rescoreStaleBatch, RESCORE_BATCH } from "./caseTriage";
+import { notifyAssigneesOfSlaBreach, warnAssigneesOfSlaRisk, SLA_WARNINGS_PER_SWEEP } from "./userNotifications";
 
 const sweepLog = createChildLogger("case-sla-sweeper");
 
@@ -90,6 +97,9 @@ export async function sweepCaseSlaBreaches(): Promise<{ flipped: number }> {
     sweepLog.warn(`Breach timeline write failed (flags already latched; next reads stay correct): ${err?.message ?? String(err)}`);
   }
 
+  // The owner's inbox, one row per assigned case, once (write first, then announce).
+  await notifyAssigneesOfSlaBreach(rows);
+
   // Live events per case, digest notification per tenant.
   const byTenant = new Map<string, BreachedRow[]>();
   for (const r of rows) {
@@ -136,12 +146,18 @@ export function startCaseSlaSweeper(): void {
     // breach flag had before this sweeper existed. Latch breaches FIRST, then
     // rescore: a case that just breached should be scored as breached this
     // tick, not next one.
+    // The at-risk warning runs on the same tick for the same reason the
+    // rescore does: it is the clock, not an edit, that moves a case into the
+    // four-hour window. Its own catch, so a failed warning pass never costs
+    // the rescore behind it.
     sweepCaseSlaBreaches()
+      .then(() => warnAssigneesOfSlaRisk().catch((err: any) =>
+        sweepLog.warn(`SLA at-risk warnings skipped this tick: ${err?.message ?? String(err)}`)))
       .then(() => rescoreStaleBatch())
       .catch((err: any) => sweepLog.error(`Case SLA sweep failed: ${err?.message ?? String(err)}`, { stack: err?.stack }))
       .finally(() => { sweepInFlight = false; });
   }, SWEEP_INTERVAL_MS);
-  sweepLog.info(`Case SLA sweeper started (every ${SWEEP_INTERVAL_MS / 1000}s, ≤${MAX_FLIPS_PER_SWEEP} latches and ≤${RESCORE_BATCH} triage rescores/pass)`);
+  sweepLog.info(`Case SLA sweeper started (every ${SWEEP_INTERVAL_MS / 1000}s, ≤${MAX_FLIPS_PER_SWEEP} latches, ≤${SLA_WARNINGS_PER_SWEEP} SLA warnings and ≤${RESCORE_BATCH} triage rescores/pass)`);
 }
 
 export function stopCaseSlaSweeper(): void {
