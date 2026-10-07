@@ -49,6 +49,7 @@ import { useLocation } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard } from "@/components/RoleGuard";
 import { toCsv } from "@/lib/csv";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 // Available permissions
 const AVAILABLE_PERMISSIONS = [
@@ -1053,7 +1054,7 @@ export default function RolesPage() {
                           </div>
                         </TableCell>
                         <TableCell>{session.ipAddress || "—"}</TableCell>
-                        <TableCell>{session.createdAt && !isNaN(new Date(session.createdAt).getTime()) ? new Date(session.createdAt).toLocaleString() : "N/A"}</TableCell>
+                        <TableCell>{formatDateTime(session.createdAt, "N/A")}</TableCell>
                         <TableCell>{session.lastSeenAt && !isNaN(new Date(session.lastSeenAt).getTime()) ? `${Math.floor((Date.now() - new Date(session.lastSeenAt).getTime()) / 60000)} min ago` : "N/A"}</TableCell>
                         <TableCell className="text-right">
                           <Button variant="ghost" size="sm" className="text-destructive" disabled={revokeSessionMutation.isPending && revokeSessionMutation.variables === session.sessionId} onClick={() => revokeSessionMutation.mutate(session.sessionId)} data-testid={`button-terminate-session-${session.id}`}>
@@ -1140,7 +1141,7 @@ export default function RolesPage() {
                           securityLogs.slice(0, 50).map((log: any, index) => (
                             <TableRow key={log.id || index} data-testid={`row-audit-${log.id || index}`}>
                               <TableCell className="font-mono text-xs">
-                                {new Date(log.timestamp || Date.now()).toLocaleString()}
+                                {formatDateTime(log.timestamp || Date.now())}
                               </TableCell>
                               <TableCell>
                                 <Badge variant="outline">{log.action || log.category || 'Event'}</Badge>

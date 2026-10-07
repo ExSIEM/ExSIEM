@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatDateTime } from "@/lib/clock";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -94,12 +95,7 @@ function resultTypeIcon(type: string) {
   }
 }
 
-function formatTs(ts?: string): string {
-  if (!ts) return "—";
-  const d = new Date(ts);
-  if (isNaN(d.getTime())) return "—";
-  return d.toLocaleString();
-}
+const formatTs = (ts?: string): string => formatDateTime(ts);
 
 function resultSummary(r: FederatedResult): string {
   const d = r.resultData;

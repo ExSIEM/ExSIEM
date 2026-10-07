@@ -32,6 +32,8 @@ import {
   AttackVectorChart,
   Sparkline
 } from "@/components/charts/EnhancedCharts";
+import { formatDateTime, formatNumber, formatTick, formatTime } from "@/lib/clock";
+import { useClockPreference } from "@/hooks/useClockPreference";
 
 // Enhanced Threat Interface
 interface ThreatEvent {
@@ -243,7 +245,7 @@ function LiveThreatFeed({ stats, loading }: { stats?: DashboardStats; loading?: 
                       </Badge>
                     </div>
                     <span className="text-xs text-muted-foreground">
-                      {event.timestamp && !isNaN(new Date(event.timestamp).getTime()) ? new Date(event.timestamp).toLocaleString() : "—"}
+                      {formatDateTime(event.timestamp)}
                     </span>
                   </div>
                   <h4 className="font-semibold text-sm text-foreground">{event.type}</h4>
@@ -647,7 +649,7 @@ function RealTimeAlerts() {
 
   const alerts = Array.isArray(offensesData) ? offensesData.slice(0, 4).map((offense: any) => ({
     id: offense.id,
-    time: offense.createdAt && !isNaN(new Date(offense.createdAt).getTime()) ? new Date(offense.createdAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : 'Unknown',
+    time: formatTime(offense.createdAt, { placeholder: 'Unknown', seconds: false }),
     message: offense.description || offense.name || 'Security alert detected',
     severity: offense.severity || 'medium'
   })) : [];
@@ -1030,7 +1032,7 @@ export default function Dashboard() {
         ? { label: "Ingest Queue", detail: "Requires administrator", tone: "unknown" as const }
         : {
             label: "Ingest Queue",
-            detail: dropped > 0 ? `${dropped.toLocaleString()} dropped` : depth > 0 ? `${depth.toLocaleString()} queued` : "Empty",
+            detail: dropped > 0 ? `${formatNumber(dropped)} dropped` : depth > 0 ? `${formatNumber(depth)} queued` : "Empty",
             tone: dropped > 0 ? "bad" : depth > 10_000 ? "warn" : "good",
           },
     ];
@@ -1038,17 +1040,18 @@ export default function Dashboard() {
 
   // Chart data transforms, memoized so the chart components keep a stable data
   // identity between renders and only update when the stats refetch.
+  const { clock } = useClockPreference();
   const threatTrendData = useMemo(
     () =>
       dashboardStats?.recentOffenses?.length
         ? dashboardStats.recentOffenses.map((offense: any) => ({
-            date: offense.createdAt && !isNaN(new Date(offense.createdAt).getTime()) ? new Date(offense.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : "—",
+            date: formatTick(offense.createdAt, "day", { clock }),
             threats: 1,
             resolved: offense.status === 'resolved' || offense.status === 'closed' ? 1 : 0,
             pending: offense.status === 'open' || offense.status === 'investigating' ? 1 : 0
           }))
         : [],
-    [dashboardStats]
+    [dashboardStats, clock]
   );
   const threatRadarData = useMemo(
     () =>
@@ -1234,7 +1237,7 @@ export default function Dashboard() {
           <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-6">
             <MetricsCard
               title="Offenses"
-              value={(dashboardStats?.totalOffenses ?? 0).toLocaleString()}
+              value={formatNumber((dashboardStats?.totalOffenses ?? 0))}
               subtitle={`${dashboardStats?.openOffenses ?? 0} open · ${dashboardStats?.resolvedOffenses ?? 0} resolved`}
               icon="🚨"
             />
@@ -1242,23 +1245,23 @@ export default function Dashboard() {
               title="Logs Processed"
               value={metricsError
                 ? "—"
-                : (((metrics as any)?.totalWritten ?? (metrics as any)?.logsProcessed ?? 0) as number).toLocaleString()}
+                : formatNumber((((metrics as any)?.totalWritten ?? (metrics as any)?.logsProcessed ?? 0) as number))}
               subtitle={metricsError
                 ? "platform metrics are admin-only"
                 : (metrics as any)?.eps != null
-                  ? `${Math.round(((metrics as any).eps) as number).toLocaleString()} events/sec`
+                  ? `${formatNumber(Math.round(((metrics as any).eps) as number))} events/sec`
                   : "total processed"}
               icon="📄"
             />
             <MetricsCard
               title="Active IOCs"
-              value={(dashboardStats?.iocsCount ?? 0).toLocaleString()}
+              value={formatNumber((dashboardStats?.iocsCount ?? 0))}
               subtitle="threat indicators"
               icon="🛡️"
             />
             <MetricsCard
               title="Critical Offenses"
-              value={(activeSeverity?.critical ?? 0).toLocaleString()}
+              value={formatNumber((activeSeverity?.critical ?? 0))}
               subtitle={`${activeSeverity?.high ?? 0} high · active (open / investigating)`}
               icon="⚠️"
             />
@@ -1440,7 +1443,7 @@ export default function Dashboard() {
                             <div className="flex-1 bg-muted rounded h-2 overflow-hidden">
                               <div className="bg-blue-500 h-full" style={{ width: `${pct}%` }} />
                             </div>
-                            <span className="w-12 text-right text-sm font-mono text-muted-foreground">{r.n.toLocaleString()}</span>
+                            <span className="w-12 text-right text-sm font-mono text-muted-foreground">{formatNumber(r.n)}</span>
                           </li>
                         );
                       })}
@@ -1483,7 +1486,7 @@ export default function Dashboard() {
                             <div className="flex-1 bg-muted rounded h-2 overflow-hidden">
                               <div className="bg-purple-500 h-full" style={{ width: `${pct}%` }} />
                             </div>
-                            <span className="w-12 text-right text-sm font-mono text-muted-foreground">~{r.distinct_count.toLocaleString()}</span>
+                            <span className="w-12 text-right text-sm font-mono text-muted-foreground">~{formatNumber(r.distinct_count)}</span>
                           </li>
                         );
                       })}
@@ -1526,7 +1529,7 @@ export default function Dashboard() {
                             <div className="flex-1 bg-muted rounded h-2 overflow-hidden">
                               <div className="bg-emerald-500 h-full" style={{ width: `${pct}%` }} />
                             </div>
-                            <span className="w-12 text-right text-sm font-mono text-muted-foreground">~{r.distinct_count.toLocaleString()}</span>
+                            <span className="w-12 text-right text-sm font-mono text-muted-foreground">~{formatNumber(r.distinct_count)}</span>
                           </li>
                         );
                       })}

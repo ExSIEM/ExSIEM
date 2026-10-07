@@ -28,6 +28,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 interface VulnFinding {
   id: string;
@@ -471,7 +472,7 @@ export default function VulnerabilitiesPage() {
                             </TableCell>
                             <TableCell
                               className="text-sm text-muted-foreground whitespace-nowrap"
-                              title={finding.lastSeen ? new Date(finding.lastSeen).toLocaleString() : undefined}
+                              title={finding.lastSeen ? formatDateTime(finding.lastSeen) : undefined}
                             >
                               {relativeTime(finding.lastSeen)}
                             </TableCell>
@@ -503,7 +504,7 @@ export default function VulnerabilitiesPage() {
                 {totalFindings > 0 && (
                   <div className="flex items-center justify-between border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
                     <p className="text-sm text-muted-foreground">
-                      Showing {vulnPage * VULN_PAGE_SIZE + 1}–{Math.min((vulnPage + 1) * VULN_PAGE_SIZE, totalFindings)} of {totalFindings.toLocaleString()}
+                      Showing {vulnPage * VULN_PAGE_SIZE + 1}–{Math.min((vulnPage + 1) * VULN_PAGE_SIZE, totalFindings)} of {formatNumber(totalFindings)}
                     </p>
                     <div className="flex items-center gap-2">
                       <Button
@@ -515,7 +516,7 @@ export default function VulnerabilitiesPage() {
                         Previous
                       </Button>
                       <span className="text-sm text-muted-foreground">
-                        Page {vulnPage + 1} of {totalVulnPages.toLocaleString()}
+                        Page {vulnPage + 1} of {formatNumber(totalVulnPages)}
                       </span>
                       <Button
                         variant="outline"

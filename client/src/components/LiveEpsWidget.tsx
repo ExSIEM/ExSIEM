@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Activity, Zap, Server } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { LineChart, Line, ResponsiveContainer, Tooltip, XAxis } from 'recharts';
+import { formatNumber, formatTime } from "@/lib/clock";
 
 interface IngestMetrics {
   eps: number;
@@ -22,7 +23,9 @@ interface Props {
 
 export function LiveEpsWidget({ compact = false }: Props) {
   const [metrics, setMetrics] = useState<IngestMetrics | null>(null);
-  const [history, setHistory] = useState<{ time: string; eps: number }[]>([]);
+  // The instant is kept raw and formatted by the tooltip, so a clock change
+  // reaches points already on the sparkline.
+  const [history, setHistory] = useState<{ time: number; eps: number }[]>([]);
   const [connected, setConnected] = useState(false);
   const esRef = useRef<EventSource | null>(null);
 
@@ -66,8 +69,7 @@ export function LiveEpsWidget({ compact = false }: Props) {
           // is mounted app-wide).
           if (!compact) {
             setHistory(prev => {
-              const now = new Date(data.ts).toLocaleTimeString('en', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
-              const next = [...prev.slice(-29), { time: now, eps: data.eps }];
+              const next = [...prev.slice(-29), { time: data.ts, eps: data.eps }];
               return next;
             });
           }
@@ -107,7 +109,7 @@ export function LiveEpsWidget({ compact = false }: Props) {
     if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
     if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
     if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-    return n.toLocaleString();
+    return formatNumber(n);
   };
 
   const epsColor = metrics ? (
@@ -203,6 +205,7 @@ export function LiveEpsWidget({ compact = false }: Props) {
               <Tooltip
                 contentStyle={{ background: '#0a0f1e', border: '1px solid #2a3a5c', borderRadius: 6, fontSize: 11 }}
                 formatter={(v: number) => [formatEps(v), 'EPS']}
+                labelFormatter={(v: number) => formatTime(v)}
               />
               <XAxis dataKey="time" tick={false} />
             </LineChart>

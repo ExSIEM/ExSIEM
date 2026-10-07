@@ -29,6 +29,7 @@ import {
   BarChart2,
 } from "lucide-react";
 import { queryClient } from "@/lib/queryClient";
+import { formatDate, formatDateTime, formatNumber } from "@/lib/clock";
 
 interface TopIp {
   ip: string;
@@ -145,8 +146,8 @@ function BaselinePanel({ ip }: { ip: string }) {
       <div className="grid grid-cols-3 gap-3">
         <div className="bg-muted/50 rounded-lg p-3 border border-border">
           <div className="text-xs text-muted-foreground mb-1">Avg Daily Events</div>
-          <div className="text-xl font-bold text-cyan-300">{(baseline.avgDailyEvents ?? 0).toLocaleString()}</div>
-          <div className="text-xs text-muted-foreground dark:text-muted-foreground">±{(baseline.stdDevDailyEvents ?? 0).toLocaleString()} std dev</div>
+          <div className="text-xl font-bold text-cyan-300">{formatNumber((baseline.avgDailyEvents ?? 0))}</div>
+          <div className="text-xs text-muted-foreground dark:text-muted-foreground">±{formatNumber((baseline.stdDevDailyEvents ?? 0))} std dev</div>
         </div>
         <div className="bg-muted/50 rounded-lg p-3 border border-border">
           <div className="text-xs text-muted-foreground mb-1">Sample Days</div>
@@ -229,7 +230,7 @@ function BaselinePanel({ ip }: { ip: string }) {
       )}
 
       <div className="text-xs text-muted-foreground">
-        Last updated: {baseline.lastUpdated && !isNaN(new Date(baseline.lastUpdated).getTime()) ? new Date(baseline.lastUpdated).toLocaleString() : "—"}
+        Last updated: {formatDateTime(baseline.lastUpdated)}
       </div>
     </div>
   );
@@ -330,7 +331,7 @@ export default function NetworkBaselinePage() {
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">Avg Events / IP (7d)</div>
-                  <div className="text-2xl font-bold text-foreground">{avgEventsPerIp === undefined ? "—" : avgEventsPerIp.toLocaleString()}</div>
+                  <div className="text-2xl font-bold text-foreground">{avgEventsPerIp === undefined ? "—" : formatNumber(avgEventsPerIp)}</div>
                 </div>
               </CardContent>
             </Card>
@@ -381,10 +382,10 @@ export default function NetworkBaselinePage() {
                             {ip.ip}
                           </TableCell>
                           <TableCell className="text-right text-xs text-foreground/80 py-2">
-                            {ip.events.toLocaleString()}
+                            {formatNumber(ip.events)}
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground py-2">
-                            {ip.lastSeen && !isNaN(new Date(ip.lastSeen).getTime()) ? new Date(ip.lastSeen).toLocaleDateString() : "—"}
+                            {formatDate(ip.lastSeen)}
                           </TableCell>
                           <TableCell className="py-2">
                             <ChevronRight

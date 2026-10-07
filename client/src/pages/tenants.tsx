@@ -21,6 +21,7 @@ import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import type { RetentionPolicy } from "@shared/schema";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatDate, formatNumber } from "@/lib/clock";
 
 const formatDays = (days: number) => {
   if (days >= 365) {
@@ -742,7 +743,7 @@ export default function TenantsPage() {
                 <span className="font-mono">
                   {(tenant as any).apiQuotaPerMinute === 0
                     ? "unlimited"
-                    : `${((tenant as any).apiQuotaPerMinute ?? 1000).toLocaleString()}/min`}
+                    : `${formatNumber(((tenant as any).apiQuotaPerMinute ?? 1000))}/min`}
                 </span>
               </div>
               
@@ -794,7 +795,7 @@ export default function TenantsPage() {
                 <div className="flex items-center justify-between text-sm mt-2">
                   <span className="text-muted-foreground">Created</span>
                   <span className="text-foreground">
-                    {tenant.createdAt && !isNaN(new Date(tenant.createdAt).getTime()) ? new Date(tenant.createdAt).toLocaleDateString() : "—"}
+                    {formatDate(tenant.createdAt)}
                   </span>
                 </div>
               </div>

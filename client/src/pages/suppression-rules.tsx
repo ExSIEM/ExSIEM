@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard, ContentDevOnly } from "@/components/RoleGuard";
+import { formatDate, formatDateTime } from "@/lib/clock";
 
 interface SuppressionCondition {
   field: string;
@@ -78,8 +79,7 @@ export function suppressionStatus(rule: { isActive: boolean; expiresAt?: string 
   return { kind: "permanent", label: "Active · permanent" };
 }
 
-const fmtWhen = (iso?: string | null) =>
-  iso && !isNaN(new Date(iso).getTime()) ? new Date(iso).toLocaleString() : "—";
+const fmtWhen = (iso?: string | null) => formatDateTime(iso);
 
 const OPERATORS = SUPPRESSION_OPERATORS;
 
@@ -369,7 +369,7 @@ export default function SuppressionRules() {
                           {rule.createdBy || "—"}
                         </TableCell>
                         <TableCell className="text-sm text-gray-500 dark:text-gray-400">
-                          {rule.createdAt && !isNaN(new Date(rule.createdAt).getTime()) ? new Date(rule.createdAt).toLocaleDateString() : "—"}
+                          {formatDate(rule.createdAt)}
                         </TableCell>
                         <TableCell className="text-right">
                           <ContentDevOnly>

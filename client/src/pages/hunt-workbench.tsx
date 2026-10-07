@@ -43,6 +43,7 @@ import {
   Tooltip as RechartsTooltip,
   ResponsiveContainer,
 } from "recharts";
+import { formatDate } from "@/lib/clock";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -341,7 +342,7 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
     .map((r, i) => ({
       idx: i + 1,
       count: r.resultCount,
-      label: new Date(r.ranAt).toLocaleDateString(),
+      label: formatDate(r.ranAt),
     }));
 
   // Determine columns from first result row

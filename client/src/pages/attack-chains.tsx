@@ -32,6 +32,7 @@ import {
   Zap,
   Search,
 } from "lucide-react";
+import { formatDateTime, formatTime } from "@/lib/clock";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -359,7 +360,7 @@ function ChainDetailDialog({ chain, open, onClose }: {
                 {sortedTechniques.map((tech, idx) => (
                   <div key={`${tech.techniqueId}-${idx}`} className="flex gap-3 items-start">
                     <div className="shrink-0 w-16 text-[10px] text-muted-foreground text-right pt-1">
-                      {tech.firstSeen && !isNaN(new Date(tech.firstSeen).getTime()) ? new Date(tech.firstSeen).toLocaleTimeString() : "—"}
+                      {formatTime(tech.firstSeen)}
                     </div>
                     <div className="flex-1 border-l-2 border-red-300 pl-3 pb-3">
                       <div className="flex items-center gap-2">
@@ -463,11 +464,11 @@ function ChainDetailDialog({ chain, open, onClose }: {
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="bg-muted rounded p-2">
                 <div className="text-muted-foreground">First Observed</div>
-                <div className="font-medium">{chain.firstObservedAt && !isNaN(new Date(chain.firstObservedAt).getTime()) ? new Date(chain.firstObservedAt).toLocaleString() : "—"}</div>
+                <div className="font-medium">{formatDateTime(chain.firstObservedAt)}</div>
               </div>
               <div className="bg-muted rounded p-2">
                 <div className="text-muted-foreground">Last Activity</div>
-                <div className="font-medium">{chain.lastActivityAt && !isNaN(new Date(chain.lastActivityAt).getTime()) ? new Date(chain.lastActivityAt).toLocaleString() : "—"}</div>
+                <div className="font-medium">{formatDateTime(chain.lastActivityAt)}</div>
               </div>
             </div>
 

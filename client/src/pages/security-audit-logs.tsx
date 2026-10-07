@@ -40,6 +40,7 @@ import {
   MapPin,
   Eye,
 } from "lucide-react";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 interface SecurityAuditEvent {
   id: number;
@@ -230,7 +231,7 @@ export default function SecurityAuditLogs() {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-4xl font-bold text-foreground">{totalEvents.toLocaleString()}</div>
+              <div className="text-4xl font-bold text-foreground">{formatNumber(totalEvents)}</div>
               <p className="text-xs text-muted-foreground mt-1">Security audit events</p>
             </CardContent>
           </Card>
@@ -370,7 +371,7 @@ export default function SecurityAuditLogs() {
                             <TableCell className="text-foreground/80 whitespace-nowrap">
                               <div className="flex items-center gap-1.5">
                                 <Clock className="h-3 w-3 text-muted-foreground" />
-                                <span className="text-xs">{event.createdAt && !isNaN(new Date(event.createdAt).getTime()) ? new Date(event.createdAt).toLocaleString() : "—"}</span>
+                                <span className="text-xs">{formatDateTime(event.createdAt)}</span>
                               </div>
                             </TableCell>
                             <TableCell>
@@ -413,7 +414,7 @@ export default function SecurityAuditLogs() {
                 {totalEvents > PAGE_SIZE && (
                   <div className="flex items-center justify-between px-4 py-3 border-t border-border">
                     <p className="text-sm text-muted-foreground">
-                      Showing {(eventsPage - 1) * PAGE_SIZE + 1}–{Math.min(eventsPage * PAGE_SIZE, totalEvents)} of {totalEvents.toLocaleString()}
+                      Showing {(eventsPage - 1) * PAGE_SIZE + 1}–{Math.min(eventsPage * PAGE_SIZE, totalEvents)} of {formatNumber(totalEvents)}
                     </p>
                     <div className="flex items-center gap-2">
                       <Button
@@ -500,7 +501,7 @@ export default function SecurityAuditLogs() {
                             <TableCell className="text-foreground/80 whitespace-nowrap">
                               <div className="flex items-center gap-1.5">
                                 <Clock className="h-3 w-3 text-muted-foreground" />
-                                <span className="text-xs">{event.createdAt && !isNaN(new Date(event.createdAt).getTime()) ? new Date(event.createdAt).toLocaleString() : "—"}</span>
+                                <span className="text-xs">{formatDateTime(event.createdAt)}</span>
                               </div>
                             </TableCell>
                             <TableCell className="text-foreground/80 text-sm">{event.email || event.userId || "—"}</TableCell>
@@ -552,7 +553,7 @@ export default function SecurityAuditLogs() {
                 {totalLogins > PAGE_SIZE && (
                   <div className="flex items-center justify-between px-4 py-3 border-t border-border">
                     <p className="text-sm text-muted-foreground">
-                      Showing {(loginsPage - 1) * PAGE_SIZE + 1}–{Math.min(loginsPage * PAGE_SIZE, totalLogins)} of {totalLogins.toLocaleString()}
+                      Showing {(loginsPage - 1) * PAGE_SIZE + 1}–{Math.min(loginsPage * PAGE_SIZE, totalLogins)} of {formatNumber(totalLogins)}
                     </p>
                     <div className="flex items-center gap-2">
                       <Button

@@ -139,7 +139,7 @@ console.log("\n=== 6. the Explorer pages and exports from the query that ran; Lo
   ok((ex.match(/ranQueryRef\.current\.trim\(\)/g) ?? []).length === 3, "Load More, Prev and the export loop all read it");
   ok(!/queryRef\.current/.test(ex), "…and nothing pages from the live textarea any more");
   const ls = read("client/src/pages/log-search.tsx");
-  ok(/const partial = total > rows\.length;/.test(ls) && /# Partial export: the \$\{rows\.length\.toLocaleString\(\)\} rows on screen of \$\{total\.toLocaleString\(\)\} matched/.test(ls),
+  ok(/const partial = total > rows\.length;/.test(ls) && /# Partial export: the \$\{formatNumber\(rows\.length\)\} rows on screen of \$\{formatNumber\(total\)\} matched/.test(ls),
     "a partial export leads with a comment line that says how many of how many");
   ok(/exsiem-logs-partial-\$\{rows\.length\}-of-\$\{total\}/.test(ls), "…its filename says so");
   ok(/title: partial \? "Export is partial" : "Export complete",/.test(ls), "…and so does the toast");

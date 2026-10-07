@@ -42,6 +42,7 @@ import { isUnauthorizedError } from "@/lib/authUtils";
 import { z } from "zod";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { formatDate } from "@/lib/clock";
 
 type UserWithRole = User & { role: string };
 
@@ -710,7 +711,7 @@ export default function Users() {
                         <div className="flex items-center space-x-1">
                           <Calendar className="h-3 w-3 text-muted-foreground" />
                           <span className="text-sm text-foreground/80">
-                            {user.createdAt && !isNaN(new Date(user.createdAt).getTime()) ? new Date(user.createdAt).toLocaleDateString() : 'Unknown'}
+                            {formatDate(user.createdAt, 'Unknown')}
                           </span>
                         </div>
                       </TableCell>

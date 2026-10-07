@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { formatDate, formatDateTime, formatNumber } from "@/lib/clock";
 
 interface OffenseArtifact {
   id: string;
@@ -325,18 +326,6 @@ export default function ArtifactsPage() {
     });
   };
 
-  const formatDate = (dateStr: string) => {
-    if (!dateStr) return '—';
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return '—';
-    return d.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  };
 
   const getDaysUntilExpiry = (expiresAt?: string) => {
     if (!expiresAt) return null;
@@ -576,7 +565,7 @@ export default function ArtifactsPage() {
                                 </span>
                                 <span className="flex items-center gap-1">
                                   <Clock className="h-3 w-3" />
-                                  First seen: {formatDate(artifact.firstSeen)}
+                                  First seen: {formatDateTime(artifact.firstSeen, { seconds: false })}
                                 </span>
                                 <span className="flex items-center gap-1">
                                   <Calendar className="h-3 w-3" />
@@ -638,7 +627,7 @@ export default function ArtifactsPage() {
                 {hasNextPage && (
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:justify-between rounded-md border px-3 py-2 text-sm text-muted-foreground">
                     <span data-testid="text-artifacts-loaded">
-                      Loaded {artifacts.length.toLocaleString()} of {totalArtifactsOnServer.toLocaleString()} artifacts — search and filters cover only what&apos;s loaded.
+                      Loaded {formatNumber(artifacts.length)} of {formatNumber(totalArtifactsOnServer)} artifacts — search and filters cover only what&apos;s loaded.
                     </span>
                     <Button
                       variant="outline"
@@ -746,7 +735,7 @@ export default function ArtifactsPage() {
                                 </span>
                                 <span className="flex items-center gap-1">
                                   <Clock className="h-3 w-3" />
-                                  Closed: {formatDate(offense.resolvedAt || offense.lastUpdated)}
+                                  Closed: {formatDateTime(offense.resolvedAt || offense.lastUpdated, { seconds: false })}
                                 </span>
                               </div>
                               {offense.mispTags && offense.mispTags.length > 0 && (
@@ -838,7 +827,7 @@ export default function ArtifactsPage() {
                     data-testid="slider-retention"
                   />
                   <p className="text-xs text-muted-foreground mt-1">
-                    Artifact will expire on {new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000).toLocaleDateString()}
+                    Artifact will expire on {formatDate(Date.now() + retentionDays * 24 * 60 * 60 * 1000)}
                   </p>
                 </div>
 

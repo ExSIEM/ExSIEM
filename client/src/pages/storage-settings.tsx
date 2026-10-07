@@ -43,6 +43,7 @@ import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import type { LogStorageConfig, LogStorageBucket } from "@shared/schema";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatNumber } from "@/lib/clock";
 
 type StorageBackend = "local" | "gcs" | "s3" | "azure_blob" | "minio";
 type BucketRole = "hot" | "warm" | "cold" | "frozen" | "ingest" | "export" | "general";
@@ -128,7 +129,7 @@ const defaultBucketForm: BucketFormData = {
   minioSecretKey: '',
 };
 
-const formatCount = (n: number | null | undefined): string => (Number(n) || 0).toLocaleString();
+const formatCount = (n: number | null | undefined): string => formatNumber((Number(n) || 0));
 
 const formatBytes = (bytes: number): string => {
   if (bytes === 0) return '0 Bytes';
@@ -580,7 +581,7 @@ export default function StorageSettingsPage() {
                       <p className="text-lg font-bold text-foreground" data-testid={`text-store-${store.key}`}>
                         {formatBytes(store.sizeBytes)}{store.estimated ? ' (est.)' : ''}
                       </p>
-                      <p className="text-xs text-muted-foreground">{store.rows.toLocaleString()} rows</p>
+                      <p className="text-xs text-muted-foreground">{formatNumber(store.rows)} rows</p>
                     </div>
                   ))}
                 </div>

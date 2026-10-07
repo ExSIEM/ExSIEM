@@ -29,6 +29,7 @@ import {
   RefreshCw,
   ExternalLink
 } from "lucide-react";
+import { formatDate, formatDateTime } from "@/lib/clock";
 
 interface MonitoredDomain {
   id: string;
@@ -390,7 +391,7 @@ export default function DarkWebMonitoringPage() {
                         </div>
                         {domain.lastCheckAt && !isNaN(new Date(domain.lastCheckAt).getTime()) && (
                           <p className="text-xs text-muted-foreground mt-4">
-                            Last checked: {new Date(domain.lastCheckAt).toLocaleString()}
+                            Last checked: {formatDateTime(domain.lastCheckAt)}
                           </p>
                         )}
                       </CardContent>
@@ -439,7 +440,7 @@ export default function DarkWebMonitoringPage() {
                               </div>
                               <p className="text-sm text-muted-foreground mb-2">
                                 Found in: <strong>{breach.breachSource}</strong>
-                                {breach.breachDate && !isNaN(new Date(breach.breachDate).getTime()) && ` • Breach date: ${new Date(breach.breachDate).toLocaleDateString()}`}
+                                {breach.breachDate && !isNaN(new Date(breach.breachDate).getTime()) && ` • Breach date: ${formatDate(breach.breachDate)}`}
                               </p>
                               <div className="flex flex-wrap gap-2">
                                 {breach.dataTypesExposed?.map((type, idx) => (
@@ -482,7 +483,7 @@ export default function DarkWebMonitoringPage() {
                           </div>
                         </div>
                         <p className="text-xs text-muted-foreground mt-3">
-                          Discovered: {breach.discoveredAt && !isNaN(new Date(breach.discoveredAt).getTime()) ? new Date(breach.discoveredAt).toLocaleString() : "—"}
+                          Discovered: {formatDateTime(breach.discoveredAt)}
                         </p>
                       </CardContent>
                     </Card>
@@ -528,7 +529,7 @@ export default function DarkWebMonitoringPage() {
                             <p className="text-sm mb-2">{mention.content}</p>
                             <div className="flex items-center gap-4 text-xs text-muted-foreground">
                               <span>Source: {mention.sourceName || "Unknown"}</span>
-                              <span>Discovered: {mention.discoveredAt && !isNaN(new Date(mention.discoveredAt).getTime()) ? new Date(mention.discoveredAt).toLocaleString() : "—"}</span>
+                              <span>Discovered: {formatDateTime(mention.discoveredAt)}</span>
                             </div>
                             {mention.matchedKeywords?.length > 0 && (
                               <div className="flex gap-1 mt-2">

@@ -8,7 +8,7 @@ import {
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
-import { formatDateTime, parseDate } from "@/lib/safeDate";
+import { formatDateTime, parseDate } from "@/lib/clock";
 import {
   ClipboardCheck, Loader2, Download, CheckCircle, XCircle, AlertCircle, RefreshCw, FileSearch, ShieldCheck,
 } from "lucide-react";
@@ -455,7 +455,7 @@ export default function Compliance() {
                   </div>
                   {report.generatedAt && !isNaN(new Date(report.generatedAt).getTime()) && (
                     <p className="text-xs text-muted-foreground">
-                      Generated: {new Date(report.generatedAt).toLocaleString()}
+                      Generated: {formatDateTime(report.generatedAt)}
                     </p>
                   )}
                 </CardContent>

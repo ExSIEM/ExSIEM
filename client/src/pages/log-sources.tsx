@@ -57,6 +57,7 @@ import ForwardersPanel from "@/components/ForwardersPanel";
 import { isIpOrCidr, IP_OR_CIDR_MESSAGE } from "@shared/netAddress";
 import { useExternalAddress } from "@/hooks/useExternalAddress";
 import { ExternalAddressNotice } from "@/components/ExternalAddressNotice";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 interface LogSource {
   id: string;
@@ -500,9 +501,9 @@ export default function LogSources() {
     onSuccess: (r) => {
       const top = (r.topSources ?? []).slice(0, 3).map((t) => `${t.source} (${t.count})`).join(", ");
       toast({
-        title: `Re-attributed ${r.reattributed.toLocaleString()} logs`,
+        title: `Re-attributed ${formatNumber(r.reattributed)} logs`,
         description: r.remainingUnknown > 0
-          ? `${r.remainingUnknown.toLocaleString()} still unknown${r.capped ? " — run again to continue" : " (no raw payload or unresolvable)"}.${top ? ` Top recovered: ${top}` : ""}`
+          ? `${formatNumber(r.remainingUnknown)} still unknown${r.capped ? " — run again to continue" : " (no raw payload or unresolvable)"}.${top ? ` Top recovered: ${top}` : ""}`
           : `Every recoverable log now has a real source.${top ? ` Top recovered: ${top}` : ""}`,
       });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources/unknown-count'] });
@@ -1057,8 +1058,8 @@ export default function LogSources() {
               <CardContent className="pt-6 flex items-center justify-between gap-4">
                 <div>
                   <p className="text-sm font-medium text-foreground">
-                    {unknownCount!.unknown.toLocaleString()} stored logs have an unknown source
-                    {" — "}{unknownCount!.recoverable.toLocaleString()} can be re-attributed from their raw payload
+                    {formatNumber(unknownCount!.unknown)} stored logs have an unknown source
+                    {" — "}{formatNumber(unknownCount!.recoverable)} can be re-attributed from their raw payload
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
                     A background process is re-running them gradually. {isAdmin ? "Run a larger pass now, or let it finish on its own." : "They will be re-attributed automatically."}
@@ -1107,7 +1108,7 @@ export default function LogSources() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium text-muted-foreground">Total Events</p>
-                    <p className="text-3xl font-bold text-purple-600">{totalEvents === undefined ? "—" : totalEvents.toLocaleString()}</p>
+                    <p className="text-3xl font-bold text-purple-600">{totalEvents === undefined ? "—" : formatNumber(totalEvents)}</p>
                   </div>
                   <Wifi className="h-8 w-8 text-purple-500" />
                 </div>
@@ -1207,12 +1208,12 @@ export default function LogSources() {
                                 <p className="text-sm text-muted-foreground mb-2">{source.description}</p>
                               )}
                               <div className="flex items-center gap-4 text-xs text-muted-foreground">
-                                <span>Events: {(source.eventsReceived || 0).toLocaleString()}</span>
+                                <span>Events: {formatNumber((source.eventsReceived || 0))}</span>
                                 {source.eventsPerSecond != null && (
                                   <span className="text-blue-500 dark:text-blue-400 font-medium">{source.eventsPerSecond} EPS</span>
                                 )}
                                 {source.lastEventAt && !isNaN(new Date(source.lastEventAt).getTime()) ? (
-                                  <span>Last event: {new Date(source.lastEventAt).toLocaleString()}</span>
+                                  <span>Last event: {formatDateTime(source.lastEventAt)}</span>
                                 ) : (
                                   <span className="text-amber-700 dark:text-amber-300" data-testid={`waiting-first-event-${source.id}`} title="This source is configured but nothing has arrived from it yet">
                                     Waiting for first event…
@@ -1235,7 +1236,7 @@ export default function LogSources() {
                                 <div className="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
                                   <span>
                                     {source.lastPolledAt && !isNaN(new Date(source.lastPolledAt).getTime())
-                                      ? `Last polled: ${new Date(source.lastPolledAt).toLocaleString()}`
+                                      ? `Last polled: ${formatDateTime(source.lastPolledAt)}`
                                       : "Not yet polled"}
                                   </span>
                                   {source.pollIntervalMinutes && (
@@ -1423,8 +1424,8 @@ export default function LogSources() {
                                 </div>
                                 <div className="flex items-center gap-3 mt-0.5 text-xs text-muted-foreground flex-wrap">
                                   <span className="flex items-center gap-1"><Clock className="h-3 w-3" />Every {Math.round(c.pollInterval / 60)}m</span>
-                                  {c.lastPolledAt && <span>Last poll: {new Date(c.lastPolledAt).toLocaleString()}</span>}
-                                  {c.eventsCollected > 0 && <span className="flex items-center gap-1"><Activity className="h-3 w-3 text-blue-400" />{c.eventsCollected.toLocaleString()} events</span>}
+                                  {c.lastPolledAt && <span>Last poll: {formatDateTime(c.lastPolledAt)}</span>}
+                                  {c.eventsCollected > 0 && <span className="flex items-center gap-1"><Activity className="h-3 w-3 text-blue-400" />{formatNumber(c.eventsCollected)} events</span>}
                                   {c.lastError && <span className="text-red-500 truncate max-w-xs">{c.lastError}</span>}
                                 </div>
                               </div>
@@ -2486,7 +2487,7 @@ function ParseHealthSection() {
           <p className="text-xs text-muted-foreground">Active sources (current window)</p>
         </CardContent></Card>
         <Card><CardContent className="pt-6">
-          <div className="text-2xl font-bold">{ph.recorded.toLocaleString()}</div>
+          <div className="text-2xl font-bold">{formatNumber(ph.recorded)}</div>
           <p className="text-xs text-muted-foreground">Lines attributed</p>
         </CardContent></Card>
         <Card><CardContent className="pt-6">
@@ -2535,7 +2536,7 @@ function ParseHealthSection() {
                         <Badge variant={fallbackBadge(s.fallbackPct)}>{s.fallbackPct}%</Badge>
                       </td>
                       <td className="py-2 pr-4">{s.extractionDepthPct !== undefined ? `${s.extractionDepthPct}%` : "—"}</td>
-                      <td className="py-2 pr-4">{s.total.toLocaleString()}</td>
+                      <td className="py-2 pr-4">{formatNumber(s.total)}</td>
                       <td className="py-2 pr-4">
                         {s.drift === "fallback-spike" && <Badge variant="destructive">Parse degraded</Badge>}
                         {s.drift === "dominant-change" && <Badge variant="destructive">Parser changed</Badge>}
@@ -2575,7 +2576,7 @@ function ParseHealthSection() {
                       <td className="py-2 pr-4 font-medium">{s.source}</td>
                       <td className="py-2 pr-4">{s.currentEps}</td>
                       <td className="py-2 pr-4">{s.peakEps}</td>
-                      <td className="py-2 pr-4">{s.totalEvents.toLocaleString()}</td>
+                      <td className="py-2 pr-4">{formatNumber(s.totalEvents)}</td>
                       <td className="py-2 pr-4">
                         <Badge variant={s.verdict === "allow" ? "outline" : s.verdict === "block" ? "destructive" : "secondary"}>{s.verdict}</Badge>
                       </td>

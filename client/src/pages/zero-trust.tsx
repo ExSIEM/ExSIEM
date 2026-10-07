@@ -50,6 +50,7 @@ import {
   Clock,
   Zap,
 } from "lucide-react";
+import { formatDateTime, formatTick } from "@/lib/clock";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -289,7 +290,7 @@ export default function ZeroTrustPage() {
   const historicalChartData = [...history]
     .reverse()
     .map((a) => ({
-      date: a.assessedAt && !isNaN(new Date(a.assessedAt).getTime()) ? new Date(a.assessedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "—",
+      date: formatTick(a.assessedAt, "day"),
       score: Math.round(a.overallScore),
       identity: Math.round(((a.pillarScores?.identity ?? 0) / 25) * 100),
       device: Math.round(((a.pillarScores?.device ?? 0) / 20) * 100),
@@ -350,7 +351,7 @@ export default function ZeroTrustPage() {
                 <span>
                   Last assessed:{" "}
                   <span className="font-medium text-foreground/80">
-                    {assessment.assessedAt && !isNaN(new Date(assessment.assessedAt).getTime()) ? new Date(assessment.assessedAt).toLocaleString() : "—"}
+                    {formatDateTime(assessment.assessedAt)}
                   </span>
                 </span>
                 <Button
@@ -704,7 +705,7 @@ export default function ZeroTrustPage() {
                               return (
                                 <TableRow key={a.id}>
                                   <TableCell className="text-xs">
-                                    {a.assessedAt && !isNaN(new Date(a.assessedAt).getTime()) ? new Date(a.assessedAt).toLocaleString() : "—"}
+                                    {formatDateTime(a.assessedAt)}
                                   </TableCell>
                                   <TableCell>
                                     <span

@@ -59,6 +59,7 @@ import { CaseInvestigationPanel } from "@/components/CaseInvestigationPanel";
 import { CaseInfoRequestPanel } from "@/components/CaseInfoRequestPanel";
 import { CaseMetricsStrip } from "@/components/CaseMetricsStrip";
 import { useWebSocket } from "@/hooks/use-websocket";
+import { formatDate, formatDateTime } from "@/lib/clock";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -414,7 +415,7 @@ function SlaTimer({ deadline, breached }: { deadline?: string; breached: boolean
   return (
     <div className={`flex items-center gap-1 text-sm ${breached ? "text-red-600" : "text-muted-foreground"}`}>
       <Clock className={`h-4 w-4 ${breached ? "text-red-500" : ""}`} />
-      <span>SLA: {remaining || (deadline && !isNaN(new Date(deadline).getTime()) ? new Date(deadline).toLocaleString() : "—")}</span>
+      <span>SLA: {remaining || (formatDateTime(deadline))}</span>
       {breached && (
         <Badge variant="destructive" className="ml-1 text-xs py-0">BREACHED</Badge>
       )}
@@ -842,7 +843,7 @@ function SoarRunItem({ run, caseId }: { run: SoarRun; caseId: string }) {
           </span>
         )}
         {run.duration != null && <span>{(run.duration / 1000).toFixed(1)}s</span>}
-        <span>{run.createdAt && !isNaN(new Date(run.createdAt).getTime()) ? new Date(run.createdAt).toLocaleString() : "—"}</span>
+        <span>{formatDateTime(run.createdAt)}</span>
         {run.status === "waiting_approval" && (
           <span className="ml-auto flex gap-1">
             <Button
@@ -978,7 +979,7 @@ function TicketCard({ caseId, links }: { caseId: string; links: TicketLink[] }) 
   });
   const label = (p: string) => (p === "jira" ? "Jira" : p === "servicenow" ? "ServiceNow" : p);
   const when = (iso?: string | null) =>
-    iso && !isNaN(new Date(iso).getTime()) ? new Date(iso).toLocaleString() : "—";
+    formatDateTime(iso);
   return (
     <Card data-testid="panel-ticket">
       <CardHeader className="pb-2">
@@ -1145,7 +1146,7 @@ function AiBriefingCard({ caseId, activities }: { caseId: string; activities: Ca
             <p className="text-xs whitespace-pre-wrap max-h-56 overflow-y-auto">{latest.content}</p>
             <p className="text-[10px] text-muted-foreground mt-1">
               {latest.newValue ? `${latest.newValue} · ` : ""}
-              {latest.createdAt && !isNaN(new Date(latest.createdAt).getTime()) ? new Date(latest.createdAt).toLocaleString() : ""}
+              {formatDateTime(latest.createdAt, "")}
             </p>
           </div>
         ) : (
@@ -1469,7 +1470,7 @@ export default function CaseDetailPage() {
             </div>
             <div className="text-xs text-muted-foreground shrink-0 text-right space-y-0.5">
               <div>Case ID: <span className="font-mono">{caseData.id.slice(0, 12)}…</span></div>
-              <div>Created: {caseData.createdAt && !isNaN(new Date(caseData.createdAt).getTime()) ? new Date(caseData.createdAt).toLocaleString() : "—"}</div>
+              <div>Created: {formatDateTime(caseData.createdAt)}</div>
             </div>
           </div>
 
@@ -1529,7 +1530,7 @@ export default function CaseDetailPage() {
                                 {a.activityType.replace(/_/g, " ")}
                               </span>
                               <span className="text-xs text-muted-foreground ml-auto shrink-0">
-                                {a.createdAt && !isNaN(new Date(a.createdAt).getTime()) ? new Date(a.createdAt).toLocaleString() : "—"}
+                                {formatDateTime(a.createdAt)}
                               </span>
                             </div>
                             {a.content && (
@@ -1806,14 +1807,14 @@ export default function CaseDetailPage() {
                   )}
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Created</span>
-                    <span>{caseData.createdAt && !isNaN(new Date(caseData.createdAt).getTime()) ? new Date(caseData.createdAt).toLocaleDateString() : "—"}</span>
+                    <span>{formatDate(caseData.createdAt)}</span>
                   </div>
                   {caseData.closedAt && (
                     <>
                       <Separator />
                       <div className="flex justify-between">
                         <span className="text-muted-foreground">Closed</span>
-                        <span>{!isNaN(new Date(caseData.closedAt).getTime()) ? new Date(caseData.closedAt).toLocaleDateString() : "—"}</span>
+                        <span>{formatDate(caseData.closedAt)}</span>
                       </div>
                     </>
                   )}

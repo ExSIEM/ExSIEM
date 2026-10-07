@@ -19,6 +19,7 @@ import {
   Network, Globe, Mail, Hash, User, Shield, Activity, Brain,
   Settings, Play, Filter, ChevronDown, ChevronRight, Loader2
 } from "lucide-react";
+import { formatDate, formatNumber } from "@/lib/clock";
 
 interface EntityProfile {
   id: string;
@@ -354,10 +355,10 @@ function EntityProfilesTab() {
                       </Badge>
                       <span className="text-xs text-muted-foreground w-16 text-center">{profile.totalSightings} hits</span>
                       <span className="text-xs text-muted-foreground dark:text-muted-foreground w-20 hidden lg:block">
-                        {profile.firstSeen && !isNaN(new Date(profile.firstSeen).getTime()) ? new Date(profile.firstSeen).toLocaleDateString() : "—"}
+                        {formatDate(profile.firstSeen)}
                       </span>
                       <span className="text-xs text-muted-foreground dark:text-muted-foreground w-20 hidden lg:block">
-                        {profile.lastSeen && !isNaN(new Date(profile.lastSeen).getTime()) ? new Date(profile.lastSeen).toLocaleDateString() : "—"}
+                        {formatDate(profile.lastSeen)}
                       </span>
                       <Badge variant="outline" className={`${getStatusBadge(profile.status)} text-xs w-24 justify-center`}>
                         {profile.status}
@@ -396,7 +397,7 @@ function EntityProfilesTab() {
                                 <span className="text-foreground/80 flex-1 truncate">{s.context}</span>
                                 <span className="text-muted-foreground w-12">conf: {(s.confidence ?? 0).toFixed(0)}%</span>
                                 <Badge className={`${getRiskColor(s.severity)} text-xs`}>{s.severity}</Badge>
-                                <span className="text-muted-foreground dark:text-muted-foreground w-20">{s.seenAt && !isNaN(new Date(s.seenAt).getTime()) ? new Date(s.seenAt).toLocaleDateString() : "—"}</span>
+                                <span className="text-muted-foreground dark:text-muted-foreground w-20">{formatDate(s.seenAt)}</span>
                               </div>
                             ))}
                           </div>
@@ -413,13 +414,13 @@ function EntityProfilesTab() {
           {totalProfiles > 0 && (
             <div className="flex items-center justify-between border-t border-border pt-4 mt-4">
               <p className="text-sm text-muted-foreground">
-                Showing {profilePage * PROFILES_PAGE_SIZE + 1}–{Math.min((profilePage + 1) * PROFILES_PAGE_SIZE, totalProfiles)} of {totalProfiles.toLocaleString()}
+                Showing {profilePage * PROFILES_PAGE_SIZE + 1}–{Math.min((profilePage + 1) * PROFILES_PAGE_SIZE, totalProfiles)} of {formatNumber(totalProfiles)}
               </p>
               <div className="flex items-center gap-2">
                 <Button variant="outline" size="sm" disabled={profilePage === 0 || isLoading}
                   onClick={() => setProfilePage((p) => Math.max(0, p - 1))}>Previous</Button>
                 <span className="text-sm text-muted-foreground">
-                  Page {profilePage + 1} of {totalProfilePages.toLocaleString()}
+                  Page {profilePage + 1} of {formatNumber(totalProfilePages)}
                 </span>
                 <Button variant="outline" size="sm" disabled={profilePage + 1 >= totalProfilePages || isLoading}
                   onClick={() => setProfilePage((p) => p + 1)}>Next</Button>

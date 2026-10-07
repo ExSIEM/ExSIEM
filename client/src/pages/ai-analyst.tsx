@@ -29,6 +29,7 @@ import {
   Check,
   ChevronsUpDown
 } from "lucide-react";
+import { formatDateTime } from "@/lib/clock";
 
 interface AnalysisRequest {
   id: string;
@@ -599,7 +600,7 @@ export default function AIAnalystPage() {
                         </div>
                       </div>
                       <CardDescription>
-                        {analysis.timestamp && !isNaN(new Date(analysis.timestamp).getTime()) ? new Date(analysis.timestamp).toLocaleString() : "—"} • Confidence: {Math.round((analysis.result.confidence ?? 0) * 100)}%
+                        {formatDateTime(analysis.timestamp)} • Confidence: {Math.round((analysis.result.confidence ?? 0) * 100)}%
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-4">

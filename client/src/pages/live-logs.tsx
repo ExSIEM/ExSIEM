@@ -15,12 +15,11 @@ import {
   Activity, Pause, Play, Trash2, Download, Radio, Filter,
   AlertTriangle, Info, Bug, Zap, ChevronRight
 } from "lucide-react";
+import { formatNumber, formatTime } from "@/lib/clock";
+import { useClockPreference } from "@/hooks/useClockPreference";
 
 interface LiveLogEntry {
   id?: string;
-  /** Display time, formatted once at ingest — formatting per row per render was
-   *  an Intl call × every buffered row × every batch flush. */
-  timeStr?: string;
   timestamp: string;
   level: string;
   category: string;
@@ -88,6 +87,9 @@ const LogRow = memo(function LogRow({ log, isExpanded, onToggle, onFilterCategor
   onFilterSourceType: (sourceType: string) => void;
 }) {
   const band = scoreBand(log.score);
+  // Rows are memoised, so the row subscribes to the clock itself; the formatter
+  // is cached, so this is cheaper than the per-ingest Intl call it replaces.
+  const { clock } = useClockPreference();
   return (
     <div
       className={`border-b border-sidebar-border px-3 py-1 cursor-pointer hover:bg-sidebar-foreground/5 transition-colors ${isExpanded ? "bg-sidebar-foreground/10" : ""}`}
@@ -95,7 +97,7 @@ const LogRow = memo(function LogRow({ log, isExpanded, onToggle, onFilterCategor
     >
       <div className="flex items-start gap-2 min-w-0">
         <span className="text-muted-foreground shrink-0 w-20 text-right">
-          {log.timeStr ?? "—"}
+          {formatTime(log.timestamp, { clock })}
         </span>
         <span className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${LEVEL_BADGE[log.level] || LEVEL_BADGE.info}`}>
           <LevelIcon level={log.level} />
@@ -304,10 +306,6 @@ export default function LiveLogs() {
         // deployment it throws inside this try, every entry is silently dropped,
         // and the page sits "connected" but permanently empty.
         if (!entry.id) entry.id = crypto.randomUUID?.() ?? `e${Date.now()}-${seqRef.current++}`;
-        const t = entry.timestamp ? new Date(entry.timestamp) : null;
-        entry.timeStr = t && !isNaN(t.getTime())
-          ? t.toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })
-          : "—";
         statsRef.current.total += 1;
         if (entry.level === "error") statsRef.current.errors += 1;
         else if (entry.level === "warn" || entry.level === "warning") statsRef.current.warnings += 1;
@@ -507,7 +505,7 @@ export default function LiveLogs() {
                 <Activity className="h-4 w-4 text-blue-400" />
                 <div>
                   <div className="text-xs text-muted-foreground">Events Received</div>
-                  <div className="text-lg font-bold">{stats.total.toLocaleString()}</div>
+                  <div className="text-lg font-bold">{formatNumber(stats.total)}</div>
                 </div>
               </div>
             </CardContent>
@@ -518,7 +516,7 @@ export default function LiveLogs() {
                 <AlertTriangle className="h-4 w-4 text-red-400" />
                 <div>
                   <div className="text-xs text-muted-foreground">Errors</div>
-                  <div className="text-lg font-bold text-red-400">{stats.errors.toLocaleString()}</div>
+                  <div className="text-lg font-bold text-red-400">{formatNumber(stats.errors)}</div>
                 </div>
               </div>
             </CardContent>
@@ -529,7 +527,7 @@ export default function LiveLogs() {
                 <Zap className="h-4 w-4 text-yellow-400" />
                 <div>
                   <div className="text-xs text-muted-foreground">Warnings</div>
-                  <div className="text-lg font-bold text-yellow-400">{stats.warnings.toLocaleString()}</div>
+                  <div className="text-lg font-bold text-yellow-400">{formatNumber(stats.warnings)}</div>
                 </div>
               </div>
             </CardContent>
@@ -540,8 +538,8 @@ export default function LiveLogs() {
                 <AlertTriangle className="h-4 w-4 text-red-500" />
                 <div>
                   <div className="text-xs text-muted-foreground">Critical (score 8+)</div>
-                  <div className="text-lg font-bold text-red-500">{stats.critical.toLocaleString()}</div>
-                  <div className="text-[10px] text-muted-foreground">{visibleLogs.length.toLocaleString()} of {logs.length.toLocaleString()} buffered shown</div>
+                  <div className="text-lg font-bold text-red-500">{formatNumber(stats.critical)}</div>
+                  <div className="text-[10px] text-muted-foreground">{formatNumber(visibleLogs.length)} of {formatNumber(logs.length)} buffered shown</div>
                 </div>
               </div>
             </CardContent>
@@ -575,7 +573,7 @@ export default function LiveLogs() {
                         "bg-transparent text-muted-foreground border-border opacity-50"
                       }`}
                     >
-                      {level}{count !== undefined ? ` ${count.toLocaleString()}` : ""}
+                      {level}{count !== undefined ? ` ${formatNumber(count)}` : ""}
                     </button>
                   );
                 })}
@@ -711,7 +709,7 @@ export default function LiveLogs() {
                 // that looks identical to a dead stream.
                 <div className="flex flex-col items-center justify-center h-40 text-muted-foreground gap-2" data-testid="no-matching-buffered">
                   <Filter className="h-8 w-8" />
-                  <span>None of the {logs.length.toLocaleString()} buffered events match the current filters.</span>
+                  <span>None of the {formatNumber(logs.length)} buffered events match the current filters.</span>
                   <span className="text-xs">New matching events will appear here as they stream in.</span>
                 </div>
               ) : (

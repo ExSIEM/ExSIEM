@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import {
   Shield, Bell, Globe, Settings, ChevronLeft, ChevronRight, ChevronDown,
-  RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check,
+  RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check, Clock,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
@@ -16,6 +16,8 @@ import { ReadinessStrip } from "@/components/ReadinessCard";
 import { GlobalSearch } from "@/components/GlobalSearch";
 import { DashboardTabs } from "@/components/DashboardTabs";
 import { useTheme } from "@/contexts/ThemeContext";
+import { useClockPreference } from "@/hooks/useClockPreference";
+import { zoneLabel } from "@/lib/clock";
 import { Button } from "@/components/ui/button";
 // Lazy: LiveEpsWidget pulls recharts + framer-motion (~560K of JS) that the
 // pre-auth login card never uses; statically importing it put both in the
@@ -430,6 +432,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
   const { user } = useAuth();
   const { roleLabel, role } = useRole();
   const { theme, toggleTheme } = useTheme();
+  const { clock, setClock } = useClockPreference();
   const [location] = useLocation();
 
   const { data: systemStatus } = useQuery<SystemStatus>({
@@ -597,6 +600,27 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
             >
               {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
               {theme === "dark" ? "Light mode" : "Dark mode"}
+            </DropdownMenuItem>
+            {/* The clock preference: every timestamp in the UI is rendered in this
+                zone and hour cycle, with the zone named on the value. Per browser
+                (localStorage), applied to every open page at once. */}
+            <DropdownMenuItem
+              className="flex items-center gap-2 cursor-pointer"
+              onSelect={(e) => { e.preventDefault(); setClock({ zone: clock.zone === "utc" ? "local" : "utc" }); }}
+              title={`Timestamps are shown in ${clock.zone === "utc" ? "UTC" : `your browser's zone (${zoneLabel(undefined, clock)})`} — select to switch`}
+              data-testid="clock-zone-item"
+            >
+              <Clock className="h-3.5 w-3.5" />
+              {clock.zone === "utc" ? `Show times in local (${zoneLabel(undefined, { zone: "local", hour12: clock.hour12 })})` : "Show times in UTC"}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="flex items-center gap-2 cursor-pointer"
+              onSelect={(e) => { e.preventDefault(); setClock({ hour12: !clock.hour12 }); }}
+              title={`Timestamps use the ${clock.hour12 ? "12-hour" : "24-hour"} clock — select to switch`}
+              data-testid="clock-hour-cycle-item"
+            >
+              <Clock className="h-3.5 w-3.5" />
+              {clock.hour12 ? "Use 24-hour clock" : "Use 12-hour clock"}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem

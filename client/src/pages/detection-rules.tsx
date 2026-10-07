@@ -22,6 +22,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatDateTime } from "@/lib/clock";
 
 interface DetectionRule {
   id: string;
@@ -767,7 +768,7 @@ export default function DetectionRules() {
                               </div>
                               <div>
                                 <p className="text-xs font-medium text-muted-foreground mb-1">Last Triggered</p>
-                                <p>{rule.lastTriggered && !isNaN(new Date(rule.lastTriggered).getTime()) ? new Date(rule.lastTriggered).toLocaleString() : "Never"}</p>
+                                <p>{formatDateTime(rule.lastTriggered, "Never")}</p>
                               </div>
                               {rule.matchPattern && (
                                 <div className="col-span-2">

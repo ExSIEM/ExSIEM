@@ -30,6 +30,7 @@ import SIEMNavigation from "@/components/SIEMNavigation";
 import { SearchFacetsPanel, type SearchFacetsData } from "@/components/SearchFacets";
 import { LogFieldTable } from "@/components/LogFieldTable";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 interface LogEntry {
   id: string;
@@ -260,11 +261,7 @@ const RUN_KEY_HINT = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.
   ? "⌘+Enter"
   : "Ctrl+Enter";
 
-const formatTimestamp = (timestamp: string) => {
-  if (!timestamp) return "—";
-  const d = new Date(timestamp);
-  return isNaN(d.getTime()) ? "—" : d.toLocaleString();
-};
+const formatTimestamp = (timestamp: string) => formatDateTime(timestamp);
 
 interface LogResultsListProps {
   logs: LogEntry[];
@@ -2347,7 +2344,7 @@ export default function LogSearchPage() {
                           : unverified
                             ? `Unverified: the executed query matched 0 events here, but matching evidence exists — not a verified no-match. Click to narrow and inspect.`
                             : fallback
-                              ? `Evidence-store fallback: ${t.count.toLocaleString()} record(s) are keyword matches, not direct query results (${t.fallbackReason === "indexing-lag" ? "indexing lag — retry shortly" : "query rewrite needed"}). Click to narrow and inspect.`
+                              ? `Evidence-store fallback: ${formatNumber(t.count)} record(s) are keyword matches, not direct query results (${t.fallbackReason === "indexing-lag" ? "indexing lag — retry shortly" : "query rewrite needed"}). Click to narrow and inspect.`
                               : `Narrow the sweep to ${t.tenantName}`;
                         return (
                           <Badge
@@ -2367,7 +2364,7 @@ export default function LogSearchPage() {
                               runSearch(searchResults.query, { tenantIds: [t.tenantId] });
                             }}
                           >
-                            {t.tenantName}: {t.error ? "error" : t.count.toLocaleString()}
+                            {t.tenantName}: {t.error ? "error" : formatNumber(t.count)}
                             {caveat && <AlertTriangle className="h-3 w-3 ml-1 inline" />}
                           </Badge>
                         );
@@ -2476,7 +2473,7 @@ export default function LogSearchPage() {
                       const total = searchResults?.totalCount ?? rows.length;
                       const partial = total > rows.length;
                       const note = partial
-                        ? `# Partial export: the ${rows.length.toLocaleString()} rows on screen of ${total.toLocaleString()} matched. Narrow the search, or export every row from ExQL Explorer.`
+                        ? `# Partial export: the ${formatNumber(rows.length)} rows on screen of ${formatNumber(total)} matched. Narrow the search, or export every row from ExQL Explorer.`
                         : null;
                       const tsv = [...(note ? [note] : []), COLUMNS.map(c => c.header).join("\t"), ...rows].join("\n");
                       const blob = new Blob([tsv], { type: "text/tab-separated-values" });
@@ -2488,8 +2485,8 @@ export default function LogSearchPage() {
                       toast({
                         title: partial ? "Export is partial" : "Export complete",
                         description: partial
-                          ? `Exported the ${rows.length.toLocaleString()} rows on screen of ${total.toLocaleString()} matched — narrow the search, or export every row from ExQL Explorer.`
-                          : `Exported ${rows.length.toLocaleString()} row${rows.length === 1 ? "" : "s"}.`,
+                          ? `Exported the ${formatNumber(rows.length)} rows on screen of ${formatNumber(total)} matched — narrow the search, or export every row from ExQL Explorer.`
+                          : `Exported ${formatNumber(rows.length)} row${rows.length === 1 ? "" : "s"}.`,
                         ...(partial ? { variant: "destructive" as const } : {}),
                       });
                     }}>

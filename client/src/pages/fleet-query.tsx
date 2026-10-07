@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { Radar, ChevronDown, ChevronRight } from "lucide-react";
+import { formatDateTime } from "@/lib/clock";
 
 // Fleet-wide live query: ask the SAME read-only question of MANY agents at once.
 // The server fans this out into N individually-signed per-agent queries that
@@ -334,7 +335,7 @@ function FleetQueryInner() {
                   <span className="text-xs text-muted-foreground">{b.answered}/{b.totalTargets} answered · {b.matched} matched</span>
                 </span>
                 <span className="flex items-center gap-2">
-                  <span className="text-xs text-muted-foreground">{b.createdAt ? new Date(b.createdAt).toLocaleString() : ""}</span>
+                  <span className="text-xs text-muted-foreground">{formatDateTime(b.createdAt, "")}</span>
                   <Badge className={statusColor(b.status)}>{String(b.status || "").toUpperCase()}</Badge>
                 </span>
               </button>

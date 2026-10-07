@@ -46,6 +46,7 @@ import {
   Pie,
   Cell,
 } from "recharts";
+import { formatDate } from "@/lib/clock";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -523,7 +524,7 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
         ].map(stat => (
           <div key={stat.label} className="p-3 rounded-lg bg-muted border border-border">
             <div className={`mb-1 ${stat.color}`}>{stat.icon}</div>
-            <p className="text-xl font-bold text-foreground">{stat.value.toLocaleString()}</p>
+            <p className="text-xl font-bold text-foreground">{formatNumber(stat.value)}</p>
             <p className="text-xs text-muted-foreground">{stat.label}</p>
           </div>
         ))}
@@ -693,7 +694,7 @@ function AchievementsTab({
                       </p>
                       {isUnlocked && earned && (
                         <p className="text-xs text-green-400 mt-1">
-                          ✓ Earned {earned.earnedAt && !isNaN(new Date(earned.earnedAt).getTime()) ? new Date(earned.earnedAt).toLocaleDateString() : "—"}
+                          ✓ Earned {formatDate(earned.earnedAt)}
                         </p>
                       )}
                     </div>
@@ -732,12 +733,12 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
           { label: "Total Analysts", value: teamSummary.totalAnalysts, icon: <Users className="w-4 h-4" />, color: "text-blue-400" },
-          { label: "Alerts Triaged", value: (teamSummary.totalAlertsTriaged ?? 0).toLocaleString(), icon: <Activity className="w-4 h-4" />, color: "text-green-400" },
-          { label: "Offenses Resolved", value: (teamSummary.totalOffensesResolved ?? 0).toLocaleString(), icon: <CheckCircle className="w-4 h-4" />, color: "text-purple-400" },
+          { label: "Alerts Triaged", value: formatNumber((teamSummary.totalAlertsTriaged ?? 0)), icon: <Activity className="w-4 h-4" />, color: "text-green-400" },
+          { label: "Offenses Resolved", value: formatNumber((teamSummary.totalOffensesResolved ?? 0)), icon: <CheckCircle className="w-4 h-4" />, color: "text-purple-400" },
           { label: "Team XP", value: formatNumber(teamSummary.totalScore ?? 0), icon: <Trophy className="w-4 h-4" />, color: "text-yellow-400" },
           { label: "Avg MTTR", value: formatMttr(teamSummary.avgMttr ?? 0), icon: <Clock className="w-4 h-4" />, color: "text-orange-400" },
           { label: "Avg FP Rate", value: `${teamSummary.avgFalsePositiveRate ?? 0}%`, icon: <AlertTriangle className="w-4 h-4" />, color: "text-red-400" },
-          { label: "Threat Hunts", value: (teamSummary.totalThreatHunts ?? 0).toLocaleString(), icon: <Crosshair className="w-4 h-4" />, color: "text-cyan-400" },
+          { label: "Threat Hunts", value: formatNumber((teamSummary.totalThreatHunts ?? 0)), icon: <Crosshair className="w-4 h-4" />, color: "text-cyan-400" },
           {
             label: "Top Performer",
             value: teamSummary.topPerformer?.displayName || "N/A",

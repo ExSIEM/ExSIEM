@@ -40,6 +40,7 @@ import { parseCsvRecords } from "@shared/csvRecords";
 import {
   ListChecks, Plus, Search, Trash2, Edit, Upload, ClipboardPaste, Loader2, Zap, Clock, X, ChevronLeft, ChevronRight,
 } from "lucide-react";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 interface RefSetRow {
   id: string;
@@ -72,11 +73,7 @@ const CACHE_SECONDS = Math.round(REFERENCE_SET_LIMITS.cacheRefreshMs / 1000);
 const CSV_HEADER_WORDS = new Set(["value", "values", "entry", "entries", "member", "indicator", "ip", "ip_address", "address",
   "host", "hostname", "user", "username", "domain", "hash", "url", "email", "name"]);
 
-function fmtDate(v?: string | null): string {
-  if (!v) return "—";
-  const d = new Date(v);
-  return isNaN(d.getTime()) ? "—" : d.toLocaleString();
-}
+const fmtDate = (v?: string | null): string => formatDateTime(v);
 
 export default function ReferenceSetsPage() {
   const { toast } = useToast();
@@ -197,7 +194,7 @@ export default function ReferenceSetsPage() {
     if (values.length === 0) { toast({ title: "Nothing to add", description: "No non-empty values found.", variant: "destructive" }); return; }
     const cap = REFERENCE_SET_LIMITS.entriesPerSet;
     if (selected.entryCount + values.length > cap) {
-      toast({ title: "Too many values for one set", description: `This set holds ${selected.entryCount.toLocaleString()} values; adding ${values.length.toLocaleString()} would exceed the cap of ${cap.toLocaleString()}.`, variant: "destructive" });
+      toast({ title: "Too many values for one set", description: `This set holds ${formatNumber(selected.entryCount)} values; adding ${formatNumber(values.length)} would exceed the cap of ${formatNumber(cap)}.`, variant: "destructive" });
       return;
     }
     setBulkBusy(what);
@@ -211,15 +208,15 @@ export default function ReferenceSetsPage() {
       }
       const skipped = sent - added;
       toast({
-        title: `Added ${added.toLocaleString()} value${added === 1 ? "" : "s"}`,
-        description: `${skipped > 0 ? `${skipped.toLocaleString()} already present. ` : ""}Correlation rules see the change within ${CACHE_SECONDS} s; ExQL sees it now.`,
+        title: `Added ${formatNumber(added)} value${added === 1 ? "" : "s"}`,
+        description: `${skipped > 0 ? `${formatNumber(skipped)} already present. ` : ""}Correlation rules see the change within ${CACHE_SECONDS} s; ExQL sees it now.`,
       });
       setPasteText("");
       setShowPaste(false);
       setSingleValue("");
       invalidateAll();
     } catch (e: any) {
-      toast({ title: `Stopped after ${added.toLocaleString()} added`, description: e?.message || "Operation failed", variant: "destructive" });
+      toast({ title: `Stopped after ${formatNumber(added)} added`, description: e?.message || "Operation failed", variant: "destructive" });
       invalidateAll();
     } finally {
       setBulkBusy(null);
@@ -349,7 +346,7 @@ export default function ReferenceSetsPage() {
                             {s.description && <div className="text-xs text-muted-foreground line-clamp-1">{s.description}</div>}
                           </TableCell>
                           <TableCell><Badge variant="outline" className="text-xs">{s.category || "custom"}</Badge></TableCell>
-                          <TableCell className="text-right tabular-nums">{s.entryCount.toLocaleString()}</TableCell>
+                          <TableCell className="text-right tabular-nums">{formatNumber(s.entryCount)}</TableCell>
                           <TableCell className="text-right tabular-nums" title="Correlation rules that test this set">
                             {s.usedByRules > 0 ? <span className="inline-flex items-center gap-1"><Zap className="h-3 w-3 text-amber-500" />{s.usedByRules}</span> : <span className="text-muted-foreground">0</span>}
                           </TableCell>
@@ -381,7 +378,7 @@ export default function ReferenceSetsPage() {
                   </CardTitle>
                   <CardDescription>
                     {selected
-                      ? <>{entryTotal.toLocaleString()} {q ? "matching" : "total"} · used by {usage?.rules.length ?? selected.usedByRules} rule{(usage?.rules.length ?? selected.usedByRules) === 1 ? "" : "s"} · cap {REFERENCE_SET_LIMITS.entriesPerSet.toLocaleString()}</>
+                      ? <>{formatNumber(entryTotal)} {q ? "matching" : "total"} · used by {usage?.rules.length ?? selected.usedByRules} rule{(usage?.rules.length ?? selected.usedByRules) === 1 ? "" : "s"} · cap {formatNumber(REFERENCE_SET_LIMITS.entriesPerSet)}</>
                       : "Select a set on the left."}
                   </CardDescription>
                 </div>
@@ -459,7 +456,7 @@ export default function ReferenceSetsPage() {
                   </div>
                   <div className="flex items-center justify-between text-xs text-muted-foreground">
                     <span>
-                      Showing {(page * ENTRY_PAGE + 1).toLocaleString()}–{Math.min((page + 1) * ENTRY_PAGE, entryTotal).toLocaleString()} of {entryTotal.toLocaleString()}
+                      Showing {formatNumber((page * ENTRY_PAGE + 1))}–{formatNumber(Math.min((page + 1) * ENTRY_PAGE, entryTotal))} of {formatNumber(entryTotal)}
                     </span>
                     <div className="flex items-center gap-1">
                       <Button size="icon-sm" variant="ghost" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))} aria-label="Previous page"><ChevronLeft className="h-4 w-4" /></Button>
@@ -523,7 +520,7 @@ export default function ReferenceSetsPage() {
             <DialogHeader>
               <DialogTitle>Paste values into {selected?.name}</DialogTitle>
               <DialogDescription>
-                One value per line (commas and semicolons also separate; <code>#</code> lines are ignored). Duplicates are skipped. Sent in batches of {REFERENCE_SET_LIMITS.entriesPerRequest.toLocaleString()}.
+                One value per line (commas and semicolons also separate; <code>#</code> lines are ignored). Duplicates are skipped. Sent in batches of {formatNumber(REFERENCE_SET_LIMITS.entriesPerRequest)}.
               </DialogDescription>
             </DialogHeader>
             <Textarea
@@ -535,11 +532,11 @@ export default function ReferenceSetsPage() {
               data-testid="textarea-paste-values"
             />
             <DialogFooter className="items-center">
-              <span className="mr-auto text-xs text-muted-foreground">{pasteValues.length.toLocaleString()} value{pasteValues.length === 1 ? "" : "s"}</span>
+              <span className="mr-auto text-xs text-muted-foreground">{formatNumber(pasteValues.length)} value{pasteValues.length === 1 ? "" : "s"}</span>
               <Button variant="outline" onClick={() => setShowPaste(false)}>Cancel</Button>
               <Button onClick={() => void addValues(pasteValues, "paste")} disabled={pasteValues.length === 0 || !!bulkBusy} data-testid="btn-submit-paste">
                 {bulkBusy === "paste" ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Plus className="h-4 w-4 mr-2" />}
-                Add {pasteValues.length.toLocaleString()}
+                Add {formatNumber(pasteValues.length)}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -551,7 +548,7 @@ export default function ReferenceSetsPage() {
             <AlertDialogHeader>
               <AlertDialogTitle>Delete "{deleting?.name}"?</AlertDialogTitle>
               <AlertDialogDescription>
-                Its {deleting?.entryCount.toLocaleString()} value{deleting?.entryCount === 1 ? "" : "s"} go with it.
+                Its {formatNumber(deleting?.entryCount)} value{deleting?.entryCount === 1 ? "" : "s"} go with it.
                 {deleting && deleting.usedByRules > 0
                   ? ` ${deleting.usedByRules} correlation rule${deleting.usedByRules === 1 ? "" : "s"} test this set: after deletion, in_referenceset on it matches nothing and not_in_referenceset matches everything until those rules are edited.`
                   : " No correlation rule references it."}

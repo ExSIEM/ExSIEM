@@ -6,6 +6,7 @@ import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuth } from "@/hooks/useAuth";
+import { useClockPreference } from "@/hooks/useClockPreference";
 import { WebSocketProvider } from "@/hooks/use-websocket";
 import { EulaModal, EULA_VERSION } from "@/components/EulaModal";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -127,6 +128,10 @@ function PageLoader() {
 
 function Router() {
   const { isAuthenticated, isLoading, user } = useAuth();
+  // The clock preference (local/UTC, 12h/24h) is read here so a change re-renders
+  // every mounted page: plain formatDateTime() calls in page bodies pick it up on
+  // that render. Memoised components subscribe themselves (see the hook).
+  useClockPreference();
   const [routerLocation] = useLocation();
   const userData = user as { id?: string; tenantId?: string; eulaAcceptedAt?: string | null; eulaVersion?: string | null } | undefined;
   const [eulaAccepted, setEulaAccepted] = useState<boolean | null>(null);

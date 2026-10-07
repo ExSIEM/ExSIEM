@@ -30,6 +30,7 @@ import {
   Search,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 interface CachedResult {
   cached: boolean;
@@ -79,7 +80,7 @@ function CachedPreview({ searchId }: { searchId: string }) {
   const truncated = !data.complete;
   return (
     <Badge variant="outline" className="text-xs bg-blue-50 text-blue-700" data-testid={`cached-${searchId}`}>
-      Last result: {count.toLocaleString()}{truncated ? "+" : ""} · {ago}
+      Last result: {formatNumber(count)}{truncated ? "+" : ""} · {ago}
     </Badge>
   );
 }
@@ -459,7 +460,7 @@ export default function SavedSearchesPage() {
                     <div className="flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
                       <CachedPreview searchId={search.id} />
                       <span>Runs: {search.runCount || 0}</span>
-                      {search.lastRunAt && !isNaN(new Date(search.lastRunAt).getTime()) && <span>Last: {new Date(search.lastRunAt).toLocaleString()}</span>}
+                      {search.lastRunAt && !isNaN(new Date(search.lastRunAt).getTime()) && <span>Last: {formatDateTime(search.lastRunAt)}</span>}
                       {search.lastRunResults != null && <span>Last results: {search.lastRunResults}</span>}
                       {search.lastRunMs != null && <span>Took: {search.lastRunMs}ms</span>}
                     </div>

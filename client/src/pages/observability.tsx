@@ -33,6 +33,7 @@ import {
   BellRing
 } from "lucide-react";
 import { Link } from "wouter";
+import { formatTime } from "@/lib/clock";
 
 
 interface AIResourceState {
@@ -723,7 +724,7 @@ export default function ObservabilityPage() {
                 <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
                   <div className="p-2 rounded bg-muted">
                     <div className="text-muted-foreground text-xs">Current EPS</div>
-                    <div className="font-bold">{(aiResource?.state?.currentEps ?? 0).toLocaleString()}</div>
+                    <div className="font-bold">{formatNumber((aiResource?.state?.currentEps ?? 0))}</div>
                   </div>
                   <div className="p-2 rounded bg-muted">
                     <div className="text-muted-foreground text-xs">Avg AI Latency</div>
@@ -819,7 +820,7 @@ export default function ObservabilityPage() {
               <div className="text-center">
                 <div className="text-sm text-muted-foreground">Last Updated</div>
                 <div className="text-sm font-medium mt-1">
-                  {data?.timestamp && !isNaN(new Date(data.timestamp).getTime()) ? new Date(data.timestamp).toLocaleTimeString() : '-'}
+                  {data?.timestamp && formatTime(data.timestamp, '-')}
                 </div>
               </div>
             </div>

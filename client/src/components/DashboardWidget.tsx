@@ -57,6 +57,8 @@ interface DashboardWidgetProps {
 // the --sev-*/--chart-* tokens; "low" now matches the app-wide severity blue
 // (badges, tables) instead of this widget's former one-off green.
 import { CHART_SERIES as CHART_COLORS, SEVERITY_COLORS as SEV_COLORS } from "@/lib/chartTheme";
+import { calendarParts, formatDate, formatDateTime, formatNumber, formatTick, formatTime } from "@/lib/clock";
+import { useClockPreference } from "@/hooks/useClockPreference";
 
 const MITRE_TACTICS = [
   "Initial Access",
@@ -91,11 +93,11 @@ function MetricCardWidget({ config }: { config: any }) {
     if (!statsData) return "—";
     switch (metricKey) {
       case "open_offenses":
-        return (statsData.openOffenses ?? 0).toLocaleString();
+        return formatNumber((statsData.openOffenses ?? 0));
       case "critical_alerts":
-        return (statsData.severityDistribution?.critical ?? 0).toLocaleString();
+        return formatNumber((statsData.severityDistribution?.critical ?? 0));
       case "ioc_count":
-        return (statsData.iocsCount ?? 0).toLocaleString();
+        return formatNumber((statsData.iocsCount ?? 0));
       case "total_logs_24h":
       case "active_users":
       case "blocked_ips":
@@ -148,20 +150,22 @@ function AlertTrendWidget({ config }: { config: any }) {
     select: (data) => (Array.isArray(data) ? data : []),
   });
 
+  // The memo lists the clock: the day labels are the bucket keys, so a
+  // local/UTC change must rebuild them, not only re-render the chart.
+  const { clock } = useClockPreference();
   const { chartData, seriesKeys } = useMemo(() => {
     const now = new Date();
     const dateMap: Record<string, Record<string, number>> = {};
     for (let i = days - 1; i >= 0; i--) {
       const d = new Date(now);
       d.setDate(d.getDate() - i);
-      const key = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      const key = formatTick(d, "day", { clock });
       dateMap[key] = {};
     }
 
     const keys = new Set<string>();
     (offensesRaw || []).forEach((o: any) => {
-      const date = new Date(o.createdAt);
-      const dayKey = date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      const dayKey = formatTick(o.createdAt, "day", { clock });
       if (!dateMap[dayKey]) return;
       const groupKey =
         groupBy === "severity" ? (o.severity || "unknown") : (o.category || "unknown");
@@ -173,7 +177,7 @@ function AlertTrendWidget({ config }: { config: any }) {
       chartData: Object.entries(dateMap).map(([date, counts]) => ({ date, ...counts })),
       seriesKeys: Array.from(keys).slice(0, 5),
     };
-  }, [offensesRaw, days, groupBy]);
+  }, [offensesRaw, days, groupBy, clock]);
 
   if (isLoading) {
     return (
@@ -389,7 +393,7 @@ function RecentAlertsWidget({ config }: { config: any }) {
                 recent-threats renderer below already uses `t.title`). */}
             <div className="font-medium truncate">{alert.title || alert.name || alert.description || "Security Alert"}</div>
             <div className="text-xs text-muted-foreground">
-              {alert.createdAt && !isNaN(new Date(alert.createdAt).getTime()) ? new Date(alert.createdAt).toLocaleString() : "—"}
+              {formatDateTime(alert.createdAt)}
             </div>
           </div>
           <Badge
@@ -527,7 +531,7 @@ function ActiveSessionsWidget({ config }: { config: any }) {
     <div className="flex flex-col items-center justify-center h-full gap-1" data-testid="active-sessions-content">
       <Users className="h-6 w-6 text-blue-500 mb-1" />
       <div className="text-4xl font-bold text-blue-600 dark:text-blue-400">
-        {count != null ? Number(count).toLocaleString() : "—"}
+        {count != null ? formatNumber(Number(count)) : "—"}
       </div>
       <div className="text-sm text-muted-foreground">Active Sessions</div>
     </div>
@@ -573,24 +577,28 @@ function AttackVectorsWidget({ config }: { config: any }) {
 function NetworkActivityWidget() {
   const { data: logs, isLoading } = useQuery<any[]>(fetchSecurityLogs());
 
+  // Hour buckets are keyed by calendar hour in the chosen zone, so a log lands
+  // in the bucket whose label it reads under; the memo lists the clock.
+  const { clock } = useClockPreference();
   const buckets = useMemo(() => {
     const now = Date.now();
     const out: { label: string; events: number }[] = [];
     const idx: Record<string, number> = {};
+    const keyOf = (v: unknown): string | null => {
+      const cp = calendarParts(v, clock);
+      return cp ? `${cp.year}-${cp.month}-${cp.day}-${cp.hour}` : null;
+    };
     for (let i = 11; i >= 0; i--) {
       const d = new Date(now - i * 3600_000);
-      const label = d.toLocaleTimeString("en-US", { hour: "numeric" });
-      idx[`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${d.getHours()}`] = out.length;
-      out.push({ label, events: 0 });
+      idx[keyOf(d)!] = out.length;
+      out.push({ label: formatTick(d, "hour", { clock }), events: 0 });
     }
     (logs || []).forEach((log: any) => {
-      const ts = new Date(log.timestamp || log.createdAt);
-      if (isNaN(ts.getTime())) return;
-      const key = `${ts.getFullYear()}-${ts.getMonth()}-${ts.getDate()}-${ts.getHours()}`;
-      if (key in idx) out[idx[key]].events += 1;
+      const key = keyOf(log.timestamp || log.createdAt);
+      if (key !== null && key in idx) out[idx[key]].events += 1;
     });
     return out;
-  }, [logs]);
+  }, [logs, clock]);
 
   if (isLoading) return <WidgetLoading />;
 
@@ -699,7 +707,7 @@ function SecurityPostureWidget() {
       <div className={`text-4xl font-bold ${color}`}>{score}</div>
       <Badge variant={score >= 80 ? "default" : score >= 50 ? "secondary" : "destructive"}>{label}</Badge>
       <div className="text-xs text-muted-foreground">
-        {Number(open).toLocaleString()} open offense{open !== 1 ? "s" : ""}
+        {formatNumber(Number(open))} open offense{open !== 1 ? "s" : ""}
       </div>
     </div>
   );
@@ -811,7 +819,7 @@ function renderLegacyContent(widget: DashboardWidgetData, widgetData: any) {
       const lc = widgetData?.logsProcessed || 0;
       return (
         <div className="flex flex-col items-center justify-center h-full" data-testid="logs-processed-content">
-          <div className="text-4xl font-bold text-blue-600">{lc.toLocaleString()}</div>
+          <div className="text-4xl font-bold text-blue-600">{formatNumber(lc)}</div>
           <div className="text-sm text-muted-foreground">Logs Processed</div>
           <div className="text-xs text-muted-foreground">Last 24h</div>
         </div>
@@ -821,7 +829,7 @@ function renderLegacyContent(widget: DashboardWidgetData, widgetData: any) {
       if (!Array.isArray(widgetData) || widgetData.length === 0)
         return <div className="flex items-center justify-center h-full text-muted-foreground">No data available</div>;
       const cd = widgetData.map((i: any) => ({
-        time: i.createdAt && !isNaN(new Date(i.createdAt).getTime()) ? new Date(i.createdAt).toLocaleDateString() : "—",
+        time: formatDate(i.createdAt),
         threats: 1,
         score: parseFloat(i.threatScore || 0),
       }));
@@ -894,7 +902,7 @@ function renderLegacyContent(widget: DashboardWidgetData, widgetData: any) {
             {widgetData.slice(0, widget.configuration?.limit || 20).map((log: any, i: number) => (
               <div key={log.id || i} className="flex items-center gap-2 p-1 text-xs border-b">
                 <div className="text-muted-foreground">
-                  {(log.timestamp || log.createdAt) && !isNaN(new Date(log.timestamp || log.createdAt).getTime()) ? new Date(log.timestamp || log.createdAt).toLocaleTimeString() : "—"}
+                  {formatTime(log.timestamp || log.createdAt)}
                 </div>
                 <div className="flex-1 truncate">{log.event || log.title}</div>
                 <Badge variant="outline" className="text-xs">{log.severity || "info"}</Badge>
@@ -1079,7 +1087,7 @@ export function DashboardWidget({
         </div>
         {cfg.autoRefresh && dataUpdatedAt > 0 && (
           <div className="text-xs text-muted-foreground">
-            Updated: {new Date(dataUpdatedAt).toLocaleTimeString()}
+            Updated: {formatTime(dataUpdatedAt)}
           </div>
         )}
       </CardHeader>

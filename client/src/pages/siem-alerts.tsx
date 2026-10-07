@@ -45,6 +45,7 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import { AlertClusterView } from "@/components/AlertClusterView";
 import { alertRuleLabel, alertRuleHref, alertOffenseHref } from "@/lib/alertLinks";
 import { BULK_ALERT_MAX, retainVisibleSelection, selectAllWithin, allSelectableSelected } from "@/lib/alertSelection";
+import { formatDateTime } from "@/lib/clock";
 
 interface Alert {
   id: string;
@@ -818,7 +819,7 @@ export default function SIEMAlerts() {
                               <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
                                 <span className="flex items-center gap-1">
                                   <Clock className="h-3 w-3" />
-                                  {alert.createdAt && !isNaN(new Date(alert.createdAt).getTime()) ? new Date(alert.createdAt).toLocaleString() : "—"}
+                                  {formatDateTime(alert.createdAt)}
                                 </span>
                                 {alert.source && <span>Source: {alert.source}</span>}
                                 <AlertRuleLink alert={alert} />
@@ -891,7 +892,7 @@ export default function SIEMAlerts() {
                               {alert.acknowledgedAt && (
                                 <div>
                                   <span className="text-muted-foreground">Acknowledged:</span>
-                                  <span className="ml-2">{!isNaN(new Date(alert.acknowledgedAt).getTime()) ? new Date(alert.acknowledgedAt).toLocaleString() : "—"}</span>
+                                  <span className="ml-2">{formatDateTime(alert.acknowledgedAt)}</span>
                                 </div>
                               )}
                               {(alert.status === 'escalated' || (alert.escalationLevel ?? 0) > 0) && (
@@ -1017,9 +1018,9 @@ export default function SIEMAlerts() {
                   </div>
                   <div><span className="text-muted-foreground">Owner:</span> {userLabel(selectedAlert.assignedTo)}</div>
                   <div><span className="text-muted-foreground">Duplicates:</span> {selectedAlert.duplicateCount}</div>
-                  <div><span className="text-muted-foreground">Created:</span> {selectedAlert.createdAt && !isNaN(new Date(selectedAlert.createdAt).getTime()) ? new Date(selectedAlert.createdAt).toLocaleString() : "—"}</div>
+                  <div><span className="text-muted-foreground">Created:</span> {formatDateTime(selectedAlert.createdAt)}</div>
                   {selectedAlert.acknowledgedAt && (
-                    <div><span className="text-muted-foreground">Acknowledged:</span> {!isNaN(new Date(selectedAlert.acknowledgedAt).getTime()) ? new Date(selectedAlert.acknowledgedAt).toLocaleString() : "—"}</div>
+                    <div><span className="text-muted-foreground">Acknowledged:</span> {formatDateTime(selectedAlert.acknowledgedAt)}</div>
                   )}
                 </div>
                 {/* The alert's own history: every acknowledge, escalation and
@@ -1035,7 +1036,7 @@ export default function SIEMAlerts() {
                           <Badge variant="outline" className="shrink-0 text-[10px]">{n.noteType.replace(/_/g, ' ')}</Badge>
                           <span className="flex-1 min-w-0">{n.content}</span>
                           <span className="shrink-0 text-xs text-muted-foreground">
-                            {userLabel(n.userId)} · {n.createdAt && !isNaN(new Date(n.createdAt).getTime()) ? new Date(n.createdAt).toLocaleString() : "—"}
+                            {userLabel(n.userId)} · {formatDateTime(n.createdAt)}
                           </span>
                         </li>
                       ))}

@@ -18,6 +18,7 @@ import {
   ExternalLink,
   Building2,
 } from "lucide-react";
+import { formatDate } from "@/lib/clock";
 
 interface SupportStatus {
   registered: boolean;
@@ -149,7 +150,7 @@ export default function SupportPage() {
                 <p className="text-sm font-medium">Installation registered</p>
                 {status.registeredAt && !isNaN(new Date(status.registeredAt).getTime()) && (
                   <p className="text-sm text-muted-foreground">
-                    Registered on {new Date(status.registeredAt).toLocaleDateString()}
+                    Registered on {formatDate(status.registeredAt)}
                   </p>
                 )}
               </div>

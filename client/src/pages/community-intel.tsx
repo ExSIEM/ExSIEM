@@ -148,6 +148,7 @@ const THREAT_COLORS: Record<string, string> = {
 };
 
 import { CHART_SERIES as CHART_COLORS } from "@/lib/chartTheme";
+import { formatDate, formatDateTime, formatNumber } from "@/lib/clock";
 
 function ThreatBadge({ level }: { level: string }) {
   return (
@@ -212,7 +213,7 @@ function StatCard({
           </div>
           <div className="min-w-0">
             <p className="text-xs text-muted-foreground truncate">{label}</p>
-            <p className="text-xl font-bold tabular-nums">{typeof value === "number" ? value.toLocaleString() : value}</p>
+            <p className="text-xl font-bold tabular-nums">{typeof value === "number" ? formatNumber(value) : value}</p>
             {sub && <p className="text-xs text-muted-foreground">{sub}</p>}
           </div>
         </div>
@@ -357,7 +358,7 @@ function EnrichmentDialog({
             <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Timeline</p>
             <div className="flex justify-between text-sm">
               <span className="text-muted-foreground">Community first seen</span>
-              <span>{ioc.communityFirstSeen && !isNaN(new Date(ioc.communityFirstSeen).getTime()) ? new Date(ioc.communityFirstSeen).toLocaleDateString() : "Unknown"}</span>
+              <span>{formatDate(ioc.communityFirstSeen, "Unknown")}</span>
             </div>
             <div className="flex justify-between text-sm">
               <span className="text-muted-foreground">Latest activity</span>
@@ -531,7 +532,7 @@ export default function CommunityIntel() {
                     <p className="text-blue-100 text-sm mt-1">
                       Share anonymized IOCs and receive crowd-sourced threat intelligence.
                       {typeof stats?.globalInstallations === "number" && stats.globalInstallations > 0
-                        ? ` Currently ${stats.globalInstallations.toLocaleString()} participating installation(s).`
+                        ? ` Currently ${formatNumber(stats.globalInstallations)} participating installation(s).`
                         : ""}
                       Your IP addresses stay as first-2-octet masked (e.g., 192.168.x.x). No raw logs. No user data. Ever.
                     </p>
@@ -634,7 +635,7 @@ export default function CommunityIntel() {
                       <CardTitle className="text-base">Community IOC Feed</CardTitle>
                       <CardDescription>
                         {feedData?.pagination?.total
-                          ? `${feedData.pagination.total.toLocaleString()} indicators — refreshes every 60s`
+                          ? `${formatNumber(feedData.pagination.total)} indicators — refreshes every 60s`
                           : "Live threat intelligence from the community"}
                       </CardDescription>
                     </div>
@@ -927,7 +928,7 @@ export default function CommunityIntel() {
                                 />
                               </div>
                               <span className="text-sm tabular-nums text-muted-foreground w-16 text-right shrink-0">
-                                {geo.count.toLocaleString()}
+                                {formatNumber(geo.count)}
                               </span>
                             </div>
                           );
@@ -974,7 +975,7 @@ export default function CommunityIntel() {
                           </div>
                           <div>
                             <p className="text-xs text-muted-foreground">Total Contributed</p>
-                            <p className="text-2xl font-bold">{(contribData?.totalContributed ?? 0).toLocaleString()}</p>
+                            <p className="text-2xl font-bold">{formatNumber((contribData?.totalContributed ?? 0))}</p>
                           </div>
                         </div>
                       </CardContent>
@@ -1202,7 +1203,7 @@ export default function CommunityIntel() {
                   {isOptedIn && config?.lastSyncAt && !isNaN(new Date(config.lastSyncAt).getTime()) && (
                     <div className="flex items-center gap-2 text-sm text-muted-foreground pt-2 border-t border-border">
                       <Clock className="h-4 w-4" />
-                      Last synced: {new Date(config.lastSyncAt).toLocaleString()}
+                      Last synced: {formatDateTime(config.lastSyncAt)}
                     </div>
                   )}
                 </CardContent>

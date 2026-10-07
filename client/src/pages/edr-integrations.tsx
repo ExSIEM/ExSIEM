@@ -13,6 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Plug, RefreshCw, Play, Trash2, Settings, CheckCircle2, XCircle, Clock, Shield, Activity } from "lucide-react";
+import { formatNumber, formatTime } from "@/lib/clock";
 
 type Platform = "crowdstrike" | "sentinelone" | "ms_defender" | "aws_securityhub" | "okta" | "github_audit" | "cloudflare" | "duo" | "azure_entra" | "gcp_audit" | "palo_alto" | "splunk" | "carbon_black" | "elastic";
 
@@ -168,7 +169,7 @@ export default function EdrIntegrations() {
                 </div>
                 <p className="text-sm font-medium text-foreground leading-tight">{meta.label}</p>
                 {configured.length > 0
-                  ? <p className="text-xs text-muted-foreground mt-1">{configured.reduce((s, c) => s + c.eventsCollected, 0).toLocaleString()} events</p>
+                  ? <p className="text-xs text-muted-foreground mt-1">{formatNumber(configured.reduce((s, c) => s + c.eventsCollected, 0))} events</p>
                   : <p className="text-xs text-muted-foreground mt-1">Click to configure</p>}
               </CardContent>
             </Card>
@@ -192,8 +193,8 @@ export default function EdrIntegrations() {
                     {c.lastError && <p className="text-xs text-red-400 truncate mt-0.5">⚠ {c.lastError}</p>}
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <Badge className="bg-muted text-foreground/80 border-border text-xs"><Activity className="h-3 w-3 mr-1" />{c.eventsCollected.toLocaleString()}</Badge>
-                    {c.lastPolledAt && !isNaN(new Date(c.lastPolledAt).getTime()) && <Badge className="bg-muted text-muted-foreground border-border text-xs"><Clock className="h-3 w-3 mr-1" />{new Date(c.lastPolledAt).toLocaleTimeString()}</Badge>}
+                    <Badge className="bg-muted text-foreground/80 border-border text-xs"><Activity className="h-3 w-3 mr-1" />{formatNumber(c.eventsCollected)}</Badge>
+                    {c.lastPolledAt && !isNaN(new Date(c.lastPolledAt).getTime()) && <Badge className="bg-muted text-muted-foreground border-border text-xs"><Clock className="h-3 w-3 mr-1" />{formatTime(c.lastPolledAt)}</Badge>}
                     {test && <Badge className={`text-xs ${test.ok ? "bg-green-900/40 text-green-400 border-green-800" : "bg-red-900/40 text-red-400 border-red-800"}`}>{test.msg.slice(0, 30)}</Badge>}
                   </div>
                   <Switch checked={c.enabled} onCheckedChange={v => toggleMut.mutate({ id: c.id, enabled: v })} aria-label={`${c.enabled ? 'Disable' : 'Enable'} ${c.name || 'integration'}`} />
