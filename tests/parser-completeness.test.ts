@@ -164,7 +164,10 @@ async function main(): Promise<void> {
       parserUsed: /webaccess|apache|combined/,
       sourceIp: "10.0.0.1",
       user: "alice",
-      action: /POST/i,
+      // The method says what was REQUESTED, not whether it was allowed: since
+      // 2.1370.0 it lives in fields.httpMethod and the verdict column stays
+      // empty for a web access line that states no verdict.
+      fieldsHave: { httpMethod: "POST" },
       level: /warn/,
       category: /web|auth/,
       messageHas: ["/login"],
