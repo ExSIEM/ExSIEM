@@ -65,6 +65,10 @@ const imported = randomUUID();
 const suppressed = randomUUID();
 
 async function cleanup() {
+  // The routes write their durable audit row detached from the response. Let
+  // every one land before the purge, or a slow runner leaves one behind and the
+  // residue check below reports it (it did, on CI, with all 24 behaviours green).
+  try { await (await import("../server/security")).awaitPendingAuditWrites(); } catch { /* best effort */ }
   try { await purgeTenant(pool, tenantA); } catch { /* best effort */ }
 }
 

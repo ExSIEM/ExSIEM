@@ -78,6 +78,16 @@ console.log("\n=== source invariants: dual-write is best-effort, non-blocking, s
   const block = sec.slice(i, i + 3200);
   ok(/void \(async \(\) => \{/.test(block), "the DB write is fire-and-forget (non-blocking; a DB blip can't break the request)");
   ok(/const \{ storage \} = await import\("\.\/storage"\);/.test(block), "storage is lazy-imported (no security↔storage import cycle)");
+  // The write stays detached from the response, but it is no longer invisible:
+  // each one is registered synchronously, released in a finally, and awaitable.
+  // The tracking wraps the whole detached write, so its release sits at the far
+  // end of the block, beyond the window the catch assertion reads.
+  const whole = sec.slice(i, i + 4600);
+  ok(/_pendingDurableAuditWrites\.add\(trackedAuditWrite\);[\s\S]{0,200}void \(async \(\) => \{/.test(whole)
+     && /\} finally \{\s*_pendingDurableAuditWrites\.delete\(trackedAuditWrite\);\s*releaseAuditWrite\(\);/.test(whole),
+    "each durable write is registered before it starts and released in a finally, whatever its outcome");
+  ok(/export async function awaitPendingAuditWrites\(\): Promise<void> \{\s*while \(_pendingDurableAuditWrites\.size > 0\) await Promise\.allSettled/.test(sec),
+    "awaitPendingAuditWrites() drains until nothing is in flight, and never throws on a failed write");
   ok(/await storage\.createSecurityAuditEvent\(\{/.test(block), "it writes to the durable security_audit_events store");
   // Assert the SOURCE of the value, not one spelling of it. These read through
   // named locals since AUDIT-001; what matters is that both prefer the

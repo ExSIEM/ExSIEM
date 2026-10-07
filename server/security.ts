@@ -885,6 +885,19 @@ const _auditStoreLog = _auditChildLogger('audit-store');
 let durableAuditWriteFailures = 0;
 export function getDurableAuditWriteFailures(): number { return durableAuditWriteFailures; }
 
+// In-flight durable audit writes. auditLog() is called synchronously and never
+// awaited (a DB blip must not break a request), so the row for an event lands
+// some milliseconds AFTER the response that caused it. That is the design; what
+// it leaves is no way to know when it has landed. A test that purges its tenant
+// straight after its last request raced the write and found one audit row it
+// had just been told it deleted (rule-edit-keeps-rule-logic, on a slow runner),
+// and a graceful shutdown has the same blind spot. Registration is synchronous
+// inside auditLog, so by the time a response is sent its write is already here.
+const _pendingDurableAuditWrites = new Set<Promise<void>>();
+export async function awaitPendingAuditWrites(): Promise<void> {
+  while (_pendingDurableAuditWrites.size > 0) await Promise.allSettled([..._pendingDurableAuditWrites]);
+}
+
 // Compliance-critical events that must also land in the DURABLE, queryable
 // security_audit_events DB table (what the admin audit UIs + compliance queries read),
 // not only the rotating winston files. auditLog historically wrote ONLY to winston, so
@@ -987,6 +1000,9 @@ export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: 
     const durableUserId = userInfo?.id ?? (typeof details?.userId === "string" ? details.userId : null);
     const durableTenantId = userInfo?.tenantId ?? (typeof details?.tenantId === "string" ? details.tenantId : null);
     const durableResourceId = details?.resourceId ?? details?.offenseId ?? details?.sourceId ?? details?.agentId ?? details?.ruleId ?? details?.iocId ?? details?.userId ?? details?.id ?? null;
+    let releaseAuditWrite!: () => void;
+    const trackedAuditWrite = new Promise<void>((r) => { releaseAuditWrite = r; });
+    _pendingDurableAuditWrites.add(trackedAuditWrite);
     void (async () => {
       try {
         const { storage } = await import("./storage");
@@ -1026,6 +1042,9 @@ export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: 
             request,
           );
         } catch { /* never let the alarm itself throw out of the audit path */ }
+      } finally {
+        _pendingDurableAuditWrites.delete(trackedAuditWrite);
+        releaseAuditWrite();
       }
     })();
   }
