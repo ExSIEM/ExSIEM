@@ -113,6 +113,9 @@ import { startAttackChainAnalyzer } from "./attackChainPredictor";
 import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
 import { registerOffenseLogLinkRoutes } from "./offenseLogLinkRoutes";
 import { registerUserNotificationRoutes, ensureUserNotificationsSchema } from "./userNotifications";
+import { registerOsvMirrorRoutes } from "./osvMirrorRoutes";
+import { ensureOsvMirrorSchema } from "./osvMirrorStore";
+import { startOsvMirrorScheduler } from "./osvMirrorSync";
 import { registerBreachCalculatorRoutes } from "./breachCalculator";
 import { registerHuntWorkbenchRoutes } from "./huntWorkbenchRoutes";
 import { registerSOCGamificationRoutes } from "./socGamificationRoutes";
@@ -201,6 +204,8 @@ process.on('uncaughtException', (err: Error) => {
 // Timer for the leader-only agent-health sweep (see onBecomeLeader block).
 // Module-scoped so stopSingletonEngines() can clear it when this node loses
 // leadership — the sweep runs setInterval, not a self-contained engine module.
+// Stop handle for the leader-only OSV mirror sync scheduler (onBecomeLeader block).
+let stopOsvMirrorScheduler: (() => void) | null = null;
 let _agentSweepTimer: NodeJS.Timeout | null = null;
 function stopAgentHealthSweep(): void {
   if (_agentSweepTimer) { clearInterval(_agentSweepTimer); _agentSweepTimer = null; }
@@ -561,6 +566,10 @@ async function startServer(): Promise<void> {
   // migrations/0037; ensured here so a worker restarting onto this code before
   // either has run can still write a case assignment to its owner's bell.
   ensureUserNotificationsSchema().catch((e: any) => startLog.warn(`user_notifications ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // The local vulnerability mirror's tables (osv_mirror_*): shared/schema.ts and
+  // migrations/0038 declare them; ensured here so a worker that restarts onto this
+  // code first can still answer a scan from — or write — the mirror.
+  ensureOsvMirrorSchema().catch((e: any) => startLog.warn(`osv_mirror ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Passkeys: webauthn_credentials, so an upgraded install has it before the
   // first registration (fresh installs get it from db:push, managed upgrades
   // from migrations/0029; all three are declared in shared/schema.ts).
@@ -943,6 +952,7 @@ async function startServer(): Promise<void> {
   // Register new feature route modules
   registerCaseRoutes(app);
   registerUserNotificationRoutes(app); // the personal inbox behind the bell (server/userNotifications.ts)
+  registerOsvMirrorRoutes(app); // the local vulnerability mirror's status and sync control (server/osvMirrorRoutes.ts)
   registerReadinessRoutes(app);
   registerNetflowRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerDeceptionRoutes(app);
@@ -1248,6 +1258,11 @@ async function startServer(): Promise<void> {
       // singleton — one node advances nextScheduledRun + emails, never per-node.
       onBecomeLeader(() => { initComplianceReportScheduler().catch((err: any) => startLog.warn(`[Compliance Scheduler] Init skipped: ${err?.message ?? String(err)}`)); });
       onLoseLeader(() => stopComplianceReportScheduler());
+      // The local OSV mirror's sync (server/osvMirrorSync.ts): a cluster singleton —
+      // one node downloads and ingests, the rest read what it wrote. Quiet when no
+      // archive is due; a manager with no Linux hosts downloads nothing.
+      onBecomeLeader(() => { stopOsvMirrorScheduler = startOsvMirrorScheduler(); });
+      onLoseLeader(() => { stopOsvMirrorScheduler?.(); stopOsvMirrorScheduler = null; });
       // Same singleton requirement: persistSystemMetrics appends per-tenant
       // system_metrics / system_health_metrics rows (no upsert), so it must run on
       // exactly one node, not every node's worker-1.

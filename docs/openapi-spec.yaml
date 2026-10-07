@@ -34295,6 +34295,59 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/vulnerabilities/mirror:
+    get:
+      tags:
+        - vulnerabilities
+      summary: "What the manager's local OSV mirror holds: the ecosystems in force, each archive's advisories, entries, age, mode and last error, whether a sync is running, and for each kind of host the fleet runs whether its scans are answered locally or online and why"
+      operationId: get_api_vulnerabilities_mirror
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/vulnerabilities/mirror/sync:
+    post:
+      tags:
+        - vulnerabilities
+      summary: "Start a mirror sync now (admin): downloads or refreshes the archives for the ecosystems in force; answers 202 at once and 409 while one is running — progress and the outcome are on GET /api/vulnerabilities/mirror"
+      operationId: post_api_vulnerabilities_mirror_sync
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/vulnerabilities/overview:
     get:
       tags:

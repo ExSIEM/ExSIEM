@@ -1783,7 +1783,7 @@ report's *Coverage and method* section names the gap.
 
 | Operating system | OS packages | How |
 |---|---|---|
-| Ubuntu, Debian, Alpine | assessed | OSV, keyed by source package and release (`Ubuntu:22.04`, `Debian:12`, `Alpine:v3.18`). |
+| Ubuntu, Debian, Alpine | assessed | OSV, keyed by source package and release (`Ubuntu:22.04`, `Debian:12`, `Alpine:v3.18`) — answered from the manager's own mirror where it holds the release (see [the local vulnerability data mirror](#the-local-vulnerability-data-mirror)), from `api.osv.dev` otherwise. |
 | Rocky Linux, AlmaLinux | assessed | OSV, keyed by major release. |
 | openSUSE, SUSE | assessed | OSV. |
 | Red Hat Enterprise Linux | assessed | OSV carries Red Hat's own advisories, keyed by package NVR (no release suffix). |
@@ -1830,6 +1830,137 @@ What it deliberately does not do:
 The alert lands in triage like any other, with `metadata.source` set to
 `vulnerability-scan`, the host, the identifiers (capped, with a count when
 truncated), the top CVSS score and how many findings have a published fix.
+
+## The local vulnerability data mirror
+
+A scan of a Linux host used to put every package to `api.osv.dev`, one query
+at a time, so an air-gapped manager assessed nothing and a connected one asked
+the same questions every day. The manager now keeps OSV's distribution
+advisories in its own database and answers from them. This is the same idea as
+Wazuh's downloaded vulnerability database, built on OSV's published bulk files
+rather than a vendor service: each ecosystem is one archive,
+`<base>/<Ecosystem>/all.zip`, plus a `modified_id.csv` that says what changed
+since.
+
+| Variable | Default | Description |
+|---|---|---|
+| `OSV_MIRROR_ENABLED` | `true` | `false` stops all downloading, importing and local answering; every Linux scan goes to `api.osv.dev` as before. |
+| `OSV_MIRROR_ECOSYSTEMS` | `auto` | What to mirror. `auto` is the releases your registered hosts actually run (a host on Ubuntu 22.04 adds `Ubuntu:22.04`), so a manager with no Linux hosts downloads nothing. Or a comma-separated list of prefixes — `Ubuntu:22.04,Ubuntu:24.04,Debian:12,Alpine:v3.20,Rocky Linux:9,AlmaLinux:9,SUSE,Red Hat` — or both (`auto,Debian:12`). A prefix covers itself and what extends it past a colon: `Ubuntu:22.04` covers `Ubuntu:22.04:LTS`, not `Ubuntu:24.04` and not the `Ubuntu:Pro:…` streams; a bare family (`Debian`) covers every release. Removing a prefix gives its rows back at the next sync. |
+| `OSV_MIRROR_MAX_AGE_HOURS` | `72` | An archive that last finished a sync longer ago than this stops answering scans on a connected manager (they go online instead, and the Vulnerability Overview says so). Clamped to 1–8760. |
+| `OSV_MIRROR_SYNC_HOURS` | `24` | How often the scheduler refreshes an archive. Clamped to 1–720. |
+| `OSV_MIRROR_BASE_URL` | `https://storage.googleapis.com/osv-vulnerabilities` | Where the archives come from. Point it at an internal mirror of that bucket on a network with no route to the internet. |
+| `OSV_MIRROR_IMPORT_DIR` | `/var/lib/exsiem/osv-import` | Zip archives dropped here are ingested at the next scheduler tick — the air-gapped path, below. A directory that does not exist means no imports. |
+
+`EXSIEM_OFFLINE=true` stops the two network paths and leaves the import
+directory working.
+
+### How a sync works
+
+1. **First sync of an archive** downloads `all.zip` to the system temp
+   directory, checks the MD5 the storage service publishes for it, reads it one
+   record at a time, stores only the entries for the ecosystems in force, and
+   deletes the file. Plan for the archive's size in temporary space: about 770
+   MB for Ubuntu (every release), 75 MB Debian, 47 MB SUSE, 27 MB Red Hat, 6 MB
+   AlmaLinux, 5 MB Rocky Linux, 4 MB Alpine.
+2. **Every later sync** fetches `modified_id.csv` and only the advisories newer
+   than the stored watermark: a day's change is a few hundred small files. More
+   than 20,000 changes falls back to one archive download.
+3. **Adding a release** to the set forces a full download of its archive, because
+   a delta cannot supply old advisories for a release the mirror never held.
+4. **A failed attempt changes nothing it should not.** A bad checksum, a short
+   download, a damaged archive or a record that will not download leaves the
+   previous data in place, records the error where the status screen shows it,
+   and does not advance the "synced at" time or the watermark — the next run
+   re-reads the same window.
+
+What it keeps is deliberately small. A record becomes, per package and release,
+its version ranges and the CVE, severity and a short excerpt; withdrawn records
+are removed; an entry's explicit `versions` list is dropped when it has ranges
+(OSV generates the list *from* the ranges — Debian's carries 6.5 million
+strings restating 188,000 ranges). Measured on the real archives on 7 October
+2026, all of Ubuntu is 7.8 GB expanded and 3.2 million package entries, while
+one release is a fraction of that:
+
+| Mirrored | Advisories | Package entries |
+|---|---:|---:|
+| Ubuntu 22.04 | 35,287 | 865,864 |
+| Debian 12 | 51,630 | 57,438 |
+| SUSE (every product) | 23,494 | 134,400 |
+| Red Hat Enterprise Linux 9 | 2,153 | 53,891 |
+| AlmaLinux 9 | 1,921 | 24,940 |
+| Alpine 3.20 | 2,778 | 2,868 |
+| Rocky Linux 9 | 1,482 | 2,050 |
+| **All of the above** | | **1,141,451 entries — 353 MB of PostgreSQL, indexes included** |
+
+That is about 300 bytes an entry, so budget roughly **270 MB for each Ubuntu
+release** and a few MB to a few tens of MB for the others.
+`auto` mirrors Red Hat as a whole family (about 630,000 entries, so on the order
+of 190 MB at the same rate) and SUSE likewise, because the scanner identifies a
+Red Hat host as `Red Hat` with no product line to narrow it by; set
+`OSV_MIRROR_ECOSYSTEMS` yourself (`Red Hat:enterprise_linux:9`) to keep only the
+lines you run. Importing all seven
+archives (7.8 GB of Ubuntu JSON among them) took about four and a half minutes
+on one core; reading the archives one record at a time kept the reader itself under about 320 MB of memory even for Ubuntu.
+
+### What answers a scan
+
+A host's scan is answered from the mirror when **all** of these hold, and goes to
+`api.osv.dev` otherwise:
+
+- the mirror is enabled;
+- the host's release (`Ubuntu:22.04`, `Debian:12`) was part of the last
+  *completed* sync of its archive — a release added to the configuration is not
+  trusted until it has been downloaded, so an empty table is never read as "no
+  vulnerabilities";
+- the archive finished its sync within `OSV_MIRROR_MAX_AGE_HOURS` — or the manager
+  is offline, where an old archive beats none and the log names its age.
+
+A match is made on the **source package** and its full version (epoch included)
+using the distribution's own ordering — dpkg for Debian and Ubuntu, RPM for Rocky,
+AlmaLinux, Red Hat and SUSE, apk for Alpine — against the advisory's ranges, so
+`2.46-4` is below the fix `2.46-4+deb12u1` and `3.4.4-5ubuntu0.10` is above
+`3.4.4-5ubuntu0.9`. The finding's fixed-in version is the one for the host's own
+release. Findings from the mirror and from `api.osv.dev` carry the CVE named in
+the record's `upstream` and `related` lists as well as `aliases`; distribution
+records such as `DEBIAN-CVE-…` name their CVE only there.
+
+What the mirror does not cover: CentOS, Oracle Linux, Amazon Linux and Fedora
+(OSV does not publish them — see the next section), Ubuntu Pro / ESM streams
+(a plain `Ubuntu:22.04` host is matched against the release's own advisories),
+and Windows and macOS, which are matched against NVD.
+
+### The air-gapped path
+
+On a machine that can reach the internet, download the archives for the
+ecosystems you mirror:
+
+```bash
+curl -fLo Ubuntu.zip      https://storage.googleapis.com/osv-vulnerabilities/Ubuntu/all.zip
+curl -fLo Debian.zip      https://storage.googleapis.com/osv-vulnerabilities/Debian/all.zip
+curl -fLo Alpine.zip      https://storage.googleapis.com/osv-vulnerabilities/Alpine/all.zip
+curl -fLo Rocky.zip       "https://storage.googleapis.com/osv-vulnerabilities/Rocky%20Linux/all.zip"
+```
+
+Carry the files across and put them in `OSV_MIRROR_IMPORT_DIR` (on a Docker
+install, mount a volume there; the file names do not matter — the archive is
+recognised from its contents). The manager ingests them at its next tick, or
+straight away on **Sync now**. An archive is read in full, so repeat the
+procedure to refresh it. An imported archive is stamped with its **newest
+advisory**, not with the day you imported it: a six-month-old archive is
+reported as six months old, and once it passes the freshness window a connected
+manager stops answering from it (an offline one keeps answering, with the age
+shown). Only regular files are read — a symlink is refused — and a file that is
+not an OSV archive, or is damaged, is reported with its reason and skipped
+without stopping the others.
+
+### Where to see it
+
+The **Vulnerability Overview** carries a *Vulnerability data* card: each
+archive's advisories, entries, age and last error, a running sync's progress,
+and — for each kind of host in the fleet — whether its scans are answered
+locally or online and why. Admins also get **Sync now** (`POST
+/api/vulnerabilities/mirror/sync`); the status is `GET
+/api/vulnerabilities/mirror`.
 
 ## Windows missing updates → CVEs (MSRC)
 

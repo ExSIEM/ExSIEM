@@ -5,7 +5,7 @@
 - **Docker option:** Docker 20+ and Docker Compose v2+
 - **Direct install:** Node.js 20+, PostgreSQL 14+
 - **RAM:** 2 GB minimum, 4 GB recommended
-- **Disk:** 5 GB minimum
+- **Disk:** 5 GB minimum, plus the local vulnerability mirror — about 0.3 GB for each Ubuntu release your hosts run and less for the other distributions, and roughly 1 GB of temporary space while an Ubuntu archive downloads ([sizes and the offline procedure](docs/CONFIGURATION.md#the-local-vulnerability-data-mirror))
 
 ---
 

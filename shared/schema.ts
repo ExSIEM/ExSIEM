@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, jsonb, integer, bigint, serial, decimal, boolean, real, index, uniqueIndex, customType } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, timestamp, jsonb, integer, bigint, bigserial, serial, decimal, boolean, real, index, uniqueIndex, customType } from "drizzle-orm/pg-core";
 
 // Postgres BYTEA column mapped to Node Buffer — used by the HLL distinct
 // rollup table. Lives at module top so the schema export below can reference
@@ -395,6 +395,62 @@ export const nvdProductCache = pgTable("nvd_product_cache", {
   source: text("source").notNull(),
 });
 export type NvdProductCacheRow = typeof nvdProductCache.$inferSelect;
+
+// Local OSV mirror (server/osvMirrorStore.ts, osvMirrorSync.ts, osvMirrorLookup.ts).
+// The distribution advisories OSV publishes, kept on the manager so a Linux
+// host's scan is answered from this database instead of one api.osv.dev call
+// per package. GLOBAL tables, not tenant data: an advisory is public and the
+// same for every tenant, exactly like the parser and rule catalogues.
+//
+//   osv_mirror_advisories  one row per advisory that has at least one entry for a
+//                          mirrored ecosystem (CVE ids, severity, a short excerpt)
+//   osv_mirror_affected    one row per (advisory, ecosystem, package): the
+//                          ECOSYSTEM version ranges, or the explicit version list
+//                          when the record carries no range
+//   osv_mirror_state       one row per downloaded archive: when it was last
+//                          synced, the newest advisory seen (the delta watermark),
+//                          and the last failure
+//
+// Also created at boot by ensureOsvMirrorSchema() and by migrations/0038 on a
+// managed upgrade, with the same column, index and constraint names so db:push
+// has nothing to add or drop.
+export const osvMirrorAdvisories = pgTable("osv_mirror_advisories", {
+  id: text("id").primaryKey(),
+  archive: text("archive").notNull(),
+  modified: timestamp("modified").notNull(),
+  summary: text("summary"),
+  details: text("details"),
+  cveIds: text("cve_ids").array().notNull().default(sql`'{}'::text[]`),
+  severity: jsonb("severity"),
+  dbSeverity: text("db_severity"),
+}, (table) => [
+  index("osv_mirror_advisories_archive_modified_idx").on(table.archive, table.modified),
+]);
+
+export const osvMirrorAffected = pgTable("osv_mirror_affected", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  advisoryId: text("advisory_id").notNull().references(() => osvMirrorAdvisories.id, { onDelete: "cascade" }),
+  ecosystem: text("ecosystem").notNull(),
+  packageName: text("package_name").notNull(),
+  ranges: jsonb("ranges").notNull(),
+  versions: jsonb("versions"),
+}, (table) => [
+  index("osv_mirror_affected_pkg_idx").on(table.packageName, table.ecosystem),
+  index("osv_mirror_affected_advisory_idx").on(table.advisoryId),
+]);
+
+export const osvMirrorState = pgTable("osv_mirror_state", {
+  archive: text("archive").primaryKey(),
+  syncedAt: timestamp("synced_at"),
+  attemptedAt: timestamp("attempted_at"),
+  watermark: timestamp("watermark"),
+  mode: text("mode"),
+  prefixes: text("prefixes").array().notNull().default(sql`'{}'::text[]`),
+  advisoryCount: integer("advisory_count").notNull().default(0),
+  affectedCount: integer("affected_count").notNull().default(0),
+  lastError: text("last_error"),
+  upstreamModified: text("upstream_modified"),
+});
 
 // Installation registration — tracks phone-home attempts for support/lead capture
 export const installationRegistrations = pgTable("installation_registrations", {

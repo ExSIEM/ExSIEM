@@ -1,0 +1,452 @@
+/**
+ * The local OSV mirror's storage: what an advisory is reduced to, and the
+ * database reads and writes around it.
+ *
+ * WHAT IS KEPT. A raw OSV record carries everything a human reading an advisory
+ * page would want — references, credits, the full prose, a purl and a binary list
+ * for every package. A scan needs far less: which package, in which ecosystem,
+ * is affected over which versions, how bad it is, which CVEs it is. trimAdvisory
+ * reduces a record to exactly that, and only for the ecosystems the operator
+ * mirrors (server/osvMirrorConfig.ts). Measured on the real archives that is
+ * 7.8 GB → ~650 MB of JSON for ALL of Ubuntu, and a single release is a small
+ * fraction of that.
+ *
+ * ONE DELIBERATE REDUCTION, stated so nobody has to rediscover it: when an
+ * entry carries ECOSYSTEM ranges, its `versions` list is dropped. OSV generates
+ * that list FROM the ranges (Debian's carries 6.5 million version strings that
+ * restate 188,000 ranges), so keeping it would multiply the database several
+ * times over for no information. An entry with no range at all keeps its list,
+ * because there it IS the data. tests/osv-version.test.ts measures, against real
+ * records, that every version an entry lists is inside its ranges.
+ *
+ * WITHDRAWN advisories are removed, not stored: a record OSV has withdrawn must
+ * stop producing findings, and "stored but flagged" would leave every reader to
+ * remember to filter it.
+ *
+ * Tables are GLOBAL (public data, identical for every tenant): migrations/0038.
+ *
+ * Gate: tests/osv-mirror-store.test.ts.
+ *
+ * #StumpIndustriesLLC;)
+ */
+import { sql } from "drizzle-orm";
+import { db, withStartupDdlLock } from "./db";
+import { matchesAnyPrefix } from "./osvMirrorConfig";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("osv-mirror");
+
+// ── Reduction (pure) ───────────────────────────────────────────────────────────
+
+export interface MirrorRangeEvent { introduced?: string; fixed?: string; last_affected?: string; limit?: string }
+export interface MirrorRange { type: "ECOSYSTEM"; events: MirrorRangeEvent[] }
+export interface TrimmedAffected {
+  ecosystem: string;
+  packageName: string;
+  ranges: MirrorRange[];
+  /** Only when the entry has no ECOSYSTEM range: the explicit list is then the data. */
+  versions: string[] | null;
+}
+export interface TrimmedAdvisory {
+  id: string;
+  archive: string;
+  /** ISO-8601, millisecond precision. */
+  modified: string;
+  summary: string | null;
+  details: string | null;
+  cveIds: string[];
+  severity: Array<{ type: string; score: string }> | null;
+  dbSeverity: string | null;
+  affected: TrimmedAffected[];
+}
+
+const MAX_ID = 200;
+const MAX_DETAILS = 500;
+const MAX_SUMMARY = 500;
+const MAX_FIELD = 300;
+const MAX_EVENTS_PER_RANGE = 2_000;
+const MAX_VERSIONS_PER_ENTRY = 20_000;
+const MAX_SEVERITY_ENTRIES = 6;
+const CVE_RE = /^CVE-\d{4}-\d{4,}$/i;
+const EVENT_KEYS = ["introduced", "fixed", "last_affected", "limit"] as const;
+
+function asObject(v: unknown): Record<string, unknown> | null {
+  return v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null;
+}
+function shortString(v: unknown, max: number): string | null {
+  return typeof v === "string" && v ? v.slice(0, max) : null;
+}
+
+/**
+ * CVE identifiers the record names. A distribution advisory is usually
+ * DEBIAN-CVE-… / UBUNTU-CVE-… / ALPINE-CVE-… and says which CVE it tracks in
+ * `upstream` (Alma and Rocky use `related`), so reading only `id` and `aliases`
+ * leaves a finding with no CVE on it.
+ */
+export function cveIdsOf(raw: Record<string, unknown>): string[] {
+  const out = new Set<string>();
+  const take = (v: unknown) => { if (typeof v === "string" && CVE_RE.test(v)) out.add(v.toUpperCase()); };
+  take(raw.id);
+  for (const key of ["aliases", "upstream", "related"] as const) {
+    const list = raw[key];
+    if (Array.isArray(list)) for (const v of list) take(v);
+  }
+  return [...out];
+}
+
+function trimRanges(raw: unknown): MirrorRange[] {
+  const out: MirrorRange[] = [];
+  for (const r of Array.isArray(raw) ? raw : []) {
+    const range = asObject(r);
+    if (!range || String(range.type ?? "").toUpperCase() !== "ECOSYSTEM" || !Array.isArray(range.events)) continue;
+    const events: MirrorRangeEvent[] = [];
+    for (const e of range.events.slice(0, MAX_EVENTS_PER_RANGE)) {
+      const ev = asObject(e);
+      if (!ev) continue;
+      const kept: MirrorRangeEvent = {};
+      for (const k of EVENT_KEYS) {
+        const v = shortString(ev[k], MAX_FIELD);
+        if (v !== null) kept[k] = v;
+      }
+      if (Object.keys(kept).length > 0) events.push(kept);
+    }
+    if (events.length > 0) out.push({ type: "ECOSYSTEM", events });
+  }
+  return out;
+}
+
+/**
+ * Reduce one OSV record to what a scan needs, for the ecosystems in `prefixes`.
+ * Returns null when nothing about this record should be stored — it is withdrawn,
+ * malformed, or names no package in a mirrored ecosystem — which the caller turns
+ * into "delete whatever is held under this id".
+ */
+export function trimAdvisory(rawIn: unknown, prefixes: readonly string[], archive: string): TrimmedAdvisory | null {
+  const raw = asObject(rawIn);
+  if (!raw) return null;
+  const id = shortString(raw.id, MAX_ID);
+  if (!id) return null;
+  if (typeof raw.withdrawn === "string" && raw.withdrawn) return null;
+
+  const affected: TrimmedAffected[] = [];
+  for (const a of Array.isArray(raw.affected) ? raw.affected : []) {
+    const entry = asObject(a);
+    const pkg = asObject(entry?.package);
+    const ecosystem = shortString(pkg?.ecosystem, MAX_FIELD);
+    const packageName = shortString(pkg?.name, MAX_FIELD);
+    if (!entry || !ecosystem || !packageName || !matchesAnyPrefix(ecosystem, prefixes)) continue;
+    const ranges = trimRanges(entry.ranges);
+    let versions: string[] | null = null;
+    if (ranges.length === 0 && Array.isArray(entry.versions)) {
+      versions = entry.versions.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= MAX_FIELD).slice(0, MAX_VERSIONS_PER_ENTRY);
+      if (versions.length === 0) versions = null;
+    }
+    if (ranges.length === 0 && versions === null) continue;
+    affected.push({ ecosystem, packageName, ranges, versions });
+  }
+  if (affected.length === 0) return null;
+
+  const modifiedMs = Date.parse(String(raw.modified ?? raw.published ?? ""));
+  const severity: Array<{ type: string; score: string }> = [];
+  for (const s of Array.isArray(raw.severity) ? raw.severity : []) {
+    const e = asObject(s);
+    const type = shortString(e?.type, 40);
+    const score = shortString(e?.score, MAX_FIELD);
+    if (type && score && severity.length < MAX_SEVERITY_ENTRIES) severity.push({ type, score });
+  }
+  return {
+    id,
+    archive,
+    modified: new Date(Number.isFinite(modifiedMs) ? modifiedMs : 0).toISOString(),
+    summary: shortString(raw.summary, MAX_SUMMARY),
+    details: shortString(raw.details, MAX_DETAILS),
+    cveIds: cveIdsOf(raw),
+    severity: severity.length > 0 ? severity : null,
+    dbSeverity: shortString(asObject(raw.database_specific)?.severity, 40),
+    affected,
+  };
+}
+
+// ── Schema ─────────────────────────────────────────────────────────────────────
+
+let _ready: Promise<void> | null = null;
+
+/**
+ * The same DDL as migrations/0038_osv_mirror.sql and shared/schema.ts, with the
+ * same column, index AND constraint names, so a worker that restarts onto this
+ * code before db:push or the migration has run still has the tables, and a later
+ * db:push finds nothing to add or drop. Memoised: one DDL round trip per
+ * process, under the startup DDL lock like the case tables.
+ */
+export function ensureOsvMirrorSchema(): Promise<void> {
+  if (!_ready) {
+    _ready = withStartupDdlLock(async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS osv_mirror_advisories (
+          id           text PRIMARY KEY,
+          archive      text NOT NULL,
+          modified     timestamp NOT NULL,
+          summary      text,
+          details      text,
+          cve_ids      text[] NOT NULL DEFAULT '{}'::text[],
+          severity     jsonb,
+          db_severity  text
+        )
+      `);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS osv_mirror_advisories_archive_modified_idx ON osv_mirror_advisories (archive, modified)`);
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS osv_mirror_affected (
+          id            bigserial PRIMARY KEY,
+          advisory_id   text NOT NULL,
+          ecosystem     text NOT NULL,
+          package_name  text NOT NULL,
+          ranges        jsonb NOT NULL,
+          versions      jsonb,
+          CONSTRAINT osv_mirror_affected_advisory_id_osv_mirror_advisories_id_fk FOREIGN KEY (advisory_id) REFERENCES osv_mirror_advisories(id) ON DELETE CASCADE
+        )
+      `);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS osv_mirror_affected_pkg_idx ON osv_mirror_affected (package_name, ecosystem)`);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS osv_mirror_affected_advisory_idx ON osv_mirror_affected (advisory_id)`);
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS osv_mirror_state (
+          archive             text PRIMARY KEY,
+          synced_at           timestamp,
+          attempted_at        timestamp,
+          watermark           timestamp,
+          mode                text,
+          prefixes            text[] NOT NULL DEFAULT '{}'::text[],
+          advisory_count      integer NOT NULL DEFAULT 0,
+          affected_count      integer NOT NULL DEFAULT 0,
+          last_error          text,
+          upstream_modified   text
+        )
+      `);
+    }).catch((err) => {
+      _ready = null; // let the next caller retry rather than caching a failure
+      throw err;
+    });
+  }
+  return _ready;
+}
+
+// ── Writes ─────────────────────────────────────────────────────────────────────
+
+/** Rows per INSERT statement; the JSON parameter stays in the low megabytes. */
+const AFFECTED_ROWS_PER_STATEMENT = 20_000;
+
+export interface BatchResult { advisories: number; affected: number; deleted: number }
+
+/**
+ * Replace everything held under these advisory ids. `upserts` are written
+ * fresh (their old rows are deleted first, so an entry that disappeared from a
+ * record disappears here too); `deleteIds` are removed outright. One transaction:
+ * a reader never sees an advisory without its entries.
+ */
+export async function applyAdvisoryBatch(upserts: readonly TrimmedAdvisory[], deleteIds: readonly string[]): Promise<BatchResult> {
+  await ensureOsvMirrorSchema();
+  const byId = new Map<string, TrimmedAdvisory>();
+  for (const a of upserts) byId.set(a.id, a);
+  const deletes = new Set(deleteIds);
+  for (const id of byId.keys()) deletes.delete(id);
+  const touched = [...byId.keys(), ...deletes];
+  if (touched.length === 0) return { advisories: 0, affected: 0, deleted: 0 };
+
+  const advisoryRows = [...byId.values()].map((a) => ({
+    id: a.id, archive: a.archive, modified: a.modified, summary: a.summary, details: a.details,
+    cve_ids: a.cveIds, severity: a.severity, db_severity: a.dbSeverity,
+  }));
+  const affectedRows: Array<Record<string, unknown>> = [];
+  for (const a of byId.values()) {
+    for (const e of a.affected) {
+      affectedRows.push({ advisory_id: a.id, ecosystem: e.ecosystem, package_name: e.packageName, ranges: e.ranges, versions: e.versions });
+    }
+  }
+
+  await db.transaction(async (tx: typeof db) => {
+    // ON DELETE CASCADE takes the old entries with the advisory.
+    await tx.execute(sql`DELETE FROM osv_mirror_advisories WHERE id = ANY(ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(touched)}::jsonb)))`);
+    if (advisoryRows.length > 0) {
+      await tx.execute(sql`
+        INSERT INTO osv_mirror_advisories (id, archive, modified, summary, details, cve_ids, severity, db_severity)
+        SELECT x.id, x.archive, x.modified::timestamp, x.summary, x.details,
+               ARRAY(SELECT jsonb_array_elements_text(x.cve_ids)), x.severity, x.db_severity
+        FROM jsonb_to_recordset(${JSON.stringify(advisoryRows)}::jsonb)
+          AS x(id text, archive text, modified text, summary text, details text, cve_ids jsonb, severity jsonb, db_severity text)
+      `);
+    }
+    for (let i = 0; i < affectedRows.length; i += AFFECTED_ROWS_PER_STATEMENT) {
+      await tx.execute(sql`
+        INSERT INTO osv_mirror_affected (advisory_id, ecosystem, package_name, ranges, versions)
+        SELECT x.advisory_id, x.ecosystem, x.package_name, x.ranges, x.versions
+        FROM jsonb_to_recordset(${JSON.stringify(affectedRows.slice(i, i + AFFECTED_ROWS_PER_STATEMENT))}::jsonb)
+          AS x(advisory_id text, ecosystem text, package_name text, ranges jsonb, versions jsonb)
+      `);
+    }
+  });
+  return { advisories: advisoryRows.length, affected: affectedRows.length, deleted: deletes.size };
+}
+
+/**
+ * Drop an archive's rows that no longer belong to the mirrored prefixes — what
+ * makes removing an ecosystem from OSV_MIRROR_ECOSYSTEMS give the space back.
+ */
+export async function pruneArchive(archive: string, prefixes: readonly string[]): Promise<number> {
+  await ensureOsvMirrorSchema();
+  const keep = JSON.stringify(prefixes);
+  await db.execute(sql`
+    DELETE FROM osv_mirror_affected a
+    WHERE a.advisory_id IN (SELECT id FROM osv_mirror_advisories WHERE archive = ${archive})
+      AND NOT EXISTS (
+        SELECT 1 FROM jsonb_array_elements_text(${keep}::jsonb) p(v)
+        WHERE lower(a.ecosystem) = lower(p.v)
+           OR left(lower(a.ecosystem), length(p.v) + 1) = lower(p.v) || ':'
+      )
+  `);
+  const gone: any = await db.execute(sql`
+    DELETE FROM osv_mirror_advisories adv
+    WHERE adv.archive = ${archive}
+      AND NOT EXISTS (SELECT 1 FROM osv_mirror_affected a WHERE a.advisory_id = adv.id)
+    RETURNING adv.id
+  `);
+  return gone.rows?.length ?? 0;
+}
+
+export interface MirrorStateRow {
+  archive: string;
+  syncedAt: Date | null;
+  attemptedAt: Date | null;
+  watermark: Date | null;
+  mode: string | null;
+  prefixes: string[];
+  advisoryCount: number;
+  affectedCount: number;
+  lastError: string | null;
+  upstreamModified: string | null;
+}
+
+function toDate(v: unknown): Date | null {
+  if (v === null || v === undefined) return null;
+  const d = v instanceof Date ? v : new Date(String(v).endsWith("Z") ? String(v) : `${String(v).replace(" ", "T")}Z`);
+  return Number.isFinite(d.getTime()) ? d : null;
+}
+
+export async function readMirrorStates(): Promise<MirrorStateRow[]> {
+  await ensureOsvMirrorSchema();
+  const res: any = await db.execute(sql`SELECT * FROM osv_mirror_state ORDER BY archive`);
+  return (res.rows ?? []).map((r: any): MirrorStateRow => ({
+    archive: String(r.archive),
+    syncedAt: toDate(r.synced_at),
+    attemptedAt: toDate(r.attempted_at),
+    watermark: toDate(r.watermark),
+    mode: r.mode ?? null,
+    prefixes: Array.isArray(r.prefixes) ? r.prefixes.map(String) : [],
+    advisoryCount: Number(r.advisory_count ?? 0),
+    affectedCount: Number(r.affected_count ?? 0),
+    lastError: r.last_error ?? null,
+    upstreamModified: r.upstream_modified ?? null,
+  }));
+}
+
+export interface StateUpdate {
+  syncedAt?: Date | null;
+  attemptedAt?: Date | null;
+  watermark?: Date | null;
+  mode?: string | null;
+  prefixes?: string[];
+  advisoryCount?: number;
+  affectedCount?: number;
+  lastError?: string | null;
+  upstreamModified?: string | null;
+}
+
+/** Insert-or-update; a field left undefined keeps its stored value. */
+export async function writeMirrorState(archive: string, u: StateUpdate): Promise<void> {
+  await ensureOsvMirrorSchema();
+  const has = (k: keyof StateUpdate) => u[k] !== undefined;
+  const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
+  await db.execute(sql`
+    INSERT INTO osv_mirror_state (archive, synced_at, attempted_at, watermark, mode, prefixes, advisory_count, affected_count, last_error, upstream_modified)
+    VALUES (${archive}, ${iso(u.syncedAt)}, ${iso(u.attemptedAt)}, ${iso(u.watermark)}, ${u.mode ?? null},
+            ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(u.prefixes ?? [])}::jsonb)),
+            ${u.advisoryCount ?? 0}, ${u.affectedCount ?? 0}, ${u.lastError ?? null}, ${u.upstreamModified ?? null})
+    ON CONFLICT (archive) DO UPDATE SET
+      synced_at         = CASE WHEN ${has("syncedAt")} THEN EXCLUDED.synced_at ELSE osv_mirror_state.synced_at END,
+      attempted_at      = CASE WHEN ${has("attemptedAt")} THEN EXCLUDED.attempted_at ELSE osv_mirror_state.attempted_at END,
+      watermark         = CASE WHEN ${has("watermark")} THEN EXCLUDED.watermark ELSE osv_mirror_state.watermark END,
+      mode              = CASE WHEN ${has("mode")} THEN EXCLUDED.mode ELSE osv_mirror_state.mode END,
+      prefixes          = CASE WHEN ${has("prefixes")} THEN EXCLUDED.prefixes ELSE osv_mirror_state.prefixes END,
+      advisory_count    = CASE WHEN ${has("advisoryCount")} THEN EXCLUDED.advisory_count ELSE osv_mirror_state.advisory_count END,
+      affected_count    = CASE WHEN ${has("affectedCount")} THEN EXCLUDED.affected_count ELSE osv_mirror_state.affected_count END,
+      last_error        = CASE WHEN ${has("lastError")} THEN EXCLUDED.last_error ELSE osv_mirror_state.last_error END,
+      upstream_modified = CASE WHEN ${has("upstreamModified")} THEN EXCLUDED.upstream_modified ELSE osv_mirror_state.upstream_modified END
+  `);
+}
+
+/** Recount one archive's rows into its state row (once per sync, not per batch). */
+export async function recountArchive(archive: string): Promise<{ advisories: number; affected: number }> {
+  await ensureOsvMirrorSchema();
+  const res: any = await db.execute(sql`
+    SELECT (SELECT count(*) FROM osv_mirror_advisories WHERE archive = ${archive})::int AS advisories,
+           (SELECT count(*) FROM osv_mirror_affected a JOIN osv_mirror_advisories adv ON adv.id = a.advisory_id WHERE adv.archive = ${archive})::int AS affected
+  `);
+  const row = res.rows?.[0] ?? {};
+  const counts = { advisories: Number(row.advisories ?? 0), affected: Number(row.affected ?? 0) };
+  await writeMirrorState(archive, { advisoryCount: counts.advisories, affectedCount: counts.affected });
+  return counts;
+}
+
+// ── Reads ──────────────────────────────────────────────────────────────────────
+
+export interface AffectedRow { advisoryId: string; ecosystem: string; packageName: string; ranges: unknown; versions: unknown }
+export interface AdvisoryRow { id: string; summary: string | null; details: string | null; cveIds: string[]; severity: unknown; dbSeverity: string | null }
+
+/**
+ * Every stored entry for these package names whose ecosystem is `ecosystem` or
+ * extends it past a colon.
+ *
+ * The names go in as one JSON parameter and are expanded INTO AN ARRAY before the
+ * comparison (`= ANY(ARRAY(...))`). The tidier-looking `IN (SELECT ...)` lets the
+ * planner hash-join against a scan of the whole table: measured on 1.1 million
+ * real entries, 560 ms for one package against 4 ms through the index this way.
+ */
+export async function readAffected(names: readonly string[], ecosystem: string): Promise<AffectedRow[]> {
+  await ensureOsvMirrorSchema();
+  const out: AffectedRow[] = [];
+  const CHUNK = 1_000;
+  for (let i = 0; i < names.length; i += CHUNK) {
+    const res: any = await db.execute(sql`
+      SELECT advisory_id, ecosystem, package_name, ranges, versions
+      FROM osv_mirror_affected
+      WHERE package_name = ANY(ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(names.slice(i, i + CHUNK))}::jsonb)))
+        AND (lower(ecosystem) = lower(${ecosystem}) OR left(lower(ecosystem), length(${ecosystem}) + 1) = lower(${ecosystem}) || ':')
+    `);
+    for (const r of res.rows ?? []) {
+      out.push({ advisoryId: String(r.advisory_id), ecosystem: String(r.ecosystem), packageName: String(r.package_name), ranges: r.ranges, versions: r.versions });
+    }
+  }
+  return out;
+}
+
+export async function readAdvisories(ids: readonly string[]): Promise<AdvisoryRow[]> {
+  await ensureOsvMirrorSchema();
+  const out: AdvisoryRow[] = [];
+  const CHUNK = 1_000;
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const res: any = await db.execute(sql`
+      SELECT id, summary, details, cve_ids, severity, db_severity
+      FROM osv_mirror_advisories
+      WHERE id = ANY(ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(ids.slice(i, i + CHUNK))}::jsonb)))
+    `);
+    for (const r of res.rows ?? []) {
+      out.push({
+        id: String(r.id), summary: r.summary ?? null, details: r.details ?? null,
+        cveIds: Array.isArray(r.cve_ids) ? r.cve_ids.map(String) : [], severity: r.severity ?? null, dbSeverity: r.db_severity ?? null,
+      });
+    }
+  }
+  return out;
+}
+
+export function logMirrorFailure(what: string, err: unknown): void {
+  log.warn(`${what}: ${err instanceof Error ? err.message : String(err)}`);
+}

@@ -46,6 +46,8 @@ export const OVERRIDES: Record<string, string> = {
   "GET /api/auth/user": "Get the current authenticated user",
   "GET /api/me/notifications": "The caller's own inbox, newest first — cases and offenses assigned to them, answers to information requests they raised, their cases at SLA risk or breached — with `limit` (1–100, default 20), `unread=true` for unread only, and the unread count",
   "POST /api/me/notifications/read-all": "Mark every unread notification of the caller's read; answers how many changed",
+  "GET /api/vulnerabilities/mirror": "What the manager's local OSV mirror holds: the ecosystems in force, each archive's advisories, entries, age, mode and last error, whether a sync is running, and for each kind of host the fleet runs whether its scans are answered locally or online and why",
+  "POST /api/vulnerabilities/mirror/sync": "Start a mirror sync now (admin): downloads or refreshes the archives for the ecosystems in force; answers 202 at once and 409 while one is running — progress and the outcome are on GET /api/vulnerabilities/mirror",
   "POST /api/me/notifications/:id/read": "Mark one of the caller's notifications read (idempotent) and answer the row with the new unread count; another user's id is a 404",
   "POST /api/auth/accept-eula": "Record EULA acceptance for the current user",
   "GET /api/health": "Liveness/readiness probe (no auth)",

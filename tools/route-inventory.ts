@@ -104,6 +104,7 @@ export const BOOT_REGISTRARS = {
   after: [
     ["registerCaseRoutes", "../server/caseRoutes"],
     ["registerUserNotificationRoutes", "../server/userNotifications"],
+    ["registerOsvMirrorRoutes", "../server/osvMirrorRoutes"],
     ["registerReadinessRoutes", "../server/readinessRoutes"],
     ["registerNetflowRoutes", "../server/netflowRoutes"],
     ["registerDeceptionRoutes", "../server/deceptionRoutes"],
