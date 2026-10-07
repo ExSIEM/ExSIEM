@@ -372,6 +372,30 @@ export const userNotifications = pgTable("user_notifications", {
 ]);
 export type UserNotification = typeof userNotifications.$inferSelect;
 
+// NVD product cache — the persistent copy of the CVE data the installed-software
+// matcher reads (server/nvdFeed.ts), one row per product in its curated CPE map
+// and nothing else, so the rest of NVD is never mirrored. Written by
+// server/nvdStore.ts: after a read from NVD, by the background refresher, and by
+// importNvdProductDocs for an air-gapped manager. Read before the network, and
+// served (labelled stale) when NVD cannot be reached or EXSIEM_OFFLINE=true.
+//
+// GLOBAL on purpose: NVD is public data and every tenant matches against the
+// same documents, so there is no tenant_id and no foreign key to tenants.
+// product_key is `vendor:product` (the matcher's own cache key); source is
+// 'network' | 'import'; fetched_at is when the DATA was read from NVD, which an
+// import preserves from its source machine. Also created at boot by
+// ensureNvdProductCacheSchema() and by migrations/0039 on a managed upgrade, with
+// the same column and constraint names so db:push has nothing to add or drop.
+export const nvdProductCache = pgTable("nvd_product_cache", {
+  productKey: text("product_key").primaryKey(),
+  doc: jsonb("doc").notNull(),
+  fetchedAt: timestamp("fetched_at").notNull(),
+  cveCount: integer("cve_count").notNull(),
+  pages: integer("pages").notNull(),
+  source: text("source").notNull(),
+});
+export type NvdProductCacheRow = typeof nvdProductCache.$inferSelect;
+
 // Installation registration — tracks phone-home attempts for support/lead capture
 export const installationRegistrations = pgTable("installation_registrations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()::text`),

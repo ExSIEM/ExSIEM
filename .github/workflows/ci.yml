@@ -3323,6 +3323,10 @@ jobs:
       # Save stored the Ask AI prose with no range; loading filled a box and ran nothing; the scheduler ran prose as ExQL.
       - name: A saved search stores the executed ExQL and round-trips through load, run and the Saved Searches link
         run: npx tsx tests/saved-search-round-trip.test.ts
+      # The NVD matcher re-read NVD after every restart and had nothing when NVD was unreachable;
+      # a persistent store of exactly the curated products fixes both, and says when it is stale.
+      - name: The NVD store — a restart keeps what NVD said, offline serves it labelled, a stale copy is never passed off as fresh
+        run: npx tsx tests/nvd-store.test.ts
       # The backtest returned true for every operator it did not know and the
       # rule tester kept its own operator copy, so neither agreed with the engine.
       - name: The backtest, the rule tester and the engine give one verdict for every operator

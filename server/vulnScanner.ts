@@ -1208,6 +1208,12 @@ async function runSoftwareScanUnlocked(
     tenantId: input.tenantId, hostname: input.hostname, assetId: input.assetId ?? null, agentId: input.agentId ?? null,
   }, created, now);
 
-  vulnLog.info(`Software scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${scan.recognised} recognised product(s); ${scan.unrecognised} not in the CPE map, ${scan.versionless} without a version${scan.truncated ? ", product list truncated" : ""}${scan.incomplete ? ", feed incomplete so nothing was resolved" : ""}`);
+  // Stale data is said to be stale: the copy in the local store was read at
+  // asOf, and the scan was matched against it because NVD could not be asked.
+  const readAt = scan.asOf === null ? "" : new Date(scan.asOf).toISOString();
+  const dataNote = scan.source === "stale-store" ? `; NVD data is STALE — the stored copy read ${readAt}, NVD could not be asked`
+    : scan.source === "store" ? `; NVD data from the local store, read ${readAt}`
+    : "";
+  vulnLog.info(`Software scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${scan.recognised} recognised product(s); ${scan.unrecognised} not in the CPE map, ${scan.versionless} without a version${scan.truncated ? ", product list truncated" : ""}${scan.incomplete ? ", feed incomplete so nothing was resolved" : ""}${dataNote}`);
   return matchedKeys.size;
 }

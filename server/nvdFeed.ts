@@ -22,14 +22,25 @@
  *   - A match is only a match when NVD says the installed VERSION is in an
  *     affected range. Presence of a CVE for a product is not a finding.
  *
- * Everything is injectable (fetch, clock) and the network is bounded: results
- * are cached per product, requests are rate-limited to NVD's published limits
- * (5 per 30s without a key, 50 with one), and EXSIEM_OFFLINE skips it entirely.
+ * Everything is injectable (fetch, clock, store) and the network is bounded:
+ * results are cached per product, requests are rate-limited to NVD's published
+ * limits (5 per 30s without a key, 50 with one), and EXSIEM_OFFLINE never
+ * touches the network.
+ *
+ * The cache is two layers. The in-memory map empties on every restart; behind it
+ * server/nvdStore.ts keeps a persistent copy of exactly the products in the
+ * curated map, so a restart does not refetch and an unreachable NVD (or
+ * EXSIEM_OFFLINE=true) is served from the last copy — labelled with where it
+ * came from and how old it is (NvdSource, asOf), never passed off as fresh.
  *
  * #StumpIndustriesLLC;)
  */
 import { createChildLogger } from "./logger";
 import { safeFetchJson } from "./lib/ssrfGuard";
+import {
+  nvdStoreEnabled, nvdStoreTtlMs, readStoredProduct, writeStoredProduct, resetNvdStoreState, isRowFresh,
+  type NvdProductStore, type NvdSource,
+} from "./nvdStore";
 
 const nvdLog = createChildLogger("nvd-feed");
 
@@ -45,7 +56,9 @@ const MAX_PRODUCTS_PER_SCAN = 120;
 // clean. A product is now read page by page at NVD's maximum page size, up to a
 // ceiling that covers the largest product in the map several times over.
 const NVD_PAGE_SIZE = 2000;
-const NVD_MAX_PAGES = 5;
+export const NVD_MAX_PAGES = 5;
+/** The most CVEs one product's document can hold: what the page walk will read, and what an import will accept. */
+export const NVD_MAX_CVES_PER_PRODUCT = NVD_PAGE_SIZE * NVD_MAX_PAGES;
 
 export function nvdBaseUrl(): string {
   return (process.env.NVD_API_BASE_URL || DEFAULT_BASE).replace(/\/+$/, "");
@@ -54,8 +67,22 @@ export function nvdApiKey(): string | null {
   const k = (process.env.NVD_API_KEY ?? "").trim();
   return k ? k : null;
 }
+/** NVD_MATCHING_ENABLED=false is the hard off switch: nothing is read from any source. */
+export function nvdMatchingEnabled(): boolean {
+  return process.env.NVD_MATCHING_ENABLED !== "false";
+}
+/** EXSIEM_OFFLINE=true: the network is never contacted, whatever else is configured. */
+export function nvdOffline(): boolean {
+  return process.env.EXSIEM_OFFLINE === "true";
+}
+/**
+ * Will installed software be matched at all? Offline used to mean no: nothing
+ * was cached across a restart, so there was nothing to match against. With the
+ * persistent store (NVD_STORE_ENABLED, on by default) an offline manager still
+ * matches from the last copy it holds, and still never calls the network.
+ */
 export function nvdEnabled(): boolean {
-  return process.env.NVD_MATCHING_ENABLED !== "false" && process.env.EXSIEM_OFFLINE !== "true";
+  return nvdMatchingEnabled() && (!nvdOffline() || nvdStoreEnabled());
 }
 /** NVD's published rate limit: 5 requests per 30s without a key, 50 with one. */
 export function nvdMinRequestGapMs(): number {
@@ -200,6 +227,22 @@ export function cpeFor(name: string | null | undefined): CpeProduct | null {
 }
 const CPE_KEYS_BY_LENGTH = Object.keys(CPE_MAP).sort((a, b) => b.length - a.length);
 
+/** The key a product is cached under, in memory and in the persistent store: `vendor:product`. */
+export function productKeyOf(product: CpeProduct): string {
+  return `${product.vendor}:${product.product}`;
+}
+
+/**
+ * Every distinct product the curated map can look up — the whole set the
+ * persistent store is allowed to hold. Several display names share a product
+ * ("chrome" and "google chrome"), so this is the map's VALUES, deduplicated.
+ */
+export function curatedProducts(): CpeProduct[] {
+  const byKey = new Map<string, CpeProduct>();
+  for (const p of Object.values(CPE_MAP)) if (!byKey.has(productKeyOf(p))) byKey.set(productKeyOf(p), p);
+  return [...byKey.values()];
+}
+
 // ── Versions ─────────────────────────────────────────────────────────────────
 
 /** Compare dotted versions numerically, segment by segment. Missing segments are 0. */
@@ -329,30 +372,41 @@ export function matchesForVersion(doc: any, product: CpeProduct, version: string
 
 export type NvdFetchLike = (url: string, init?: { headers?: Record<string, string> }) => Promise<{ ok: boolean; status: number; json(): any }>;
 
-interface CacheEntry { at: number; ok: boolean; doc: any }
+/** What a product read came from, and how old the data is (epoch ms). */
+export interface ProductRead { doc: any; source: NvdSource; asOf: number }
+
+/** `read: null` is a remembered failure — the product could not be read and is not retried until `expiresAt`. */
+interface CacheEntry { expiresAt: number; read: ProductRead | null }
 const productCache = new Map<string, CacheEntry>();
 let lastRequestAt = 0;
 let offlineLogged = false;
 
-export function clearNvdCache(): void { productCache.clear(); lastRequestAt = 0; offlineLogged = false; }
+export function clearNvdCache(): void { productCache.clear(); lastRequestAt = 0; offlineLogged = false; resetNvdStoreState(); }
+/** Forget the in-memory copy of these products (all when none are named), so the next read looks at the store again. */
+export function invalidateProductCache(keys?: string[]): void {
+  if (!keys) { productCache.clear(); return; }
+  for (const k of keys) productCache.delete(k);
+}
 
 const defaultFetch: NvdFetchLike = async (url, init) => {
   const r = await safeFetchJson(url, { headers: init?.headers ?? {}, timeoutMs: 30_000, totalTimeoutMs: 120_000, maxBytes: 32 * 1024 * 1024 });
   return { ok: r.ok, status: r.status, json: () => r.json() };
 };
 
-/** Every CVE NVD holds for one product, cached. Null when it could not be read. */
-export async function fetchProduct(
+/**
+ * One product, read from NVD page by page. Paced against the process-wide
+ * request clock (so a scan and the background refresher never double the rate
+ * between them) and bounded at NVD_MAX_PAGES. Null when any page could not be
+ * read — half a product is never returned as the whole. Touches no cache: the
+ * caller decides what a success or a failure is remembered as.
+ */
+export async function fetchProductFromNetwork(
   product: CpeProduct,
   fetchFn: NvdFetchLike = defaultFetch,
   now: () => number = () => Date.now(),
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
-): Promise<any | null> {
-  const key = `${product.vendor}:${product.product}`;
-  const cached = productCache.get(key);
-  const t = now();
-  if (cached && t - cached.at < (cached.ok ? CACHE_TTL_MS : FAILURE_TTL_MS)) return cached.ok ? cached.doc : null;
-
+): Promise<{ doc: { totalResults: number; vulnerabilities: any[] }; pages: number } | null> {
+  const key = productKeyOf(product);
   // NVD publishes a rate limit and enforces it with 403s. Spacing requests is
   // cheaper than being blocked for the rest of the scan — every page counts.
   const throttle = async () => {
@@ -369,6 +423,7 @@ export async function fetchProduct(
   const vulnerabilities: any[] = [];
   let startIndex = 0;
   let total: number | null = null;
+  let pages = 0;
   try {
     for (let page = 0; page < NVD_MAX_PAGES; page++) {
       await throttle();
@@ -377,10 +432,10 @@ export async function fetchProduct(
       if (!res.ok) {
         nvdLog[res.status === 403 || res.status === 429 ? "warn" : "info"](
           `NVD ${key}: HTTP ${res.status}${res.status === 403 || res.status === 429 ? " — rate limited; set NVD_API_KEY to raise the limit" : ""}${page > 0 ? ` on page ${page + 1}` : ""}`);
-        productCache.set(key, { at: t, ok: false, doc: null });
         return null;
       }
       const doc = await res.json();
+      pages++;
       const got = Array.isArray(doc?.vulnerabilities) ? doc.vulnerabilities : [];
       vulnerabilities.push(...got);
       const reported = Number(doc?.totalResults);
@@ -393,14 +448,81 @@ export async function fetchProduct(
         nvdLog.warn(`NVD ${key}: ${total} CVEs on record, read the first ${startIndex} (${NVD_MAX_PAGES} pages of ${NVD_PAGE_SIZE}); the newest may be missing`);
       }
     }
-    const doc = { totalResults: total ?? vulnerabilities.length, vulnerabilities };
-    productCache.set(key, { at: t, ok: true, doc });
-    return doc;
+    return { doc: { totalResults: total ?? vulnerabilities.length, vulnerabilities }, pages: Math.max(1, pages) };
   } catch (e: any) {
     nvdLog.warn(`NVD ${key}: fetch failed (${e?.message ?? String(e)})`);
-    productCache.set(key, { at: t, ok: false, doc: null });
     return null;
   }
+}
+
+/**
+ * Every CVE NVD holds for one product, and where it came from. In order of
+ * preference:
+ *   1. the in-memory copy, while it is fresh;
+ *   2. the persisted row, while it is younger than NVD_STORE_TTL_HOURS
+ *      (source "store");
+ *   3. NVD itself — never when EXSIEM_OFFLINE=true — which refreshes BOTH the
+ *      memory copy and the persisted row (source "network");
+ *   4. the persisted row however old it is, when NVD could not be read or the
+ *      manager is offline (source "stale-store", asOf = when it was read).
+ * Null when no source has the product. Stale data is always labelled: a caller
+ * that reports what it found reports `source` and `asOf` with it.
+ */
+export async function fetchProductDetailed(
+  product: CpeProduct,
+  fetchFn: NvdFetchLike = defaultFetch,
+  now: () => number = () => Date.now(),
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  store?: NvdProductStore,
+): Promise<ProductRead | null> {
+  const key = productKeyOf(product);
+  const t = now();
+  const cached = productCache.get(key);
+  if (cached && t < cached.expiresAt) return cached.read;
+
+  const useStore = nvdStoreEnabled();
+  const ttl = nvdStoreTtlMs();
+  const row = useStore ? await readStoredProduct(key, store) : null;
+  if (row && isRowFresh(row.fetchedAt, t, ttl)) {
+    const read: ProductRead = { doc: row.doc, source: "store", asOf: row.fetchedAt };
+    productCache.set(key, { expiresAt: Math.min(t + CACHE_TTL_MS, row.fetchedAt + ttl), read });
+    return read;
+  }
+
+  let networkFailed = false;
+  if (!nvdOffline()) {
+    const net = await fetchProductFromNetwork(product, fetchFn, now, sleep);
+    if (net) {
+      const read: ProductRead = { doc: net.doc, source: "network", asOf: t };
+      productCache.set(key, { expiresAt: t + CACHE_TTL_MS, read });
+      if (useStore) {
+        await writeStoredProduct({ productKey: key, doc: net.doc, fetchedAt: t, cveCount: net.doc.vulnerabilities.length, pages: net.pages, source: "network" }, store);
+      }
+      return read;
+    }
+    networkFailed = true;
+  }
+
+  if (row) {
+    // Past its TTL and NVD cannot be asked (down, rate limited, or offline).
+    // Serve it, labelled, and look at the network again after the failure TTL.
+    const read: ProductRead = { doc: row.doc, source: "stale-store", asOf: row.fetchedAt };
+    productCache.set(key, { expiresAt: t + FAILURE_TTL_MS, read });
+    return read;
+  }
+  // Offline with nothing stored is not cached: an import must be visible on the next read.
+  if (networkFailed) productCache.set(key, { expiresAt: t + FAILURE_TTL_MS, read: null });
+  return null;
+}
+
+/** Every CVE NVD holds for one product, cached. Null when it could not be read. See fetchProductDetailed for where it came from. */
+export async function fetchProduct(
+  product: CpeProduct,
+  fetchFn: NvdFetchLike = defaultFetch,
+  now: () => number = () => Date.now(),
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<any | null> {
+  return (await fetchProductDetailed(product, fetchFn, now, sleep))?.doc ?? null;
 }
 
 export interface InstalledSoftware { name: string; version?: string | null }
@@ -427,9 +549,27 @@ export interface SoftwareScanResult {
    * incomplete scan: an unreachable feed is not evidence a host was fixed.
    */
   incomplete: boolean;
-  /** True when nothing was queried because matching is off or offline. */
+  /**
+   * True when nothing was matched because matching is off, or because the
+   * manager is offline and holds nothing for the products in this inventory.
+   */
   skipped: boolean;
+  /**
+   * Where the NVD data this scan matched against came from: "network" (read
+   * from NVD during or just before this scan), "store" (the persisted copy,
+   * inside NVD_STORE_TTL_HOURS) or "stale-store" (the persisted copy past its
+   * TTL, because NVD could not be read or the manager is offline). When the
+   * products came from different places this is the least current of them, so
+   * "stale-store" if ANY product was. Null when no product was read at all.
+   */
+  source: NvdSource | null;
+  /** The oldest time (epoch ms) any product's data was read from NVD. Null when no product was read. */
+  asOf: number | null;
+  /** The same, per product, so a caller can say which one was stale. */
+  productSources: Array<{ productKey: string; source: NvdSource; asOf: number }>;
 }
+
+const SOURCE_RANK: Record<NvdSource, number> = { network: 0, store: 1, "stale-store": 2 };
 
 /**
  * Match an installed-software list against NVD. Never throws: a scan has to
@@ -438,16 +578,23 @@ export interface SoftwareScanResult {
 export async function matchInstalledSoftware(
   software: InstalledSoftware[],
   fetchFn: NvdFetchLike = defaultFetch,
-  opts: { now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
+  opts: { now?: () => number; sleep?: (ms: number) => Promise<void>; store?: NvdProductStore } = {},
 ): Promise<SoftwareScanResult> {
-  const result: SoftwareScanResult = { matches: [], recognised: 0, unrecognised: 0, versionless: 0, truncated: false, incomplete: false, skipped: false };
+  const result: SoftwareScanResult = {
+    matches: [], recognised: 0, unrecognised: 0, versionless: 0, truncated: false, incomplete: false, skipped: false,
+    source: null, asOf: null, productSources: [],
+  };
   if (!Array.isArray(software) || software.length === 0) return result;
+  if (!offlineLogged && nvdOffline() && nvdEnabled()) {
+    offlineLogged = true;
+    nvdLog.info("EXSIEM_OFFLINE=true — installed software is matched against the local NVD store; NVD is not contacted");
+  }
   if (!nvdEnabled()) {
     if (!offlineLogged) {
       offlineLogged = true;
-      nvdLog.info(process.env.EXSIEM_OFFLINE === "true"
-        ? "EXSIEM_OFFLINE=true — installed software is inventoried but not matched against NVD"
-        : "NVD_MATCHING_ENABLED=false — installed software is inventoried but not matched");
+      nvdLog.info(!nvdMatchingEnabled()
+        ? "NVD_MATCHING_ENABLED=false — installed software is inventoried but not matched"
+        : "EXSIEM_OFFLINE=true and NVD_STORE_ENABLED=false — installed software is inventoried but not matched against NVD");
     }
     result.skipped = true;
     return result;
@@ -470,13 +617,21 @@ export async function matchInstalledSoftware(
   for (const { product, installs } of byProduct.values()) {
     if (queried >= MAX_PRODUCTS_PER_SCAN) { result.truncated = true; break; }
     queried++;
-    const doc = await fetchProduct(product, fetchFn, opts.now, opts.sleep);
-    if (!doc) { result.incomplete = true; continue; }
+    const read = await fetchProductDetailed(product, fetchFn, opts.now, opts.sleep, opts.store);
+    if (!read) { result.incomplete = true; continue; }
+    result.productSources.push({ productKey: productKeyOf(product), source: read.source, asOf: read.asOf });
     for (const install of installs) {
-      for (const f of matchesForVersion(doc, product, install.version)) {
+      for (const f of matchesForVersion(read.doc, product, install.version)) {
         result.matches.push({ ...f, product, installedName: install.name, installedVersion: install.version });
       }
     }
   }
+  for (const u of result.productSources) {
+    if (result.source === null || SOURCE_RANK[u.source] > SOURCE_RANK[result.source]) result.source = u.source;
+    if (result.asOf === null || u.asOf < result.asOf) result.asOf = u.asOf;
+  }
+  // Offline, and the store holds none of the products this inventory needs:
+  // nothing was matched, which is "not assessed", not "clean".
+  if (nvdOffline() && queried > 0 && result.productSources.length === 0) result.skipped = true;
   return result;
 }

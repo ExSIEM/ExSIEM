@@ -1697,13 +1697,80 @@ produces noise. Three rules keep it honest:
 | `NVD_MATCHING_ENABLED` | `true` | Match installed Windows and macOS software against NVD. `false` leaves the inventory collected but unmatched, and the hosts are reported as not assessed rather than clean. |
 | `NVD_API_KEY` | unset | An NVD API key. Without one the public limit is 5 requests per 30 seconds and the scanner spaces its requests accordingly; with one it is 50, and a large estate's first scan finishes in a fraction of the time. Free from nvd.nist.gov. |
 | `NVD_API_BASE_URL` | `https://services.nvd.nist.gov/rest/json/cves/2.0` | Point at an internal mirror on a network that cannot reach NVD. |
+| `NVD_STORE_ENABLED` | `true` | Keep a persistent local copy of NVD's CVEs for the products in the curated map (table `nvd_product_cache`; see [The local NVD store](#the-local-nvd-store)). `false` goes back to the in-memory cache alone: every restart re-reads NVD, and an offline manager matches nothing. |
+| `NVD_STORE_TTL_HOURS` | `24` | How long a stored product counts as fresh, 1 to 720. A fresh copy is used without asking NVD; an older one is re-read, and served — labelled stale — only when NVD cannot be asked. A value outside the range is clamped to it; one that is not a number falls back to 24. |
+| `NVD_STORE_REFRESH_MAX_PRODUCTS` | `40` | The most products one background refresh run reads, 1 to 200. The curated map holds about sixty products, so a manager with an empty store fills it in two runs; at the public rate (no key) each request costs six seconds. Clamped like the setting above. |
 
-`EXSIEM_OFFLINE=true` skips matching entirely. Results are cached per product
-for 12 hours, so one request covers every host running that product, and a
-failed lookup is retried after 30 minutes rather than on every scan.
+`EXSIEM_OFFLINE=true` never contacts NVD. Matching still runs, from the local
+store below, and a manager that holds nothing for a product reports the host as
+not assessed rather than clean. `NVD_MATCHING_ENABLED=false` stays the hard off
+switch: nothing is read from any source. In memory, results are cached per
+product for 12 hours, so one request covers every host running that product,
+and a failed lookup is retried after 30 minutes rather than on every scan.
 
 Findings carry the source `nvd`, the product as an operator knows it, the
 installed version, and the version the fix lands in where NVD names one.
+
+### The local NVD store
+
+Until this existed, the only copy of NVD's data was an in-memory map, so every
+restart re-read NVD — a first scan of a large estate took minutes at the public
+rate — and when NVD was unreachable, or `EXSIEM_OFFLINE=true`, the scanner had
+nothing to match against and software findings were skipped.
+
+The store is a table, `nvd_product_cache`, with one row per product in the
+curated map and **nothing else**. It is not a mirror of NVD: the matcher never
+looks up anything outside the map, so the rest of NVD would be storage nobody
+reads, and an import refuses a product the map does not name. It holds public
+data and is global — it has no tenant column, and every tenant matches against
+the same rows.
+
+A product is read in this order: the in-memory copy while it is fresh, then the
+stored row while it is younger than `NVD_STORE_TTL_HOURS`, then NVD itself
+(which refreshes both the memory copy and the row), and finally the stored row
+**however old it is** when NVD cannot be asked — it answered with an error, or
+the manager is offline.
+
+That last case is never passed off as fresh. The data is labelled `stale-store`
+with the time it was read, and the software-scan log line says
+`NVD data is STALE — the stored copy read <time>`. A stale copy still matches the
+products it knows; what it cannot know is a CVE published after it was read.
+Where the products of one scan came from different places, the scan reports the
+least current source and the oldest read time.
+
+The background refresher re-reads the products whose row is past the TTL, or
+missing, oldest first, at NVD's published request rate and at most
+`NVD_STORE_REFRESH_MAX_PRODUCTS` per run. It stops early when three products in
+a row fail, and it never runs when `EXSIEM_OFFLINE=true`.
+
+The store is a cache and never fails a scan: if the database refuses a read or a
+write, that is logged and the scan goes to NVD as if there were no store.
+
+#### Seeding an air-gapped manager
+
+A manager that cannot reach NVD can be loaded from a machine that can. The
+connected machine writes its store with `exportNvdProductDocs(dir)` and the
+air-gapped one reads the directory with `importNvdProductDocs(dirOrFile)` (both
+in `server/nvdStore.ts`). One UTF-8 JSON file per product:
+
+```json
+{
+  "format": "exsiem-nvd-product/1",
+  "productKey": "google:chrome",
+  "fetchedAt": "2026-10-01T04:30:00Z",
+  "pages": 2,
+  "doc": { "totalResults": 2413, "vulnerabilities": [ { "cve": { "id": "CVE-2026-0001" } } ] }
+}
+```
+
+`productKey` is `vendor:product` and must be a product in the curated map.
+`fetchedAt` is when the data was read from NVD, not when the file was written —
+an old export is reported as old. `doc` is the NVD CVE API 2.0 response merged
+across pages; every vulnerability needs a `cve.id`. `format` and `pages` are
+optional. Anything else at the top level is refused, as is a file over 128 MiB,
+a `vulnerabilities` that is not an array, more than 10,000 CVEs for one product,
+a `fetchedAt` in the future, and a copy older than the one already held. Every
+refusal comes back with its reason; nothing is stored from a refused file.
 
 ## Which hosts the vulnerability scanner can assess
 
