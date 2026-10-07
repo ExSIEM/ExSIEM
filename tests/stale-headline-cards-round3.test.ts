@@ -76,7 +76,7 @@ console.log("\n=== 5. community-intel.tsx ===");
   const s = read("client/src/pages/community-intel.tsx");
   ok(/queryClient\.invalidateQueries\(\{ queryKey: \["\/api\/community\/stats"\] \}\);\s*void queryClient\.invalidateQueries\(\{ queryKey: \["\/api\/community\/config"\] \}\);\s*void queryClient\.invalidateQueries\(\{ queryKey: \["\/api\/community\/trending"\] \}\);\s*toast\(\{ title: "Sync complete"/.test(s),
     "Sync refreshes the config (Last synced) and the trending list");
-  ok(/Last synced: \{new Date\(config\.lastSyncAt\)/.test(s), "…Last synced is rendered from the config");
+  ok(/Last synced: \{formatDateTime\(config\.lastSyncAt/.test(s), "…Last synced is rendered from the config");
 }
 console.log("\n=== 6. log-sources.tsx ===");
 {
