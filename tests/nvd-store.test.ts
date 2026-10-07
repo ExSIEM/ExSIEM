@@ -816,8 +816,13 @@ async function liveDatabaseHalf(): Promise<void> {
   section("13. against a real Postgres (a throwaway database)");
   if (!LIVE_DATABASE_URL) {
     const inCi = process.env.CI === "true" || process.env.GITHUB_ACTIONS === "true";
-    console.log(`  ⚠️  DATABASE_URL not set — the SQL (upsert, jsonb, UTC timestamps, the DDL) was NOT run against a database here; only pinned by source above.${inCi ? " CI provided none." : ""}`);
-    if (inCi) { failed++; failures.push("section 13 needs a database and CI provided none"); }
+    // CI has a database. Its absence there is a broken job, so the run ends non-zero rather than
+    // reporting a pass for SQL that never ran (tests/db-gates-fail-closed.test.ts reads this).
+    if (inCi) {
+      console.log("  ✗ FAIL: section 13 needs a database and CI provided none. Exiting non-zero rather than reporting a pass for a verification that never ran.");
+      process.exit(1);
+    }
+    console.log("  ⚠️  DATABASE_URL not set — the SQL (upsert, jsonb, UTC timestamps, the DDL) was NOT run against a database here; only pinned by source above.");
     return;
   }
   const { default: pg } = await import("pg");
