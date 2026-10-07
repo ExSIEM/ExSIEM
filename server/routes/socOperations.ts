@@ -159,7 +159,7 @@ router.post("/offenses/bulk/update", isAuthenticated, requireAnalyst, enforceTen
       .where(and(eq(offenses.tenantId, tenantId), inArray(offenses.id, offenseIds), statusGuard))
       .returning({ id: offenses.id });
     if (owners.length) {
-      const changedIds = new Set(changed.map((r) => r.id));
+      const changedIds = new Set(changed.map((r: { id: string }) => r.id));
       const actorId = (req as any).user?.id ?? (req as any).user?.claims?.sub ?? null;
       for (const o of owners) {
         if (changedIds.has(o.id)) await notifyOffenseAssigned({ tenantId, id: o.id, title: o.title, assigneeId: updates.assignedTo, previousAssigneeId: o.assignedTo, actorId });

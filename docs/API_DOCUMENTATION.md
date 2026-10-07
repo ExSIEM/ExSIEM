@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1371.0 · 1178 endpoints · generated from the live route table.
+> Version 2.1371.0 · 1181 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -108,6 +108,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [log-sources](#log-sources) (2)
 - [logs](#logs) (23)
 - [maintenance-alerts](#maintenance-alerts) (5)
+- [me](#me) (3)
 - [meta](#meta) (2)
 - [metrics](#metrics) (4)
 - [misp-configs](#misp-configs) (11)
@@ -1259,6 +1260,14 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/maintenance-alerts/config` | List configs |
 | `PUT` | `/api/maintenance-alerts/config/:key` | Update config |
 | `POST` | `/api/maintenance-alerts/run` | Create run |
+
+## me
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/me/notifications` | The caller's own inbox, newest first — cases and offenses assigned to them, answers to information requests they raised, their cases at SLA risk or breached — with `limit` (1–100, default 20), `unread=true` for unread only, and the unread count |
+| `POST` | `/api/me/notifications/:id/read` | Mark one of the caller's notifications read (idempotent) and answer the row with the new unread count; another user's id is a 404 |
+| `POST` | `/api/me/notifications/read-all` | Mark every unread notification of the caller's read; answers how many changed |
 
 ## meta
 
