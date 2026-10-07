@@ -87,8 +87,14 @@ async function main() {
     return { status: res.status, body };
   };
   const HOUR = 3_600_000;
+  // Every created_at this gate wrote, so the days=1 expectation can be computed
+  // from the rows as they are rather than assumed from the hour of the day: the
+  // "today" rows are seeded one hour old, which is YESTERDAY for the first hour
+  // after 00:00 UTC, and the first run after midnight read 0 where 8 was assumed.
+  const seededA: Date[] = [];
   const seed = (tenant: string, o: { severity: string; status: string; category: string; source: string; createdAgoHours: number; detectLagHours?: number; assignedTo?: string | null }, i: number) => {
     const created = new Date(Date.now() - o.createdAgoHours * HOUR);
+    if (tenant === tenantA) seededA.push(created);
     const firstSeen = new Date(created.getTime() - (o.detectLagHours ?? 0) * HOUR);
     return pool.query(
       `INSERT INTO offenses (id, tenant_id, title, description, severity, status, category, source, risk_score, assigned_to, first_seen, created_at, last_updated)
@@ -154,7 +160,10 @@ async function main() {
     const d1 = await get("/api/soc-command-center/overview?days=1");
     ok(d1.body.window?.days === 1 && d1.body.timeline?.length === 1, `days=1 is one bucket  [${d1.body.window?.days} / ${d1.body.timeline?.length}]`);
     const d1Total = (d1.body.timeline ?? []).reduce((s: number, d: any) => s + d.critical + d.high + d.medium + d.low, 0);
-    ok(d1Total < 64 && d1Total >= 8, `…and counts only today's offenses  [${d1Total}]`);
+    const nowUtc = new Date();
+    const todayUtc = Date.UTC(nowUtc.getUTCFullYear(), nowUtc.getUTCMonth(), nowUtc.getUTCDate());
+    const expectToday = seededA.filter((d) => d.getTime() >= todayUtc).length;
+    ok(d1Total === expectToday && expectToday < 64, `…and counts only the offenses created since 00:00 UTC today  [${d1Total} vs ${expectToday} seeded today]`);
     const big = await get("/api/soc-command-center/overview?days=9999");
     ok(big.body.window?.days === 7, `an out-of-range days falls back to 7  [${big.body.window?.days}]`);
     const junk = await get("/api/soc-command-center/overview?days=abc");
