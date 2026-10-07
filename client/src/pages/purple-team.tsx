@@ -15,6 +15,7 @@ import {
   RefreshCw, Loader2, ChevronRight, Swords, Activity,
   BarChart3, Lock, Globe, Server, Eye, Zap,
 } from "lucide-react";
+import { formatDateTime } from "@/lib/clock";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -361,7 +362,7 @@ function PurpleTeamInner() {
                         {snaps.map((s, i) => (
                           <div
                             key={i}
-                            title={`${new Date(s.at).toLocaleString()}: ${s.overallCoverage}%${s.regressions.length ? ` — ${s.regressions.length} regression(s)` : ""}`}
+                            title={`${formatDateTime(s.at)}: ${s.overallCoverage}%${s.regressions.length ? ` — ${s.regressions.length} regression(s)` : ""}`}
                             className={`flex-1 min-w-[2px] rounded-t ${s.regressions.length ? "bg-red-500" : s.overallCoverage >= 80 ? "bg-green-500" : s.overallCoverage >= 50 ? "bg-yellow-500" : "bg-orange-500"}`}
                             style={{ height: `${Math.max(4, (s.overallCoverage / max) * 100)}%` }}
                           />
@@ -384,7 +385,7 @@ function PurpleTeamInner() {
                     ) : (
                       <div className="text-sm text-green-700 dark:text-green-400">
                         ✓ No coverage regressions — every previously-firing detection still fires.
-                        {latest && <span className="text-gray-500 dark:text-gray-400"> Last validated {new Date(latest.at).toLocaleString()}.</span>}
+                        {latest && <span className="text-gray-500 dark:text-gray-400"> Last validated {formatDateTime(latest.at)}.</span>}
                       </div>
                     )}
                   </div>
@@ -543,7 +544,7 @@ function PurpleTeamInner() {
                       </div>
                       <div className="flex-1">
                         <div className="text-sm font-medium">{run.totalScenariosRun} scenarios</div>
-                        <div className="text-xs text-gray-500 dark:text-gray-400">{run.startedAt && !isNaN(new Date(run.startedAt).getTime()) ? new Date(run.startedAt).toLocaleString() : "—"}</div>
+                        <div className="text-xs text-gray-500 dark:text-gray-400">{formatDateTime(run.startedAt)}</div>
                       </div>
                       <div className="text-right">
                         <div className={`text-2xl font-bold ${coverageColor(run.overallCoverageScore)}`}>{run.overallCoverageScore?.toFixed(0)}%</div>

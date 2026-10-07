@@ -43,6 +43,7 @@ import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { RuleTesterDialog, type TestableRule } from "@/components/RuleTesterDialog";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatDateTime, formatNumber, parseDate } from "@/lib/clock";
 
 interface CorrelationRule {
   id: string;
@@ -388,7 +389,7 @@ export default function CorrelationRules() {
       void queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
       setSnoozeTarget(null);
       setSnoozeReason("");
-      toast({ title: "Rule snoozed", description: `No alerts from it until ${new Date(data?.suppressedUntil).toLocaleString()}; the alerts it swallows are counted on the row.` });
+      toast({ title: "Rule snoozed", description: `No alerts from it until ${formatDateTime(data?.suppressedUntil)}; the alerts it swallows are counted on the row.` });
     },
     onError: (err: any) => {
       toast({ title: "Snooze failed", description: err?.message || "Could not snooze the rule.", variant: "destructive" });
@@ -820,7 +821,7 @@ export default function CorrelationRules() {
                             {snoozedUntil(rule) && (
                               <Badge variant="outline" className="text-amber-600 border-amber-500/50" data-testid={`badge-snoozed-${rule.id}`}
                                 title={`Snoozed: ${rule.ruleLogic?.suppressReason || "no reason given"} — ${rule.ruleLogic?.suppressedHits ?? 0} alert(s) swallowed so far`}>
-                                Snoozed until {snoozedUntil(rule)!.toLocaleString()} · {rule.ruleLogic?.suppressedHits ?? 0} swallowed
+                                Snoozed until {formatDateTime(snoozedUntil(rule))} · {rule.ruleLogic?.suppressedHits ?? 0} swallowed
                               </Badge>
                             )}
                           </div>
@@ -856,10 +857,10 @@ export default function CorrelationRules() {
                                 Recent alerts ({rule.openAlerts ?? 0} open)
                               </Link>
                             )}
-                            {rule.lastFired && !isNaN(new Date(rule.lastFired).getTime()) ? (
-                              <span>Last fired: {new Date(rule.lastFired).toLocaleString()}</span>
-                            ) : rule.lastTriggered && !isNaN(new Date(rule.lastTriggered).getTime()) && (
-                              <span>Last triggered: {new Date(rule.lastTriggered).toLocaleString()}</span>
+                            {parseDate(rule.lastFired) ? (
+                              <span>Last fired: {formatDateTime(rule.lastFired)}</span>
+                            ) : parseDate(rule.lastTriggered) && (
+                              <span>Last triggered: {formatDateTime(rule.lastTriggered)}</span>
                             )}
                           </div>
                         </div>
@@ -1002,7 +1003,7 @@ export default function CorrelationRules() {
               <span>· precision {pct(selectedRule.precision)}</span>
               <span>· {selectedRule.untriaged ?? 0} untriaged</span>
               {selectedRule.lastFired && !isNaN(new Date(selectedRule.lastFired).getTime()) && (
-                <span>· last fired {new Date(selectedRule.lastFired).toLocaleString()}</span>
+                <span>· last fired {formatDateTime(selectedRule.lastFired)}</span>
               )}
               <Link href={`/siem-alerts?ruleId=${selectedRule.id}`} className="ml-auto text-primary underline-offset-2 hover:underline" data-testid="link-editor-rule-alerts">
                 Recent alerts ({selectedRule.openAlerts ?? 0} open) →
@@ -1168,7 +1169,7 @@ export default function CorrelationRules() {
                               <SelectContent>
                                 {referenceSets.map((s) => (
                                   <SelectItem key={s.id} value={s.name}>
-                                    {s.name}{typeof s.entryCount === "number" ? ` (${s.entryCount.toLocaleString()})` : ""}
+                                    {s.name}{typeof s.entryCount === "number" ? ` (${formatNumber(s.entryCount)})` : ""}
                                   </SelectItem>
                                 ))}
                                 {cond.value && !referenceSets.some((s) => s.name === cond.value) && (
@@ -1484,7 +1485,7 @@ export default function CorrelationRules() {
                         {v.action.replace('_', ' ')}
                       </Badge>
                       <span className="text-xs text-muted-foreground">
-                        {new Date(v.createdAt).toLocaleString()} · {v.actorType === 'user' ? (v.actorLabel || 'a user') : v.actorType === 'engine' ? `engine (${v.actorLabel || 'detection engine'})` : v.actorLabel || v.actorType}
+                        {formatDateTime(v.createdAt)} · {v.actorType === 'user' ? (v.actorLabel || 'a user') : v.actorType === 'engine' ? `engine (${v.actorLabel || 'detection engine'})` : v.actorLabel || v.actorType}
                       </span>
                     </div>
                     {v.changedFields.length > 0 && (
@@ -1617,13 +1618,13 @@ export default function CorrelationRules() {
                 <div className="rounded border-l-4 border-amber-500 bg-amber-500/10 p-2 text-xs" data-testid="backtest-truncated">
                   <AlertTriangle className="inline h-3.5 w-3.5 mr-1 text-amber-600" />
                   Truncated: only the newest {backtestResult.totalEvents?.toLocaleString?.() ?? backtestResult.totalEvents} events were replayed,
-                  so this covers {new Date(backtestResult.coveredFrom).toLocaleString()} → {new Date(backtestResult.coveredTo).toLocaleString()}
+                  so this covers {formatDateTime(backtestResult.coveredFrom)} → {formatDateTime(backtestResult.coveredTo)}
                   {" "}({backtestResult.coveredDays} of the {backtestResult.period} requested). Per-day figures use the covered span.
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="backtest-covered-span">
                 <span>
-                  Covered {new Date(backtestResult.coveredFrom).toLocaleString()} → {new Date(backtestResult.coveredTo).toLocaleString()} ({backtestResult.coveredDays} day{backtestResult.coveredDays === 1 ? "" : "s"})
+                  Covered {formatDateTime(backtestResult.coveredFrom)} → {formatDateTime(backtestResult.coveredTo)} ({backtestResult.coveredDays} day{backtestResult.coveredDays === 1 ? "" : "s"})
                   {" · "}threshold {backtestResult.threshold} in {backtestResult.timeWindowMinutes}m
                   {backtestResult.groupBy ? ` per ${backtestResult.groupBy}` : ""}
                   {backtestResult.uniqueField ? ` across distinct ${backtestResult.uniqueField}` : ""}
@@ -1681,7 +1682,7 @@ export default function CorrelationRules() {
                   <div className="space-y-1 max-h-40 overflow-y-auto text-xs">
                     {backtestResult.firings.map((f: any, i: number) => (
                       <div key={i} className="rounded border px-2 py-1 flex items-center gap-3">
-                        <span className="font-mono">{new Date(f.at).toLocaleString()}</span>
+                        <span className="font-mono">{formatDateTime(f.at)}</span>
                         {f.groupValue && <span className="text-muted-foreground">group <span className="font-mono text-foreground">{f.groupValue}</span></span>}
                         <span className="ml-auto text-muted-foreground">{f.count} in window</span>
                       </div>

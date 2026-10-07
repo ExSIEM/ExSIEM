@@ -124,7 +124,7 @@ async function main() {
     ok(/const params = iocListParams\(\);\s*params\.set\("format"/.test(src) && /if \(debouncedSearch\) params\.append\('search', debouncedSearch\);/.test(src), "…with the list's own search/type/threat-level filters");
     ok(/const rows = parseInt\(r\.headers\.get\("X-Export-Row-Count"\) \|\| "", 10\);/.test(src) && /const truncated = r\.headers\.get\("X-Export-Truncated"\) === "true";/.test(src), "…and toasts the server's row count, flagging the ceiling");
     ok(!/toCsv\(/.test(src) && !/filteredIOCs\.map\(ioc => \[ioc\.type, ioc\.value/.test(src), "the browser-built CSV is gone");
-    ok(/parseInt\(r\.headers\.get\("X-Total-Count"\) \|\| "0", 10\)/.test(src) && /\(\$\{iocsTotal\.toLocaleString\(\)\} on the server\)/.test(src), "the list reads X-Total-Count and the note says how many are on the server");
+    ok(/parseInt\(r\.headers\.get\("X-Total-Count"\) \|\| "0", 10\)/.test(src) && /\(\$\{formatNumber\(iocsTotal\)\} on the server\)/.test(src), "the list reads X-Total-Count and the note says how many are on the server");
     const rt = read("server/routes/socOperations.ts");
     ok(/res\.setHeader\("X-Export-Row-Count", String\(iocs\.length\)\);/.test(rt) && /res\.setHeader\("X-Export-Truncated", iocs\.length >= 100_000 \? "true" : "false"\);/.test(rt), "the export route names its row count and the ceiling");
     ok(/Export on the IOC list is the server's export/.test(read("README.md")), "README says so");

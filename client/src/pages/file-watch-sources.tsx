@@ -13,6 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { FileText, RefreshCw, Trash2, Settings, CheckCircle2, XCircle, Clock, Activity, Search, AlertTriangle, Files } from "lucide-react";
+import { formatNumber, formatTime } from "@/lib/clock";
 
 /**
  * Server-side file tail sources (`/api/file-watch-sources`).
@@ -135,8 +136,8 @@ export default function FileWatchSources() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Sources</p><p className="text-xl font-semibold">{sources.length}</p></CardContent></Card>
           <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Files tracked</p><p className="text-xl font-semibold">{sources.reduce((n, s) => n + (s.filesTracked ?? 0), 0)}</p></CardContent></Card>
-          <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Lines stored</p><p className="text-xl font-semibold">{totalRead.toLocaleString()}</p></CardContent></Card>
-          <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Discarded by gate</p><p className={`text-xl font-semibold ${totalDropped > 0 ? "text-yellow-400" : ""}`}>{totalDropped.toLocaleString()}</p></CardContent></Card>
+          <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Lines stored</p><p className="text-xl font-semibold">{formatNumber(totalRead)}</p></CardContent></Card>
+          <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Discarded by gate</p><p className={`text-xl font-semibold ${totalDropped > 0 ? "text-yellow-400" : ""}`}>{formatNumber(totalDropped)}</p></CardContent></Card>
         </div>
       )}
 
@@ -170,9 +171,9 @@ export default function FileWatchSources() {
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <Badge className="bg-muted text-foreground/80 border-border text-xs" title="Files tracked"><Files className="h-3 w-3 mr-1" />{s.filesTracked ?? 0}</Badge>
-                  <Badge className="bg-muted text-foreground/80 border-border text-xs" title="Lines stored"><Activity className="h-3 w-3 mr-1" />{(s.eventsRead ?? 0).toLocaleString()}</Badge>
-                  {s.eventsDropped > 0 && <Badge className="bg-yellow-900/40 text-yellow-400 border-yellow-800 text-xs" title="Lines discarded by the ingest gate">{s.eventsDropped.toLocaleString()} dropped</Badge>}
-                  {s.lastReadAt && !isNaN(new Date(s.lastReadAt).getTime()) && <Badge className="bg-muted text-muted-foreground border-border text-xs"><Clock className="h-3 w-3 mr-1" />{new Date(s.lastReadAt).toLocaleTimeString()}</Badge>}
+                  <Badge className="bg-muted text-foreground/80 border-border text-xs" title="Lines stored"><Activity className="h-3 w-3 mr-1" />{formatNumber((s.eventsRead ?? 0))}</Badge>
+                  {s.eventsDropped > 0 && <Badge className="bg-yellow-900/40 text-yellow-400 border-yellow-800 text-xs" title="Lines discarded by the ingest gate">{formatNumber(s.eventsDropped)} dropped</Badge>}
+                  {s.lastReadAt && !isNaN(new Date(s.lastReadAt).getTime()) && <Badge className="bg-muted text-muted-foreground border-border text-xs"><Clock className="h-3 w-3 mr-1" />{formatTime(s.lastReadAt)}</Badge>}
                 </div>
                 <Switch checked={s.enabled} onCheckedChange={(v) => toggleMut.mutate({ id: s.id, enabled: v })} aria-label={`${s.enabled ? "Disable" : "Enable"} ${s.name}`} />
                 <div className="flex gap-1">

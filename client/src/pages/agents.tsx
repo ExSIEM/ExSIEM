@@ -122,7 +122,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search, Cloud, Monitor, Apple, Container, Terminal, Package, ListChecks, FileCode, AlertTriangle, type LucideIcon } from "lucide-react";
 import { apiRequest, apiJson } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
-import { formatDateTime } from "@/lib/safeDate";
+import { formatDate, formatDateTime, formatNumber } from "@/lib/clock";
 
 // A face for each OS in the picker. Purely presentational — the list itself
 // still comes from AGENT_INSTALLER_OPTIONS, so adding an OS there shows up here
@@ -2379,27 +2379,27 @@ export default function AgentsPage() {
           <Card>
             <CardContent className="flex flex-wrap items-center gap-6 py-4">
               <div>
-                <div className="text-2xl font-bold">{(fleetSummary?.total ?? totalAgents).toLocaleString()}</div>
+                <div className="text-2xl font-bold">{formatNumber((fleetSummary?.total ?? totalAgents))}</div>
                 <div className="text-xs text-muted-foreground">Agents</div>
               </div>
               <div>
                 <div className="text-2xl font-bold text-green-600 dark:text-green-400">
-                  {(fleetSummary?.online ?? fleetCounts.online).toLocaleString()}
+                  {formatNumber((fleetSummary?.online ?? fleetCounts.online))}
                 </div>
                 <div className="text-xs text-muted-foreground">Online</div>
               </div>
               <div>
                 <div className="text-2xl font-bold text-red-600 dark:text-red-400">
-                  {(fleetSummary?.offline ?? fleetCounts.offline).toLocaleString()}
+                  {formatNumber((fleetSummary?.offline ?? fleetCounts.offline))}
                 </div>
                 <div className="text-xs text-muted-foreground">Offline</div>
               </div>
               <div>
                 <div className="text-2xl font-bold text-amber-600 dark:text-amber-400">
-                  {(fleetSummary
+                  {formatNumber((fleetSummary
                     ? Object.entries(fleetSummary.byVersion ?? {}).reduce(
                         (n, [v, c]) => n + (isAgentOutdated(v === "unknown" ? null : v, serverAgentVersion) ? c : 0), 0)
-                    : fleetCounts.outdated).toLocaleString()}
+                    : fleetCounts.outdated))}
                 </div>
                 <div className="text-xs text-muted-foreground">Outdated</div>
                 {outdatedIds.length > 0 && (
@@ -2887,13 +2887,13 @@ export default function AgentsPage() {
           {totalAgents > AGENTS_PAGE_SIZE && (
             <div className="flex items-center justify-between border-t border-gray-200 dark:border-gray-700 pt-4 mt-2">
               <p className="text-sm text-muted-foreground">
-                Showing {agentPage * AGENTS_PAGE_SIZE + 1}–{Math.min((agentPage + 1) * AGENTS_PAGE_SIZE, totalAgents)} of {totalAgents.toLocaleString()}
+                Showing {agentPage * AGENTS_PAGE_SIZE + 1}–{Math.min((agentPage + 1) * AGENTS_PAGE_SIZE, totalAgents)} of {formatNumber(totalAgents)}
               </p>
               <div className="flex items-center gap-2">
                 <Button variant="outline" size="sm" disabled={agentPage === 0 || isLoading}
                   onClick={() => setAgentPage((p) => Math.max(0, p - 1))}>Previous</Button>
                 <span className="text-sm text-muted-foreground">
-                  Page {agentPage + 1} of {totalAgentPages.toLocaleString()}
+                  Page {agentPage + 1} of {formatNumber(totalAgentPages)}
                 </span>
                 <Button variant="outline" size="sm" disabled={agentPage + 1 >= totalAgentPages || isLoading}
                   onClick={() => setAgentPage((p) => p + 1)}>Next</Button>
@@ -2987,7 +2987,7 @@ const AgentCard = React.memo(function AgentCard({
                         const last = (agent as any).lastHeartbeatAt;
                         if (!last || isNaN(new Date(last).getTime())) return null;
                         return (
-                          <Badge variant="outline" className="flex items-center" title={new Date(last).toLocaleString()}>
+                          <Badge variant="outline" className="flex items-center" title={formatDateTime(last)}>
                             <Activity className="w-3 h-3 mr-1" />
                             {relTime(new Date(last).getTime())}
                           </Badge>
@@ -3106,7 +3106,7 @@ const AgentCard = React.memo(function AgentCard({
                     )}
                     <div>
                       <Label className="text-muted-foreground">Created</Label>
-                      <p className="font-medium">{agent.createdAt && !isNaN(new Date(agent.createdAt).getTime()) ? new Date(agent.createdAt).toLocaleDateString() : 'Unknown'}</p>
+                      <p className="font-medium">{formatDate(agent.createdAt, 'Unknown')}</p>
                     </div>
                     {(agent as any).cloudMetadata?.instanceId && (
                       <div>

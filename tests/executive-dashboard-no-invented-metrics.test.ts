@@ -124,7 +124,7 @@ ok(/unnest\(cr\.mitre_technique_ids\)/.test(serverCode),
   "technique coverage counts distinct MITRE technique IDs on enabled rules");
 ok(/COUNT\(DISTINCT t\)/.test(serverCode),
   "techniques are de-duplicated across rules");
-ok(/detectionRulesEnabled\.toLocaleString\(\)/.test(pageCode) && /detectionTechniquesCovered\.toLocaleString\(\)/.test(pageCode),
+ok(/formatNumber\(detectionRulesEnabled\)/.test(pageCode) && /formatNumber\(detectionTechniquesCovered\)/.test(pageCode),
   "the page renders those two real counts");
 ok(/detectionRulesEnabled === 0 \? "text-red-400"/.test(pageCode),
   "zero enabled detection rules reads red rather than being dressed up");

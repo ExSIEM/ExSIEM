@@ -56,6 +56,7 @@ import {
   Line,
   ResponsiveContainer,
 } from "recharts";
+import { formatDateTime, formatNumber, formatTick, formatTime } from "@/lib/clock";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -161,16 +162,8 @@ function formatDuration(ms: number): string {
   return `${(ms / 60_000).toFixed(1)}m`;
 }
 
-function formatTime(iso: string | null): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return isNaN(d.getTime()) ? "—" : d.toLocaleTimeString();
-}
-
-function formatBucketTime(iso: string): string {
-  const d = new Date(iso);
-  return `${d.getHours().toString().padStart(2, "0")}:${d.getMinutes().toString().padStart(2, "0")}`;
-}
+// Timeline axis label in the chosen zone; the flow rows carry the zone.
+const formatBucketTime = (iso: string): string => formatTick(iso, "minute");
 
 function protocolColor(name: string): string {
   switch (name) {
@@ -404,7 +397,7 @@ export default function NetworkFlowPage() {
                 <div className="flex items-center gap-3">
                   <Activity className="h-5 w-5 text-blue-600 flex-shrink-0" />
                   <div>
-                    <p className="text-2xl font-bold">{(stats?.totalFlows ?? 0).toLocaleString()}</p>
+                    <p className="text-2xl font-bold">{formatNumber((stats?.totalFlows ?? 0))}</p>
                     <p className="text-sm text-muted-foreground">Total Flows</p>
                   </div>
                 </div>
@@ -429,7 +422,7 @@ export default function NetworkFlowPage() {
                   <AlertTriangle className={`h-5 w-5 flex-shrink-0 ${(stats?.anomalousFlows ?? 0) > 0 ? "text-red-600" : "text-gray-500 dark:text-gray-400"}`} />
                   <div>
                     <p className={`text-2xl font-bold ${(stats?.anomalousFlows ?? 0) > 0 ? "text-red-600" : ""}`}>
-                      {(stats?.anomalousFlows ?? 0).toLocaleString()}
+                      {formatNumber((stats?.anomalousFlows ?? 0))}
                     </p>
                     <p className="text-sm text-muted-foreground">Anomalous Flows</p>
                   </div>
@@ -536,7 +529,7 @@ export default function NetworkFlowPage() {
                     <span>
                       Flows
                       <span className="ml-2 text-sm font-normal text-muted-foreground">
-                        ({total.toLocaleString()} total)
+                        ({formatNumber(total)} total)
                       </span>
                     </span>
                   </CardTitle>
@@ -589,7 +582,7 @@ export default function NetworkFlowPage() {
                                 </Badge>
                               </TableCell>
                               <TableCell className="text-right text-xs">{formatBytes(flow.bytes)}</TableCell>
-                              <TableCell className="text-right text-xs">{(flow.packets ?? 0).toLocaleString()}</TableCell>
+                              <TableCell className="text-right text-xs">{formatNumber((flow.packets ?? 0))}</TableCell>
                               <TableCell className="text-right text-xs">{formatDuration(flow.durationMs)}</TableCell>
                               <TableCell className="text-right">
                                 {flow.threatScore > 0 ? (
@@ -660,7 +653,7 @@ export default function NetworkFlowPage() {
                               <TableCell className="text-muted-foreground text-xs w-8">{i + 1}</TableCell>
                               <TableCell className="font-mono text-xs">{src.ip}</TableCell>
                               <TableCell className="text-right text-xs">{formatBytes(src.bytes)}</TableCell>
-                              <TableCell className="text-right text-xs">{(src.flows ?? 0).toLocaleString()}</TableCell>
+                              <TableCell className="text-right text-xs">{formatNumber((src.flows ?? 0))}</TableCell>
                             </TableRow>
                           ))}
                           {(stats?.topSources ?? []).length === 0 && (
@@ -705,7 +698,7 @@ export default function NetworkFlowPage() {
                               <TableCell className="text-muted-foreground text-xs w-8">{i + 1}</TableCell>
                               <TableCell className="font-mono text-xs">{dst.ip}</TableCell>
                               <TableCell className="text-right text-xs">{formatBytes(dst.bytes)}</TableCell>
-                              <TableCell className="text-right text-xs">{(dst.flows ?? 0).toLocaleString()}</TableCell>
+                              <TableCell className="text-right text-xs">{formatNumber((dst.flows ?? 0))}</TableCell>
                             </TableRow>
                           ))}
                           {(stats?.topDestinations ?? []).length === 0 && (
@@ -760,7 +753,7 @@ export default function NetworkFlowPage() {
                         />
                         <Tooltip
                           formatter={(value: number, name: string) =>
-                            name === "bytes" ? [formatBytes(value), "Bytes"] : [value.toLocaleString(), "Flows"]
+                            name === "bytes" ? [formatBytes(value), "Bytes"] : [formatNumber(value), "Flows"]
                           }
                         />
                         <Legend />
@@ -794,7 +787,7 @@ export default function NetworkFlowPage() {
                                 {p.protocol}
                               </Badge>
                             </TableCell>
-                            <TableCell className="text-right text-xs">{(p.count ?? 0).toLocaleString()}</TableCell>
+                            <TableCell className="text-right text-xs">{formatNumber((p.count ?? 0))}</TableCell>
                             <TableCell className="text-right text-xs">{formatBytes(p.bytes)}</TableCell>
                           </TableRow>
                         ))}
@@ -827,7 +820,7 @@ export default function NetworkFlowPage() {
                         {(stats?.portBreakdown ?? []).map(p => (
                           <TableRow key={p.port}>
                             <TableCell className="font-mono text-xs">{p.port}</TableCell>
-                            <TableCell className="text-right text-xs">{(p.count ?? 0).toLocaleString()}</TableCell>
+                            <TableCell className="text-right text-xs">{formatNumber((p.count ?? 0))}</TableCell>
                             <TableCell className="text-right text-xs">{formatBytes(p.bytes)}</TableCell>
                           </TableRow>
                         ))}
@@ -880,7 +873,7 @@ export default function NetworkFlowPage() {
                         <Tooltip
                           formatter={(value: number, name: string) => {
                             if (name === "bytes") return [formatBytes(value), "Bytes"];
-                            return [value.toLocaleString(), name === "flows" ? "Flows" : "Anomalous"];
+                            return [formatNumber(value), name === "flows" ? "Flows" : "Anomalous"];
                           }}
                         />
                         <Legend />
@@ -957,8 +950,8 @@ export default function NetworkFlowPage() {
                             </TableCell>
                             <TableCell className="font-mono text-xs">{c.dstIp}</TableCell>
                             <TableCell className="text-right text-xs">{formatBytes(c.bytes)}</TableCell>
-                            <TableCell className="text-right text-xs">{(c.packets ?? 0).toLocaleString()}</TableCell>
-                            <TableCell className="text-right text-xs">{(c.flows ?? 0).toLocaleString()}</TableCell>
+                            <TableCell className="text-right text-xs">{formatNumber((c.packets ?? 0))}</TableCell>
+                            <TableCell className="text-right text-xs">{formatNumber((c.flows ?? 0))}</TableCell>
                             <TableCell className="text-right">
                               {c.maxThreat > 0 ? (
                                 <Badge className={`text-xs ${threatColor(c.maxThreat)}`}>
@@ -1049,9 +1042,9 @@ export default function NetworkFlowPage() {
                         {collectors.map(c => (
                           <TableRow key={c.collectorIp}>
                             <TableCell className="font-mono text-xs">{c.collectorIp}</TableCell>
-                            <TableCell className="text-right text-xs">{(c.totalFlows ?? 0).toLocaleString()}</TableCell>
+                            <TableCell className="text-right text-xs">{formatNumber((c.totalFlows ?? 0))}</TableCell>
                             <TableCell className="text-xs text-muted-foreground">
-                              {c.lastSeen && !isNaN(new Date(c.lastSeen).getTime()) ? new Date(c.lastSeen).toLocaleString() : "—"}
+                              {formatDateTime(c.lastSeen)}
                             </TableCell>
                           </TableRow>
                         ))}
@@ -1106,7 +1099,7 @@ export default function NetworkFlowPage() {
 
                               <div className="flex items-center gap-4 mt-1 text-xs text-muted-foreground">
                                 <span>{formatBytes(flow.bytes)}</span>
-                                <span>{(flow.packets ?? 0).toLocaleString()} pkts</span>
+                                <span>{formatNumber((flow.packets ?? 0))} pkts</span>
                                 <span>{formatDuration(flow.durationMs)}</span>
                                 <span>v{flow.flowVersion}</span>
                                 <span>{formatTime(flow.createdAt)}</span>

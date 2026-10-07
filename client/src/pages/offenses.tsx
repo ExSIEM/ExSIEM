@@ -34,6 +34,7 @@ import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { decodeQueueState, encodeQueueState, syncQueueUrl, OFFENSE_QUEUE_SPEC } from "@/lib/queueUrlState";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 interface Offense {
   id: string;
@@ -350,11 +351,7 @@ export default function OffensesPage() {
       default: return "text-gray-600 bg-gray-50";
     }  };
 
-  const formatTimestamp = (timestamp: string) => {
-    if (!timestamp) return "—";
-    const d = new Date(timestamp);
-    return isNaN(d.getTime()) ? "—" : d.toLocaleString();
-  };
+  const formatTimestamp = (timestamp: string) => formatDateTime(timestamp);
 
   const handleCreateOffense = () => {
     if (!newOffense.title || !newOffense.description || !newOffense.category) {
@@ -627,7 +624,7 @@ export default function OffensesPage() {
           {/* Offenses Table */}
           <Card>
             <CardHeader>
-              <CardTitle>Active Offenses ({totalOffenses.toLocaleString()})</CardTitle>
+              <CardTitle>Active Offenses ({formatNumber(totalOffenses)})</CardTitle>
               <CardDescription>
                 Security incidents and threat detections requiring analyst attention
               </CardDescription>
@@ -832,7 +829,7 @@ export default function OffensesPage() {
               {totalOffenses > 0 && (
                 <div className="flex items-center justify-between border-t border-border pt-4 mt-4">
                   <p className="text-sm text-muted-foreground">
-                    Showing {offensePage * OFFENSES_PAGE_SIZE + 1}–{Math.min((offensePage + 1) * OFFENSES_PAGE_SIZE, totalOffenses)} of {totalOffenses.toLocaleString()}
+                    Showing {offensePage * OFFENSES_PAGE_SIZE + 1}–{Math.min((offensePage + 1) * OFFENSES_PAGE_SIZE, totalOffenses)} of {formatNumber(totalOffenses)}
                   </p>
                   <div className="flex items-center gap-2">
                     <Button
@@ -844,7 +841,7 @@ export default function OffensesPage() {
                       Previous
                     </Button>
                     <span className="text-sm text-muted-foreground">
-                      Page {offensePage + 1} of {totalOffensePages.toLocaleString()}
+                      Page {offensePage + 1} of {formatNumber(totalOffensePages)}
                     </span>
                     <Button
                       variant="outline"

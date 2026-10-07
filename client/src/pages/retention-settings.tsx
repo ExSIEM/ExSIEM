@@ -38,6 +38,7 @@ import {
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import type { RetentionPolicy } from "@shared/schema";
+import { formatNumber } from "@/lib/clock";
 
 interface StorageUsageSummary {
   totalLogCount: number;
@@ -47,7 +48,7 @@ interface StorageUsageSummary {
   archiveTierLogs: number;
 }
 
-const formatCount = (n: number | null | undefined): string => (Number(n) || 0).toLocaleString();
+const formatCount = (n: number | null | undefined): string => formatNumber((Number(n) || 0));
 
 type ComplianceMode = "HIPAA" | "SOC2" | "PCI-DSS" | "GDPR" | "custom" | "";
 

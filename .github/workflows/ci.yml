@@ -1917,6 +1917,9 @@ jobs:
       # Both queues kept the keyboard cursor as a row index; after `a` or `i` the list reordered under it and Enter opened another record.
       - name: The queue cursor is the row's id, so a reorder under it cannot move it to another record
         run: npx tsx tests/queue-cursor-is-an-id.test.ts
+      # 225 raw toLocaleString() calls rendered browser-local time with no zone label and no UTC or 24h choice; a row could not be compared with a UTC log line or a colleague's screen.
+      - name: One clock — every timestamp names its zone and follows the local/UTC, 12h/24h preference; no page formats a date or count raw
+        run: npx tsx tests/one-clock.test.ts
       # The parse cache froze `last 24h` at first parse; a pipe-first query's implicit base read as the analyst's own time token.
       - name: A cached ExQL relative window moves with the clock, and the implicit base is not a written token
         run: npx tsx tests/exql-relative-window-resolves-at-run.test.ts

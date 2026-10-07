@@ -189,7 +189,7 @@ async function main() {
     const page = stripComments(read("client/src/pages/scheduled-reports.tsx"));
     ok(/\["Name", "Type", "Schedule", "Recipients", "Last Run", "Next Run", "Status", "Actions"\]/.test(page), "the table has a Next Run column");
     ok(/data-testid="schedule-next-run">\s*\{sched\.is_active \? formatDate\(sched\.next_run_at\) : "— \(paused\)"\}/.test(page), "…showing next_run_at, or paused");
-    ok(/d\.toLocaleString\(undefined, \{ timeZoneName: "short" \}\)/.test(page), "run times carry their zone");
+    ok(/const formatDate = \(iso: string \| null \| undefined\): string => formatDateTime\(iso\);/.test(page) && /import \{ formatDateTime \} from "@\/lib\/clock";/.test(page), "run times carry their zone (the shared formatter names it on every value)");
     ok(/href=\{sched\.last_artifact_url\}[\s\S]{0,300}?data-testid="schedule-last-artifact"/.test(page), "Last Run links the artifact");
     ok(/\{runNowMutation\.isPending && runNowMutation\.variables === sched\.id \? \(\s*<Loader2/.test(page), "only the row that is running spins");
     ok(/data\?\.downloadUrl \? "Report generated — not emailed" : "Report did not run"/.test(page), "the toast tells a failed e-mail from a failed run");

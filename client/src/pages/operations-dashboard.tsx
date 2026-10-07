@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, PieChart, Pie, Cell } from "recharts";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { formatNumber } from "@/lib/clock";
 
 interface DashboardSummary {
   timestamp: string;
@@ -515,13 +516,13 @@ export default function OperationsDashboard() {
                     <div className="flex items-center justify-between">
                       <span className="text-sm text-gray-500 dark:text-gray-400">Enabled Rules</span>
                       <span className="text-lg font-bold">
-                        {(health?.components?.correlation_engine?.rulesActive ?? 0).toLocaleString()}
+                        {formatNumber((health?.components?.correlation_engine?.rulesActive ?? 0))}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
                       <span className="text-sm text-gray-500 dark:text-gray-400">Dropped Events</span>
                       <span className={`text-lg font-bold ${(health?.components?.log_ingestion?.droppedEvents ?? 0) > 0 ? "text-red-500" : ""}`}>
-                        {(health?.components?.log_ingestion?.droppedEvents ?? 0).toLocaleString()}
+                        {formatNumber((health?.components?.log_ingestion?.droppedEvents ?? 0))}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">

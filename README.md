@@ -7633,6 +7633,18 @@ streak is derived from consecutive days of *verified* activity.
 `POST /api/soc-metrics/record` still exists for an explicit claim, and goes
 through exactly the same verification.
 
+### 14. One clock, and it says which one
+
+Every timestamp in the UI comes from one formatter, in one layout, with the zone
+named on the value — `2026-10-07 14:05:09 UTC`, or `2026-10-07 10:05:09 EDT`. A
+row can be put beside a raw UTC log line, or beside a colleague's screen in
+another zone, and read without guessing which clock it is on. The user menu
+(top right) holds the preference: **local or UTC**, and **24-hour or 12-hour**.
+It is kept per browser, takes effect on every open page at once, and defaults to
+local time on a 24-hour clock. A missing or unparseable timestamp renders as `—`,
+never as `Invalid Date`. Chart axis ticks are the one place the suffix is left
+off; the tooltips and rows beside them carry it.
+
 ---
 
 ## Soak Testing — `generate_seclogs`

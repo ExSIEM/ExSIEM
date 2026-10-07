@@ -17,6 +17,7 @@ import {
   Info,
 } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
+import { formatNumber } from "@/lib/clock";
 
 interface EnrichmentStats {
   cacheSize: number;
@@ -137,7 +138,7 @@ export default function IocEnrichmentPage() {
                   icon={Database}
                   label="Cache entries"
                   value={stats.cacheSize}
-                  sub={`of ${stats.cacheMaxSize.toLocaleString()} max`}
+                  sub={`of ${formatNumber(stats.cacheMaxSize)} max`}
                   color="text-cyan-400"
                 />
                 <StatCard
@@ -230,8 +231,8 @@ export default function IocEnrichmentPage() {
                   {stats ? (
                     <>
                       <div className="flex justify-between text-xs text-muted-foreground mb-1">
-                        <span>{stats.cacheSize.toLocaleString()} entries</span>
-                        <span>{stats.cacheMaxSize.toLocaleString()} max</span>
+                        <span>{formatNumber(stats.cacheSize)} entries</span>
+                        <span>{formatNumber(stats.cacheMaxSize)} max</span>
                       </div>
                       <Progress
                         value={stats.cacheMaxSize > 0 ? Math.round((stats.cacheSize / stats.cacheMaxSize) * 100) : 0}

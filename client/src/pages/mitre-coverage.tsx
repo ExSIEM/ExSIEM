@@ -1,5 +1,6 @@
 // INTEGRATION: import MitreCoverage from "@/pages/mitre-coverage";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatDate as formatCalendarDate } from "@/lib/clock";
 // <Route path="/mitre-coverage" component={MitreCoverage} />
 
 import { useState } from "react";
@@ -133,9 +134,7 @@ function coverageLabel(tech: TechniqueData): string {
 
 function formatDate(iso: string | null): string {
   if (!iso) return "Never";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  return formatCalendarDate(iso);
 }
 
 // ─── Technique Cell ───────────────────────────────────────────────────────────

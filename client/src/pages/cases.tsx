@@ -42,6 +42,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { cn } from "@/lib/utils";
+import { formatDate, formatNumber } from "@/lib/clock";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -1409,7 +1410,7 @@ export default function Cases() {
                             )}
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
-                            {c.createdAt && !isNaN(new Date(c.createdAt).getTime()) ? new Date(c.createdAt).toLocaleDateString() : "—"}
+                            {formatDate(c.createdAt)}
                           </TableCell>
                           <TableCell onClick={(e) => e.stopPropagation()}>
                             <Button
@@ -1438,7 +1439,7 @@ export default function Cases() {
               {totalCases > 0 && (
                 <div className="flex items-center justify-between border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
                   <p className="text-sm text-muted-foreground">
-                    Showing {casePage * CASES_PAGE_SIZE + 1}–{Math.min((casePage + 1) * CASES_PAGE_SIZE, totalCases)} of {totalCases.toLocaleString()}
+                    Showing {casePage * CASES_PAGE_SIZE + 1}–{Math.min((casePage + 1) * CASES_PAGE_SIZE, totalCases)} of {formatNumber(totalCases)}
                   </p>
                   <div className="flex items-center gap-2">
                     <Button
@@ -1450,7 +1451,7 @@ export default function Cases() {
                       Previous
                     </Button>
                     <span className="text-sm text-muted-foreground">
-                      Page {casePage + 1} of {totalCasePages.toLocaleString()}
+                      Page {casePage + 1} of {formatNumber(totalCasePages)}
                     </span>
                     <Button
                       variant="outline"

@@ -3,6 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Loader2, Skull, AlertTriangle, ShieldCheck, Shield, Globe, Server } from "lucide-react";
 import { tenantHeaders } from "@/lib/queryClient";
+import { formatDateTime } from "@/lib/clock";
 
 export interface EnrichmentResult {
   indicator: string;
@@ -189,7 +190,7 @@ export function EnrichmentBadge({ ip }: EnrichmentBadgeProps) {
         {/* Cache timestamp */}
         {data.cachedAt && (
           <div className="text-[10px] text-gray-600">
-            Enriched: {new Date(data.cachedAt).toLocaleString()}
+            Enriched: {formatDateTime(data.cachedAt)}
           </div>
         )}
       </PopoverContent>

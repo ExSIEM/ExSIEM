@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { KeyRound, ShieldCheck, ShieldOff, ExternalLink, Clock } from "lucide-react";
+import { formatDateTime } from "@/lib/clock";
 
 interface SupportStatus {
   edition?: string;
@@ -72,7 +73,7 @@ export default function LicensePage() {
         toast({
           title: "Support access granted",
           description: data.expiresAt
-            ? `Recorded in the audit log. It ends automatically on ${new Date(data.expiresAt).toLocaleString()}.`
+            ? `Recorded in the audit log. It ends automatically on ${formatDateTime(data.expiresAt)}.`
             : "Recorded in the audit log.",
         });
         setKey("");
@@ -151,7 +152,7 @@ export default function LicensePage() {
                   {status?.company ? <>Granted for <strong>{status.company}</strong>. </> : null}
                   {left
                     ? <>It ends automatically in <strong>{left}</strong>
-                        {status?.expiresAt ? <> ({new Date(status.expiresAt).toLocaleString()})</> : null}.</>
+                        {status?.expiresAt ? <> ({formatDateTime(status.expiresAt)})</> : null}.</>
                     : <>It has no recorded expiry.</>}
                   {fromEnv ? <> This key comes from <code>EXSIEM_LICENSE_KEY</code> in the environment, so it must be removed there and the service restarted.</> : null}
                 </>

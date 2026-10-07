@@ -72,6 +72,7 @@ import {
   Sparkles,
   Upload,
 } from "lucide-react";
+import { formatDateTime } from "@/lib/clock";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
@@ -1203,7 +1204,7 @@ function PlaybookHistoryDialog({ playbook }: { playbook: Playbook }) {
                     <p className="truncate font-medium">{v.name}</p>
                     <p className="text-xs text-muted-foreground">
                       {v.stepCount} step{v.stepCount === 1 ? "" : "s"} · {v.isEnabled ? "enabled" : "disabled"}
-                      {v.createdAt && !isNaN(new Date(v.createdAt).getTime()) ? ` · ${new Date(v.createdAt).toLocaleString()}` : ""}
+                      {v.createdAt && !isNaN(new Date(v.createdAt).getTime()) ? ` · ${formatDateTime(v.createdAt)}` : ""}
                     </p>
                   </div>
                 </div>
@@ -2179,7 +2180,7 @@ export default function SoarPlaybooksPage() {
 
                       <div className="hidden w-28 shrink-0 text-right text-xs text-muted-foreground xl:block">
                         {lastAt ? (
-                          <span title={lastAt.toLocaleString()}>{relativeTime(lastAt)}</span>
+                          <span title={formatDateTime(lastAt)}>{relativeTime(lastAt)}</span>
                         ) : (
                           <span className="opacity-60">—</span>
                         )}
@@ -2331,7 +2332,7 @@ export default function SoarPlaybooksPage() {
                             <p className="truncate text-sm font-medium">{execution.playbookName || playbook?.name || "Unknown Playbook"}</p>
                             <p className="truncate text-xs text-muted-foreground">
                               {execution.triggerSource} trigger
-                              {started && <> · <span title={started.toLocaleString()}>{relativeTime(started)}</span></>}
+                              {started && <> · <span title={formatDateTime(started)}>{relativeTime(started)}</span></>}
                               {typeof execution.duration === "number" && execution.duration > 0 && <> · {Math.round(execution.duration / 1000)}s</>}
                             </p>
                             {total > 0 && (

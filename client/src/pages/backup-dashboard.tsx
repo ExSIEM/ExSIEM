@@ -36,6 +36,7 @@ import {
   ShieldAlert,
   Copy,
 } from "lucide-react";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 interface StorageInfo {
   storageBackend: string;
@@ -102,7 +103,7 @@ function formatBytes(bytes: number): string {
 function formatTimestamp(ts: string | null): string {
   if (!ts) return "Never";
   const d = new Date(ts);
-  return isNaN(d.getTime()) ? "—" : d.toLocaleString();
+  return formatDateTime(d);
 }
 
 function getTableIcon(table: string) {
@@ -188,7 +189,7 @@ export default function BackupDashboard() {
             }
           : {
               title: "Backup Created",
-              description: `Completed — ${formatBytes(backup.sizeBytes)}, ${backup.totalRecords.toLocaleString()} records written.`,
+              description: `Completed — ${formatBytes(backup.sizeBytes)}, ${formatNumber(backup.totalRecords)} records written.`,
             },
       );
     },
@@ -437,7 +438,7 @@ export default function BackupDashboard() {
                         {backup.tables?.length ?? 0}
                       </TableCell>
                       <TableCell className="text-foreground/80">
-                        {backup.totalRecords?.toLocaleString() ?? 0}
+                        {formatNumber(backup.totalRecords ?? 0)}
                       </TableCell>
                       <TableCell className="text-foreground/80">
                         {formatBytes(backup.sizeBytes ?? 0)}
@@ -450,7 +451,7 @@ export default function BackupDashboard() {
                           <Badge
                             className="bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400 border-amber-200 dark:border-amber-500/30"
                             title={(backup.truncatedTables ?? [])
-                              .map((t) => `${t.table}: kept ${t.rowsKept.toLocaleString()} rows${t.rowsDropped != null ? `, dropped ${t.rowsDropped.toLocaleString()}` : ""} (${t.reason})`)
+                              .map((t) => `${t.table}: kept ${formatNumber(t.rowsKept)} rows${t.rowsDropped != null ? `, dropped ${formatNumber(t.rowsDropped)}` : ""} (${t.reason})`)
                               .join("\n")}
                           >
                             <AlertTriangle className="h-3 w-3 mr-1" />

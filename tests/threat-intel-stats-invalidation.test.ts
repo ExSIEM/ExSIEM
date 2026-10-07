@@ -82,7 +82,7 @@ console.log("\n=== 2. the page: the headline cards' query key, and all three mut
   ok(/queryKey: \["\/api\/threat-intel\/feeds\/stats"\]/.test(page),
     "the headline-card stats query is still keyed [\"/api/threat-intel/feeds/stats\"]");
   ok(/\{feedStats\?\.active/.test(page), "…and the Active Feeds card still reads feedStats.active");
-  ok(/feedStats\.totalIocs\.toLocaleString\(\)/.test(page), "…and the Total IOCs card still reads feedStats.totalIocs");
+  ok(/formatNumber\(feedStats\.totalIocs\)/.test(page), "…and the Total IOCs card still reads feedStats.totalIocs");
 
   const extractOnSuccess = (marker: string): string => {
     const start = page.indexOf(marker);

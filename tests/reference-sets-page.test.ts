@@ -98,7 +98,7 @@ console.log("\n2. The page: routed, in the sidebar beside Correlation Rules, wri
   ok(/i \+= REFERENCE_SET_LIMITS\.entriesPerRequest/.test(page) && /values\.slice\(i, i \+ REFERENCE_SET_LIMITS\.entriesPerRequest\)/.test(page),
     "paste-many/CSV are chunked to the per-request bound");
   ok(/file\.size > REFERENCE_SET_LIMITS\.uploadBytes/.test(page) && /parseCsvRecords\(text\)/.test(page), "CSV upload is size-bounded and parsed with the shared RFC 4180 parser");
-  ok(/entryCount\.toLocaleString\(\)/.test(page) && /usedByRules/.test(page) && /fmtDate\(s\.updatedAt\)/.test(page), "the list shows entry count, rule usage and last update");
+  ok(/formatNumber\(s\.entryCount\)/.test(page) && /usedByRules/.test(page) && /fmtDate\(s\.updatedAt\)/.test(page), "the list shows entry count, rule usage and last update");
   ok(/rulesReferencing/.test(page) && /matches nothing and not_in_referenceset matches everything/.test(page),
     "deleting a set that rules test says what happens to those rules, before and after");
 }

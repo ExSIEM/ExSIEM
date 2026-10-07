@@ -91,6 +91,8 @@ import {
   FolderOpen,
   VolumeX,
 } from "lucide-react";
+import { formatDateTime, formatTick, type ClockPreference } from "@/lib/clock";
+import { useClockPreference } from "@/hooks/useClockPreference";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -439,7 +441,7 @@ function SLACountdown({ offense }: { offense: Offense }) {
 // event volume on an incident screen is a forensic-integrity failure, not a
 // placeholder-graphics choice — it is the surface an investigator trusts to say
 // what actually happened.
-function generateTimelineData(offense: Offense): Array<{ label: string; critical: number; high: number; medium: number; total: number }> | null {
+function generateTimelineData(offense: Offense, clock: ClockPreference): Array<{ label: string; critical: number; high: number; medium: number; total: number }> | null {
   const total = offense.logCount ?? 0;
   if (!Number.isFinite(total) || total <= 0) return null;
   const start = offense.firstSeen ? new Date(offense.firstSeen).getTime() : Date.now() - 3600000;
@@ -455,7 +457,7 @@ function generateTimelineData(offense: Offense): Array<{ label: string; critical
 
   return Array.from({ length: buckets }, (_, i) => {
     const ts = new Date(start + i * bucketMs);
-    const label = ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const label = formatTick(ts, "minute", { clock });
     const dist = Math.abs(i - spikeIdx);
     const spikeWeight = Math.max(0, 1 - dist / 8);
     const r1 = 0.5 + ((Math.sin(i * 7 + 1) + 1) / 2) * 0.5;
@@ -492,7 +494,8 @@ function TimelineTooltip({ active, payload, label }: { active?: boolean; payload
 }
 
 function AttackTimeline({ offense }: { offense: Offense }) {
-  const data = useMemo(() => generateTimelineData(offense), [offense.id, offense.logCount]);
+  const { clock } = useClockPreference();
+  const data = useMemo(() => generateTimelineData(offense, clock), [offense.id, offense.logCount, clock]);
   if (!data) {
     return (
       <div className="h-[220px] flex flex-col items-center justify-center gap-1 text-center px-6">
@@ -955,7 +958,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
           </div>
         </CardTitle>
         <p className="text-xs text-muted-foreground mt-1">
-          Generated {narrativeNote.createdAt && !isNaN(new Date(narrativeNote.createdAt).getTime()) ? new Date(narrativeNote.createdAt).toLocaleString() : "—"}
+          Generated {formatDateTime(narrativeNote.createdAt)}
         </p>
       </CardHeader>
       {expanded && (
@@ -2453,8 +2456,8 @@ export default function OffenseDetail() {
                   Assigned: <span className="text-muted-foreground">{userLabel(offense.assignedTo)}</span>
                 </span>
               )}
-              <span>First Seen: <span className="text-muted-foreground">{offense.firstSeen && !isNaN(new Date(offense.firstSeen).getTime()) ? new Date(offense.firstSeen).toLocaleString() : "—"}</span></span>
-              <span>Updated: <span className="text-muted-foreground">{offense.lastUpdated && !isNaN(new Date(offense.lastUpdated).getTime()) ? new Date(offense.lastUpdated).toLocaleString() : "—"}</span></span>
+              <span>First Seen: <span className="text-muted-foreground">{formatDateTime(offense.firstSeen)}</span></span>
+              <span>Updated: <span className="text-muted-foreground">{formatDateTime(offense.lastUpdated)}</span></span>
               <div className="ml-auto flex gap-3">
                 <span className="flex items-center gap-1"><Target className="h-3 w-3 text-red-400" />{offense.iocCount} IOCs</span>
                 <span className="flex items-center gap-1"><Activity className="h-3 w-3 text-blue-400" />{offense.logCount} Logs</span>

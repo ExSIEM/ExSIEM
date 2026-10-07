@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatDateTime } from "@/lib/clock";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -66,15 +67,12 @@ function humanCron(expr: string): string {
 }
 
 /**
- * A run time WITH its zone ("06/10/2026, 09:00 GMT+2"). The presets are
- * labelled UTC while these render in the browser's zone; without the suffix
- * the two columns looked like the same clock and were not.
+ * A run time WITH its zone ("2026-10-06 09:00:00 GMT+2"). The presets are
+ * labelled UTC while these render in the analyst's chosen zone; without the
+ * suffix the two columns looked like the same clock and were not. The shared
+ * formatter names the zone on every value, so this is now the app-wide rule.
  */
-function formatDate(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return isNaN(d.getTime()) ? "—" : d.toLocaleString(undefined, { timeZoneName: "short" });
-}
+const formatDate = (iso: string | null | undefined): string => formatDateTime(iso);
 
 // ── New Schedule Dialog ────────────────────────────────────────────────────────
 

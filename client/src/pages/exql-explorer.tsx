@@ -20,6 +20,7 @@ import {
   Shield, Users, Server, Network, Layers, FileCode, Bot,
   ChevronUp, Lock, Globe, Mail, Cloud, Activity, Cpu, Bug,
 } from "lucide-react";
+import { formatNumber } from "@/lib/clock";
 
 interface ExQLResult {
   success: boolean;
@@ -302,7 +303,7 @@ const ResultsTable = React.memo(function ResultsTable({
         || (result.plan?.totalCountIsLowerBound && result.rows.length >= PAGE_SIZE)) && (
         <div className="flex items-center justify-between text-xs text-muted-foreground py-3 px-4 border-t border-border/50">
           <span>
-            Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.plan?.totalCountIsLowerBound ? "at least " : ""}{result.totalCount.toLocaleString()} results
+            Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.plan?.totalCountIsLowerBound ? "at least " : ""}{formatNumber(result.totalCount)} results
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -454,8 +455,8 @@ export default function ExQLExplorer() {
       toast({
         title: truncated ? "Export Truncated" : "Export Complete",
         description: truncated
-          ? `Exported the first ${rows.length.toLocaleString()} matching rows — the export ceiling. Narrow the query to export the rest.`
-          : `Exported ${rows.length.toLocaleString()} row${rows.length === 1 ? "" : "s"} to ${format.toUpperCase()}.`,
+          ? `Exported the first ${formatNumber(rows.length)} matching rows — the export ceiling. Narrow the query to export the rest.`
+          : `Exported ${formatNumber(rows.length)} row${rows.length === 1 ? "" : "s"} to ${format.toUpperCase()}.`,
         variant: truncated ? "destructive" : undefined,
       });
     } catch (e: any) {
@@ -735,7 +736,7 @@ export default function ExQLExplorer() {
                         title={result.plan?.totalCountIsLowerBound ? result.plan.reason : undefined}
                       >
                         {result.plan?.totalCountIsLowerBound && "at least "}
-                        {(result.totalCount ?? 0).toLocaleString()} results
+                        {formatNumber((result.totalCount ?? 0))} results
                       </span>
                       {result.plan?.totalCountIsLowerBound && (
                         <span
@@ -750,7 +751,7 @@ export default function ExQLExplorer() {
                       )}
                       {result.rows.length < result.totalCount && (
                         <span className="text-xs text-muted-foreground">
-                          (showing {result.rows.length.toLocaleString()})
+                          (showing {formatNumber(result.rows.length)})
                         </span>
                       )}
                     </>
@@ -813,7 +814,7 @@ export default function ExQLExplorer() {
                           <div className="flex-1 bg-muted rounded h-5 overflow-hidden">
                             <div className={`h-full ${bar} rounded opacity-70`} style={{ width: `${pct}%` }} />
                           </div>
-                          <span className="w-16 text-right font-mono text-muted-foreground shrink-0">{count.toLocaleString()}</span>
+                          <span className="w-16 text-right font-mono text-muted-foreground shrink-0">{formatNumber(count)}</span>
                           <span className="w-10 text-right text-muted-foreground/70 shrink-0 text-[10px]">{pct.toFixed(1)}%</span>
                         </div>
                       );

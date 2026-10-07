@@ -48,6 +48,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { formatDate, formatDateTime, formatNumber } from "@/lib/clock";
 
 // DOM cap for the MISP attribute browser (see MispEventBrowser).
 const MAX_RENDERED_ATTRIBUTES = 200;
@@ -551,8 +552,8 @@ export default function IOCManagement() {
       toast({
         title: truncated ? "Export Truncated" : "Export Complete",
         description: truncated
-          ? `Exported the first ${rows.toLocaleString()} matching IOCs — the export ceiling. Narrow the filters to export the rest.`
-          : `Exported ${Number.isFinite(rows) ? rows.toLocaleString() : "the matching"} IOCs to CSV`,
+          ? `Exported the first ${formatNumber(rows)} matching IOCs — the export ceiling. Narrow the filters to export the rest.`
+          : `Exported ${Number.isFinite(rows) ? formatNumber(rows) : "the matching"} IOCs to CSV`,
         variant: truncated ? "destructive" : undefined,
       });
     } catch (e: any) {
@@ -729,7 +730,7 @@ export default function IOCManagement() {
               ) : null}
               {!iocsLoading && !iocsError && filteredIOCs.length > visibleIOCs.length && (
                 <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
-                  Showing the first {visibleIOCs.length} of {filteredIOCs.length} loaded indicators{iocsTotal > filteredIOCs.length ? ` (${iocsTotal.toLocaleString()} on the server)` : ""}. Use search or the type / threat-level filters to narrow the list; Export covers every matching indicator on the server.
+                  Showing the first {visibleIOCs.length} of {filteredIOCs.length} loaded indicators{iocsTotal > filteredIOCs.length ? ` (${formatNumber(iocsTotal)} on the server)` : ""}. Use search or the type / threat-level filters to narrow the list; Export covers every matching indicator on the server.
                 </div>
               )}
               {!iocsLoading && !iocsError && visibleIOCs.map((ioc) => (
@@ -794,7 +795,7 @@ export default function IOCManagement() {
                             </div>
                             <div className="text-xs text-muted-foreground">
                               <Clock className="h-3 w-3 inline mr-1" />
-                              Last seen: {ioc.lastSeen && !isNaN(new Date(ioc.lastSeen).getTime()) ? new Date(ioc.lastSeen).toLocaleDateString() : "—"}
+                              Last seen: {formatDate(ioc.lastSeen)}
                             </div>
                           </div>
                         </div>
@@ -936,7 +937,7 @@ export default function IOCManagement() {
                           <div className="text-sm">
                             <span className="text-muted-foreground">Last Sync:</span>
                             <span className="ml-2" data-testid={`text-last-sync-${config.id}`}>
-                              {config.lastSync && !isNaN(new Date(config.lastSync).getTime()) ? new Date(config.lastSync).toLocaleString() : "—"}
+                              {formatDateTime(config.lastSync)}
                             </span>
                           </div>
                         )}
@@ -1046,8 +1047,8 @@ export default function IOCManagement() {
                       </div>
                       
                       <div className="text-xs text-muted-foreground pt-2 border-t">
-                        <div>Created: {refSet.createdAt && !isNaN(new Date(refSet.createdAt).getTime()) ? new Date(refSet.createdAt).toLocaleDateString() : "—"}</div>
-                        <div>Updated: {refSet.updatedAt && !isNaN(new Date(refSet.updatedAt).getTime()) ? new Date(refSet.updatedAt).toLocaleDateString() : "—"}</div>
+                        <div>Created: {formatDate(refSet.createdAt)}</div>
+                        <div>Updated: {formatDate(refSet.updatedAt)}</div>
                       </div>
                       
                       <div className="flex space-x-2 pt-2">
@@ -1274,7 +1275,7 @@ export default function IOCManagement() {
                   <div><span className="font-medium">IOC Count:</span> {viewingRefSet.iocCount}</div>
                   <div><span className="font-medium">Subscribers:</span> {viewingRefSet.subscriberCount}</div>
                   <div><span className="font-medium">Owner:</span> {viewingRefSet.owner}</div>
-                  <div><span className="font-medium">Updated:</span> {viewingRefSet.updatedAt && !isNaN(new Date(viewingRefSet.updatedAt).getTime()) ? new Date(viewingRefSet.updatedAt).toLocaleDateString() : "—"}</div>
+                  <div><span className="font-medium">Updated:</span> {formatDate(viewingRefSet.updatedAt)}</div>
                 </div>
                 {(viewingRefSet.tags ?? []).length > 0 && (
                   <div>

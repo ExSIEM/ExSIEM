@@ -127,21 +127,16 @@ interface StorageNode {
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 import { CHART_SERIES as NODE_COLORS } from "@/lib/chartTheme";
+import { formatNumber, formatTick, formatTime } from "@/lib/clock";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function formatWithCommas(n: number): string {
-  return n.toLocaleString();
+  return formatNumber(n);
 }
 
-function formatHHMM(iso: string): string {
-  try {
-    const d = new Date(iso);
-    return d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
-  } catch {
-    return iso;
-  }
-}
+// Axis label only; the chart's tooltip and the alert rows carry the zone.
+const formatHHMM = (iso: string): string => formatTick(iso, "minute", { placeholder: iso });
 
 function formatRelativeTime(iso: string): string {
   try {
@@ -157,14 +152,7 @@ function formatRelativeTime(iso: string): string {
   }
 }
 
-function formatAlertTime(iso: string): string {
-  try {
-    const d = new Date(iso);
-    return d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
-  } catch {
-    return iso;
-  }
-}
+const formatAlertTime = (iso: string): string => formatTime(iso, { seconds: false });
 
 function getNodeTypeBadgeClass(nodeType: FleetNode["nodeType"]): string {
   switch (nodeType) {

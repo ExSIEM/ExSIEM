@@ -51,6 +51,7 @@ import {
   Lock,
   Users,
 } from "lucide-react";
+import { formatDate, formatNumber } from "@/lib/clock";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -187,7 +188,7 @@ function formatCurrency(amount: number, currency = "USD"): string {
   if (amount >= 1_000_000_000) return `$${(amount / 1_000_000_000).toFixed(1)}B`;
   if (amount >= 1_000_000) return `$${(amount / 1_000_000).toFixed(1)}M`;
   if (amount >= 1_000) return `$${(amount / 1_000).toFixed(0)}K`;
-  return `$${amount.toLocaleString()}`;
+  return `$${formatNumber(amount)}`;
 }
 
 function getDeadlineCountdown(deadline: string): { days: number; hours: number; urgent: boolean; overdue: boolean } {
@@ -668,7 +669,7 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
                           )}
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {reg.notificationDeadlineDate && !isNaN(new Date(reg.notificationDeadlineDate).getTime()) ? new Date(reg.notificationDeadlineDate).toLocaleDateString() : "—"}
+                          {formatDate(reg.notificationDeadlineDate)}
                         </p>
                       </TableCell>
                     </TableRow>
@@ -950,7 +951,7 @@ export default function BreachCalculator() {
                         </span>
                       </div>
                       <p className="text-xs text-muted-foreground mt-1">
-                        {a.createdAt && !isNaN(new Date(a.createdAt).getTime()) ? new Date(a.createdAt).toLocaleDateString() : "—"}
+                        {formatDate(a.createdAt)}
                       </p>
                     </button>
                   ))}

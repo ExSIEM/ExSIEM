@@ -38,6 +38,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import { cn } from "@/lib/utils";
+import { formatNumber } from "@/lib/clock";
 
 export interface TuningCondition { field: string; operator: string; value: string }
 export interface TuningProposal {
@@ -231,7 +232,7 @@ export function TuneDialog({
                 <p className="text-xs font-mono text-foreground/70 break-all">{asQuery(p.conditions)}</p>
                 {/* The blast radius, always with its window attached. */}
                 <p className="text-xs" data-testid={`tune-radius-${p.key}`}>
-                  <span className="font-medium">{p.matchedEvents.toLocaleString()}{p.capped ? "+" : ""}</span>
+                  <span className="font-medium">{formatNumber(p.matchedEvents)}{p.capped ? "+" : ""}</span>
                   {" "}event{p.matchedEvents === 1 ? "" : "s"} in the last {data.sampleWindowDays} days
                   {p.affectedOpenCases > 0 && (
                     <span className="text-amber-700 dark:text-amber-300">

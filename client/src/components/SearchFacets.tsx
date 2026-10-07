@@ -20,6 +20,7 @@
  */
 import { Filter, Clock, Layers } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { formatDateTime } from "@/lib/clock";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -54,10 +55,8 @@ const KIND_CLASS: Record<string, string> = {
   action: "border-purple-500/40 text-purple-700 dark:text-purple-300",
 };
 
-const fmt = (iso: string) => {
-  const d = new Date(iso);
-  return isNaN(d.getTime()) ? iso : d.toLocaleString();
-};
+// A timestamp facet value that does not parse is shown as the server sent it.
+const fmt = (iso: string) => formatDateTime(iso, { placeholder: iso });
 
 export function SearchFacetsPanel({
   data,

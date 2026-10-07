@@ -48,6 +48,7 @@ import {
 } from "lucide-react";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
+import { formatNumber, formatTick } from "@/lib/clock";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -164,10 +165,8 @@ function formatCurrency(n: number): string {
   return `$${n}`;
 }
 
-function formatDate(iso: string): string {
-  const d = new Date(iso);
-  return isNaN(d.getTime()) ? "—" : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-}
+// Risk-trend axis label; the tooltip rows carry the zone.
+const formatDate = (iso: string): string => formatTick(iso, "day");
 
 // ─── Risk Score Gauge ─────────────────────────────────────────────────────────
 
@@ -615,21 +614,21 @@ export default function ExecutiveDashboard() {
                 All three now report counts the server actually measures. */}
             <MetricCard
               title="Detection Rules"
-              value={detectionRulesEnabled.toLocaleString()}
+              value={formatNumber(detectionRulesEnabled)}
               subtitle={detectionRulesEnabled === 0 ? "None enabled" : "Enabled and evaluating"}
               icon={Cpu}
               color={detectionRulesEnabled === 0 ? "text-red-400" : "text-cyan-400"}
             />
             <MetricCard
               title="ATT&CK Techniques Covered"
-              value={detectionTechniquesCovered.toLocaleString()}
+              value={formatNumber(detectionTechniquesCovered)}
               subtitle={detectionTechniquesCovered === 0 ? "No techniques mapped" : "By enabled rules"}
               icon={Shield}
               color={detectionTechniquesCovered === 0 ? "text-red-400" : "text-blue-400"}
             />
             <MetricCard
               title="Open Critical Offenses"
-              value={criticalThreatsActive.toLocaleString()}
+              value={formatNumber(criticalThreatsActive)}
               subtitle={criticalThreatsActive === 0 ? "None open" : "Awaiting analyst action"}
               icon={Users}
               color={criticalThreatsActive > 0 ? "text-red-400" : "text-purple-400"}

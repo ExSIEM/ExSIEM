@@ -19,6 +19,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { Shield, Plus, Trash2, ArrowLeft, Globe, Lock, RefreshCw, AlertTriangle, Check } from "lucide-react";
+import { formatDate } from "@/lib/clock";
 
 interface IpAccessRule {
   id: number;
@@ -342,10 +343,10 @@ export default function IpAccessRules() {
                             )}
                           </TableCell>
                           <TableCell className="text-foreground/80 text-sm">
-                            {rule.createdAt && !isNaN(new Date(rule.createdAt).getTime()) ? new Date(rule.createdAt).toLocaleDateString() : "—"}
+                            {formatDate(rule.createdAt)}
                           </TableCell>
                           <TableCell className="text-foreground/80 text-sm">
-                            {rule.expiresAt && !isNaN(new Date(rule.expiresAt).getTime()) ? new Date(rule.expiresAt).toLocaleDateString() : "Never"}
+                            {formatDate(rule.expiresAt, "Never")}
                           </TableCell>
                           <TableCell>
                             <div className="flex items-center gap-1">
