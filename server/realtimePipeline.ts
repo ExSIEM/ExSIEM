@@ -43,7 +43,7 @@ import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { ClusterRateLimiter } from "./clusterRateLimiter";
-import { getSuppressionRules, shouldSuppress, recordSuppressionHit, buildSuppressionAlert } from "./suppressionEngine";
+import { getSuppressionRules, shouldSuppress, recordSuppressionHit, recordRuleSuppressionHit, buildSuppressionAlert } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { autoCreateCaseForOffense } from "./caseRoutes";
 import { offenseCreationAllowed, aiInsightBroadcastAllowed } from "./offenseStormBreaker";
@@ -1729,7 +1729,7 @@ export function rejectedRegexConditions(conditions: unknown): { index: number; f
   return out;
 }
 
-function safeRegex(pattern: string): RegExp | undefined {
+export function safeRegex(pattern: string): RegExp | undefined {
   if (!pattern) return undefined;
   // Strip PCRE/Python inline flags ((?i), (?m), (?s), (?x)) — JS uses flags arg instead
   const cleaned = pattern.replace(/^\(\?[imsx]+\)/i, "");
@@ -2093,7 +2093,7 @@ function resolveViaExNorm(np: any, field: string): string {
   return en && !en.column ? scalarKey(getByPath(np, en.name)) : "";
 }
 
-function resolveEntryField(entry: any, field: string): string {
+export function resolveEntryField(entry: any, field: string): string {
   if (!entry || !field) return "";
   const mapped = normalizeGroupByField(field) ?? field;
   if (ownGet(SECURITY_LOG_COLUMN_MAP, mapped)) {
@@ -2387,7 +2387,7 @@ export function resolveGroupKey(entry: any, field: string): string {
 // BatchLogEntry shape the in-memory rule evaluator reads, preserving the nested
 // normalizedPayload/rawPayload exactly as the trigger entry carries them — so
 // evaluateRule(candidate) behaves identically to the match that fired the trigger.
-function hydrateThresholdRow(row: any): BatchLogEntry {
+export function hydrateThresholdRow(row: any): BatchLogEntry {
   return {
     id: row.id,
     timestamp: row.timestamp,
@@ -3937,9 +3937,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       if (ruleLogic.suppressedUntil) {
         const suppressedUntil = new Date(ruleLogic.suppressedUntil);
         if (suppressedUntil > new Date()) {
-          plog.info("Alert suppressed by rule-level suppression", {
-            ruleId: rule.id, suppressedUntil: suppressedUntil.toISOString(),
-          });
+          recordRuleSuppressionHit(rule.id, tenantId); // counted on the rule, like recordSuppressionHit below
           return;
         }
       }

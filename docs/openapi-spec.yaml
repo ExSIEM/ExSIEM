@@ -23940,7 +23940,7 @@ paths:
     get:
       tags:
         - siem
-      summary: List alerts
+      summary: "The tenant's alerts, paginated and filtered by severity, status, search and ruleId; each row names the correlation rule that produced it (ruleName, ruleId, ruleDeleted when the rule is gone but restorable)"
       operationId: get_api_siem_alerts
       responses:
         200:
@@ -24668,7 +24668,7 @@ paths:
     get:
       tags:
         - siem
-      summary: List correlation rules
+      summary: "The tenant's correlation rules, paginated, with each rule's efficacy (fired, open alerts, false/true positives, precision, last fired) joined in; sort=fired|lastFired|precision|falsePositives|name|created, order, severity, enabled, mitre (a base technique matches its sub-techniques), search over name, description and technique ids"
       operationId: get_api_siem_correlation_rules
       responses:
         200:
@@ -24819,7 +24819,7 @@ paths:
     post:
       tags:
         - siem
-      summary: Backtest backtest
+      summary: "Backtest a saved rule over the last N days with the production evaluator — matches, simulated firings, the span actually covered and whether the replay was truncated"
       operationId: post_api_siem_correlation_rules_id_backtest
       responses:
         200:
@@ -25134,6 +25134,35 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/siem/correlation-rules/backtest:
+    post:
+      tags:
+        - siem
+      summary: "Backtest an UNSAVED rule body over the last N days with the production evaluator — matches, simulated firings (window, group, distinct), the span actually covered and whether the replay was truncated"
+      operationId: post_api_siem_correlation_rules_backtest
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/siem/correlation-rules/efficacy:
     get:
       tags:
@@ -25230,6 +25259,35 @@ paths:
           description: Not found
         500:
           description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/siem/correlation-rules/test:
+    post:
+      tags:
+        - siem
+      summary: "Dry-run a rule body against pasted raw lines (parsed and normalised as at ingest) or event objects, with the engine's own compiled closure — per-line verdict, per-condition verdicts and what the parser saw"
+      operationId: post_api_siem_correlation_rules_test
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
       security:
         -
           cookieAuth: []
@@ -27059,6 +27117,42 @@ paths:
           schema:
             type: string
           description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    patch:
+      tags:
+        - siem
+      summary: "Change a suppression rule's expiry (an ISO instant, or null for never), active flag, name, description or reason without recreating it; expiry must be in the future and at most a year out"
+      operationId: patch_api_siem_suppression_rules_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
       security:
         -
           cookieAuth: []

@@ -1490,14 +1490,14 @@ const SOAR_PLAYBOOK_TEMPLATES = [
 // Both now require the thing that makes them a detection: attack syntax rather
 // than a keyword, and failure rather than authentication.
 const DEFAULT_DETECTION_RULES = [
-  { name: "Brute Force Login Detection",      category: "intrusion",         severity: "high",     ruleType: "correlation", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "auth" }, { field: "message", operator: "regex", value: "(?i)(failed|failure|invalid|denied|bad)\\s+(password|login|credential|user|authentication)" }], threshold: 5, window: 300, groupBy: "sourceIp" }, autoCreateOffense: true  },
-  { name: "SQL Injection Attempt",            category: "intrusion",         severity: "high",     ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(union\\s+all?\\s*select|'\\s*or\\s*'?\\d+'?\\s*=\\s*'?\\d+|;\\s*(drop|truncate)\\s+table|xp_cmdshell|into\\s+outfile|load_file\\s*\\()" }] },                          autoCreateOffense: true  },
-  { name: "Malware C2 Communication",         category: "malware",           severity: "critical", ruleType: "signature",   ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "malware" }] },                           autoCreateOffense: true  },
+  { name: "[Sample] Brute Force Login Detection",      category: "intrusion",         severity: "high",     ruleType: "correlation", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "auth" }, { field: "message", operator: "regex", value: "(?i)(failed|failure|invalid|denied|bad)\\s+(password|login|credential|user|authentication)" }], threshold: 5, window: 300, groupBy: "sourceIp" }, autoCreateOffense: true  },
+  { name: "[Sample] SQL Injection Attempt",            category: "intrusion",         severity: "high",     ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(union\\s+all?\\s*select|'\\s*or\\s*'?\\d+'?\\s*=\\s*'?\\d+|;\\s*(drop|truncate)\\s+table|xp_cmdshell|into\\s+outfile|load_file\\s*\\()" }] },                          autoCreateOffense: true  },
+  { name: "[Sample] Malware C2 Communication",         category: "malware",           severity: "critical", ruleType: "signature",   ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "malware" }] },                           autoCreateOffense: true  },
   // `contains "sudo"` matched every routine sudo line on every Linux host in the
   // estate. Privilege escalation is the FAILURE and the abuse, not the command.
-  { name: "Privilege Escalation Attempt",     category: "intrusion",         severity: "high",     ruleType: "behavioral",  ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(sudo:.*(incorrect password|user NOT in sudoers|command not allowed)|pam_unix\\(sudo:auth\\): authentication failure|COMMAND=/(bin|usr/bin)/(su|bash|sh)\\b)" }] },                             autoCreateOffense: false },
-  { name: "Data Exfiltration - Large Upload", category: "data_exfiltration", severity: "medium",   ruleType: "statistical", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "network" }], threshold_bytes: 10000000 }, autoCreateOffense: false },
-  { name: "Port Scan Detection",              category: "intrusion",         severity: "medium",   ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "port scan" }] },                         autoCreateOffense: false },
+  { name: "[Sample] Privilege Escalation Attempt",     category: "intrusion",         severity: "high",     ruleType: "behavioral",  ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(sudo:.*(incorrect password|user NOT in sudoers|command not allowed)|pam_unix\\(sudo:auth\\): authentication failure|COMMAND=/(bin|usr/bin)/(su|bash|sh)\\b)" }] },                             autoCreateOffense: false },
+  { name: "[Sample] Data Exfiltration - Large Upload", category: "data_exfiltration", severity: "medium",   ruleType: "statistical", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "network" }], threshold_bytes: 10000000 }, autoCreateOffense: false },
+  { name: "[Sample] Port Scan Detection",              category: "intrusion",         severity: "medium",   ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "port scan" }] },                         autoCreateOffense: false },
 ] as const;
 
 /**
@@ -1510,16 +1510,16 @@ const DEFAULT_DETECTION_RULES = [
  * conditions supplied in the request body. So `autoCreateOffense: true` on these
  * rows is stored and never acted on.
  *
- * That is worth stating out loud rather than leaving to be rediscovered: an
- * operator reads six enabled rules with severities on the Detection Rules page
- * and reasonably concludes the platform is detecting those six things.
+ * An operator used to read six ENABLED rules with severities here and conclude the
+ * platform was detecting them. So the samples seed DISABLED and named "[Sample] …", and
+ * the page and navigation say no engine runs them (tests/detection-rules-page-says-nothing-runs-them.test.ts).
  */
 async function seedDefaultDetectionRules(tenantId: string): Promise<void> {
   const existing = await db.select({ id: detectionRules.id }).from(detectionRules)
     .where(eq(detectionRules.tenantId, tenantId)).limit(1);
   if (existing.length > 0) return; // Already seeded
   await db.insert(detectionRules)
-    .values(DEFAULT_DETECTION_RULES.map(rule => ({ ...rule, tenantId, isEnabled: true })))
+    .values(DEFAULT_DETECTION_RULES.map(rule => ({ ...rule, tenantId, isEnabled: false })))
     .onConflictDoNothing();
 }
 

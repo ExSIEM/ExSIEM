@@ -71,6 +71,14 @@ interface CoverageSummary {
   naiveCoveragePercent?: number;
   overstatementPoints?: number;
   blindTechniques?: number;
+  /**
+   * Technique ids on rules or alerts that no cell of this heatmap can place —
+   * not even through a parent technique. A sub-technique the grid does not
+   * list is rolled up to its parent; what remains here is a typo or an id
+   * outside the shipped library, and it used to be dropped without a word.
+   */
+  unknownTechniqueIds?: string[];
+  unknownTechniqueIdCount?: number;
 }
 
 interface CoverageResponse {
@@ -1077,6 +1085,15 @@ export default function MitreCoverage() {
                 ? `, with ${summary.blindTechniques} technique(s) having a rule but no telemetry to feed it`
                 : ""}
               .
+            </div>
+          )}
+          {/* Ids this heatmap cannot place. A sub-technique outside the grid
+              already counts under its parent; these are the rest. */}
+          {(summary?.unknownTechniqueIds?.length ?? 0) > 0 && (
+            <div className="text-[11px] text-amber-700 dark:text-amber-300" data-testid="text-coverage-unknown-ids">
+              {summary!.unknownTechniqueIdCount ?? summary!.unknownTechniqueIds!.length} technique id(s) on rules or alerts match no cell here, not even by parent technique — a typo or an id outside the shipped library:{" "}
+              <span className="font-mono">{summary!.unknownTechniqueIds!.slice(0, 12).join(", ")}</span>
+              {summary!.unknownTechniqueIds!.length > 12 ? ", …" : ""}. They are not counted as coverage.
             </div>
           )}
           {/* Summary cards */}

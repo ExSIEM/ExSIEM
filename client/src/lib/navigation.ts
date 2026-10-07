@@ -434,8 +434,11 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["reference set", "referenceset", "in_referenceset", "allowlist", "denylist", "watchlist", "whitelist", "blacklist", "known good", "vip", "tuning", "list"],
       },
       {
+        // No engine evaluates detection_rules against events (server/routes.ts,
+        // seedDefaultDetectionRules); the pipeline compiles correlation_rules.
+        // The description says so, as the page's banner does.
         icon: ShieldAlert, label: "Detection Rules", href: "/detection-rules", requires: "content_developer",
-        description: "Single-event detection rules and their tuning",
+        description: "Authoring table only — not evaluated by the pipeline; live detection is Correlation Rules",
         keywords: ["detection", "rule", "signature", "tuning", "enable rule", "disable rule"],
       },
       {

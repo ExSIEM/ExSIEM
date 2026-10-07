@@ -446,8 +446,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "detectionContentHub.ts: scheduled imports must inherit the source's explicit opt-in, not default to enabled");
   ok(/auto_enable_rules BOOLEAN NOT NULL DEFAULT FALSE/.test(dch),
     "detectionContentHub.ts: autoEnableRules must default FALSE in the schema, so a source added without thought imports inert rules");
-  ok(/isEnabled: options\.isEnabled !== false/.test(si),
-    "sigmaImporter.ts: the enabled state must be caller-controlled (the interactive paste path stays enabled; the scheduled path does not)");
+  // Pin moved: the paste path now imports DISABLED unless the operator ticks
+  // enableOnImport (analyst-experience round 8, item 32), so both callers opt in.
+  ok(/isEnabled: options\.isEnabled === true/.test(si),
+    "sigmaImporter.ts: the enabled state must be caller-controlled and default to disabled (the paste path opts in via enableOnImport; the scheduled path via the source's autoEnableRules)");
   ok(/autoEnableRules: z\.boolean\(\)\.default\(false\)/.test(dcr),
     "detectionContentRoutes.ts: the API default for autoEnableRules must be false");
   // Provenance: community detections carry per-rule licences that are not all
@@ -552,9 +554,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // replays every condition in process; the regex still runs against every row
 // in the window, so the guard lives there now.
 {
+  // Moved again: the backtest now compiles through server/ruleEvaluator.ts,
+  // whose regexes go through the ENGINE's safeRegex (shape gate + execution
+  // budget) — the same gate production runs — and the backtest module builds no
+  // RegExp of its own (tests/backtest-tester-and-engine-agree.test.ts).
   const rb = stripComments(read("server/ruleBacktest.ts"));
-  ok(/condRegex = isSafeRegex\(val\) \? new RegExp\(val, "i"\) : null/.test(rb) && /ruleLogic\?\.pattern && isSafeRegex\(ruleLogic\.pattern\)/.test(rb),
-    "ruleBacktest.ts: condition and ruleLogic regexes must pass isSafeRegex before compiling");
+  const ev = stripComments(read("server/ruleEvaluator.ts"));
+  ok(!/new RegExp\(/.test(rb) && /compileRuleBody\(/.test(rb)
+     && /regex: \(c\?\.operator === "regex" \|\| c\?\.operator === "not_regex"\) \? safeRegex\(/.test(ev) && !/new RegExp\(/.test(ev),
+    "ruleBacktest.ts: rule regexes are compiled only through the engine's safeRegex gate (server/ruleEvaluator.ts), never a bare RegExp");
   const rt = stripComments(readRouteSource());
   ok(/backtestCorrelationRule\(tenantId, req\.params\.id, backtestDays\(req\.body\?\.days\)\)/.test(rt) && !/\~\* \$\{val\}/.test(rt),
     "routes.ts: the API backtest delegates to the shared implementation (no first-condition SQL approximation)");
@@ -2465,9 +2473,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // the top-level array let a ReDoS pattern smuggle through ruleLogic.conditions
   // and compile onto the shared ingest hot path (cross-tenant DoS). Both arrays
   // must run the isSafeRegex refinement.
-  ok(/const refineRegexConditions =/.test(ps) &&
-     (ps.match(/superRefine\(refineRegexConditions\)/g) || []).length >= 2,
-    "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRegexConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
+  // The refinement moved to server/correlationRuleValidation.ts
+  // (refineRuleConditions: the same isSafeRegex gate plus the inert-condition
+  // refusals — tests/rule-save-refuses-inert-logic.test.ts); both arrays must
+  // still run it.
+  const crv = stripComments(read("server/correlationRuleValidation.ts"));
+  ok(/\(operator === "regex" \|\| operator === "not_regex"\) && !isSafeRegex\(value\)/.test(crv)
+     && (ps.match(/superRefine\(refineRuleConditions\)/g) || []).length >= 2,
+    "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRuleConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
 }
 
 // ── 159. Sigma-import dedup key must be a bounded walk, not JSON.stringify(DAG) ────
@@ -10481,9 +10494,12 @@ function goCaseWords(src: string, probe: string): string[] {
   const cor = stripComments(read("client/src/pages/correlation-rules.tsx"));
   ok(/CORRELATION_OPERATORS\.map/.test(cor) && /CORRELATION_FIELDS/.test(cor),
     "correlation-rules.tsx: the operator/field pickers render the full shared option lists");
+  // The tester no longer carries an operator switch at all: it sends the rule
+  // body and the lines to POST /api/siem/correlation-rules/test, which runs the
+  // engine's own compiled closure (tests/backtest-tester-and-engine-agree.test.ts).
   const rtd = stripComments(read("client/src/components/RuleTesterDialog.tsx"));
-  ok(/case "starts_with"/.test(rtd) && /case "ends_with"/.test(rtd) && /case "not_equals"/.test(rtd),
-    "RuleTesterDialog.tsx: the client tester evaluates the expanded operator set (matches the engine)");
+  ok(/"\/api\/siem\/correlation-rules\/test", "POST"/.test(rtd) && !/case "starts_with"/.test(rtd) && !/function evalCondition/.test(rtd),
+    "RuleTesterDialog.tsx: the client tester asks the server dry-run (the engine's evaluator) instead of keeping an operator copy");
 }
 
 // ── 737. OTel resource attributes must be searchable, not only stored (Round 363) ──

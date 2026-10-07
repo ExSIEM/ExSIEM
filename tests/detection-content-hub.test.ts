@@ -170,14 +170,24 @@ console.log("\n=== an operator can opt a source in explicitly ===");
     "with autoEnableRules the imported rule is live — the opt-in is explicit and per-source");
 }
 
-console.log("\n=== the interactive paste path is unchanged ===");
+console.log("\n=== the interactive paste path is review-first too, with an explicit opt-in ===");
 {
+  // The interactive default moved to DISABLED (tests/sigma-import-warns-and-
+  // imports-disabled.test.ts): a pasted pack of hundreds of community rules
+  // went live at once, some wider than written once a negation was dropped.
+  // The route passes the page's explicit "enable on import" choice, exactly
+  // as this path passes the source's autoEnableRules above.
   await reset();
   const { importSigmaRules } = await import("../server/sigmaImporter");
   const r = await importSigmaRules(SIGMA, T1);
   const rules = await rulesFor(T1);
-  ok(r.imported === 1 && rules[0].is_enabled === true,
-    "a human pasting a rule into /api/sigma/import still gets an ENABLED rule (a deliberate act)");
+  ok(r.imported === 1 && rules[0].is_enabled === false,
+    "a human pasting a rule into /api/sigma/import gets a DISABLED rule unless they chose otherwise");
+  await reset();
+  const r2 = await importSigmaRules(SIGMA, T1, { isEnabled: true });
+  const rules2 = await rulesFor(T1);
+  ok(r2.imported === 1 && rules2[0].is_enabled === true,
+    "…and the explicit choice (the page's checkbox) imports it enabled");
   ok(!rules[0].rule_logic?.provenance,
     "…and carries no remote provenance, because it did not come from a source");
 }

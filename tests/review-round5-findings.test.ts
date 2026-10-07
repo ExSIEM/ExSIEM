@@ -32,7 +32,13 @@ async function main() {
     ok((rt.match(/recordAlertFeedback\(/g) ?? []).length === 3 && (ps.match(/recordAlertFeedback\(/g) ?? []).length === 2, "every alert-verdict route (both /feedback routes and /resolve) calls the shared recordAlertFeedback");
     ok(!/jsonb_set\(COALESCE\(metadata, '\{\}' ::jsonb\), '\{feedback\}'/.test(rt), "routes.ts no longer keeps its own metadata-only feedback write");
     ok((rt.match(/correlationRuleStats\(/g) ?? []).length === 2 && (ps.match(/correlationRuleStats\(/g) ?? []).length === 1, "both rule-stats routes return the shared correlationRuleStats object");
-    ok((rt.match(/backtestCorrelationRule\(/g) ?? []).length === 2 && (ps.match(/backtestCorrelationRule\(/g) ?? []).length === 1, "both backtest routes run the shared in-process backtest");
+    // The /api/siem saved-rule backtest route moved from productionSiem.ts into
+    // server/routes/ruleEvaluationRoutes.ts (with the unsaved-body backtest and
+    // the dry-run tester); rt reads every server/routes/*.ts, so the shared call
+    // is counted there and productionSiem keeps none.
+    ok((rt.match(/backtestCorrelationRule\(/g) ?? []).length === 2 && (ps.match(/backtestCorrelationRule\(/g) ?? []).length === 0
+       && (strip(read("server/routes/ruleEvaluationRoutes.ts")).match(/backtestCorrelationRule\(/g) ?? []).length === 1,
+      "both backtest routes run the shared in-process backtest");
     ok(!/router\.get\("\/sla-configs"/.test(mr), "the stale /api/sla-configs copy in missingRoutes is gone");
     ok(/router\.get\("\/data-fields", isAuthenticated, enforceTenantIsolation/.test(mr) && /from\(dataFields\)/.test(mr) && !/field: "tenantId",\s*name: "Tenant ID"/.test(mr), "/api/data-fields serves the real catalogue (tenant-scoped), not a hard-coded 15-field list");
     const af = strip(read("server/alertFeedback.ts"));

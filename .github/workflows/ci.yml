@@ -1919,6 +1919,10 @@ jobs:
       # Array pivots matched nothing, \" was never unescaped, the validator read one identifier, advice never reached the toast, three length limits disagreed.
       - name: Every field pivot returns its rows, the validator reads every where leaf, advice reaches the toast, one length limit
         run: npx tsx tests/exql-where-leaves-and-pivots.test.ts
+      # The Detection Rules page listed six enabled, seeded rules that no engine
+      # evaluates, with no word that they examine no event.
+      - name: The Detection Rules page says that nothing evaluates what it stores
+        run: npx tsx tests/detection-rules-page-says-nothing-runs-them.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service
@@ -3306,6 +3310,42 @@ jobs:
       # Save stored the Ask AI prose with no range; loading filled a box and ran nothing; the scheduler ran prose as ExQL.
       - name: A saved search stores the executed ExQL and round-trips through load, run and the Saved Searches link
         run: npx tsx tests/saved-search-round-trip.test.ts
+      # The backtest returned true for every operator it did not know and the
+      # rule tester kept its own operator copy, so neither agreed with the engine.
+      - name: The backtest, the rule tester and the engine give one verdict for every operator
+        run: npx tsx tests/backtest-tester-and-engine-agree.test.ts
+      # PATCH stripped every ruleLogic key the editor does not show (Sigma identity,
+      # provenance, a rule-level suppression) and zod defaults wiped a partial edit.
+      - name: Editing a rule keeps the ruleLogic keys the editor does not show
+        run: npx tsx tests/rule-edit-keeps-rule-logic.test.ts
+      # A Custom Logic expression, an empty-valued contains and an unknown operator
+      # all stored with a 201 and were never evaluated; grouping had no picker.
+      - name: A rule the engine would never evaluate is refused at save
+        run: npx tsx tests/rule-save-refuses-inert-logic.test.ts
+      # The rules list ordered by created_at, searched name and description only,
+      # and the page merged a 100-row efficacy fetch into it.
+      - name: The rules list ranks and filters every rule by its efficacy on the server
+        run: npx tsx tests/rules-list-ranks-and-filters.test.ts
+      # Alerts answered ruleName "Rule <uuid>", had no rule filter, and the rules
+      # page could not be opened on a rule from an alert.
+      - name: An alert names its rule and a rule links to its alerts
+        run: npx tsx tests/alert-rule-round-trip.test.ts
+      # Deleting a rule nulled its alerts' correlation_rule_id (route and FK), so a
+      # restored rule read 0 fired and its alerts no longer named it.
+      - name: Deleting a rule keeps its alerts' link, and a restore reattaches them
+        run: npx tsx tests/rule-delete-keeps-alert-link.test.ts
+      # An expired suppression showed green "Active", no route could edit one, every
+      # tuned suppression was permanent, and rule-level snoozes counted nothing.
+      - name: Suppressions can be reviewed — expiry, owner, last hit, edit, and counted rule-level hits
+        run: npx tsx tests/suppressions-reviewable.test.ts
+      # A rule on T1027.002 counted toward nothing in both coverage views, an unknown
+      # id vanished silently, and a malformed id stored with a 201.
+      - name: Coverage rolls a sub-technique up to its parent, reports unknown ids, and the save path validates them
+        run: npx tsx tests/mitre-coverage-rolls-up-subtechniques.test.ts
+      # Sigma import dropped a negation with a server log only, showed "N errors" with
+      # no messages, and enabled every pasted rule at once.
+      - name: A Sigma import says what it dropped and why a rule failed, and imports disabled unless told otherwise
+        run: npx tsx tests/sigma-import-warns-and-imports-disabled.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
