@@ -63,7 +63,7 @@
     "prebuild": "node --env-file-if-exists=.env tools/fetch-world-atlas.cjs",
     "build": "vite build && esbuild server/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist && esbuild server/syslogWorker.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/syslogWorker.js && cp server/parquetWorker.cjs dist/parquetWorker.cjs",
     "start": "NODE_ENV=production node --env-file-if-exists=.env dist/index.js",
-    "check": "tsc",
+    "check": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc",
     "lint": "node tools/lint-ratchet.mjs --changed",
     "lint:ratchet": "node tools/lint-ratchet.mjs",
     "lint:baseline": "node tools/lint-ratchet.mjs --write",

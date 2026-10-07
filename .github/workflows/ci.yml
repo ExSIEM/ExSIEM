@@ -653,8 +653,15 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # `npm run check`, never a bare tsc: the project's typecheck needs more
+      # heap than Node's default (~2 GB on a runner) — the pnpm clean-install
+      # lane died on "Reached heap limit" at 2.1372.0 — and the check script is
+      # where the headroom is set, so every lane typechecks the same way.
+      # tests/typecheck-has-headroom.test.ts pins both halves.
       - name: Typecheck
-        run: npx tsc --noEmit
+        run: npm run check
+      - name: Typecheck has headroom (the check script sets the heap, every lane uses it)
+        run: npx tsx tests/typecheck-has-headroom.test.ts
       # Type-aware ESLint (no-floating-promises above all) held to
       # tests/fixtures/lint-baseline.json: no rule and no file may gain a
       # finding. The gate also proves the rule is live (a copy of a server file
