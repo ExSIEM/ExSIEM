@@ -26,6 +26,10 @@
  *
  * #StumpIndustriesLLC;)
  */
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   archiveForEcosystem, configuredCovers, DEFAULT_IMPORT_DIR, DEFAULT_OSV_BASE_URL, ecosystemMatchesPrefix,
   effectivePrefixes, FIRST_TICK_MS, matchesAnyPrefix, normalizePrefixes, orderArchives, readOsvMirrorConfig, RETRY_BACKOFF_MS, STARTER_PREFIXES,
@@ -131,6 +135,24 @@ console.log("5. the archive a prefix lives in");
   ok(archiveForEcosystem("Ubuntu:22.04") === "Ubuntu", "Ubuntu:22.04 is in the Ubuntu archive");
   ok(archiveForEcosystem("Red Hat:enterprise_linux:9::appstream") === "Red Hat", "a multi-colon ecosystem is in its first segment's archive");
   ok(archiveForEcosystem("Rocky Linux") === "Rocky Linux", "a family with no release is its own archive");
+}
+
+console.log("6. the scanner does not need a database to be imported");
+{
+  // The mirror's store opens the database when it is loaded. tools/ and the typecheck job's
+  // vuln-scanner gate import server/vulnScanner.ts with none, and a static import of the mirror
+  // made that fail with "DATABASE_URL must be set" — on CI only, because laptops have a database set.
+  const here = dirname(fileURLToPath(import.meta.url));
+  const scanner = readFileSync(join(here, "..", "server", "vulnScanner.ts"), "utf8");
+  ok(!/^import\s+(?!type\b)[^;]*from\s+"\.\/osvMirror(?:Lookup|Store|Sync|Routes)"/m.test(scanner), "server/vulnScanner.ts has no static (value) import of the mirror — it is loaded on use");
+  ok(/await import\("\.\/osvMirrorLookup"\)/.test(scanner) && /catch \(err\)[\s\S]{0,200}return null;/.test(scanner), "…and a mirror that cannot be loaded answers nothing, so the scan goes online as before");
+  const env = { ...process.env }; delete env.DATABASE_URL;
+  let exit = 0, out = "";
+  try {
+    out = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `const m = await import(${JSON.stringify(join(here, "..", "server", "vulnScanner.ts"))}); console.log(typeof m.scanPackagesDetailed);`],
+      { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+  } catch (e: any) { exit = e.status ?? 1; out = String(e.stderr ?? e.message).slice(0, 300); }
+  ok(exit === 0 && /function/.test(out), `importing server/vulnScanner.ts with DATABASE_URL unset works (${exit === 0 ? "ok" : out.replace(/\s+/g, " ")})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -26,7 +26,9 @@
  *  11. a store that fails cannot fail a scan;
  *  12. the SQL, the migration and shared/schema.ts agree (by source);
  *  13. the same, against a real Postgres, when DATABASE_URL is set: a throwaway
- *      database is created and dropped, and the shared one is never written to.
+ *      SCHEMA is created, pinned as the connection's only search_path and dropped,
+ *      so the shared tables are never written to. (A throwaway DATABASE was tried
+ *      first and needs CREATEDB, which the CI role does not have.)
  *
  * NOTHING HERE TALKS TO THE REAL NVD. Every NVD response is a fixture in NVD's 2.0
  * shape, so a real response's size, pagination and rate-limit behaviour are not
@@ -826,10 +828,11 @@ async function liveDatabaseHalf(): Promise<void> {
     return;
   }
   const { default: pg } = await import("pg");
-  const adminUrl = new URL(LIVE_DATABASE_URL); adminUrl.pathname = "/postgres";
   const scratch = `nvd_store_gate_${randomBytes(4).toString("hex")}`;
-  const scratchUrl = new URL(LIVE_DATABASE_URL); scratchUrl.pathname = `/${scratch}`;
-  const admin = new pg.Client({ connectionString: adminUrl.toString() });
+  // The connection's ONLY schema is the scratch one: unqualified names in the store's SQL land there,
+  // and nothing it does can reach the public nvd_product_cache of the database the job provides.
+  const scratchUrl = new URL(LIVE_DATABASE_URL); scratchUrl.searchParams.set("options", `-c search_path=${scratch}`);
+  const admin = new pg.Client({ connectionString: LIVE_DATABASE_URL });
   try { await admin.connect(); }
   catch (e) {
     const inCi = process.env.CI === "true" || process.env.GITHUB_ACTIONS === "true";
@@ -839,16 +842,16 @@ async function liveDatabaseHalf(): Promise<void> {
   }
   let pool: { end(): Promise<void> } | null = null;
   try {
-    await admin.query(`CREATE DATABASE ${scratch}`);
+    await admin.query(`CREATE SCHEMA ${scratch}`);
     process.env.DATABASE_URL = scratchUrl.toString();
     reset();
     const dbMod = await import("../server/db");
     pool = dbMod.pool;
-    const which = await dbMod.pool.query("SELECT current_database() AS d");
-    eq(which.rows[0].d, scratch, "the live half runs against its own throwaway database");
-    if (which.rows[0].d !== scratch) return;
+    const which = await dbMod.pool.query("SELECT current_schema() AS s");
+    eq(which.rows[0].s, scratch, "the live half runs in its own throwaway schema");
+    if (which.rows[0].s !== scratch) return;
     const cols = async () => (await dbMod.pool.query(
-      `SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_name = 'nvd_product_cache' ORDER BY ordinal_position`)).rows;
+      `SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_name = 'nvd_product_cache' AND table_schema = current_schema() ORDER BY ordinal_position`)).rows;
     const pkName = async () => (await dbMod.pool.query(
       `SELECT conname FROM pg_constraint WHERE conrelid = 'nvd_product_cache'::regclass AND contype = 'p'`)).rows.map((r: { conname: string }) => r.conname);
 
@@ -906,8 +909,8 @@ async function liveDatabaseHalf(): Promise<void> {
     failed++; failures.push(`section 13 crashed: ${(e as Error).stack ?? e}`);
     console.log(`  ❌ section 13 crashed: ${(e as Error).stack ?? e}`);
   } finally {
-    try { await pool?.end(); } catch { /* the scratch database is dropped with FORCE below */ }
-    try { await admin.query(`DROP DATABASE IF EXISTS ${scratch} WITH (FORCE)`); } catch (e) { console.log(`  (could not drop ${scratch}: ${(e as Error).message})`); }
+    try { await pool?.end(); } catch { /* the scratch schema is dropped with CASCADE below */ }
+    try { await admin.query(`DROP SCHEMA IF EXISTS ${scratch} CASCADE`); } catch (e) { console.log(`  (could not drop ${scratch}: ${(e as Error).message})`); }
     await admin.end().catch(() => undefined);
   }
 }

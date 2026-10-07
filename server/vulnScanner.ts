@@ -28,10 +28,27 @@ import { createChildLogger } from "./logger";
 import { lookupKbs, type MsrcFetchLike } from "./msrcFeed";
 import { raiseVulnerabilityAlerts, type NewFinding } from "./vulnerabilityAlerts";
 import { matchInstalledSoftware, type NvdFetchLike } from "./nvdFeed";
-import { lookupMirror } from "./osvMirrorLookup";
 import type { VulnerabilityFinding, InsertVulnerabilityFinding } from "@shared/schema";
+import type { MirrorAnswer } from "./osvMirrorLookup";
 
 const vulnLog = createChildLogger("vuln-scanner");
+
+/**
+ * The manager's own OSV mirror, loaded on first use rather than when this module is imported: the
+ * mirror's store opens the database, and this module is imported by tools and by tests that have
+ * none (the typecheck job's vuln-scanner gate died on "DATABASE_URL must be set" the moment it
+ * was imported statically). A mirror that cannot be loaded answers nothing, so the scan asks
+ * api.osv.dev exactly as it did before there was a mirror.
+ */
+async function lookupMirrorIfAvailable(ecosystem: string, candidates: ReadonlyArray<{ name: string; version: string }>): Promise<MirrorAnswer | null> {
+  try {
+    const { lookupMirror } = await import("./osvMirrorLookup");
+    return await lookupMirror(ecosystem, candidates);
+  } catch (err) {
+    vulnLog.debug(`OSV mirror unavailable, asking api.osv.dev: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -470,7 +487,7 @@ export async function scanPackagesDetailed(
     const hitsByPackage = new Map<string, string[]>(); // cache key → vuln ids
     const uncached: Array<{ name: string; version: string }> = [];
     const details = new Map<string, any>();
-    const mirror = await lookupMirror(ecosystem, candidates);
+    const mirror = await lookupMirrorIfAvailable(ecosystem, candidates);
     if (mirror) {
       candidates.forEach((pkg, idx) => hitsByPackage.set(keyOf(pkg), mirror.hits[idx] ?? []));
       for (const [id, vuln] of mirror.details) details.set(id, vuln);
