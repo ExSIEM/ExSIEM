@@ -145,14 +145,40 @@ console.log("\n── 3. Save/enable refuses a rule carrying one ──");
     "a missing or malformed condition list is handled without throwing");
 
   // The routes have to actually call it, on create AND on update — a rule that
-  // cannot be created can still be edited into the same state.
-  for (const [file, label] of [["server/routes/productionSiem.ts", "correlation rules"],
-                               ["server/routes.ts", "detection rules"]] as const) {
-    const src = read(file);
+  // cannot be created can still be edited into the same state. Correlation
+  // rules reach it through unsupportedRuleRefusal() in
+  // server/correlationRuleValidation.ts, the one block the create, PATCH and
+  // restore handlers share (it used to be copied into each); detection rules
+  // still call it inline.
+  {
+    const validator = read("server/correlationRuleValidation.ts");
+    ok(/export function unsupportedRuleRefusal\([\s\S]{0,300}rejectedRegexConditions\(/.test(validator),
+      "correlation rules: the shared save validator runs the regex safety gate first");
+    ok(/rejectedRegex: badRe/.test(validator),
+      "correlation rules: the validator's refusal carries the offending conditions");
+    const ps = read("server/routes/productionSiem.ts");
+    const routeBody = (head: string) => {
+      const at = ps.indexOf(head);
+      if (at < 0) return "";
+      const next = ps.slice(at + 1).search(/\nrouter\.(get|post|put|patch|delete)\(/);
+      return ps.slice(at, next < 0 ? ps.length : at + 1 + next);
+    };
+    for (const [label, head] of [["create", 'router.post("/correlation-rules",'],
+                                 ["update", 'router.patch("/correlation-rules/:id",'],
+                                 ["restore", 'router.post("/correlation-rules/:id/versions/:version/restore",']] as const) {
+      const body = routeBody(head);
+      ok(body.includes("unsupportedRuleRefusal(") || body.includes("rejectedRegexConditions("),
+        `correlation rules: the ${label} path runs the regex safety gate`);
+      ok(/status\(400\)\.json\((refusal|\{[\s\S]{0,600}rejectedRegex)/.test(body),
+        `correlation rules: the ${label} path's refusal is a 400 carrying the offending conditions`);
+    }
+  }
+  {
+    const src = read("server/routes.ts");
     const calls = (src.match(/rejectedRegexConditions\(/g) ?? []).length;
-    ok(calls >= 2, `${label}: both the create and the update path check (${calls} call sites)`);
+    ok(calls >= 2, `detection rules: both the create and the update path check (${calls} call sites)`);
     ok(/status\(400\)[\s\S]{0,400}rejectedRegex/.test(src),
-      `${label}: the refusal is a 400 carrying the offending conditions`);
+      "detection rules: the refusal is a 400 carrying the offending conditions");
   }
 }
 
