@@ -13,6 +13,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
+import { Link } from "wouter";
+import { logSearchHrefFor } from "@/lib/exqlWindow";
 import {
   Bookmark,
   Play,
@@ -407,6 +409,16 @@ export default function SavedSearchesPage() {
                         <pre className="mt-2 p-2 rounded bg-muted text-xs font-mono overflow-x-auto">{search.query}</pre>
                       </div>
                       <div className="flex items-center gap-2 ml-4">
+                        {/* The stored text is the executed ExQL (window and filters
+                            in the text), so Log Search can run it exactly, on the
+                            range it carries, with the results page's facets, rows
+                            and pivots — this page's own result view is a raw dump. */}
+                        <Link href={logSearchHrefFor(search.query)} data-testid={`link-open-in-log-search-${search.id}`} title={`Open "${search.name}" in Log Search and run it there`}>
+                          <Button size="sm" variant="outline" aria-label={`Open ${search.name} in Log Search`}>
+                            <Search className="h-4 w-4 mr-1" />
+                            Open in Log Search
+                          </Button>
+                        </Link>
                         <Button
                           size="sm"
                           variant="outline"

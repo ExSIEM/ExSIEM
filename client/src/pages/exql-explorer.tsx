@@ -12,6 +12,7 @@ import { copyText } from "@/lib/copyText";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { toCsv } from "@/lib/csv";
+import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import {
   Search, Play, Clock, HelpCircle, Terminal, BarChart3,
   ChevronRight, ChevronDown, Loader2, AlertTriangle, Zap,
@@ -379,6 +380,9 @@ export default function ExQLExplorer() {
     onSuccess: (data, { q }) => {
       // apiJson can resolve null (empty 2xx body) — don't clobber the last result
       if (!data) return;
+      // The query these rows came from. Paging and export read THIS, not the
+      // textarea, which may already hold edits the result never saw.
+      ranQueryRef.current = q;
       setResult(data);
       setExpandedRow(null);
       if (data?.success && !history.includes(q)) {
@@ -397,16 +401,17 @@ export default function ExQLExplorer() {
     executeMutation.mutate({ q, off: 0 });
   };
 
-  // The pagination handlers read the query through a ref so their identity
-  // doesn't change on every keystroke — stable callbacks are what let the
-  // memoized ResultsTable skip re-rendering while the user types.
-  const queryRef = useRef(query);
-  useEffect(() => {
-    queryRef.current = query;
-  }, [query]);
+  // The pagination and export handlers read the query that PRODUCED the
+  // result through a ref — written only when a run succeeds — so their
+  // identity doesn't change on a keystroke (the memoized ResultsTable keeps
+  // skipping re-renders while the user types), and so page 2 and the CSV come
+  // from the same query as page 1. They used to read the live textarea:
+  // editing after a run made the next page, and the export, answer a
+  // different query than the one on screen.
+  const ranQueryRef = useRef("");
 
   const handleLoadMore = useCallback(() => {
-    const q = queryRef.current.trim();
+    const q = ranQueryRef.current.trim();
     if (!q || !result) return;
     const newOffset = offset + PAGE_SIZE;
     setOffset(newOffset);
@@ -431,7 +436,7 @@ export default function ExQLExplorer() {
       const wholeInOnePage = !!(result.aggregation || result.timechart);
       if (!wholeInOnePage && result.rows.length >= PAGE_SIZE) {
         while (rows.length < EXPORT_MAX_ROWS) {
-          const page = await apiJson<ExQLResult>("/api/exql/execute", "POST", { query: queryRef.current.trim(), offset: off });
+          const page = await apiJson<ExQLResult>("/api/exql/execute", "POST", { query: ranQueryRef.current.trim(), offset: off });
           if (!page?.success || page.rows.length === 0) break;
           rows.push(...page.rows);
           columns = page.columns;
@@ -461,7 +466,7 @@ export default function ExQLExplorer() {
   }, [result, offset, isExporting, toast]);
 
   const handlePrevPage = useCallback(() => {
-    const q = queryRef.current.trim();
+    const q = ranQueryRef.current.trim();
     if (!q || offset === 0) return;
     const newOffset = Math.max(0, offset - PAGE_SIZE);
     setOffset(newOffset);
@@ -528,7 +533,7 @@ export default function ExQLExplorer() {
                   onChange={e => setQuery(e.target.value)}
                   onKeyDown={handleKeyDown}
                   placeholder="source=firewall action=block last 1h | count by sourceIp | head 20"
-                  maxLength={8000}
+                  maxLength={EXQL_MAX_QUERY_CHARS}
                   className="font-mono text-sm min-h-[72px] resize-none border-border
                              focus:border-cyan-500/60 focus:ring-1 focus:ring-cyan-500/30 text-foreground
                              placeholder:text-muted-foreground/60"

@@ -197,6 +197,40 @@ export default function LiveLogs() {
   useEffect(() => { isPausedRef.current = isPaused; }, [isPaused]);
   useEffect(() => { maxLogsRef.current = maxLogs; }, [maxLogs]);
 
+  // What arrived while paused, and how much of it — the number the Pause
+  // button shows, so an analyst knows the frozen view is behind.
+  const heldRef = useRef<LiveLogEntry[]>([]);
+  const [heldWhilePaused, setHeldWhilePaused] = useState(0);
+
+  // One frame-batched flush, shared by the stream handler and Resume: moves
+  // the pending batch onto the screen and keeps the held count current.
+  const scheduleFlush = useCallback(() => {
+    if (frameRef.current !== null) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null;
+      setHeldWhilePaused(heldRef.current.length);
+      const batch = pendingRef.current.splice(0);
+      if (batch.length === 0) return;
+      setLogs(prev => [...prev, ...batch].slice(-maxLogsRef.current));
+      setStats({ ...statsRef.current });
+    });
+  }, []);
+
+  // Resume releases what was held, in arrival order, through the same flush
+  // the live stream uses.
+  const togglePause = () => {
+    if (isPaused) {
+      const held = heldRef.current.splice(0);
+      if (held.length > 0) {
+        pendingRef.current.push(...held);
+        const overflow = pendingRef.current.length - maxLogsRef.current;
+        if (overflow > 0) pendingRef.current.splice(0, overflow);
+      }
+      scheduleFlush();
+    }
+    setIsPaused(!isPaused);
+  };
+
   // The search box is a *server-side* filter, so every character used to tear down
   // and reopen the SSE stream — a dozen connections for one word, each losing the
   // in-flight buffer. Debounce it so only a settled query reconnects.
@@ -264,7 +298,6 @@ export default function LiveLogs() {
     });
 
     es.onmessage = (event) => {
-      if (isPausedRef.current) return;
       try {
         const entry: LiveLogEntry = JSON.parse(event.data);
         // crypto.randomUUID only exists in secure contexts; on a plain-HTTP
@@ -283,29 +316,23 @@ export default function LiveLogs() {
           seenTypesRef.current.add(entry.sourceType);
           setSeenTypes(Array.from(seenTypesRef.current).sort());
         }
-        pendingRef.current.push(entry);
-        // Cap the pending buffer AT PUSH TIME. Browsers suspend rAF in hidden
-        // tabs while the SSE stream keeps delivering, so a flush-time cap alone
+        // Pause freezes the VIEW, not the stream. What arrives while paused is
+        // HELD (capped at the buffer size, oldest dropped) and counted, so
+        // Resume shows what happened meanwhile instead of a hole — it used to
+        // drop every event on the floor, which is the opposite of the stated
+        // "freeze the view while the stream continues" intent above.
+        const target = isPausedRef.current ? heldRef.current : pendingRef.current;
+        target.push(entry);
+        // Cap the buffer AT PUSH TIME. Browsers suspend rAF in hidden tabs
+        // while the SSE stream keeps delivering, so a flush-time cap alone
         // let this buffer grow at full EPS for as long as the tab was
         // backgrounded — unbounded memory growth until the tab died.
-        const overflow = pendingRef.current.length - maxLogsRef.current;
-        if (overflow > 0) pendingRef.current.splice(0, overflow);
-
-        if (frameRef.current === null) {
-          frameRef.current = requestAnimationFrame(() => {
-            frameRef.current = null;
-            const batch = pendingRef.current.splice(0);
-            if (batch.length === 0) return;
-            setLogs(prev => {
-              const next = [...prev, ...batch].slice(-maxLogsRef.current);
-              return next;
-            });
-            setStats({ ...statsRef.current });
-          });
-        }
+        const overflow = target.length - maxLogsRef.current;
+        if (overflow > 0) target.splice(0, overflow);
+        scheduleFlush();
       } catch {}
     };
-  }, [buildUrl]);
+  }, [buildUrl, scheduleFlush]);
 
   useEffect(() => {
     connect();
@@ -330,6 +357,8 @@ export default function LiveLogs() {
   const handleClear = () => {
     setLogs([]);
     pendingRef.current = [];
+    heldRef.current = [];
+    setHeldWhilePaused(0);
     statsRef.current = { total: 0, errors: 0, warnings: 0, critical: 0 };
     setStats({ total: 0, errors: 0, warnings: 0, critical: 0 });
     setExpandedId(null);
@@ -442,13 +471,19 @@ export default function LiveLogs() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setIsPaused(p => !p)}
+              onClick={togglePause}
               className={isPaused ? "border-yellow-600 text-yellow-400" : ""}
               data-testid="button-toggle-stream"
+              title={isPaused ? "Resume and show what arrived while paused" : "Freeze the view; the stream keeps arriving and is shown on Resume"}
             >
               {isPaused ? <Play className="h-4 w-4 mr-1" /> : <Pause className="h-4 w-4 mr-1" />}
               {isPaused ? "Resume" : "Pause"}
             </Button>
+            {isPaused && heldWhilePaused > 0 && (
+              <Badge variant="outline" className="text-yellow-400 border-yellow-700" data-testid="badge-held-while-paused">
+                {heldWhilePaused} new while paused
+              </Badge>
+            )}
             <Button variant="outline" size="sm" onClick={handleClear}>
               <Trash2 className="h-4 w-4 mr-1" /> Clear
             </Button>

@@ -87,6 +87,10 @@ import {
 import { backfillJoinSourceIp } from "./exqlJoinEvidence";
 import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce, applyConcatv, applyReplace } from "./exqlRowTransforms";
 import { pipelineComputedFieldNames } from "./exqlComputedFields";
+import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
+import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
+import { unquoteLiteral, closest, splitPipesSafe } from "./exqlTextHelpers";
+import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -295,7 +299,7 @@ interface ParsedQuery {
   source: ExQLSource;
   filters: Filter[];
   pipes: Pipe[];
-  timeRange?: { start?: Date; end?: Date };
+  timeRange?: ExqlTimeRange;
   limit: number;
 }
 
@@ -757,173 +761,9 @@ interface Pipe {
 }
 
 // ── Time Parsing ─────────────────────────────────────────────────────────────
-
-/**
- * Mask every quoted span (double- or single-quoted, backslash-escape aware,
- * same scan the pipe-splitter below already uses) to spaces, preserving the
- * string's length and its quote characters. A caller matches a regex against
- * the masked copy and then removes the SAME span from the real string by
- * position (`match.index`/`match[0].length`) — never by `.replace(text, "")`,
- * which would target the first textual occurrence even when that occurrence
- * sits inside a quote the regex was never meant to see.
- *
- * M-102-01 (Differential Hotfix Assessment, 2026-10-01): parseTimeRange()
- * used to match straight against the raw query, so `message:"last 1h"` had
- * its quoted literal read as a real relative-time window — the quoted text
- * vanished from the filter and an unrelated 1-hour clock window got injected
- * in its place.
- */
-export function maskQuotedLiterals(s: string): string {
-  let out = "";
-  let inQ: string | null = null;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (!inQ && (c === '"' || c === "'")) { inQ = c; out += c; }
-    else if (inQ && c === inQ && s[i - 1] !== "\\") { inQ = null; out += c; }
-    else if (inQ) out += " ";
-    else out += c;
-  }
-  return out;
-}
-
-/** Remove a regex match found against a MASKED copy from the real string, by position. */
-function stripMatchByPosition(real: string, m: RegExpMatchArray): string {
-  const idx = m.index ?? real.indexOf(m[0]);
-  return (real.slice(0, idx) + real.slice(idx + m[0].length)).trim();
-}
-
-export function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: string } {
-  let start: Date | undefined;
-  let end: Date | undefined;
-  let cleaned = query;
-
-  // Named ranges: today, yesterday, this week, this month, this year, last week, last month, last quarter, last year
-  const namedMatch = maskQuotedLiterals(cleaned).match(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/i);
-  if (namedMatch) {
-    const now = new Date();
-    const name = namedMatch[1].toLowerCase().replace(/\s+/g, " ");
-    if (name === "today") {
-      start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      end = now;
-    } else if (name === "yesterday") {
-      // Use the calendar constructor (like the other named ranges), not a fixed
-      // 86,400,000 ms subtraction: on a DST-transition day the previous day isn't
-      // exactly 24h, so ms-subtraction dropped the 00:00–01:00 slice of yesterday.
-      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-      end = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    } else if (name === "this week") {
-      const day = now.getDay();
-      const offset = day === 0 ? 6 : day - 1;
-      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
-      end = now;
-    } else if (name === "this month") {
-      start = new Date(now.getFullYear(), now.getMonth(), 1);
-      end = now;
-    } else if (name === "this year") {
-      start = new Date(now.getFullYear(), 0, 1);
-      end = now;
-    } else if (name === "last week") {
-      const day = now.getDay();
-      const offset = day === 0 ? 6 : day - 1;
-      const thisMonday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
-      // Calendar-day arithmetic (a DST change inside the week makes it != 168h).
-      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset - 7);
-      end = thisMonday;
-    } else if (name === "last month") {
-      const d = new Date(now.getFullYear(), now.getMonth(), 1);
-      start = new Date(d.getFullYear(), d.getMonth() - 1, 1);
-      end = d;
-    } else if (name === "last quarter") {
-      const q = Math.floor(now.getMonth() / 3);
-      if (q === 0) {
-        start = new Date(now.getFullYear() - 1, 9, 1);
-        end = new Date(now.getFullYear(), 0, 1);
-      } else {
-        start = new Date(now.getFullYear(), (q - 1) * 3, 1);
-        end = new Date(now.getFullYear(), q * 3, 1);
-      }
-    } else if (name === "last year") {
-      start = new Date(now.getFullYear() - 1, 0, 1);
-      end = new Date(now.getFullYear(), 0, 1);
-    }
-    cleaned = stripMatchByPosition(cleaned, namedMatch);
-  }
-
-  // "last Nh" / "last Nd" / "last Nm" / "last Nw"
-  if (!start) {
-    const lastMatch = maskQuotedLiterals(cleaned).match(/\blast\s+(\d+)\s*(h|hr|hour|hours|d|day|days|m|min|minute|minutes|w|week|weeks)\b/i);
-    if (lastMatch) {
-      const n = parseInt(lastMatch[1]);
-      if (n <= 0 || n > 10000) throw new Error(`Invalid time range value: ${n}. Must be between 1 and 10000.`);
-      const unit = lastMatch[2].charAt(0).toLowerCase();
-      const ms = unit === "h" ? n * 3600000 : unit === "d" ? n * 86400000 : unit === "w" ? n * 604800000 : n * 60000;
-      start = new Date(Date.now() - ms);
-      end = new Date();   // implicit upper bound: exclude future-dated records
-      cleaned = stripMatchByPosition(cleaned, lastMatch);
-    }
-  }
-
-  // "from YYYY-MM-DD to YYYY-MM-DD" / "from YYYY-MM-DD"
-  if (!start) {
-    const fromToMatch = maskQuotedLiterals(cleaned).match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+to\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
-    if (fromToMatch) {
-      const ds = new Date(fromToMatch[1].replace(" ", "T"));
-      const de = new Date(fromToMatch[2].replace(" ", "T") + (fromToMatch[2].length === 10 ? "T23:59:59Z" : ""));
-      if (!isNaN(ds.getTime())) start = ds;
-      if (!isNaN(de.getTime())) end = de;
-      cleaned = stripMatchByPosition(cleaned, fromToMatch);
-    } else {
-      const fromMatch = maskQuotedLiterals(cleaned).match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
-      if (fromMatch) {
-        const d = new Date(fromMatch[1].replace(" ", "T"));
-        if (!isNaN(d.getTime())) start = d;
-        cleaned = stripMatchByPosition(cleaned, fromMatch);
-      }
-    }
-  }
-
-  // "since YYYY-MM-DD[T...]"
-  if (!start) {
-    const sinceMatch = maskQuotedLiterals(cleaned).match(/\bsince\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
-    if (sinceMatch) {
-      const d = new Date(sinceMatch[1].replace(" ", "T"));
-      if (!isNaN(d.getTime())) start = d;
-      cleaned = stripMatchByPosition(cleaned, sinceMatch);
-    }
-  }
-
-  // "after YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
-  const afterMatch = maskQuotedLiterals(cleaned).match(/\bafter\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
-  if (afterMatch) {
-    const d = new Date(afterMatch[1].replace(" ", "T"));
-    if (!isNaN(d.getTime())) start = d;
-    cleaned = stripMatchByPosition(cleaned, afterMatch);
-  }
-
-  // "before YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
-  const beforeMatch = maskQuotedLiterals(cleaned).match(/\bbefore\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
-  if (beforeMatch) {
-    const d = new Date(beforeMatch[1].replace(" ", "T"));
-    if (!isNaN(d.getTime())) end = d;
-    cleaned = stripMatchByPosition(cleaned, beforeMatch);
-  }
-
-  // "between YYYY-MM-DD[T...] and YYYY-MM-DD[T...]"
-  const betweenMatch = maskQuotedLiterals(cleaned).match(/\bbetween\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+and\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
-  if (betweenMatch) {
-    const ds = new Date(betweenMatch[1].replace(" ", "T"));
-    // Extend a bare end date to end-of-day so the range is INCLUSIVE (end is
-    // applied with lte). Without this `between 2024-01-01 and 2024-01-10` parsed
-    // the end as Jan-10 00:00 and excluded all of Jan 10 — while the sibling
-    // `from … to …` clause (which does append end-of-day) included it.
-    const de = new Date(betweenMatch[2].replace(" ", "T") + (betweenMatch[2].length === 10 ? "T23:59:59Z" : ""));
-    if (!isNaN(ds.getTime())) start = ds;
-    if (!isNaN(de.getTime())) end = de;
-    cleaned = stripMatchByPosition(cleaned, betweenMatch);
-  }
-
-  return { start, end, cleaned };
-}
+// Lives in ./exqlTimeWindow.ts (parse once, resolve the window at execution
+// time); re-exported here so existing imports keep resolving.
+export { maskQuotedLiterals, parseTimeRange } from "./exqlTimeWindow";
 
 /**
  * True when the query already carries SOMETHING the engine will turn into a
@@ -950,7 +790,7 @@ export function parseTimeRange(query: string): { start?: Date; end?: Date; clean
 export function queryHasExplicitTimeToken(query: string): boolean {
   try {
     const { timeRange } = parseExQLQuery(query);
-    return !!(timeRange?.start || timeRange?.end);
+    return !!(timeRange?.start || timeRange?.end) && !timeRange?.implicit;
   } catch {
     return true;
   }
@@ -961,7 +801,7 @@ export function queryHasExplicitTimeToken(query: string): boolean {
 const _PARSE_CACHE_MAX = 512;
 const _parseCache = new Map<string, ParsedQuery>();
 
-const _MAX_QUERY_LENGTH = 8_000;
+const _MAX_QUERY_LENGTH = EXQL_MAX_QUERY_CHARS;
 
 // ── Opaque observable protection (B52-EXQL-001) ─────────────────────────────
 // Keyword extraction strips routing words with dozens of \b-anchored global
@@ -1032,14 +872,27 @@ function parseExQL(rawQuery: string): ParsedQuery {
     // LRU: move to end by delete+re-insert
     _parseCache.delete(rawQuery);
     _parseCache.set(rawQuery, cached);
-    return cached;
+    return withCurrentWindow(cached);
   }
   const result = _parseExQLRaw(rawQuery);
   if (_parseCache.size >= _PARSE_CACHE_MAX) {
     _parseCache.delete(_parseCache.keys().next().value!);  // evict LRU (oldest = first in Map)
   }
   _parseCache.set(rawQuery, result);
-  return result;
+  return withCurrentWindow(result);
+}
+
+// A cached parse is a recipe: a relative window (`last 24h`, `yesterday`) is
+// re-resolved against the clock of THIS execution, on a shallow copy, so the
+// cache entry itself never carries a frozen answer (server/exqlTimeWindow.ts).
+function withCurrentWindow(parsed: ParsedQuery): ParsedQuery {
+  return parsed.timeRange?.relative ? { ...parsed, timeRange: resolveTimeRange(parsed.timeRange) } : parsed;
+}
+
+// The cached parse path, for gates that must prove the cache resolves the
+// window at execution time. Not part of the public API.
+export function parseExQLCached(query: string): ParsedQuery {
+  return parseExQL(query);
 }
 
 function _parseExQLRaw(rawQuery: string): ParsedQuery {
@@ -1080,14 +933,19 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       rawQueryFixed = pipes.length ? `${base} | ${pipes.join(" | ")}` : base;
     }
   }
-  if (/^(count\s+by|top\s+\d+|rare\s+\d+|stats\s+|timechart\s+|sort\s+|table\s+|dedup\s+|head\s+\d+|tail\s+\d+|regex\s+|where\s+|eval\s+|ioclookup\s+|risk\b|streamstats\s+|eventstats\s+|delta\s+|accum\s+|transaction\s+|extract\s+|multistats\s+)/i.test(rawQueryFixed)) {
-    rawQueryFixed = "last 24h | " + rawQueryFixed;
+  // A pipe-first query gets an EMPTY base here and the engine's 24-hour
+  // default window below, flagged implicit — not a textual `last 24h`, which
+  // read back as the analyst's own token (server/exqlTimeWindow.ts).
+  let implicitBase = false;
+  if (EXQL_PIPE_FIRST_RX.test(rawQueryFixed)) {
+    rawQueryFixed = "| " + rawQueryFixed;
+    implicitBase = true;
   }
   // makeresults as standalone query — treat it as a pipe after a dummy base
   if (/^makeresults\b/i.test(rawQueryFixed)) {
     rawQueryFixed = "last 1h | " + rawQueryFixed;
   }
-  const { start: parsedStart, end: parsedEnd, cleaned } = parseTimeRange(rawQueryFixed);
+  const { start: parsedStart, end: parsedEnd, cleaned, relative } = parseTimeRange(rawQueryFixed);
   let start = parsedStart;
   let end = parsedEnd;
 
@@ -1105,7 +963,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const tail = seg.trim(); if (tail) segments.push(tail);
 
   if (segments.length === 0) {
-    return { source: "logs", filters: [], pipes: [], timeRange: (start || end) ? { start, end } : undefined, limit: 1000 };
+    return { source: "logs", filters: [], pipes: [], timeRange: buildTimeRange(start, end, relative, implicitBase), limit: 1000 };
   }
 
   const baseSegment = cleaned.startsWith("|") ? "" : segments[0];
@@ -2465,11 +2323,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
             const negOp = negated[inner.operator];
             return negOp ? { ...inner, operator: negOp } : inner;
           }
-          const bMatch = clause.match(/^([\w.]+)\s+between\s+(['"]?)([^'"]+?)\2\s+and\s+(['"]?)([^'"]+?)\4$/i);
+          const bMatch = clause.match(/^(@?[\w.]+)\s+between\s+(['"]?)([^'"]+?)\2\s+and\s+(['"]?)([^'"]+?)\4$/i);
           if (bMatch) { const nf = normalizeField(bMatch[1]); return { field: nf, rawField: bMatch[1] !== nf ? bMatch[1] : undefined, operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() }; }
-          const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
+          const nMatch = clause.match(/^(@?[\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
           if (nMatch) { const nf = normalizeField(nMatch[1]); return { field: nf, rawField: nMatch[1] !== nf ? nMatch[1] : undefined, operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" }; }
-          const wMatch = clause.match(/^([\w.]+)\s*(=~|!~|==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in_referenceset|in_referenceset|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
+          const wMatch = clause.match(/^(@?[\w.]+)\s*(=~|!~|==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in_referenceset|in_referenceset|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
           if (wMatch) {
             const nf = normalizeField(wMatch[1]);
             const rawOp = wMatch[2].toLowerCase().replace(/\s+/g, "_");
@@ -2482,7 +2340,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
               rawOp === "like" ? "ilike" :
               rawOp === "not_like" ? "not_ilike" : rawOp
             ) as Filter["operator"];
-            return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: op, value: wMatch[4].trim() };
+            return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: op, value: unquoteLiteral(wMatch[4].trim(), wMatch[3]) };
           }
           // field:value shortcut INSIDE a where clause (V72-AI-001). The AI
           // generator — and any analyst copying base-filter syntax — writes
@@ -2495,10 +2353,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           // Accept the colon form with the same alias map as everything else
           // (src → sourceIp); numeric/IP-shaped values compare exact, text
           // values match contains — the base-filter semantics.
-          const cMatch = clause.match(/^([\w.]+):(?:(['"])(.+?)\2|(\S+))$/);
+          const cMatch = clause.match(/^(@?[\w.]+):(?:(['"])(.+?)\2|(\S+))$/);
           if (cMatch) {
             const nf = normalizeField(cMatch[1]);
-            const val = (cMatch[3] ?? cMatch[4]).trim();
+            const val = cMatch[3] !== undefined ? unquoteLiteral(cMatch[3].trim(), cMatch[2]) : cMatch[4].trim();
             const exactish = /^[0-9.:a-fA-F]+$/.test(val) && /\d/.test(val);
             return { field: nf, rawField: cMatch[1] !== nf ? cMatch[1] : undefined, operator: exactish ? "=" : "contains", value: val };
           }
@@ -2572,7 +2430,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
         // Single between clause — must be checked BEFORE compound AND split because
         // "between N and M" contains the word "and" which would be misidentified as a compound AND
-        const betweenMatch = seg.match(/where\s+([\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
+        const betweenMatch = seg.match(/where\s+(@?[\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
         if (betweenMatch) {
           pipes.push({ type: "where", args: { field: normalizeField(betweenMatch[1]), operator: "between", value: betweenMatch[2].trim(), value2: betweenMatch[3].trim() } });
           break;
@@ -2629,7 +2487,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         }
 
         // Single clause
-        const nullMatch = seg.match(/where\s+([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
+        const nullMatch = seg.match(/where\s+(@?[\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
         if (nullMatch) {
           const op = nullMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null";
           const nf = normalizeField(nullMatch[1]);
@@ -3304,7 +3162,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     source,
     filters,
     pipes,
-    timeRange: (start || end) ? { start, end } : undefined,
+    timeRange: buildTimeRange(start, end, relative, implicitBase),
     limit: 1000,
   };
 }
@@ -3325,7 +3183,7 @@ function normalizeField(field: string): string {
     action: "action", act: "action",
     hostname: "hostname", host: "hostname", fqdn: "hostname",
     message: "message", msg: "message", log: "message", description: "message",
-    timestamp: "timestamp", time: "timestamp", ts: "timestamp", datetime: "timestamp",
+    timestamp: "timestamp", "@timestamp": "timestamp", time: "timestamp", ts: "timestamp", datetime: "timestamp",
     status: "status", state: "status",
     // `entity` resolves to the real `user` column (mirrors username/account/uname).
     // It previously mapped to "username", which is NOT a column on security_logs —
@@ -3630,7 +3488,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
 
   const t0 = Date.now();
 
-  if (!query || query.trim().length === 0 || query.length > 4000) {
+  if (!query || query.trim().length === 0 || query.length > EXQL_MAX_QUERY_CHARS) {
     return { success: false, query, rows: [], totalCount: 0, executionMs: 0, columns: [], error: "Query too long or empty" };
   }
 
@@ -9885,56 +9743,12 @@ export const KNOWN_PIPE_COMMANDS = new Set([
   "limit", "regex",
 ]);
 
-// Damerau optimal-string-alignment distance — counts a transposition (e.g.
-// "tabel"↔"table") as 1, so suggestions match the likely typo.
-function _levenshtein(a: string, b: string): number {
-  const m = a.length, n = b.length;
-  if (!m) return n; if (!n) return m;
-  const d: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = 0; i <= m; i++) d[i][0] = i;
-  for (let j = 0; j <= n; j++) d[0][j] = j;
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1); // transposition
-      }
-    }
-  }
-  return d[m][n];
-}
-
-/** Closest candidate within an edit distance of 2 (for "did you mean"). */
 /** What "did you mean" may offer: the engine's own fields plus ExNorm's short names. */
 const FIELD_SUGGESTION_POOL: ReadonlySet<string> = new Set([...ALLOWED_EXQL_FIELDS, ...EXNORM_FIELDS.map((x) => x.short)]);
 
 /** The column or JSONB path a field spelling is executed against — the engine's own resolution, for the ExNorm API and gate. */
 export function resolveExQLField(field: string): string {
   return normalizeField(field);
-}
-
-function _closest(word: string, candidates: Iterable<string>): string | null {
-  let best: string | null = null, bestD = 3;
-  for (const c of candidates) {
-    const d = _levenshtein(word.toLowerCase(), c.toLowerCase());
-    if (d < bestD) { bestD = d; best = c; }
-  }
-  return best;
-}
-
-function _splitPipesSafe(query: string): string[] {
-  const segments: string[] = [];
-  let seg = "", inQ: string | null = null;
-  for (let i = 0; i < query.length; i++) {
-    const c = query[i];
-    if (!inQ && (c === '"' || c === "'")) { inQ = c; seg += c; }
-    else if (inQ && c === inQ && query[i - 1] !== "\\") { inQ = null; seg += c; }
-    else if (!inQ && c === "|") { const t = seg.trim(); if (t) segments.push(t); seg = ""; }
-    else seg += c;
-  }
-  const tail = seg.trim(); if (tail) segments.push(tail);
-  return segments;
 }
 
 export interface ExQLValidation {
@@ -9960,7 +9774,7 @@ const _SHORTHAND_PIPE_RE = /^(?:(?:level|severity|lvl|sev):(?:err(?:or)?|warn(?:
 // Mirror of the parser's implicit-base rule in _parseExQLRaw: a query STARTING
 // with one of these pipe commands gets "last 24h | " prepended, so its first
 // segment is a pipe segment too and must be validated as one.
-const _BARE_PIPE_START_RE = /^(count\s+by|top\s+\d+|rare\s+\d+|stats\s+|timechart\s+|sort\s+|table\s+|dedup\s+|head\s+\d+|tail\s+\d+|regex\s+|where\s+|eval\s+|ioclookup\s+|risk\b|streamstats\s+|eventstats\s+|delta\s+|accum\s+|transaction\s+|extract\s+|multistats\s+|makeresults\b)/i;
+const _BARE_PIPE_START_RE = new RegExp(`${EXQL_PIPE_FIRST_RX.source.slice(0, -1)}|makeresults\\b)`, "i");
 
 /**
  * Statically check an ExQL query for unknown pipe commands and unknown fields
@@ -9977,7 +9791,7 @@ export function validateExQL(query: string): ExQLValidation {
   if (!query || !query.trim()) return { valid: true, warnings, unknownCommands, unknownFields, argErrors, suggestions };
 
   const trimmed = query.trim();
-  const segments = _splitPipesSafe(trimmed);
+  const segments = splitPipesSafe(trimmed);
   // A query that starts with "|" or with a bare pipe command (which the parser
   // gives an implicit "last 24h" base) is ALL pipe segments; otherwise the first
   // segment is the base query and validation starts at the second.
@@ -10002,7 +9816,7 @@ export function validateExQL(query: string): ExQLValidation {
       // `| level:error` / `| severity:high` / `| category:x` execute as where-filters.
       if (_SHORTHAND_PIPE_RE.test(cmd)) continue;
       unknownCommands.push(cmd);
-      const sug = _closest(cmd, KNOWN_PIPE_COMMANDS);
+      const sug = closest(cmd, KNOWN_PIPE_COMMANDS);
       if (sug) suggestions[cmd] = sug;
       warnings.push(`Unknown command "${cmd}" was ignored${sug ? ` — did you mean "${sug}"?` : ""}.`);
       continue;
@@ -10032,9 +9846,17 @@ export function validateExQL(query: string): ExQLValidation {
     }
     // Validate the field referenced by a `where` clause.
     if (cmd === "where") {
-      const m = seg.match(/where\s+([\p{L}_][\p{L}\p{N}_.]*)/iu);
-      if (m) {
-        const raw = m[1];
+      // Every leaf of the body, NOT and parens stripped (server/exqlWhereLeaves.ts).
+      // The first identifier alone read `where NOT user = "svc"` as the field
+      // "NOT" and left every later AND/OR leaf unchecked.
+      for (const leaf of whereLeaves(seg.trim().replace(/^where\s+/i, ""))) {
+        const raw = leafFieldToken(leaf);
+        if (!raw || unknownFields.includes(raw)) continue;
+        if (!EXQL_WHERE_FIELD_RX.test(raw)) {
+          unknownFields.push(raw);
+          warnings.push(`Field "${raw}" in where cannot be parsed — a field path may contain only letters, digits, "_" and "." (a leading @ as in @timestamp is allowed); the clause was ignored, so it filtered nothing.`);
+          continue;
+        }
         // EXQL-BLADE-001: a BLADE source's executor only ever recognizes its
         // own narrow field set (never ExNorm rp.*/np.* paths or pipeline-
         // computed fields, which are `logs`-only concepts) — check against
@@ -10043,7 +9865,7 @@ export function validateExQL(query: string): ExQLValidation {
         if (bladeSourceFields) {
           if (!bladeSourceFields.has(raw)) {
             unknownFields.push(raw);
-            const sug = _closest(raw, bladeSourceFields);
+            const sug = closest(raw, bladeSourceFields);
             warnings.push(`Unknown field "${raw}" in where for the ${parsedForValidation.source} source — it maps to no known column, so a positive filter matches nothing (fails closed)${sug ? `; did you mean "${sug}"?` : ""}.`);
           }
           continue;
@@ -10060,7 +9882,7 @@ export function validateExQL(query: string): ExQLValidation {
         const isPipelineComputed = computedFields.has(raw) || computedFields.has(norm);
         if (!isComputedPath && !normIsComputed && !isPipelineComputed && !ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
           unknownFields.push(raw);
-          const sug = _closest(raw, FIELD_SUGGESTION_POOL);
+          const sug = closest(raw, FIELD_SUGGESTION_POOL);
           // A genuinely unknown field maps to no column, so the engine's in-memory
           // filter FAILS CLOSED for positive comparisons (=, contains, starts_with, …)
           // — it matches nothing rather than returning unfiltered results. Say so

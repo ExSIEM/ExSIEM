@@ -36,6 +36,7 @@ const INDEX = readFileSync(join(__dirname, "../server/index.ts"), "utf8");
 // trailing `// implicit upper bound` comment as part of its pattern, so
 // deleting the explanation broke it and deleting the CODE did not.
 const EXQL  = stripComments(readFileSync(join(__dirname, "../server/exqlEngine.ts"), "utf8"));
+const WINDOW = stripComments(readFileSync(join(__dirname, "../server/exqlTimeWindow.ts"), "utf8"));
 const DB    = readFileSync(join(__dirname, "../server/db.ts"), "utf8");
 
 let passed = 0, failed = 0;
@@ -73,8 +74,11 @@ ok(/TZ_WAS_OVERRIDDEN/.test(INDEX) && /timezone pinned to UTC/i.test(INDEX),
 // explanatory comment, so deleting the sentence turned this red while the bound
 // still worked, and the assertion said nothing about the bound being in the
 // branch that needs it.
-ok(/start = new Date\(Date\.now\(\) - ms\);\s*end = new Date\(\);/.test(EXQL),
-   "exqlEngine still applies an upper time bound in the relative-range branch (the read side of the coupling)");
+// The relative-range branch moved to server/exqlTimeWindow.ts when relative
+// windows began resolving at execution time; the two bounds are still set
+// together there, from the clock the query is being executed under.
+ok(/start: new Date\(now\.getTime\(\) - spec\.ms\), end: new Date\(now\.getTime\(\)\)/.test(WINDOW),
+   "the engine still applies an upper time bound in the relative-range branch (the read side of the coupling)");
 ok(/lte\(securityLogs\.timestamp, parsed\.timeRange\.end\)/.test(EXQL),
    "that bound is compared against securityLogs.timestamp");
 

@@ -1910,6 +1910,15 @@ jobs:
       # Both queues kept the keyboard cursor as a row index; after `a` or `i` the list reordered under it and Enter opened another record.
       - name: The queue cursor is the row's id, so a reorder under it cannot move it to another record
         run: npx tsx tests/queue-cursor-is-an-id.test.ts
+      # The parse cache froze `last 24h` at first parse; a pipe-first query's implicit base read as the analyst's own time token.
+      - name: A cached ExQL relative window moves with the clock, and the implicit base is not a written token
+        run: npx tsx tests/exql-relative-window-resolves-at-run.test.ts
+      # Narrowing built on the Ask AI box, the URL dropped the 90-day range and the custom bounds, Ctrl+Enter was dead, Pause discarded events.
+      - name: Narrowing builds on the query that ran, the URL window round-trips, Ctrl+Enter runs, Pause holds the stream
+        run: npx tsx tests/log-search-narrows-what-ran.test.ts
+      # Array pivots matched nothing, \" was never unescaped, the validator read one identifier, advice never reached the toast, three length limits disagreed.
+      - name: Every field pivot returns its rows, the validator reads every where leaf, advice reaches the toast, one length limit
+        run: npx tsx tests/exql-where-leaves-and-pivots.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service
@@ -3282,6 +3291,21 @@ jobs:
       # Three SLA clocks for one incident (offense page 8/24/72h, cases the tenant policy), and a manual case got none.
       - name: One SLA policy — a new case gets a deadline from it, and offenses carry theirs from the same source
         run: npx tsx tests/one-sla-policy.test.ts
+      # Log Search's dropdown window never reached a pipe-first query, and the Level/Category/Source prefix rerouted `alerts …` to logs.
+      - name: Log Search's dropdowns reach the query the engine parses
+        run: npx tsx tests/log-search-dropdowns-reach-the-parsed-query.test.ts
+      # A refused hunt query was stored as 0 events and the threshold checked against that 0.
+      - name: A hunt run records a refused query as refused, not as 0 events
+        run: npx tsx tests/hunt-run-records-a-refused-query.test.ts
+      # Inactive, blocked and unreachable federated instances read as "no results".
+      - name: A federated search reports what happened to every selected instance
+        run: npx tsx tests/federated-search-reports-every-instance.test.ts
+      # linkLogsToOffense was reachable only at offense creation; the dialog's button opened the queue.
+      - name: A log row links to an existing offense, tenant-checked, with bad ids refused
+        run: npx tsx tests/offense-log-link.test.ts
+      # Save stored the Ask AI prose with no range; loading filled a box and ran nothing; the scheduler ran prose as ExQL.
+      - name: A saved search stores the executed ExQL and round-trips through load, run and the Saved Searches link
+        run: npx tsx tests/saved-search-round-trip.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

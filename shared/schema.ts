@@ -5480,6 +5480,11 @@ export const huntResults = pgTable("hunt_results", {
   triggered: boolean("triggered").default(false).notNull(),
   durationMs: integer("duration_ms"),
   sampleResults: text("sample_results"),
+  // Why a run produced no result: the engine REFUSED the query (a parse
+  // error, an unsupported field, a timeout). A refused run used to be
+  // stored as resultCount 0 and read back as a clean "0 events" — and the
+  // alert threshold was then checked against that 0.
+  error: text("error"),
 }, (table) => [
   // idx_hunt_results_hunt removed: strict prefix of idx_hunt_results_ran_at. Declaring it here also
   // re-created it on every db:push, undoing dbOptimize's drop each deploy.

@@ -165,7 +165,10 @@ async function main() {
     // main return's exact surrounding block, not just any occurrence of
     // `limit: 1000,`, or a change to the path this gate actually exercises
     // could hide behind an untouched edge-case copy.
-    ok(/timeRange: \(start \|\| end\) \? \{ start, end \} : undefined,\s*\n\s*limit: 1000,\s*\n\s*\};\s*\n\}/.test(read("server/exqlEngine.ts")), `parseExQL's default limit on the main return path is still ${SERVER_DEFAULT_ROW_CAP} — this gate's expected page/loop counts assume that`);
+    // The window on that return is built by buildTimeRange() since relative
+    // windows began resolving at execution time (server/exqlTimeWindow.ts);
+    // the limit beside it is what this pin is about.
+    ok(/timeRange: buildTimeRange\(start, end, relative, implicitBase\),\s*\n\s*limit: 1000,\s*\n\s*\};\s*\n\}/.test(read("server/exqlEngine.ts")), `parseExQL's default limit on the main return path is still ${SERVER_DEFAULT_ROW_CAP} — this gate's expected page/loop counts assume that`);
     const src = read("client/src/pages/exql-explorer.tsx");
     ok(!/onClick=\{\(\) => exportCSV\(result\)\}/.test(src) && !/onClick=\{\(\) => exportJSON\(result\)\}/.test(src), "the bare single-page export handlers are gone");
     ok(/const EXPORT_MAX_ROWS = 10_000;/.test(src), "export is capped, not unbounded");

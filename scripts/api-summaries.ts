@@ -27,6 +27,8 @@ export const OVERRIDES: Record<string, string> = {
     "Propose suppression rules built from this case's own event, each measured against real history first (read-only; creating stays on POST /api/siem/suppression-rules)",
   "POST /api/siem/offenses/:id/tuning-proposals":
     "Propose suppression rules built from this offense's primary event, each measured against real history first (read-only)",
+  "POST /api/offenses/:id/logs":
+    "Link log rows to an existing offense (tenant-checked: every id must be a log in the caller's tenant, or the request is refused with the ids named); returns how many were newly linked",
   "POST /api/auth/login": "Log in with email + password; returns a session cookie",
   "POST /api/auth/register": "Create the first admin account (bootstrap)",
   "GET /api/auth/user": "Get the current authenticated user",
