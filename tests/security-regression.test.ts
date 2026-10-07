@@ -5000,7 +5000,9 @@ function goCaseWords(src: string, probe: string): string[] {
   const ep = read("client/src/pages/entity-profiling.tsx");
   // entity_sightings has no `timestamp` column (seenAt/createdAt); the route returns
   // raw rows, so `s.timestamp` was always undefined → the date always rendered "—".
-  ok(/new Date\(s\.seenAt\)/.test(ep) && !/s\.timestamp/.test(ep),
+  // The value now renders through the shared clock formatter (one zone label
+  // everywhere); what must hold is that the column read is seenAt.
+  ok(/(?:new Date|formatDate|formatDateTime|formatTime|parseDate)\(s\.seenAt\)/.test(ep) && !/s\.timestamp/.test(ep),
     "entity-profiling.tsx: sighting date must read s.seenAt (there is no timestamp column)");
 }
 
@@ -11184,9 +11186,14 @@ function goCaseWords(src: string, probe: string): string[] {
 {
   console.log("\n[647] Unparseable timestamps degrade to a placeholder");
   const sd = stripComments(read("client/src/lib/safeDate.ts"));
+  // parseDate lives in client/src/lib/clock.ts (the one formatter with a zone
+  // label on every value); safeDate re-exports it so the older import path
+  // keeps working. The guard is pinned where the function is.
+  const clock = stripComments(read("client/src/lib/clock.ts"));
   // `new Date(garbage).toLocaleString()` is the literal string "Invalid Date",
   // which an analyst reads as a value rather than as a missing one.
-  ok(/Number\.isFinite\(d\.getTime\(\)\) \? d : null/.test(sd),
+  ok(/export function parseDate\([\s\S]{0,400}?Number\.isFinite\(d\.getTime\(\)\) \? d : null/.test(clock)
+     && /export \{[\s\S]*?\bparseDate\b[\s\S]*?\} from "\.\/clock"/.test(sd),
     "safeDate.parseDate returns null rather than an Invalid Date");
   ok(/export function safeNumber/.test(sd) && /Number\.isFinite\(n\) \? n : fallback/.test(sd),
     "safeDate.safeNumber keeps NaN out of formatted metrics");
