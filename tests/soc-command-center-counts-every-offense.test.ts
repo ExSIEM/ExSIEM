@@ -189,8 +189,11 @@ async function main() {
     ok(/registerSocCommandCenterRoutes\(app\);/.test(routes), "the route is registered from its own module");
     // enforceTenantIsolation is async; the module passes it through asyncHandler under a
     // named wrapper (no-misused-promises, and the route table still names the guard).
-    ok(/const tenantIsolationHandler = asyncHandler\(enforceTenantIsolation\);/.test(mod)
-       && /app\.get\("\/api\/soc-command-center\/overview", apiLimiter, isAuthenticated, enforceTenantIsolationWrapped, asyncHandler\(/.test(mod),
+    // …under the name the route-scope ratchet and the inventory look for: a wrapper
+    // called anything but tenantIsolation/enforceTenantIsolation read as "no isolation".
+    ok(/const tenantIsolation = asyncHandler\(enforceTenantIsolation\);/.test(mod)
+       && /Object\.defineProperty\(tenantIsolation, "name", \{ value: "enforceTenantIsolation" \}\)/.test(mod)
+       && /app\.get\("\/api\/soc-command-center\/overview", apiLimiter, isAuthenticated, tenantIsolation, asyncHandler\(/.test(mod),
       "…guarded, tenant-isolated (through asyncHandler) and wrapped");
     ok(/FROM offenses WHERE \$\{tf\} AND status IN \('open', 'investigating'\)\s*GROUP BY assigned_to/.test(mod),
       "the workload is GROUP BY assigned_to over the active queue, in SQL");

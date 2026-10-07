@@ -23,7 +23,7 @@
  *
  * #StumpIndustriesLLC;)
  */
-import type { Express, NextFunction, Response } from "express";
+import type { Express, Response } from "express";
 import { sql } from "drizzle-orm";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
@@ -146,13 +146,14 @@ export async function buildSocOverview(tenantId: string | null | undefined, days
  * Wrapped through asyncHandler so a rejection reaches next(), and declared as
  * a named function so the route inventory still shows which guard this is.
  */
-const tenantIsolationHandler = asyncHandler(enforceTenantIsolation);
-function enforceTenantIsolationWrapped(req: any, res: Response, next: NextFunction): void {
-  tenantIsolationHandler(req, res, next);
-}
+const tenantIsolation = asyncHandler(enforceTenantIsolation);
+// The route inventory records guards by function name and the route-scope
+// ratchet reads the registration line for `tenantIsolation`/`enforceTenantIsolation`;
+// a wrapper called anything else reads as a route with no isolation.
+Object.defineProperty(tenantIsolation, "name", { value: "enforceTenantIsolation" });
 
 export function registerSocCommandCenterRoutes(app: Express): void {
-  app.get("/api/soc-command-center/overview", apiLimiter, isAuthenticated, enforceTenantIsolationWrapped, asyncHandler(async (req: any, res: Response) => {
+  app.get("/api/soc-command-center/overview", apiLimiter, isAuthenticated, tenantIsolation, asyncHandler(async (req: any, res: Response) => {
     try {
       res.set("Cache-Control", "private, no-store");
       res.json(await buildSocOverview(req.tenantId, clampOverviewDays(req.query?.days)));
