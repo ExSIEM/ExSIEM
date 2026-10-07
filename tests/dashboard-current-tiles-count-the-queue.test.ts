@@ -139,9 +139,11 @@ async function main() {
       "…the inline all-status-only fold is gone from the handler");
 
     ok(/const activeSeverity = dashboardStats\?\.activeSeverityDistribution;/.test(dash), "dashboard: reads the active distribution");
-    ok(/title="Critical Offenses"\s*value=\{\(activeSeverity\?\.critical \?\? 0\)\.toLocaleString\(\)\}\s*subtitle=\{`\$\{activeSeverity\?\.high \?\? 0\} high · active \(open \/ investigating\)`\}/.test(dash),
+    // The count renders through the shared number formatter (one clock, one
+    // thousands separator); the claim is which distribution it reads.
+    ok(/title="Critical Offenses"\s*value=\{(?:\(activeSeverity\?\.critical \?\? 0\)\.toLocaleString\(\)|formatNumber\(\(?activeSeverity\?\.critical \?\? 0\)?\))\}\s*subtitle=\{`\$\{activeSeverity\?\.high \?\? 0\} high · active \(open \/ investigating\)`\}/.test(dash),
       "…the Critical tile counts active criticals and says so on the tile");
-    ok(!/value=\{\(dashboardStats\?\.severityDistribution\?\.critical \?\? 0\)\.toLocaleString\(\)\}/.test(dash),
+    ok(!/value=\{(?:\(dashboardStats\?\.severityDistribution\?\.critical \?\? 0\)\.toLocaleString\(\)|formatNumber\(\(?dashboardStats\?\.severityDistribution\?\.critical \?\? 0\)?\))\}/.test(dash),
       "…and no longer reads the all-time critical count");
     ok(/value=\{dashboardStats \? Math\.max\(0, 100 - \(dashboardStats\.openOffenses \* 2\)\) : 0\}\s*title="Security Score"\s*subtitle="100 − 2 per active offense"/.test(dash),
       "…the Security Score is 100 − 2 per ACTIVE offense and says so");
