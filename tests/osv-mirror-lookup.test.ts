@@ -135,7 +135,7 @@ async function main(): Promise<void> {
     await store.ensureOsvMirrorSchema();
     const load = async (rec: any, prefixes: string[], archive: string) => {
       const t = store.trimAdvisory(rec, prefixes, archive);
-      if (t) await store.applyAdvisoryBatch([t], []);
+      if (t) await store.applyAdvisoryBatch(t.archive, [t], []);
     };
     await load(fixture("debian-a"), ["Debian:12", "Debian:13"], "Debian");
     await load(fixture("debian-b"), ["Debian:12", "Debian:13"], "Debian");

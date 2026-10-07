@@ -7,11 +7,13 @@
  *
  * A manager with a route to NVD fills its own store (nvd_product_cache) in the
  * background. One without cannot, so: run `export` on a connected manager to
- * write one JSON file per product, carry the directory across, and either run
- * `import` against it here or drop the files in NVD_STORE_IMPORT_DIR and let the
- * scheduler read them. Each file keeps the time NVD was read, so an old export is
- * reported as old rather than refreshed by the act of importing it. The format and
- * what an import refuses are in docs/CONFIGURATION.md ("The local NVD store").
+ * write one JSON file per product, carry the directory across, and run `import`
+ * against it here (from the install directory; in a container,
+ * `docker compose exec <app service> npx tsx tools/nvd-store.ts import <directory>`).
+ * Unlike the OSV archives there is no drop-in directory the scheduler watches: an
+ * import is something an operator runs. Each file keeps the time NVD was read, so an
+ * old export is reported as old rather than refreshed by the act of importing it.
+ * The format and what an import refuses are in docs/CONFIGURATION.md ("The local NVD store").
  *
  * Reads DATABASE_URL (and the rest of .env) like the server does; run it from
  * the install directory.

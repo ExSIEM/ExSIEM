@@ -22,6 +22,7 @@
  *      next run re-reads the same window; the next success advances both;
  *   5. a bad checksum or a short download fails the archive and leaves the old data;
  *      (a volume too small for the archive fails before it is read, saying so);
+ *      (a failed archive is then left alone for 30 minutes by the scheduler, and Sync now ignores that);
  *   6. a release added to the configuration forces a FULL download (a delta cannot
  *      supply a release it never held); a release removed PRUNES its rows;
  *   7. more changes than DELTA_FALLBACK_LIMIT falls back to one archive download;
@@ -163,8 +164,12 @@ async function main(): Promise<void> {
       [`/${A}/${S}-R1.json`]: jsonResponse(rec(`${S}-R1`, "2026-10-09T04:00:00Z", "alpha", "1.9")),
       [`/${A}/${S}-R4.json`]: jsonResponse(rec(`${S}-R4`, "2026-10-09T05:00:00Z", "zeta", "3")),
     });
-    const r4b = await run({ config: cfg(), fetchFn: n4b.fetchFn, now: () => new Date(T2.getTime() + 60_000) });
-    ok(r4b.archives.find((a) => a.archive === A)?.outcome === "synced" && (await state())?.lastError === null, "the next run succeeds and clears the error");
+    const min = (base: Date, minutes: number) => new Date(base.getTime() + minutes * 60_000);
+    const tooSoon = await run({ config: cfg(), fetchFn: n4b.fetchFn, now: () => min(T2, 10) });
+    const d4 = tooSoon.archives.find((a) => a.archive === A);
+    ok(d4?.outcome === "skipped" && /retrying after 30 minutes/.test(d4.detail ?? "") && n4b.calls.length === 0, "ten minutes after a failure the scheduler leaves the archive alone: skipped with the reason, and not one request");
+    const r4b = await run({ config: cfg(), fetchFn: n4b.fetchFn, now: () => min(T2, 31) });
+    ok(r4b.archives.find((a) => a.archive === A)?.outcome === "synced" && (await state())?.lastError === null, "past the back-off the next run succeeds and clears the error");
     ok((await state())?.watermark?.toISOString() === "2026-10-09T05:00:00.000Z" && (await ids()).includes(`${S}-R4`), "and the watermark advances past the record that had failed");
 
     console.log("5. a record that is now gone");
@@ -185,21 +190,26 @@ async function main(): Promise<void> {
     ok(r6.archives.find((a) => a.archive === A)?.outcome === "failed" && /checksum/.test(r6.archives.find((a) => a.archive === A)?.detail ?? ""), "a download that does not match the published MD5 fails the archive");
     ok(!(await ids()).includes(`${S}-NEW`) && (await state())?.syncedAt?.toISOString() === stBefore?.syncedAt?.toISOString(), "and stores nothing and moves nothing");
     const short = net({ [`/${A}/all.zip`]: zipResponse(all6, { length: all6.length + 500 }) });
-    const r6b = await run({ config: cfg({ explicitPrefixes: [P1, P2] }), fetchFn: short.fetchFn, now: () => T4 });
+    const r6b = await run({ config: cfg({ explicitPrefixes: [P1, P2] }), fetchFn: short.fetchFn, now: () => new Date(T4.getTime() + 31 * 60_000) });
     ok(r6b.archives.find((a) => a.archive === A)?.outcome === "failed" && /cut short/.test(r6b.archives.find((a) => a.archive === A)?.detail ?? ""), "a download shorter than its content-length fails the archive");
 
     const tiny = net({ [`/${A}/all.zip`]: zipResponse(all6) });
-    const r6c = await run({ config: cfg({ explicitPrefixes: [P1, P2] }), fetchFn: tiny.fetchFn, now: () => T4, freeBytes: async () => 100 });
+    const r6c = await run({ config: cfg({ explicitPrefixes: [P1, P2] }), fetchFn: tiny.fetchFn, now: () => new Date(T4.getTime() + 62 * 60_000), freeBytes: async () => 100 });
     const d6c = r6c.archives.find((a) => a.archive === A);
     ok(d6c?.outcome === "failed" && /not enough free space/.test(d6c.detail ?? "") && /TMPDIR/.test(d6c.detail ?? ""), "a volume too small for the archive fails BEFORE the download is read, naming the remedy");
     ok(!(await ids()).includes(`${S}-NEW`), "and stores nothing");
+    const held = net({ [`/${A}/all.zip`]: zipResponse(all6) });
+    const skippedAgain = await run({ config: cfg({ explicitPrefixes: [P1, P2] }), fetchFn: held.fetchFn, now: () => new Date(T4.getTime() + 63 * 60_000) });
+    ok(skippedAgain.archives.find((a) => a.archive === A)?.outcome === "skipped" && held.calls.length === 0, "a scheduled run a minute after that failure is held back");
+    const forced = await run({ config: cfg({ explicitPrefixes: [P1, P2] }), fetchFn: held.fetchFn, now: () => new Date(T4.getTime() + 64 * 60_000), freeBytes: async () => 100 }, "manual");
+    ok(forced.archives.find((a) => a.archive === A)?.outcome === "failed" && held.calls.length === 1, "Sync now ignores the back-off and tries at once");
 
     console.log("7. a release added forces a full download; a release removed prunes");
     const good = net({ [`/${A}/all.zip`]: zipResponse(zipOf([
       rec(`${S}-R1`, "2026-10-01T00:00:00Z", "alpha", "1.2"),
       rec(`${S}-NEW`, "2026-10-11T00:00:00Z", "eta", "1", P2),
     ])) });
-    const r7 = await run({ config: cfg({ explicitPrefixes: [P1, P2] }), fetchFn: good.fetchFn, now: () => T4 });
+    const r7 = await run({ config: cfg({ explicitPrefixes: [P1, P2] }), fetchFn: good.fetchFn, now: () => new Date(T4.getTime() + 100 * 60_000) });
     ok(r7.archives.find((a) => a.archive === A)?.mode === "full" && good.calls.join() === `/${A}/all.zip`, "adding a release to the set is a full archive download, not a delta");
     ok((await ids()).includes(`${S}-NEW`) && (await state())?.prefixes.join() === `${P1},${P2}`, "the new release's advisory is stored and the state names both prefixes");
     const T5 = new Date(T4.getTime() + 30 * 3_600_000);
@@ -252,6 +262,55 @@ async function main(): Promise<void> {
     ok(rI2.archives.some((a) => a.archive === AI && a.outcome === "fresh"), "the next tick does not re-import the same file");
     await db.execute(sql`DELETE FROM osv_mirror_advisories WHERE archive = ${AI}`);
     await db.execute(sql`DELETE FROM osv_mirror_state WHERE archive = ${AI}`);
+
+    console.log("10b. a bucket that shares records with another is still recognised (real: OSV's openSUSE and SUSE)");
+    {
+      // OSV's `openSUSE` bucket holds 14,703 records that all carry openSUSE:* entries; 4,104 of
+      // them also carry many SUSE:* entries, and the `SUSE` bucket holds those same 4,104. The
+      // shared records sort FIRST and list one entry per SUSE product, so counting entries over
+      // the first of them called the openSUSE file "SUSE", stamped it as the SUSE sync, and the
+      // two files would have displaced each other's state on every tick.
+      const PA = `ArcP${S}`, CA = `ArcC${S}`;
+      const multi = (id: string, entries: Array<[string, string]>) => ({
+        id, modified: "2026-03-01T00:00:00Z", published: "2026-03-01T00:00:00Z", summary: `s ${id}`, upstream: ["CVE-2026-2222"],
+        affected: entries.map(([eco, pkg]) => ({ package: { ecosystem: eco, name: pkg }, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }, { fixed: "9" }] }] })),
+      });
+      const shared = [0, 1, 2, 3].map((i) => multi(`${S}-A${i}`, [[`${PA}:1`, `shared${i}`], ...[1, 2, 3, 4, 5].map((k): [string, string] => [`${CA}:p${k}`, `shared${i}`])]));
+      const parentOnly = [0, 1, 2, 3, 4, 5].map((i) => multi(`${S}-P${i}`, [[`${PA}:1`, `parent${i}`]]));
+      const childOnly = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => multi(`${S}-C${i}`, [[`${CA}:p1`, `child${i}`]]));
+      const dirB = mkdtempSync(join(tmpdir(), "osv-import-shared-"));
+      try {
+        // Neutral file names: the answer has to come from the records.
+        writeFileSync(join(dirB, "bucket-one.zip"), zipOf([...shared, ...parentOnly]));
+        writeFileSync(join(dirB, "bucket-two.zip"), zipOf([...shared, ...childOnly]));
+        const bcfg = cfg({ explicitPrefixes: [`${PA}:1`, `${CA}`], offline: true, importDir: dirB });
+        const r1 = await run({ config: bcfg, now: () => T7 });
+        const synced = r1.archives.filter((a) => a.outcome === "synced").map((a) => a.archive).sort();
+        ok(synced.join() === [CA, PA].sort().join(), `each file is attributed to the archive present in every record of it (${synced.join(", ")} from ${JSON.stringify(r1.archives.map((a) => `${a.archive}:${a.outcome}`))})`);
+        const stP = (await store.readMirrorStates()).find((x) => x.archive === PA);
+        const stC = (await store.readMirrorStates()).find((x) => x.archive === CA);
+        ok(stP?.advisoryCount === 10 && stC?.advisoryCount === 12, `the parent holds its 10 advisories and the child its 12, not each other's (${stP?.advisoryCount}/${stC?.advisoryCount})`);
+        const r2 = await run({ config: bcfg, now: () => new Date(T7.getTime() + 60_000) });
+        ok(r2.archives.filter((a) => a.outcome === "fresh").length === 2 && !r2.archives.some((a) => a.outcome === "synced"), "the next tick re-imports neither: the two files no longer displace each other's state");
+        // Two archives in EVERY record is the one case content cannot settle.
+        rmSync(join(dirB, "bucket-one.zip")); rmSync(join(dirB, "bucket-two.zip"));
+        const both = shared.map((r) => multi(r.id, [[`${PA}:1`, "x"], [`${CA}:p1`, "x"]]));
+        writeFileSync(join(dirB, "ambiguous.zip"), zipOf(both));
+        const r3 = await run({ config: cfg({ explicitPrefixes: [`${PA}:1`, `${CA}`], offline: true, importDir: dirB }), now: () => new Date(T7.getTime() + 120_000), force: true });
+        const amb = r3.archives.find((a) => a.archive === "ambiguous.zip");
+        ok(amb?.outcome === "failed" && new RegExp(`${PA}.*${CA}|${CA}.*${PA}`).test(amb.detail ?? "") && /name it after the archive/.test(amb.detail ?? ""), `a file whose records carry two archives equally is refused with the remedy, not guessed at (${amb?.outcome}: ${amb?.detail})`);
+        rmSync(join(dirB, "ambiguous.zip"));
+        writeFileSync(join(dirB, `${CA}.zip`), zipOf(both));
+        const r4 = await run({ config: cfg({ explicitPrefixes: [`${PA}:1`, `${CA}`], offline: true, importDir: dirB }), now: () => new Date(T7.getTime() + 180_000) });
+        ok(r4.archives.some((a) => a.archive === CA && a.outcome === "synced") && !r4.archives.some((a) => a.archive === PA && a.outcome === "synced"), "…and the same content named after its archive is attributed by its name");
+      } finally {
+        rmSync(dirB, { recursive: true, force: true });
+        for (const a of [PA, CA]) {
+          await db.execute(sql`DELETE FROM osv_mirror_advisories WHERE archive = ${a}`);
+          await db.execute(sql`DELETE FROM osv_mirror_state WHERE archive = ${a}`);
+        }
+      }
+    }
 
     console.log("11. one at a time, and saying why nothing ran");
     const slow = net({ [`/${A}/all.zip`]: () => new Response("x", { status: 500 }) });

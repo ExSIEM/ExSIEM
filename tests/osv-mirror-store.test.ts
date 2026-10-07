@@ -142,9 +142,10 @@ async function main(): Promise<void> {
       severity: [{ type: "CVSS_V3", score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" }], dbSeverity: "high",
       affected: [{ ecosystem, packageName: name, ranges: [{ type: "ECOSYSTEM", events: fixed ? [{ introduced: "0" }, { fixed }] : [{ introduced: "0" }] }], versions: null }],
     });
+    const ARCH = `${S}Arch`;
     const [a0, a1, a2] = advisoryIds(3);
 
-    const first = await store.applyAdvisoryBatch([mk(a0, "Debian:12", `${S}pkg`, "1.0-2"), mk(a1, "Debian:13", `${S}pkg`, "2.0-1")], []);
+    const first = await store.applyAdvisoryBatch(ARCH, [mk(a0, "Debian:12", `${S}pkg`, "1.0-2"), mk(a1, "Debian:13", `${S}pkg`, "2.0-1")], []);
     ok(first.advisories === 2 && first.affected === 2, "a first batch stores its advisories and their entries");
     const rows1 = await store.readAffected([`${S}pkg`], "Debian:12");
     ok(rows1.length === 1 && rows1[0].advisoryId === a0, "the entry read filters by ecosystem: Debian:12 does not return the Debian:13 advisory's entry");
@@ -155,7 +156,7 @@ async function main(): Promise<void> {
     const nullVersions: any = await db.execute(sql`SELECT count(*)::int AS n FROM osv_mirror_affected WHERE advisory_id = ${a0} AND versions IS NULL`);
     ok(nullVersions.rows[0].n === 1, "an absent `versions` list is SQL NULL, not the JSON value null");
 
-    const again = await store.applyAdvisoryBatch([mk(a0, "Debian:12", `${S}renamed`, "1.0-9")], []);
+    const again = await store.applyAdvisoryBatch(ARCH, [mk(a0, "Debian:12", `${S}renamed`, "1.0-9")], []);
     ok(again.advisories === 1, "re-applying an advisory replaces it");
     ok((await store.readAffected([`${S}pkg`], "Debian:12")).length === 0, "the entry for the old package name is gone — a changed record does not accumulate stale entries");
     const renamed = await store.readAffected([`${S}renamed`], "Debian:12");
@@ -163,11 +164,11 @@ async function main(): Promise<void> {
     const adv = await store.readAdvisories([a0, a1]);
     ok(adv.length === 2 && adv.find((x) => x.id === a0)?.cveIds[0] === "CVE-2026-0001" && adv.find((x) => x.id === a0)?.dbSeverity === "high", "advisory rows come back with their CVE ids and severity label");
 
-    const dup = await store.applyAdvisoryBatch([mk(a2, "Debian:12", `${S}dup`, "1"), mk(a2, "Debian:12", `${S}dup`, "2")], []);
+    const dup = await store.applyAdvisoryBatch(ARCH, [mk(a2, "Debian:12", `${S}dup`, "1"), mk(a2, "Debian:12", `${S}dup`, "2")], []);
     ok(dup.advisories === 1, "a duplicate id inside one batch resolves to one row");
     ok(JSON.stringify((await store.readAffected([`${S}dup`], "Debian"))[0]?.ranges).includes('"2"'), "and the last one wins");
 
-    const del = await store.applyAdvisoryBatch([], [a1, `${S}never-existed`]);
+    const del = await store.applyAdvisoryBatch(ARCH, [], [a1, `${S}never-existed`]);
     ok(del.deleted === 2, "deleting reports every id asked for");
     ok((await store.readAdvisories([a1])).length === 0 && (await store.readAffected([`${S}pkg`], "Debian:13")).length === 0, "a deleted advisory takes its entries with it (cascade)");
 
@@ -175,10 +176,10 @@ async function main(): Promise<void> {
     const bigEntry = (i: number) => ({ ecosystem: "Debian:12", packageName: `${S}bulk${i}`, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }, { fixed: "1" }] }], versions: null });
     const big1 = { ...mk(`${S}-BIG-1`, "Debian:12", "x", "1"), affected: Array.from({ length: 25_000 }, (_, i) => bigEntry(i)) };
     const big2 = { ...mk(`${S}-BIG-2`, "Debian:12", "x", "1"), affected: Array.from({ length: 25_000 }, (_, i) => bigEntry(i + 25_000)) };
-    const bulk = await store.applyAdvisoryBatch([big1, big2], []);
+    const bulk = await store.applyAdvisoryBatch(ARCH, [big1, big2], []);
     const counted: any = await db.execute(sql`SELECT count(*)::int AS n FROM osv_mirror_affected WHERE advisory_id IN (${`${S}-BIG-1`}, ${`${S}-BIG-2`})`);
     ok(bulk.affected === 50_000 && counted.rows[0].n === 50_000, "50,000 entries in one batch all arrive, across the statement chunk boundary");
-    await store.applyAdvisoryBatch([], [`${S}-BIG-1`, `${S}-BIG-2`]);
+    await store.applyAdvisoryBatch(ARCH, [], [`${S}-BIG-1`, `${S}-BIG-2`]);
 
     // State: a field left out keeps its value.
     const arch = `${S}Arch`;
@@ -192,7 +193,7 @@ async function main(): Promise<void> {
     ok(st?.lastError === null && st?.syncedAt !== null, "an explicit null clears a field without touching the others");
 
     // Pruning.
-    await store.applyAdvisoryBatch([
+    await store.applyAdvisoryBatch(ARCH, [
       { ...mk(`${S}-P1`, "Debian:12", `${S}p`, "1"), affected: [
         { ecosystem: "Debian:12", packageName: `${S}p`, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }] }], versions: null },
         { ecosystem: "Debian:13", packageName: `${S}p`, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }] }], versions: null }] },
@@ -203,6 +204,40 @@ async function main(): Promise<void> {
     const removedAdvisories = await store.pruneArchive(arch, ["Debian:12"]);
     ok(removedAdvisories === 1 && (await store.readAdvisories([`${S}-P2`])).length === 0, "pruning to Debian:12 removes the advisory left with no entry");
     ok((await store.readAffected([`${S}p`], "Debian:13")).length === 0 && (await store.readAffected([`${S}p`], "Debian:12")).length === 1, "and the Debian:13 entries, keeping the Debian:12 entry of the advisory that survives");
+
+    console.log("4b. the same advisory id in two archives (real: OSV's SUSE and openSUSE buckets share 4,104 records)");
+    {
+      // Keyed by id alone, importing the second bucket replaced the first's copy of a shared record
+      // and deleted its entries: on the real archives 27,576 SUSE entries vanished and the advisory
+      // count came out 4,104 short of the two archives' sum.
+      const X = `${S}ArcX`, Y = `${S}ArcY`, shared = `${S}-SHARED`;
+      await store.applyAdvisoryBatch(X, [mk(shared, `${X}:1`, `${S}shpkg`, "1", X)], []);
+      await store.applyAdvisoryBatch(Y, [mk(shared, `${Y}:1`, `${S}shpkg`, "2", Y)], []);
+      const both: any = await db.execute(sql`SELECT archive FROM osv_mirror_advisories WHERE id = ${shared} ORDER BY archive`);
+      ok(both.rows.map((r: any) => r.archive).join() === [X, Y].join(), `both archives keep their own copy of the record (${both.rows.map((r: any) => r.archive).join(", ")})`);
+      const xe = await store.readAffected([`${S}shpkg`], X);
+      const ye = await store.readAffected([`${S}shpkg`], Y);
+      ok(xe.length === 1 && xe[0].archive === X && JSON.stringify(xe[0].ranges).includes('"1"'), "archive X still holds its own entry after Y was applied");
+      ok(ye.length === 1 && ye[0].archive === Y && JSON.stringify(ye[0].ranges).includes('"2"'), "…and Y holds its own, with its own range");
+      ok((await store.readAdvisories([shared])).length === 1, "a lookup by id reads the shared record once, not once per archive");
+
+      await store.applyAdvisoryBatch(Y, [mk(shared, `${Y}:1`, `${S}shpkg`, "3", Y)], []);
+      ok(JSON.stringify((await store.readAffected([`${S}shpkg`], X))[0]?.ranges).includes('"1"'), "re-applying Y's copy leaves X's untouched");
+      const cx = await store.recountArchive(X), cy = await store.recountArchive(Y);
+      ok(cx.advisories === 1 && cx.affected === 1 && cy.advisories === 1 && cy.affected === 1, `each archive counts only its own rows (X ${cx.advisories}/${cx.affected}, Y ${cy.advisories}/${cy.affected})`);
+
+      await store.applyAdvisoryBatch(Y, [], [shared]);
+      ok((await store.readAffected([`${S}shpkg`], X)).length === 1 && (await store.readAffected([`${S}shpkg`], Y)).length === 0, "deleting the record from Y does not delete X's copy");
+
+      await store.applyAdvisoryBatch(Y, [mk(shared, `${Y}:1`, `${S}shpkg`, "4", Y)], []);
+      const pruned = await store.pruneArchive(X, [`${S}Nothing`]);
+      ok(pruned === 1 && (await store.readAffected([`${S}shpkg`], X)).length === 0 && (await store.readAffected([`${S}shpkg`], Y)).length === 1, "pruning X removes X's copy and leaves Y's");
+
+      let refused = "";
+      try { await store.applyAdvisoryBatch(X, [mk(`${S}-WRONG`, `${Y}:1`, "p", "1", Y)], []); } catch (e: any) { refused = String(e?.message ?? e); }
+      ok(/belongs to archive/.test(refused), "a batch for one archive that carries another archive's advisory is refused, not stored under the wrong key");
+      await db.execute(sql`DELETE FROM osv_mirror_advisories WHERE archive IN (${X}, ${Y})`);
+    }
   } finally {
     await cleanup();
   }
@@ -212,7 +247,8 @@ async function main(): Promise<void> {
     const src = read("server/osvMirrorStore.ts");
     ok(!/IN \(SELECT jsonb_array_elements_text/.test(src), "no lookup compares against `IN (SELECT jsonb_array_elements_text…)` — measured on 1.1 million real entries it hash-joins a scan of the whole table (560 ms for one package)");
     ok(/package_name = ANY\(ARRAY\(SELECT jsonb_array_elements_text/.test(src), "the package lookup expands its names into an array first, which uses the (package_name, ecosystem) index (4 ms)");
-    ok(/WHERE id = ANY\(ARRAY\(SELECT jsonb_array_elements_text/.test(src), "the advisory read and the replace-delete do the same through the primary key");
+    ok(/WHERE id = ANY\(ARRAY\(SELECT jsonb_array_elements_text/.test(src), "the advisory read does the same through the id index");
+    ok(/DELETE FROM osv_mirror_advisories WHERE archive = \$\{archive\} AND id = ANY/.test(src), "the replace-delete is scoped to the archive being written — another archive's copy of the record is not its to delete");
   }
 
   console.log("6. one DDL in three places");
@@ -221,14 +257,18 @@ async function main(): Promise<void> {
     const schema = read("shared/schema.ts");
     const ensure = read("server/osvMirrorStore.ts");
     const names = {
-      indexes: ["osv_mirror_advisories_archive_modified_idx", "osv_mirror_affected_pkg_idx", "osv_mirror_affected_advisory_idx"],
-      fk: ["osv_mirror_affected_advisory_id_osv_mirror_advisories_id_fk"],
+      indexes: ["osv_mirror_advisories_archive_modified_idx", "osv_mirror_advisories_id_idx", "osv_mirror_affected_pkg_idx", "osv_mirror_affected_advisory_idx"],
+      fk: ["osv_mirror_affected_advisory_fk"],
+      pk: ["osv_mirror_advisories_archive_id_pk"],
       columns: ["cve_ids", "db_severity", "advisory_id", "package_name", "ranges", "versions", "upstream_modified", "last_error", "synced_at", "attempted_at", "watermark", "advisory_count", "affected_count", "prefixes"],
     };
     for (const n of [...names.indexes, ...names.columns]) {
       ok(migration.includes(n) && schema.includes(n) && ensure.includes(n), `${n} is declared in the migration, schema.ts and ensureOsvMirrorSchema`);
     }
-    ok(migration.includes(names.fk[0]) && ensure.includes(names.fk[0]), "the foreign key carries drizzle's own constraint name in the migration and the boot DDL");
+    ok(migration.includes(names.fk[0]) && ensure.includes(names.fk[0]) && schema.includes(names.fk[0]), "the foreign key (archive, advisory_id) carries one explicit constraint name in all three places");
+    ok(migration.includes(names.pk[0]) && ensure.includes(names.pk[0]) && schema.includes(names.pk[0]), "the advisories' primary key is (archive, id) under one explicit name in all three places");
+    ok(/PRIMARY KEY \(archive, id\)/.test(migration) && /PRIMARY KEY \(archive, id\)/.test(ensure) && /columns: \[table\.archive, table\.id\]/.test(schema), "…and it is (archive, id) in each, never id alone");
+    ok(/FOREIGN KEY \(archive, advisory_id\) REFERENCES osv_mirror_advisories\(archive, id\)/.test(migration) && /FOREIGN KEY \(archive, advisory_id\) REFERENCES osv_mirror_advisories\(archive, id\)/.test(ensure), "the entries reference the advisory by (archive, id)");
     ok(/pgTable\("osv_mirror_advisories"/.test(schema) && /pgTable\("osv_mirror_affected"/.test(schema) && /pgTable\("osv_mirror_state"/.test(schema), "schema.ts declares all three tables");
   }
 }

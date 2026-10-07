@@ -20,13 +20,15 @@ import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation, apiLimiter } from "./security";
 import { requireAdmin, requireAnalyst } from "./rbac";
 import { asyncHandler } from "./lib/asyncHandler";
-import { readOsvMirrorConfig, type OsvMirrorConfig } from "./osvMirrorConfig";
+import { archiveForEcosystem, ecosystemMatchesPrefix, readOsvMirrorConfig, type OsvMirrorConfig } from "./osvMirrorConfig";
 import { readMirrorStates, type MirrorStateRow } from "./osvMirrorStore";
 import {
   currentPrefixes, currentProgress, fleetEcosystemsFromDb, importDirectoryExists, lastSyncReport, syncMirror, syncRunning,
   type SyncProgress, type SyncReport,
 } from "./osvMirrorSync";
 import { decideMirrorUse } from "./osvMirrorLookup";
+import { nvdMatchingEnabled } from "./nvdFeed";
+import { getNvdStoreStatus, type NvdStoreStatus } from "./nvdStore";
 
 export interface MirrorArchiveStatus {
   archive: string;
@@ -64,6 +66,56 @@ export interface MirrorStatus {
   coverage: MirrorFleetCoverage[];
   syncing: SyncProgress | null;
   lastRun: SyncReport | null;
+  /** Is the database READY: every archive asked for downloaded and current. */
+  readiness: MirrorReadiness;
+  /** The other half of the data: NVD, for Windows and macOS software. Informational; it does not change `readiness`. */
+  software: SoftwareDataStatus;
+}
+
+export interface SoftwareDataStatus {
+  /** Matching of Windows and macOS software against NVD is on at all (NVD_MATCHING_ENABLED). */
+  matching: boolean;
+  /** The persistent store is on (NVD_STORE_ENABLED). */
+  stored: boolean;
+  offline: boolean;
+  curated: number;
+  cached: number;
+  stale: number;
+  ttlHours: number;
+  newestAsOf: string | null;
+  oldestAsOf: string | null;
+  /** Something an administrator should look at, as opposed to a download still under way. */
+  attention: boolean;
+  message: string;
+}
+
+/** Pure: what the NVD store holds, said the way the card says it. */
+export function softwareDataStatus(nvd: NvdStoreStatus, matching: boolean, now: Date): SoftwareDataStatus {
+  const { curated, cached, stale, oldestAsOf, newestAsOf } = nvd.totals;
+  const base = {
+    matching, stored: nvd.enabled, offline: nvd.offline, curated, cached, stale, ttlHours: nvd.ttlHours,
+    newestAsOf: newestAsOf === null ? null : new Date(newestAsOf).toISOString(),
+    oldestAsOf: oldestAsOf === null ? null : new Date(oldestAsOf).toISOString(),
+  };
+  const age = (ms: number) => { const h = Math.max(0, (now.getTime() - ms) / 3_600_000); return h < 1 ? "under an hour" : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`; };
+  if (!matching) return { ...base, attention: false, message: "Matching of Windows and macOS software against NVD is switched off (NVD_MATCHING_ENABLED=false)." };
+  if (!nvd.enabled) return { ...base, attention: false, message: "The local NVD store is switched off (NVD_STORE_ENABLED=false): every restart re-reads NVD, and an offline manager matches no software." };
+  if (nvd.error) return { ...base, attention: true, message: `The NVD store could not be read (${nvd.error.slice(0, 160)}); software scans ask NVD directly.` };
+  if (cached === 0) {
+    return nvd.offline
+      ? { ...base, attention: true, message: "Nothing is stored and this manager is offline: Windows and macOS software is not assessed until an export from a connected manager is imported (tools/nvd-store.ts)." }
+      : { ...base, attention: false, message: "Nothing is stored yet; it fills in the background from five minutes after the manager starts, and a software scan fetches what it needs meanwhile." };
+  }
+  const held = `${cached} of ${curated} products`;
+  if (cached < curated) {
+    return nvd.offline
+      ? { ...base, attention: true, message: `${held} held (oldest read ${age(oldestAsOf!)} ago); this manager is offline, so the rest are not assessed until an export is imported.` }
+      : { ...base, attention: false, message: `${held} downloaded so far (newest read ${age(newestAsOf!)} ago); the rest follow in the background.` };
+  }
+  if (stale > 0) {
+    return { ...base, attention: nvd.offline, message: `All ${curated} products held, ${stale} older than the ${nvd.ttlHours} h refresh window${nvd.offline ? "; offline, so they are served as stale and labelled so" : "; they refresh in the background"}.` };
+  }
+  return { ...base, attention: false, message: `All ${curated} products held; the oldest was read ${age(oldestAsOf!)} ago.` };
 }
 
 /** Pure: one archive's row as the screen shows it. */
@@ -99,13 +151,14 @@ export function fleetCoverage(
 
 export async function describeMirror(now: Date = new Date()): Promise<MirrorStatus> {
   const cfg = readOsvMirrorConfig();
-  const [states, fleet, prefixes, dirExists] = await Promise.all([
+  const [states, fleet, prefixes, dirExists, nvd] = await Promise.all([
     readMirrorStates(),
     fleetEcosystemsFromDb().catch(() => [] as string[]),
     currentPrefixes(cfg),
     importDirectoryExists(cfg),
+    getNvdStoreStatus(),
   ]);
-  return {
+  const base = {
     enabled: cfg.enabled,
     offline: cfg.offline,
     prefixes,
@@ -120,6 +173,62 @@ export async function describeMirror(now: Date = new Date()): Promise<MirrorStat
     syncing: syncRunning() ? (currentProgress() ?? { archive: "", phase: "starting", records: 0, since: now.toISOString() }) : null,
     lastRun: lastSyncReport(),
   };
+  return { ...base, readiness: mirrorReadiness(base), software: softwareDataStatus(nvd, nvdMatchingEnabled(), now) };
+}
+
+export interface MirrorReadiness {
+  status: "verified" | "unverified" | "attention";
+  message: string;
+  /** Archives the configuration asks for, and how many of them are synced and fresh. */
+  expected: number;
+  ready: number;
+}
+
+/**
+ * Is the vulnerability database READY — every archive the configuration asks for
+ * downloaded, current, and covering every release asked of it? Pure over the
+ * status the screen already reads, so the setup checklist and the card say the
+ * same thing. "Verified" is only ever a measured fact: an archive whose last
+ * completed sync covers its releases and is inside the freshness window.
+ */
+export function mirrorReadiness(status: Pick<MirrorStatus, "enabled" | "offline" | "prefixes" | "archives" | "maxAgeHours" | "syncing" | "importDir">): MirrorReadiness {
+  if (!status.enabled) {
+    return { status: "unverified", expected: 0, ready: 0, message: "The local vulnerability database is switched off (OSV_MIRROR_ENABLED=false): every Linux scan asks api.osv.dev, one package at a time, and an air-gapped manager assesses nothing." };
+  }
+  const wanted = new Map<string, string[]>();
+  for (const p of status.prefixes) {
+    const a = archiveForEcosystem(p).toLowerCase();
+    wanted.set(a, [...(wanted.get(a) ?? []), p]);
+  }
+  if (wanted.size === 0) {
+    return { status: "unverified", expected: 0, ready: 0, message: "Nothing is selected to download yet: register a Linux host, or set OSV_MIRROR_ECOSYSTEMS (the installer sets auto,starter)." };
+  }
+  const readyNames: string[] = [];
+  const failed: string[] = [];
+  const pending: string[] = [];
+  for (const [archive, prefixes] of wanted) {
+    const row = status.archives.find((a) => a.archive.toLowerCase() === archive);
+    const covers = !!row && prefixes.every((p) => row.prefixes.some((held) => ecosystemMatchesPrefix(p, held)));
+    if (row && row.syncedAt && covers && !row.stale) readyNames.push(row.archive);
+    else if (row?.lastError) failed.push(`${row.archive}: ${row.lastError.slice(0, 160)}`);
+    else pending.push(archive);
+  }
+  const expected = wanted.size;
+  const ready = readyNames.length;
+  if (ready === expected) {
+    return { status: "verified", expected, ready, message: `All ${expected} archive${expected === 1 ? "" : "s"} downloaded and current (${readyNames.join(", ")}): Linux scans for these distributions are answered locally.` };
+  }
+  const progress = `${ready} of ${expected} archive${expected === 1 ? "" : "s"} ready`;
+  if (status.syncing) {
+    return { status: "unverified", expected, ready, message: `${status.offline ? "Importing" : "Downloading"} ${status.syncing.archive || "…"} (${status.syncing.phase}) — ${progress}. Scans for the ready distributions are already answered locally.` };
+  }
+  if (failed.length > 0) {
+    const how = status.offline
+      ? `Offline: copy the OSV archives into ${status.importDir}.`
+      : "It retries every 30 minutes; Sync now on the Vulnerability Overview retries at once.";
+    return { status: "attention", expected, ready, message: `${progress}. ${failed[0]}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ""}. ${how}` };
+  }
+  return { status: "unverified", expected, ready, message: `${progress}; the rest ${status.offline ? `wait for archives in ${status.importDir}` : "start downloading shortly after the manager boots"}.` };
 }
 
 export function registerOsvMirrorRoutes(app: Express): void {

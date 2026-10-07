@@ -19,14 +19,18 @@
  * on 22.04 and 24.04 has no use for 16.04's, so the mirror keeps the releases in
  * force and no others.
  *
- * WHAT IS IN FORCE BY DEFAULT: "auto,starter". The STARTER set is the releases of
- * the mainstream distributions that are still supported — enough that detection
- * is READY the moment the first agent registers, instead of starting a gigabyte
- * download then and answering online until it finishes. "auto" adds whatever the
- * fleet's own hosts report on top (a release outside the starter set that appears
- * later is picked up on the next sync; until then its hosts are answered online,
- * and the status page says so). `auto` alone is the lean setting: nothing is
- * downloaded for a release no host runs.
+ * TWO SETTINGS, TWO JOBS. "auto" mirrors what the fleet's own hosts report (a
+ * release that appears later is picked up on the next sync; until then its hosts
+ * are answered online, and the status page says so). "starter" adds the releases
+ * of the mainstream distributions that are still supported — enough that
+ * detection is READY the moment the first agent registers, instead of starting a
+ * gigabyte download then and answering online until it finishes.
+ *
+ * The CODE DEFAULT is "auto": a process that merely starts (a test runner's
+ * server, a developer's checkout) downloads nothing for a release no host runs.
+ * What an INSTALL chooses is "auto,starter": install.sh writes it into .env and
+ * the Compose stacks pass it, so a freshly installed manager begins fetching the
+ * starter set as soon as it is up. An operator's own value is always kept.
  *
  * Gate: tests/osv-mirror-config.test.ts.
  *
@@ -54,7 +58,7 @@ export interface OsvMirrorConfig {
   explicitPrefixes: string[];
   /** The list contained "auto" (the default): add the releases the fleet runs. */
   auto: boolean;
-  /** The list contained "starter" (the default): add STARTER_PREFIXES. */
+  /** The list contained "starter" (what an install sets): add STARTER_PREFIXES. */
   starter: boolean;
   /** A mirror older than this stops answering scans (unless the manager is offline). */
   maxAgeHours: number;
@@ -73,12 +77,12 @@ function boundedInt(raw: string | undefined, fallback: number, min: number, max:
 }
 
 export function readOsvMirrorConfig(env: NodeJS.ProcessEnv = process.env): OsvMirrorConfig {
-  const rawList = String(env.OSV_MIRROR_ECOSYSTEMS ?? "auto,starter");
+  const rawList = String(env.OSV_MIRROR_ECOSYSTEMS ?? "auto");
   const tokens = rawList.split(",").map((t) => t.trim()).filter(Boolean);
   const isKeyword = (t: string) => ["auto", "starter"].includes(t.toLowerCase());
   const empty = tokens.length === 0;
   const auto = empty || tokens.some((t) => t.toLowerCase() === "auto");
-  const starter = empty || tokens.some((t) => t.toLowerCase() === "starter");
+  const starter = tokens.some((t) => t.toLowerCase() === "starter");
   return {
     enabled: String(env.OSV_MIRROR_ENABLED ?? "true").trim().toLowerCase() !== "false",
     explicitPrefixes: normalizePrefixes(tokens.filter((t) => !isKeyword(t))),
@@ -145,4 +149,30 @@ export function effectivePrefixes(
 /** Can the mirror, as configured, answer a scan for this host ecosystem? */
 export function configuredCovers(prefixes: readonly string[], ecosystem: string): boolean {
   return prefixes.some((p) => ecosystemMatchesPrefix(ecosystem, p));
+}
+
+// ── Scheduling policy (pure, so the config gate can pin it without a database) ─
+
+/**
+ * After a failed attempt an archive is left alone this long (a manual sync ignores
+ * it). Without it a first sync that keeps failing — no route out yet, a full disk —
+ * would start a fresh download of the 770 MB Ubuntu archive on every 15-minute tick.
+ */
+export const RETRY_BACKOFF_MS = 30 * 60_000;
+/** The scheduler's first look, after boot: the starter set starts downloading at once, not on the next quarter-hour. */
+export const FIRST_TICK_MS = 45_000;
+
+/**
+ * Smallest archives first. The starter set is about a gigabyte and Ubuntu is most
+ * of it; downloading the small ones first means detection is answering for
+ * Debian, Alpine and the RPM families within a minute or two while Ubuntu is
+ * still arriving. Hosts the fleet actually runs jump the queue.
+ */
+const ARCHIVE_WEIGHT: Record<string, number> = {
+  alpine: 1, "rocky linux": 2, almalinux: 3, opensuse: 4, suse: 5, "red hat": 6, debian: 7, ubuntu: 9,
+};
+export function orderArchives(archives: readonly string[], fleetArchives: ReadonlySet<string>): string[] {
+  const weight = (a: string) => ARCHIVE_WEIGHT[a.toLowerCase()] ?? 5;
+  const fleet = (a: string) => (fleetArchives.has(a.toLowerCase()) ? 0 : 1);
+  return [...archives].sort((x, y) => fleet(x) - fleet(y) || weight(x) - weight(y) || x.localeCompare(y));
 }

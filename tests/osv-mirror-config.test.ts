@@ -28,7 +28,7 @@
  */
 import {
   archiveForEcosystem, configuredCovers, DEFAULT_IMPORT_DIR, DEFAULT_OSV_BASE_URL, ecosystemMatchesPrefix,
-  effectivePrefixes, matchesAnyPrefix, normalizePrefixes, readOsvMirrorConfig,
+  effectivePrefixes, FIRST_TICK_MS, matchesAnyPrefix, normalizePrefixes, orderArchives, readOsvMirrorConfig, RETRY_BACKOFF_MS, STARTER_PREFIXES,
 } from "../server/osvMirrorConfig";
 
 let passed = 0, failed = 0;
@@ -41,7 +41,7 @@ function ok(cond: unknown, msg: string): void {
 console.log("1. configuration");
 {
   const d = readOsvMirrorConfig({});
-  ok(d.enabled && d.auto && d.explicitPrefixes.length === 0, "defaults: enabled, auto, no explicit list");
+  ok(d.enabled && d.auto && !d.starter && d.explicitPrefixes.length === 0, "defaults: enabled, auto, NOT the starter set (an install opts in; a bare process downloads nothing for a release no host runs)");
   ok(d.maxAgeHours === 72 && d.syncIntervalHours === 24, "defaults: 72 h freshness window, 24 h sync cadence");
   ok(d.baseUrl === DEFAULT_OSV_BASE_URL && d.importDir === DEFAULT_IMPORT_DIR && !d.offline, "defaults: OSV's own bucket, the standard import directory, online");
   ok(!readOsvMirrorConfig({ OSV_MIRROR_ENABLED: "false" }).enabled, "OSV_MIRROR_ENABLED=false switches it off");
@@ -50,7 +50,12 @@ console.log("1. configuration");
   const explicit = readOsvMirrorConfig({ OSV_MIRROR_ECOSYSTEMS: "Ubuntu:22.04, Debian:12 ,ubuntu:22.04," });
   ok(!explicit.auto && explicit.explicitPrefixes.join("|") === "Ubuntu:22.04|Debian:12", "an explicit list is trimmed and de-duplicated case-insensitively, and turns auto off");
   const both = readOsvMirrorConfig({ OSV_MIRROR_ECOSYSTEMS: "auto,Rocky Linux:9" });
-  ok(both.auto && both.explicitPrefixes.join("|") === "Rocky Linux:9", "auto may be combined with a list");
+  ok(both.auto && !both.starter && both.explicitPrefixes.join("|") === "Rocky Linux:9", "auto may be combined with a list");
+  const inst = readOsvMirrorConfig({ OSV_MIRROR_ECOSYSTEMS: "auto,starter" });
+  ok(inst.auto && inst.starter && inst.explicitPrefixes.length === 0, "auto,starter — what an install writes — turns on both and neither keyword is read as a prefix");
+  const only = readOsvMirrorConfig({ OSV_MIRROR_ECOSYSTEMS: "Starter" });
+  ok(only.starter && !only.auto && only.explicitPrefixes.length === 0, "starter alone is the baseline without the fleet's additions, and the keyword is case-insensitive");
+  ok(!readOsvMirrorConfig({ OSV_MIRROR_ECOSYSTEMS: "Debian:12" }).starter, "an explicit list does not pull the starter set in");
   ok(readOsvMirrorConfig({ OSV_MIRROR_ECOSYSTEMS: "   " }).auto, "an empty list means auto, not 'mirror nothing'");
   ok(readOsvMirrorConfig({ OSV_MIRROR_MAX_AGE_HOURS: "0" }).maxAgeHours === 1, "freshness is clamped to at least an hour");
   ok(readOsvMirrorConfig({ OSV_MIRROR_MAX_AGE_HOURS: "999999" }).maxAgeHours === 8760, "freshness is clamped to a year");
@@ -93,6 +98,32 @@ console.log("4. the effective set");
   ok(configuredCovers(["Ubuntu:22.04", "Debian:12"], "Ubuntu:22.04"), "a host on a mirrored release is covered");
   ok(!configuredCovers(["Ubuntu:22.04"], "Ubuntu:24.04"), "a host on another release is not");
   ok(!configuredCovers(["Ubuntu:22.04"], "Ubuntu"), "a host whose release is unknown is not (it cannot be placed in a release's data)");
+}
+
+console.log("4b. the starter set");
+{
+  const starter = [...STARTER_PREFIXES];
+  ok(starter.length === new Set(starter.map((p) => p.toLowerCase())).size, "no prefix is listed twice");
+  ok(starter.includes("Ubuntu:22.04") && starter.includes("Ubuntu:24.04") && starter.includes("Ubuntu:26.04") && !starter.includes("Ubuntu"), "Ubuntu — the one large archive — is limited to the supported releases, never mirrored whole");
+  ok(["Debian", "Alpine", "Rocky Linux", "AlmaLinux", "Red Hat", "SUSE", "openSUSE"].every((f) => starter.includes(f)), "the small distributions are mirrored whole, every release");
+  ok(starter.every((p) => !p.endsWith(":") && p === p.trim()), "every entry is a clean prefix");
+  const fleetRun = effectivePrefixes({ explicitPrefixes: [], auto: true, starter: true }, ["Debian:12", "Ubuntu:20.04", "Ubuntu:22.04"]);
+  ok(fleetRun.includes("Debian") && !fleetRun.includes("Debian:12") && fleetRun.filter((p) => p === "Ubuntu:22.04").length === 1, "a fleet release the starter set already covers is absorbed, not listed twice");
+  ok(fleetRun.includes("Ubuntu:20.04"), "a fleet release OUTSIDE the starter set is added to it");
+  ok(effectivePrefixes({ explicitPrefixes: [], auto: false, starter: true }, ["Ubuntu:20.04"]).join("|") === starter.join("|"), "starter without auto ignores the fleet entirely");
+  ok(effectivePrefixes({ explicitPrefixes: [], auto: true, starter: false }, []).length === 0, "and auto without starter with no hosts still selects nothing");
+  ok(configuredCovers(starter, "Debian:12") && configuredCovers(starter, "Ubuntu:24.04") && !configuredCovers(starter, "Ubuntu:20.04") && !configuredCovers(starter, "Ubuntu"), "the starter set covers a Debian 12 and an Ubuntu 24.04 host, and not an Ubuntu 20.04 or a release-less Ubuntu one");
+}
+
+console.log("4c. order and persistence of downloading");
+{
+  const order = orderArchives(["Ubuntu", "Debian", "Alpine", "Red Hat", "Rocky Linux", "AlmaLinux", "SUSE", "openSUSE"], new Set());
+  ok(order.join(",") === "Alpine,Rocky Linux,AlmaLinux,openSUSE,SUSE,Red Hat,Debian,Ubuntu", "the starter set downloads smallest first, Ubuntu last, so most distributions answer locally within minutes");
+  const fleetFirst = orderArchives(["Ubuntu", "Debian", "Alpine"], new Set(["ubuntu"]));
+  ok(fleetFirst[0] === "Ubuntu" && fleetFirst.join(",") === "Ubuntu,Alpine,Debian", "an archive a registered host actually runs jumps the queue, even Ubuntu");
+  ok(orderArchives(["Mystery", "Alpine"], new Set()).join(",") === "Alpine,Mystery", "an archive of unknown size sorts after the tiny ones");
+  ok(RETRY_BACKOFF_MS === 30 * 60_000, "a failed archive is left alone for 30 minutes (so a broken first sync does not restart a 770 MB download every tick)");
+  ok(FIRST_TICK_MS <= 60_000, "the scheduler's first look is within a minute of becoming leader — the starter set starts downloading at once, not on the next quarter-hour");
 }
 
 console.log("5. the archive a prefix lives in");

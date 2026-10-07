@@ -2208,7 +2208,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/vulnerabilities` | List vulnerabilities |
-| `GET` | `/api/vulnerabilities/mirror` | What the manager's local OSV mirror holds: the ecosystems in force, each archive's advisories, entries, age, mode and last error, whether a sync is running, and for each kind of host the fleet runs whether its scans are answered locally or online and why |
+| `GET` | `/api/vulnerabilities/mirror` | What the manager's local vulnerability data holds: the OSV ecosystems in force, each archive's advisories, entries, age, mode and last error, whether a sync is running, a readiness verdict (is the starter set downloaded and current), for each kind of host the fleet runs whether its scans are answered locally or online and why, and the state of the NVD store behind Windows and macOS software findings |
 | `POST` | `/api/vulnerabilities/mirror/sync` | Start a mirror sync now (admin): downloads or refreshes the archives for the ecosystems in force; answers 202 at once and 409 while one is running — progress and the outcome are on GET /api/vulnerabilities/mirror |
 | `GET` | `/api/vulnerabilities/overview` | List overviews |
 | `GET` | `/api/vulnerabilities/report` | List reports |

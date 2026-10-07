@@ -319,7 +319,7 @@ docs/CONFIGURATION.md → Windows Agent MSI).
 
 ## Pre-Deployment Checklist
 
-- [ ] VM with Ubuntu 24.04 LTS or 26.04 LTS (minimum 4GB RAM, 20GB storage, plus about 0.3GB for each Ubuntu release your hosts run if you keep the default local vulnerability mirror — [sizes](docs/CONFIGURATION.md#the-local-vulnerability-data-mirror)) — the only releases `install.sh` accepts. 24.04 is fully tested; 26.04 was verified against its PostgreSQL 18 (see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md))
+- [ ] VM with Ubuntu 24.04 LTS or 26.04 LTS (minimum 4GB RAM, 20GB storage, plus about 0.8GB of PostgreSQL for the vulnerability starter set the install downloads by default — about 1GB on the wire, 0.8GB of temporary space while Ubuntu downloads — and none of it if you set `OSV_MIRROR_ENABLED=false`: [sizes](docs/CONFIGURATION.md#the-local-vulnerability-data-mirror)) — the only releases `install.sh` accepts. 24.04 is fully tested; 26.04 was verified against its PostgreSQL 18 (see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md))
 - [ ] Domain name pointing to your VM
 - [ ] SSL certificate (Let's Encrypt recommended)
 - [ ] PostgreSQL database access

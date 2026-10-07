@@ -1740,8 +1740,15 @@ least current source and the oldest read time.
 
 The background refresher re-reads the products whose row is past the TTL, or
 missing, oldest first, at NVD's published request rate and at most
-`NVD_STORE_REFRESH_MAX_PRODUCTS` per run. It stops early when three products in
-a row fail, and it never runs when `EXSIEM_OFFLINE=true`.
+`NVD_STORE_REFRESH_MAX_PRODUCTS` per run. It runs on the cluster leader, the first
+time five minutes after the manager starts — so a fresh install fills the store
+(about sixty products, two runs) before the first Windows or macOS software scan
+has to ask — and then every hour, when most runs find nothing due. It stops early
+when three products in a row fail, and it never runs when `EXSIEM_OFFLINE=true` or
+`NVD_MATCHING_ENABLED=false`. An NVD API key (`NVD_API_KEY`) raises NVD's request
+rate and shortens the fill; without one each request costs six seconds, and the
+products with the most CVEs are read in several pages, so the first fill takes a
+while (it was not timed against the live service for this release).
 
 The store is a cache and never fails a scan: if the database refuses a read or a
 write, that is logged and the scan goes to NVD as if there were no store.
@@ -1842,10 +1849,26 @@ rather than a vendor service: each ecosystem is one archive,
 `<base>/<Ecosystem>/all.zip`, plus a `modified_id.csv` that says what changed
 since.
 
+**An install fetches a database worth of it without being asked.** `install.sh`
+and both Compose stacks (and the Helm chart) set `OSV_MIRROR_ECOSYSTEMS=auto,starter`:
+about 45 seconds after the manager starts it begins downloading the *starter
+set* — the supported releases of the mainstream distributions, about a gigabyte
+on the wire, mostly Ubuntu (the sizes are below) — smallest archives first, so
+Alpine, Rocky Linux and AlmaLinux (a few MB each) answer locally first and Ubuntu
+follows. The Vulnerability Overview's **Vulnerability data** card says how far it
+has got ("Not ready yet. Downloading Ubuntu — 3 of 8 archives ready. Scans for the
+ready distributions are already answered locally." → "Ready. All 8 archives
+downloaded and current…"), and the
+setup checklist carries the same verdict as an optional condition, **The
+vulnerability database is downloaded**. Until an archive has finished, scans of
+hosts in that family go to `api.osv.dev` as before, so nothing is *worse* while it
+downloads. `OSV_MIRROR_ENABLED=false` in `.env` is the off switch, and
+an install that writes `EXSIEM_OFFLINE=true` (`install.sh --offline`, or `--no-phone-home`) fetches nothing and tells you where to put the archives.
+
 | Variable | Default | Description |
 |---|---|---|
 | `OSV_MIRROR_ENABLED` | `true` | `false` stops all downloading, importing and local answering; every Linux scan goes to `api.osv.dev` as before. |
-| `OSV_MIRROR_ECOSYSTEMS` | `auto` | What to mirror. `auto` is the releases your registered hosts actually run (a host on Ubuntu 22.04 adds `Ubuntu:22.04`), so a manager with no Linux hosts downloads nothing. Or a comma-separated list of prefixes — `Ubuntu:22.04,Ubuntu:24.04,Debian:12,Alpine:v3.20,Rocky Linux:9,AlmaLinux:9,SUSE,Red Hat` — or both (`auto,Debian:12`). A prefix covers itself and what extends it past a colon: `Ubuntu:22.04` covers `Ubuntu:22.04:LTS`, not `Ubuntu:24.04` and not the `Ubuntu:Pro:…` streams; a bare family (`Debian`) covers every release. Removing a prefix gives its rows back at the next sync. |
+| `OSV_MIRROR_ECOSYSTEMS` | `auto` (the code's own default); `auto,starter` as every install writes it | What to mirror, as a comma-separated list of keywords and prefixes. `auto` is the releases your registered hosts actually run (a host on Ubuntu 22.04 adds `Ubuntu:22.04`), so a manager with no Linux hosts downloads nothing. `starter` adds the **starter set**: every release of Debian, Alpine, Rocky Linux, AlmaLinux, Red Hat, SUSE and openSUSE, plus Ubuntu 22.04, 24.04 and 26.04 (an older Ubuntu release is added by `auto` when a registered host runs it, or name it yourself). Prefixes — `Ubuntu:22.04,Ubuntu:24.04,Debian:12,Alpine:v3.20,Rocky Linux:9,AlmaLinux:9,SUSE,Red Hat` — are taken literally and combine with the keywords (`auto,starter,Ubuntu:20.04`). A prefix covers itself and what extends it past a colon: `Ubuntu:22.04` covers `Ubuntu:22.04:LTS`, not `Ubuntu:24.04` and not the `Ubuntu:Pro:…` streams; a bare family (`Debian`) covers every release. The code defaults to plain `auto` so that a development server or a test run never starts a gigabyte download; **the install is what opts in**, and a value you set is never overwritten — re-running `install.sh` keeps it, and writes `auto,starter` only where `.env` has no line. An existing install adopts the starter set only where it is *re-installed* (`install.sh` re-run over it) or its Compose stack is recreated on a new version, and then only if `.env` has no `OSV_MIRROR_ECOSYSTEMS` line and does not say `OSV_MIRROR_ENABLED=false`; `exsiem-update` does not touch `.env`, so a manager installed before the starter set existed keeps `auto` until you add `auto,starter` to its `.env` yourself. A Compose recreate is a gigabyte-scale download an upgrade can start — set `OSV_MIRROR_ECOSYSTEMS=auto` first if you do not want it. Removing a prefix gives its rows back at the next sync. |
 | `OSV_MIRROR_MAX_AGE_HOURS` | `72` | An archive that last finished a sync longer ago than this stops answering scans on a connected manager (they go online instead, and the Vulnerability Overview says so). Clamped to 1–8760. |
 | `OSV_MIRROR_SYNC_HOURS` | `24` | How often the scheduler refreshes an archive. Clamped to 1–720. |
 | `OSV_MIRROR_BASE_URL` | `https://storage.googleapis.com/osv-vulnerabilities` | Where the archives come from. Point it at an internal mirror of that bucket on a network with no route to the internet. |
@@ -1877,30 +1900,41 @@ What it keeps is deliberately small. A record becomes, per package and release,
 its version ranges and the CVE, severity and a short excerpt; withdrawn records
 are removed; an entry's explicit `versions` list is dropped when it has ranges
 (OSV generates the list *from* the ranges — Debian's carries 6.5 million
-strings restating 188,000 ranges). Measured on the real archives on 7 October
-2026, all of Ubuntu is 7.8 GB expanded and 3.2 million package entries, while
-one release is a fraction of that:
+strings restating 188,000 ranges). All of Ubuntu is 7.8 GB expanded and 3.2
+million package entries, and the starter set keeps three of its releases.
 
-| Mirrored | Advisories | Package entries |
-|---|---:|---:|
-| Ubuntu 22.04 | 35,287 | 865,864 |
-| Debian 12 | 51,630 | 57,438 |
-| SUSE (every product) | 23,494 | 134,400 |
-| Red Hat Enterprise Linux 9 | 2,153 | 53,891 |
-| AlmaLinux 9 | 1,921 | 24,940 |
-| Alpine 3.20 | 2,778 | 2,868 |
-| Rocky Linux 9 | 1,482 | 2,050 |
-| **All of the above** | | **1,141,451 entries — 353 MB of PostgreSQL, indexes included** |
+**The starter set, measured.** All eight archives of the starter set were read
+from the real files on 7 October 2026 into an empty database (`OSV_MIRROR_ECOSYSTEMS=starter`,
+`EXSIEM_OFFLINE=true` so the archives came from the import directory):
 
-That is about 300 bytes an entry, so budget roughly **270 MB for each Ubuntu
-release** and a few MB to a few tens of MB for the others.
-`auto` mirrors Red Hat as a whole family (about 630,000 entries, so on the order
-of 190 MB at the same rate) and SUSE likewise, because the scanner identifies a
-Red Hat host as `Red Hat` with no product line to narrow it by; set
-`OSV_MIRROR_ECOSYSTEMS` yourself (`Red Hat:enterprise_linux:9`) to keep only the
-lines you run. Importing all seven
-archives (7.8 GB of Ubuntu JSON among them) took about four and a half minutes
-on one core; reading the archives one record at a time kept the reader itself under about 320 MB of memory even for Ubuntu.
+| Archive | Download | Advisories | Package entries |
+|---|---:|---:|---:|
+| Alpine (every release) | 4 MB | 4,656 | 43,784 |
+| Rocky Linux | 5 MB | 4,362 | 15,004 |
+| AlmaLinux | 6.5 MB | 6,021 | 73,903 |
+| openSUSE | 22 MB | 14,658 | 22,092 |
+| Red Hat (every product) | 27 MB | 23,557 | 627,684 |
+| SUSE (every product) | 47 MB | 23,494 | 134,400 |
+| Debian (every release) | 75 MB | 69,415 | 186,907 |
+| Ubuntu 22.04, 24.04, 26.04 | 770 MB | 38,905 | 1,428,375 |
+| **Starter set** | **about 957 MB** | **185,068** | **2,532,149 — about 757 MB of PostgreSQL, indexes included** |
+
+(The Ubuntu archive holds every release, so its download is the same whichever
+releases are kept; only the three starter releases are stored. An advisory that
+OSV publishes in two archives — about 4,100 records in `SUSE` and `openSUSE` —
+is stored once per archive, with that archive's own entries.) That is about
+**300 bytes an entry**: budget roughly 0.5 GB for the three Ubuntu releases and
+under 0.3 GB for everything else, plus up to 770 MB of temporary space while
+Ubuntu downloads (the archive is deleted when it has been read; point `TMPDIR` at
+a larger volume if `/tmp` is small — a sync that finds too little free space
+says so and downloads nothing). The import of all eight took 5 to 6 minutes on
+one core with a reader that stayed under 480 MB of memory; a real download is
+bound by the network, which was not timed.
+
+`auto` mirrors Red Hat and SUSE as whole families (a Red Hat host is identified as
+`Red Hat` with no product line to narrow it by), which is most of the entries
+above; set `OSV_MIRROR_ECOSYSTEMS` yourself (`Red Hat:enterprise_linux:9`) to keep
+only the lines you run.
 
 ### What answers a scan
 
@@ -1923,6 +1957,16 @@ AlmaLinux, Red Hat and SUSE, apk for Alpine — against the advisory's ranges, s
 release. Findings from the mirror and from `api.osv.dev` carry the CVE named in
 the record's `upstream` and `related` lists as well as `aliases`; distribution
 records such as `DEBIAN-CVE-…` name their CVE only there.
+
+How far to trust the version comparison: the three orderings (`server/osvVersion.ts`)
+are ports of dpkg, rpm and apk-tools, and are held to what the reference tools
+say. dpkg's was compared with the real `dpkg --compare-versions` on 16,248 pairs of
+real Debian and Ubuntu versions with no disagreement, and rpm's against the real
+rpm 4.18.2. **apk's has no such check**: there was no apk binary to run, so it is
+held to apk-tools' published test vectors and to a Go port of its source, with one
+deliberate deviation — `1.0_rc1` sorts *below* `1.0`, where the reference
+machine, as read, ranks it above — and an Alpine fixed-in version is therefore the
+least-verified of the three.
 
 What the mirror does not cover: CentOS, Oracle Linux, Amazon Linux and Fedora
 (OSV does not publish them — see the next section), Ubuntu Pro / ESM streams

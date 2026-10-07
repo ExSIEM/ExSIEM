@@ -76,6 +76,68 @@ async function main(): Promise<void> {
     ok(cov.find((c) => c.ecosystem === "Ubuntu:22.04")?.answeredBy === "online" && /not finished its first sync/.test(cov.find((c) => c.ecosystem === "Ubuntu:22.04")?.reason ?? ""), "an archive that has not synced yet is answered online, and says so");
   }
 
+  console.log("1b. is the database READY");
+  {
+    const base = { enabled: true, offline: false, maxAgeHours: 72, importDir: "/var/lib/exsiem/osv-import", syncing: null as any };
+    const arch = (archive: string, prefixes: string[], over: Record<string, unknown> = {}) => ({
+      archive, prefixes, syncedAt: "2026-10-07T00:00:00.000Z", ageHours: 2, stale: false, mode: "full", advisories: 1, entries: 1, lastError: null, lastAttemptAt: null, ...over,
+    });
+    const ready = routes.mirrorReadiness({ ...base, prefixes: ["Debian", "Ubuntu:22.04"], archives: [arch("Debian", ["Debian"]), arch("Ubuntu", ["Ubuntu:22.04"])] });
+    ok(ready.status === "verified" && ready.ready === 2 && ready.expected === 2 && /Debian, Ubuntu/.test(ready.message), "every archive asked for, synced, current and covering what was asked: verified, and it names them");
+    const off = routes.mirrorReadiness({ ...base, enabled: false, prefixes: ["Debian"], archives: [] });
+    ok(off.status === "unverified" && /switched off/.test(off.message), "switched off is never 'ready' — and says every scan goes online");
+    const nothing = routes.mirrorReadiness({ ...base, prefixes: [], archives: [] });
+    ok(nothing.status === "unverified" && /Nothing is selected/.test(nothing.message) && /auto,starter/.test(nothing.message), "nothing selected reads as not ready and names the setting the installer writes");
+    const none = routes.mirrorReadiness({ ...base, prefixes: ["Debian", "Alpine"], archives: [] });
+    ok(none.status === "unverified" && none.ready === 0 && none.expected === 2, "before the first download completes: 0 of 2, unverified — not green");
+    const partial = routes.mirrorReadiness({ ...base, prefixes: ["Debian", "Alpine", "Ubuntu:22.04"], archives: [arch("Alpine", ["Alpine"])], syncing: { archive: "Debian", phase: "downloading", records: 0, since: "x" } });
+    ok(partial.status === "unverified" && partial.ready === 1 && /Downloading Debian \(downloading\)/.test(partial.message) && /1 of 3 archives ready/.test(partial.message), "mid-download: names what is arriving and how many are ready, and says the ready ones already answer");
+    const stale = routes.mirrorReadiness({ ...base, prefixes: ["Debian"], archives: [arch("Debian", ["Debian"], { stale: true, ageHours: 120 })] });
+    ok(stale.status !== "verified" && stale.ready === 0, "an archive past its freshness window is not ready");
+    const narrow = routes.mirrorReadiness({ ...base, prefixes: ["Ubuntu:22.04", "Ubuntu:24.04"], archives: [arch("Ubuntu", ["Ubuntu:22.04"])] });
+    ok(narrow.status !== "verified" && narrow.ready === 0, "an archive synced for one release is not ready for two");
+    const broad = routes.mirrorReadiness({ ...base, prefixes: ["Debian:12"], archives: [arch("Debian", ["Debian"])] });
+    ok(broad.status === "verified", "an archive synced for a whole family covers a release of it");
+    const importing = routes.mirrorReadiness({ ...base, offline: true, prefixes: ["Debian", "Alpine"], archives: [arch("Alpine", ["Alpine"])], syncing: { archive: "Debian", phase: "importing", records: 5, since: "x" } });
+    ok(/^Importing Debian \(importing\)/.test(importing.message) && !/Downloading/.test(importing.message), "offline, the archive comes from the import directory and the message says importing, not downloading");
+    const failed = routes.mirrorReadiness({ ...base, prefixes: ["Debian", "Alpine"], archives: [arch("Alpine", ["Alpine"]), arch("Debian", ["Debian"], { syncedAt: null, ageHours: null, lastError: "boom: no route to host" })] });
+    ok(failed.status === "attention" && /boom: no route to host/.test(failed.message) && /Sync now/.test(failed.message), "a failure with nothing downloaded needs attention, quotes the error and points at Sync now");
+    const failedOffline = routes.mirrorReadiness({ ...base, offline: true, prefixes: ["Debian"], archives: [arch("Debian", ["Debian"], { syncedAt: null, ageHours: null, lastError: "x" })] });
+    ok(failedOffline.status === "attention" && /\/var\/lib\/exsiem\/osv-import/.test(failedOffline.message), "offline, the remedy is the import directory, not a retry button");
+  }
+
+  console.log("1c. what the NVD store holds, said as the card says it");
+  {
+    const NOW = new Date("2026-10-07T12:00:00Z");
+    const H = 3_600_000;
+    const nvd = (over: Record<string, any> = {}, totals: Record<string, any> = {}): any => ({
+      enabled: true, ttlHours: 24, refreshMaxProducts: 40, offline: false, products: [], missing: [],
+      totals: { curated: 61, cached: 61, missing: 0, stale: 0, cveCount: 9000, oldestAsOf: NOW.getTime() - 5 * H, newestAsOf: NOW.getTime() - 1 * H, ...totals },
+      ...over,
+    });
+    const full = routes.softwareDataStatus(nvd(), true, NOW);
+    ok(!full.attention && /All 61 products held; the oldest was read 5 h ago/.test(full.message), `a full, fresh store says so with its age (${full.message})`);
+    const partial = routes.softwareDataStatus(nvd({}, { cached: 12, missing: 49, oldestAsOf: NOW.getTime() - 2 * H, newestAsOf: NOW.getTime() - 30 * 60_000 }), true, NOW);
+    ok(!partial.attention && /12 of 61 products downloaded so far/.test(partial.message) && /follow in the background/.test(partial.message), `a store still filling is not an alarm (${partial.message})`);
+    const empty = routes.softwareDataStatus(nvd({}, { cached: 0, missing: 61, oldestAsOf: null, newestAsOf: null }), true, NOW);
+    ok(!empty.attention && /five minutes after the manager starts/.test(empty.message), "an empty, connected store says when the background fill begins");
+    const emptyOffline = routes.softwareDataStatus(nvd({ offline: true }, { cached: 0, missing: 61, oldestAsOf: null, newestAsOf: null }), true, NOW);
+    ok(emptyOffline.attention && /tools\/nvd-store\.ts/.test(emptyOffline.message) && /not assessed/.test(emptyOffline.message), "empty and offline needs attention and names the import tool, not a retry");
+    const partialOffline = routes.softwareDataStatus(nvd({ offline: true }, { cached: 20, missing: 41 }), true, NOW);
+    ok(partialOffline.attention && /offline/.test(partialOffline.message), "partial and offline needs attention");
+    const stale = routes.softwareDataStatus(nvd({}, { stale: 7 }), true, NOW);
+    ok(!stale.attention && /7 older than the 24 h refresh window/.test(stale.message) && /refresh in the background/.test(stale.message), "stale rows on a connected manager refresh themselves: no alarm");
+    const staleOffline = routes.softwareDataStatus(nvd({ offline: true }, { stale: 7 }), true, NOW);
+    ok(staleOffline.attention && /served as stale and labelled so/.test(staleOffline.message), "stale rows offline are served labelled, and flagged");
+    const broken = routes.softwareDataStatus(nvd({ error: "connection refused" }), true, NOW);
+    ok(broken.attention && /connection refused/.test(broken.message), "a store that could not be read says why (not 'nothing is stored')");
+    const storeOff = routes.softwareDataStatus(nvd({ enabled: false }), true, NOW);
+    ok(!storeOff.attention && /NVD_STORE_ENABLED=false/.test(storeOff.message), "a switched-off store names its switch");
+    const matchOff = routes.softwareDataStatus(nvd(), false, NOW);
+    ok(!matchOff.attention && /NVD_MATCHING_ENABLED=false/.test(matchOff.message), "switched-off matching names its switch, and wins over the store");
+    ok(full.newestAsOf === new Date(NOW.getTime() - H).toISOString() && full.oldestAsOf === new Date(NOW.getTime() - 5 * H).toISOString(), "the times are ISO strings the card can format");
+  }
+
   console.log("2. the routes over HTTP");
   const S = randomUUID().slice(0, 8);
   const tenant = randomUUID();
@@ -119,6 +181,8 @@ async function main(): Promise<void> {
     ok(mine?.advisories === 7 && mine?.entries === 19 && mine?.mode === "full" && mine?.ageHours === 1 && mine?.stale === false, "a stored archive row is reported with its counts, mode and age");
     ok(got.body.enabled === false && got.body.offline === true, "it reports that the mirror is switched off and the manager offline, as configured here");
     ok(!/postgres:\/\/|password|secret|DATABASE_URL/i.test(got.text), "the response contains no connection string or secret");
+    ok(got.body.readiness && ["verified", "unverified", "attention"].includes(got.body.readiness.status) && typeof got.body.readiness.message === "string", "the status carries the readiness verdict the setup checklist shows");
+    ok(got.body.software && typeof got.body.software.message === "string" && typeof got.body.software.attention === "boolean" && typeof got.body.software.curated === "number", "…and the state of the NVD store, the other half of the data");
     ok((await call("POST", "/api/vulnerabilities/mirror/sync")).status === 403, "an analyst cannot start a sync");
     as(admin);
     const started = await call("POST", "/api/vulnerabilities/mirror/sync");
@@ -146,8 +210,9 @@ async function main(): Promise<void> {
     const idx = read("server/index.ts");
     ok(/registerOsvMirrorRoutes\(app\)/.test(idx), "the routes are registered at boot");
     ok(/ensureOsvMirrorSchema\(\)\.catch/.test(idx), "the tables are ensured at boot, so a worker that restarts first still has them");
-    ok(/onBecomeLeader\(\(\) => \{ stopOsvMirrorScheduler = startOsvMirrorScheduler\(\); \}\)/.test(idx), "the scheduler starts only on the cluster leader");
-    ok(/onLoseLeader\(\(\) => \{ stopOsvMirrorScheduler\?\.\(\); stopOsvMirrorScheduler = null; \}\)/.test(idx), "and stops when this node loses leadership, so a demoted node stops downloading");
+    ok(/onBecomeLeader\(\(\) => \{ stopVulnerabilityData = startVulnerabilityDataScheduler\(\); \}\)/.test(idx), "the vulnerability-data scheduler (OSV mirror and NVD store) starts only on the cluster leader");
+    ok(/onLoseLeader\(\(\) => \{ stopVulnerabilityData\?\.\(\); stopVulnerabilityData = null; \}\)/.test(idx), "and stops when this node loses leadership, so a demoted node stops downloading");
+    ok(!/startOsvMirrorScheduler\(/.test(idx), "index.ts does not start the OSV scheduler on its own — that would run it twice");
   }
 }
 

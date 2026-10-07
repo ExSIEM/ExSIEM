@@ -902,8 +902,12 @@ jobs:
         run: npx tsx tests/zip-archive-reader.test.ts
       - name: Local OSV mirror — which ecosystems are kept, and which scans the mirror may answer
         run: npx tsx tests/osv-mirror-config.test.ts
+      - name: OSV version ordering — dpkg, rpm and apk versions order as the reference tools do, and OSV ranges are walked locally
+        run: npx tsx tests/osv-version.test.ts
       - name: Vulnerability data card (what the manager holds, how old, who answers which host, admin-only Sync now)
         run: npx tsx tests/vulnerability-data-card.test.ts
+      - name: Local OSV mirror — an install fetches the starter set by default (installer .env, both Compose stacks, images, Helm), the code stays lean, the CI smoke stays small
+        run: npx tsx tests/osv-mirror-install-defaults.test.ts
       - name: Dependency + Windows-update scanning (SCA lockfiles, ecosystem grouping)
         run: npx tsx tests/dep-scan.test.ts
       - name: Agent package inventory (dpkg source packages and status, rpm epoch, apk, CRLF-safe Get-Package)
@@ -3324,6 +3328,8 @@ jobs:
         run: npx tsx tests/osv-mirror-lookup.test.ts
       - name: Local OSV mirror — the status and sync routes are role-gated, and the scheduler runs on the cluster leader only
         run: npx tsx tests/osv-mirror-routes.test.ts
+      - name: Vulnerability data scheduler — the OSV mirror and the NVD refresher are actually started, on the leader, once
+        run: npx tsx tests/vulnerability-data-scheduler.test.ts
       # Three SLA clocks for one incident (offense page 8/24/72h, cases the tenant policy), and a manual case got none.
       - name: One SLA policy — a new case gets a deadline from it, and offenses carry theirs from the same source
         run: npx tsx tests/one-sla-policy.test.ts
@@ -3622,6 +3628,12 @@ jobs:
           ENVEOF
           echo "SESSION_SECRET=$(openssl rand -hex 48)" >> .env
           echo "FIELD_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
+          # The stack's default fetches the vulnerability starter set (about 1 GB) as soon
+          # as it is up. That is what an install should do, and not what a smoke job
+          # that is torn down in two minutes should spend a runner's disk and a
+          # third party's bandwidth proving; tests/osv-mirror-install-defaults.test.ts
+          # pins the default itself.
+          echo "OSV_MIRROR_ENABLED=false" >> .env
 
           # The migration service is the gate: the app service declares
           # `depends_on: migrate: service_completed_successfully`.

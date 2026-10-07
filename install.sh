@@ -2712,6 +2712,7 @@ create_env_config() {
 
     local session_secret field_enc_key cpu_count db_pool_max install_id cold_master_key
     local public_base_url _public_base_url_block _detected_host _url_scheme
+    local existing_osv_ecosystems existing_osv_enabled _vuln_data_block
     local existing_host="" existing_hops="" _listener_block _host_value _hops_value
 
     # On reinstall: preserve SESSION_SECRET, FIELD_ENCRYPTION_KEY,
@@ -2730,6 +2731,11 @@ create_env_config() {
         # It was named in the warning below as a thing the operator must
         # re-add by hand — which is the same as saying nobody did.
         public_base_url=$(grep '^PUBLIC_BASE_URL='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        # What the operator chose to mirror (or to switch off) outlives a re-run:
+        # the block below writes the starter default only where they chose nothing.
+        # Trimmed at the ends only: "Rocky Linux:9" has a space that is the name.
+        existing_osv_ecosystems=$(grep '^OSV_MIRROR_ECOSYSTEMS=' "$INSTALL_DIR/.env" | cut -d= -f2- | head -1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        existing_osv_enabled=$(grep '^OSV_MIRROR_ENABLED='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1 | tr -d '[:space:]')
         existing_cluster_key=$(grep '^CLUSTER_KEY='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         # Where the app listens and how many proxy hops it trusts are operator
         # decisions once made (a manager that must stay on 0.0.0.0 for its
@@ -2868,6 +2874,28 @@ PUBLIC_BASE_URL=${public_base_url}"
 # PUBLIC_BASE_URL=${_url_scheme}://${_detected_host}"
     fi
 
+    # ── The vulnerability database ────────────────────────────────────────────
+    #
+    # A fresh install starts fetching the "starter" set — the supported releases
+    # of the mainstream distributions, about a gigabyte, mostly Ubuntu — as soon
+    # as the manager is up, so Linux detection is READY when the first agent
+    # registers instead of beginning a download then. "auto" keeps adding whatever
+    # the fleet's own hosts run. The code's own default is the lean "auto": it is
+    # the INSTALL that opts in, and an operator's earlier value is kept.
+    _vuln_data_block="# ── Vulnerability database ────────────────────────────────────────────────────
+# Linux package scans are answered from OSV advisories kept in this manager's own
+# database. auto,starter downloads the supported releases of the mainstream
+# distributions in the background after first start (about 1 GB; progress is on
+# the Vulnerability Overview) and adds whatever releases your hosts run. \"auto\"
+# alone downloads only for releases your registered hosts run. With --offline
+# nothing is fetched: put the OSV archives in /var/lib/exsiem/osv-import.
+# docs/CONFIGURATION.md → \"The local vulnerability data mirror\" has the sizes.
+OSV_MIRROR_ECOSYSTEMS=${existing_osv_ecosystems:-auto,starter}"
+    if [[ "${existing_osv_enabled:-}" == "false" ]]; then
+        _vuln_data_block="${_vuln_data_block}
+OSV_MIRROR_ENABLED=false"
+    fi
+
     case "$DEPLOY_MODE" in
 
         # ── Standalone ──────────────────────────────────────────────────────
@@ -2898,6 +2926,8 @@ CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 
 ${_listener_block}
+
+${_vuln_data_block}
 
 # ── Backups ───────────────────────────────────────────────────────────────────
 # Directory the in-app backup API writes to. Defaults to /var/lib/exsiem/backups
@@ -3044,6 +3074,8 @@ CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 
 ${_listener_block}
+
+${_vuln_data_block}
 
 CLUSTER_KEY=${CLUSTER_KEY}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
@@ -4160,6 +4192,13 @@ setup_backup() {
     chown "$SERVICE_USER":"$SERVICE_USER" "$_runtime_backup_dir"
     chmod 750 "$_runtime_backup_dir"
 
+    # Where an air-gapped manager is fed OSV archives (OSV_MIRROR_IMPORT_DIR's
+    # default). Created for the service user so dropping a zip in is all it takes.
+    local _osv_import_dir="/var/lib/exsiem/osv-import"
+    mkdir -p "$_osv_import_dir"
+    chown "$SERVICE_USER":"$SERVICE_USER" "$_osv_import_dir"
+    chmod 750 "$_osv_import_dir"
+
     # Update/rollback snapshots live in a ROOT-ONLY dir, deliberately separate
     # from the service-user-writable "${INSTALL_DIR}-backups" above.
     #
@@ -5211,6 +5250,23 @@ display_summary() {
     echo -e "  in production, with no license key required."
     echo -e "  You never need a key. The only optional key is a short-lived"
     echo -e "  support-access grant, if you ever ask us to look at your install."
+    echo ""
+
+    echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${BOLD}  Vulnerability database${NC}"
+    echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    if grep -q '^OSV_MIRROR_ENABLED=false' "$INSTALL_DIR/.env" 2>/dev/null; then
+        echo "  Switched off (OSV_MIRROR_ENABLED=false): Linux scans ask api.osv.dev one package at a time."
+    elif [[ "$OFFLINE_MODE" == "true" ]]; then
+        echo "  Offline install: nothing is downloaded. Copy the OSV archives into"
+        echo "  /var/lib/exsiem/osv-import; the manager reads them within about 15 minutes —"
+        echo "  see docs/CONFIGURATION.md, \"The local vulnerability data mirror\"."
+    else
+        echo "  Downloading in the background (about 1 GB, the small distributions first)."
+        echo "  Linux detection answers locally as each distribution finishes; progress is on"
+        echo "  Vulnerabilities → Overview, in the \"Vulnerability data\" card."
+    fi
     echo ""
 
     echo -e "${BOLD}Next steps:${NC}"

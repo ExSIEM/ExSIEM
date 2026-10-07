@@ -115,7 +115,7 @@ import { registerOffenseLogLinkRoutes } from "./offenseLogLinkRoutes";
 import { registerUserNotificationRoutes, ensureUserNotificationsSchema } from "./userNotifications";
 import { registerOsvMirrorRoutes } from "./osvMirrorRoutes";
 import { ensureOsvMirrorSchema } from "./osvMirrorStore";
-import { startOsvMirrorScheduler } from "./osvMirrorSync";
+import { startVulnerabilityDataScheduler } from "./vulnerabilityDataScheduler";
 import { registerBreachCalculatorRoutes } from "./breachCalculator";
 import { registerHuntWorkbenchRoutes } from "./huntWorkbenchRoutes";
 import { registerSOCGamificationRoutes } from "./socGamificationRoutes";
@@ -205,7 +205,7 @@ process.on('uncaughtException', (err: Error) => {
 // Module-scoped so stopSingletonEngines() can clear it when this node loses
 // leadership — the sweep runs setInterval, not a self-contained engine module.
 // Stop handle for the leader-only OSV mirror sync scheduler (onBecomeLeader block).
-let stopOsvMirrorScheduler: (() => void) | null = null;
+let stopVulnerabilityData: (() => void) | null = null;
 let _agentSweepTimer: NodeJS.Timeout | null = null;
 function stopAgentHealthSweep(): void {
   if (_agentSweepTimer) { clearInterval(_agentSweepTimer); _agentSweepTimer = null; }
@@ -1258,11 +1258,12 @@ async function startServer(): Promise<void> {
       // singleton — one node advances nextScheduledRun + emails, never per-node.
       onBecomeLeader(() => { initComplianceReportScheduler().catch((err: any) => startLog.warn(`[Compliance Scheduler] Init skipped: ${err?.message ?? String(err)}`)); });
       onLoseLeader(() => stopComplianceReportScheduler());
-      // The local OSV mirror's sync (server/osvMirrorSync.ts): a cluster singleton —
-      // one node downloads and ingests, the rest read what it wrote. Quiet when no
-      // archive is due; a manager with no Linux hosts downloads nothing.
-      onBecomeLeader(() => { stopOsvMirrorScheduler = startOsvMirrorScheduler(); });
-      onLoseLeader(() => { stopOsvMirrorScheduler?.(); stopOsvMirrorScheduler = null; });
+      // The vulnerability data (server/vulnerabilityDataScheduler.ts): the OSV mirror's
+      // sync and the NVD product store's refresh — a cluster singleton, one node
+      // downloads and ingests, the rest read what it wrote. An install's starter set
+      // starts downloading here; quiet when nothing is due.
+      onBecomeLeader(() => { stopVulnerabilityData = startVulnerabilityDataScheduler(); });
+      onLoseLeader(() => { stopVulnerabilityData?.(); stopVulnerabilityData = null; });
       // Same singleton requirement: persistSystemMetrics appends per-tenant
       // system_metrics / system_health_metrics rows (no upsert), so it must run on
       // exactly one node, not every node's worker-1.

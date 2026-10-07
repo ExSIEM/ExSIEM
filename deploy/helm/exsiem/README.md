@@ -159,6 +159,7 @@ Two things read it and neither may be left to guess:
 | `config.ingestQueueMode` | `""` | `INGEST_QUEUE_MODE`: `pg` for the durable multi-pod queue. |
 | `config.ingestSpoolEnabled` | `true` | `INGEST_SPOOL_ENABLED`. |
 | `config.offline` | `false` | `EXSIEM_OFFLINE=true` for air-gapped clusters. |
+| `config.osvMirrorEcosystems` | `auto,starter` | `OSV_MIRROR_ECOSYSTEMS`: what the local vulnerability mirror keeps. The default downloads the starter set (about 1 GB, mostly Ubuntu) in the background once the leader pod is up and adds the releases the fleet runs; `auto` alone downloads only those. Needs room on the data volume (see `persistence.size`) — the advisories themselves live in PostgreSQL, the download is staged in the pod's temp directory (`TMPDIR`). Air-gapped (`config.offline`): copy the OSV `.zip` archives into `<persistence.mountPath>/osv-import` (`OSV_MIRROR_IMPORT_DIR`). |
 | `config.extra` | `{}` | Further plain env vars. Never a secret. |
 | `clickhouse.enabled` / `.url` / `.user` / `.database` / `.password` | `false` / … | `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_DB`; the password goes to the Secret. |
 | `ingest.syslog.enabled` / `.udpPort` / `.tcpPort` | `true` / `5514` / `5514` | `SYSLOG_ENABLED`, `SYSLOG_PORT`, `SYSLOG_TCP_PORT`. |

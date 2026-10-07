@@ -183,30 +183,33 @@ export function ensureOsvMirrorSchema(): Promise<void> {
     _ready = withStartupDdlLock(async () => {
       await db.execute(sql`
         CREATE TABLE IF NOT EXISTS osv_mirror_advisories (
-          id           text PRIMARY KEY,
+          id           text NOT NULL,
           archive      text NOT NULL,
           modified     timestamp NOT NULL,
           summary      text,
           details      text,
           cve_ids      text[] NOT NULL DEFAULT '{}'::text[],
           severity     jsonb,
-          db_severity  text
+          db_severity  text,
+          CONSTRAINT osv_mirror_advisories_archive_id_pk PRIMARY KEY (archive, id)
         )
       `);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS osv_mirror_advisories_archive_modified_idx ON osv_mirror_advisories (archive, modified)`);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS osv_mirror_advisories_id_idx ON osv_mirror_advisories (id)`);
       await db.execute(sql`
         CREATE TABLE IF NOT EXISTS osv_mirror_affected (
           id            bigserial PRIMARY KEY,
+          archive       text NOT NULL,
           advisory_id   text NOT NULL,
           ecosystem     text NOT NULL,
           package_name  text NOT NULL,
           ranges        jsonb NOT NULL,
           versions      jsonb,
-          CONSTRAINT osv_mirror_affected_advisory_id_osv_mirror_advisories_id_fk FOREIGN KEY (advisory_id) REFERENCES osv_mirror_advisories(id) ON DELETE CASCADE
+          CONSTRAINT osv_mirror_affected_advisory_fk FOREIGN KEY (archive, advisory_id) REFERENCES osv_mirror_advisories(archive, id) ON DELETE CASCADE
         )
       `);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS osv_mirror_affected_pkg_idx ON osv_mirror_affected (package_name, ecosystem)`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS osv_mirror_affected_advisory_idx ON osv_mirror_affected (advisory_id)`);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS osv_mirror_affected_advisory_idx ON osv_mirror_affected (archive, advisory_id)`);
       await db.execute(sql`
         CREATE TABLE IF NOT EXISTS osv_mirror_state (
           archive             text PRIMARY KEY,
@@ -242,10 +245,13 @@ export interface BatchResult { advisories: number; affected: number; deleted: nu
  * record disappears here too); `deleteIds` are removed outright. One transaction:
  * a reader never sees an advisory without its entries.
  */
-export async function applyAdvisoryBatch(upserts: readonly TrimmedAdvisory[], deleteIds: readonly string[]): Promise<BatchResult> {
+export async function applyAdvisoryBatch(archive: string, upserts: readonly TrimmedAdvisory[], deleteIds: readonly string[]): Promise<BatchResult> {
   await ensureOsvMirrorSchema();
   const byId = new Map<string, TrimmedAdvisory>();
-  for (const a of upserts) byId.set(a.id, a);
+  for (const a of upserts) {
+    if (a.archive !== archive) throw new Error(`advisory ${a.id} belongs to archive ${a.archive}, not ${archive}`);
+    byId.set(a.id, a);
+  }
   const deletes = new Set(deleteIds);
   for (const id of byId.keys()) deletes.delete(id);
   const touched = [...byId.keys(), ...deletes];
@@ -258,13 +264,14 @@ export async function applyAdvisoryBatch(upserts: readonly TrimmedAdvisory[], de
   const affectedRows: Array<Record<string, unknown>> = [];
   for (const a of byId.values()) {
     for (const e of a.affected) {
-      affectedRows.push({ advisory_id: a.id, ecosystem: e.ecosystem, package_name: e.packageName, ranges: e.ranges, versions: e.versions });
+      affectedRows.push({ archive: a.archive, advisory_id: a.id, ecosystem: e.ecosystem, package_name: e.packageName, ranges: e.ranges, versions: e.versions });
     }
   }
 
   await db.transaction(async (tx: typeof db) => {
-    // ON DELETE CASCADE takes the old entries with the advisory.
-    await tx.execute(sql`DELETE FROM osv_mirror_advisories WHERE id = ANY(ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(touched)}::jsonb)))`);
+    // Only THIS archive's copy: another archive may hold the same record under the same
+    // id with entries of its own. ON DELETE CASCADE takes the old entries with the advisory.
+    await tx.execute(sql`DELETE FROM osv_mirror_advisories WHERE archive = ${archive} AND id = ANY(ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(touched)}::jsonb)))`);
     if (advisoryRows.length > 0) {
       await tx.execute(sql`
         INSERT INTO osv_mirror_advisories (id, archive, modified, summary, details, cve_ids, severity, db_severity)
@@ -276,10 +283,10 @@ export async function applyAdvisoryBatch(upserts: readonly TrimmedAdvisory[], de
     }
     for (let i = 0; i < affectedRows.length; i += AFFECTED_ROWS_PER_STATEMENT) {
       await tx.execute(sql`
-        INSERT INTO osv_mirror_affected (advisory_id, ecosystem, package_name, ranges, versions)
-        SELECT x.advisory_id, x.ecosystem, x.package_name, x.ranges, x.versions
+        INSERT INTO osv_mirror_affected (archive, advisory_id, ecosystem, package_name, ranges, versions)
+        SELECT x.archive, x.advisory_id, x.ecosystem, x.package_name, x.ranges, x.versions
         FROM jsonb_to_recordset(${JSON.stringify(affectedRows.slice(i, i + AFFECTED_ROWS_PER_STATEMENT))}::jsonb)
-          AS x(advisory_id text, ecosystem text, package_name text, ranges jsonb, versions jsonb)
+          AS x(archive text, advisory_id text, ecosystem text, package_name text, ranges jsonb, versions jsonb)
       `);
     }
   });
@@ -295,7 +302,7 @@ export async function pruneArchive(archive: string, prefixes: readonly string[])
   const keep = JSON.stringify(prefixes);
   await db.execute(sql`
     DELETE FROM osv_mirror_affected a
-    WHERE a.advisory_id IN (SELECT id FROM osv_mirror_advisories WHERE archive = ${archive})
+    WHERE a.archive = ${archive}
       AND NOT EXISTS (
         SELECT 1 FROM jsonb_array_elements_text(${keep}::jsonb) p(v)
         WHERE lower(a.ecosystem) = lower(p.v)
@@ -305,7 +312,7 @@ export async function pruneArchive(archive: string, prefixes: readonly string[])
   const gone: any = await db.execute(sql`
     DELETE FROM osv_mirror_advisories adv
     WHERE adv.archive = ${archive}
-      AND NOT EXISTS (SELECT 1 FROM osv_mirror_affected a WHERE a.advisory_id = adv.id)
+      AND NOT EXISTS (SELECT 1 FROM osv_mirror_affected a WHERE a.archive = adv.archive AND a.advisory_id = adv.id)
     RETURNING adv.id
   `);
   return gone.rows?.length ?? 0;
@@ -387,7 +394,7 @@ export async function recountArchive(archive: string): Promise<{ advisories: num
   await ensureOsvMirrorSchema();
   const res: any = await db.execute(sql`
     SELECT (SELECT count(*) FROM osv_mirror_advisories WHERE archive = ${archive})::int AS advisories,
-           (SELECT count(*) FROM osv_mirror_affected a JOIN osv_mirror_advisories adv ON adv.id = a.advisory_id WHERE adv.archive = ${archive})::int AS affected
+           (SELECT count(*) FROM osv_mirror_affected WHERE archive = ${archive})::int AS affected
   `);
   const row = res.rows?.[0] ?? {};
   const counts = { advisories: Number(row.advisories ?? 0), affected: Number(row.affected ?? 0) };
@@ -397,7 +404,7 @@ export async function recountArchive(archive: string): Promise<{ advisories: num
 
 // ── Reads ──────────────────────────────────────────────────────────────────────
 
-export interface AffectedRow { advisoryId: string; ecosystem: string; packageName: string; ranges: unknown; versions: unknown }
+export interface AffectedRow { archive: string; advisoryId: string; ecosystem: string; packageName: string; ranges: unknown; versions: unknown }
 export interface AdvisoryRow { id: string; summary: string | null; details: string | null; cveIds: string[]; severity: unknown; dbSeverity: string | null }
 
 /**
@@ -415,13 +422,13 @@ export async function readAffected(names: readonly string[], ecosystem: string):
   const CHUNK = 1_000;
   for (let i = 0; i < names.length; i += CHUNK) {
     const res: any = await db.execute(sql`
-      SELECT advisory_id, ecosystem, package_name, ranges, versions
+      SELECT archive, advisory_id, ecosystem, package_name, ranges, versions
       FROM osv_mirror_affected
       WHERE package_name = ANY(ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(names.slice(i, i + CHUNK))}::jsonb)))
         AND (lower(ecosystem) = lower(${ecosystem}) OR left(lower(ecosystem), length(${ecosystem}) + 1) = lower(${ecosystem}) || ':')
     `);
     for (const r of res.rows ?? []) {
-      out.push({ advisoryId: String(r.advisory_id), ecosystem: String(r.ecosystem), packageName: String(r.package_name), ranges: r.ranges, versions: r.versions });
+      out.push({ archive: String(r.archive), advisoryId: String(r.advisory_id), ecosystem: String(r.ecosystem), packageName: String(r.package_name), ranges: r.ranges, versions: r.versions });
     }
   }
   return out;
@@ -433,7 +440,7 @@ export async function readAdvisories(ids: readonly string[]): Promise<AdvisoryRo
   const CHUNK = 1_000;
   for (let i = 0; i < ids.length; i += CHUNK) {
     const res: any = await db.execute(sql`
-      SELECT id, summary, details, cve_ids, severity, db_severity
+      SELECT DISTINCT ON (id) id, summary, details, cve_ids, severity, db_severity
       FROM osv_mirror_advisories
       WHERE id = ANY(ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(ids.slice(i, i + CHUNK))}::jsonb)))
     `);

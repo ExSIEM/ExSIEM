@@ -53,7 +53,7 @@ import {
   type MirrorStateRow, type TrimmedAdvisory,
 } from "./osvMirrorStore";
 import {
-  archiveForEcosystem, effectivePrefixes, matchesAnyPrefix, readOsvMirrorConfig, type OsvMirrorConfig,
+  archiveForEcosystem, effectivePrefixes, FIRST_TICK_MS, matchesAnyPrefix, orderArchives, readOsvMirrorConfig, RETRY_BACKOFF_MS, type OsvMirrorConfig,
 } from "./osvMirrorConfig";
 import { clearMirrorStateMemo } from "./osvMirrorLookup";
 import { mapOsToEcosystem } from "./vulnScanner";
@@ -70,29 +70,6 @@ const DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
 const DOWNLOAD_MAX_BYTES = 6 * 1024 * 1024 * 1024;
 const BATCH_ADVISORIES = 300;
 const SCHEDULER_TICK_MS = 15 * 60_000;
-/**
- * After a failed attempt an archive is left alone this long (a manual sync ignores
- * it). Without it a first sync that keeps failing — no route out yet, a full disk —
- * would start a fresh download of the 770 MB Ubuntu archive on every 15-minute tick.
- */
-export const RETRY_BACKOFF_MS = 30 * 60_000;
-/** The scheduler's first look, after boot: the starter set starts downloading at once, not on the next quarter-hour. */
-export const FIRST_TICK_MS = 45_000;
-
-/**
- * Smallest archives first. The starter set is about a gigabyte and Ubuntu is most
- * of it; downloading the small ones first means detection is answering for
- * Debian, Alpine and the RPM families within a minute or two while Ubuntu is
- * still arriving. Hosts the fleet actually runs jump the queue.
- */
-const ARCHIVE_WEIGHT: Record<string, number> = {
-  alpine: 1, "rocky linux": 2, almalinux: 3, opensuse: 4, suse: 5, "red hat": 6, debian: 7, ubuntu: 9,
-};
-export function orderArchives(archives: readonly string[], fleetArchives: ReadonlySet<string>): string[] {
-  const weight = (a: string) => ARCHIVE_WEIGHT[a.toLowerCase()] ?? 5;
-  const fleet = (a: string) => (fleetArchives.has(a.toLowerCase()) ? 0 : 1);
-  return [...archives].sort((x, y) => fleet(x) - fleet(y) || weight(x) - weight(y) || x.localeCompare(y));
-}
 
 export type SyncMode = "full" | "delta" | "import";
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
@@ -201,7 +178,7 @@ class Ingestor {
 
   async flush(): Promise<void> {
     if (this.upserts.length === 0 && this.deletes.length === 0) return;
-    const r = await applyAdvisoryBatch(this.upserts, this.deletes);
+    const r = await applyAdvisoryBatch(this.archive, this.upserts, this.deletes);
     this.stored += r.advisories;
     this.removed += r.deleted;
     this.upserts = [];
@@ -419,23 +396,49 @@ export async function syncArchive(
 // ── Import directory ───────────────────────────────────────────────────────────
 
 /** The archive an OSV zip belongs to: the most common ecosystem base across a sample of its records. */
-async function inferArchive(zip: ZipArchive): Promise<string | null> {
-  const votes = new Map<string, number>();
-  let looked = 0;
-  for (const entry of zip.entries) {
-    if (!entry.name.toLowerCase().endsWith(".json")) continue;
-    if (looked++ >= 200) break;
+/** How many records are read to decide which bucket a file is: spread over the whole archive, not its first entries. */
+const INFER_SAMPLE = 400;
+
+/**
+ * Which OSV bucket a zip is. Nothing inside a file names it, and the bucket is the
+ * unit of sync state, so this has to be decided from the records — and the obvious
+ * way (the ecosystem most entries carry) is wrong on real data: OSV's `openSUSE`
+ * bucket holds 14,703 records that all carry `openSUSE:*` entries, 4,104 of which
+ * ALSO carry `SUSE:*` entries (and the `SUSE` bucket holds those same 4,104), and a
+ * count over the first entries sorts the shared advisories first, so the openSUSE
+ * file read as `SUSE`. It was then stamped as the SUSE archive's sync, and every tick
+ * the two files would have displaced each other's state. What identifies a bucket is
+ * the archive that is in (nearly) EVERY record: counted per record, over a sample
+ * spread across the whole file. Two archives present in every sampled record is the
+ * one case content cannot settle; there the file's own name (`openSUSE.zip`) does,
+ * and without it the file is refused with the reason instead of guessed at.
+ */
+export async function inferArchive(zip: ZipArchive, fileName = ""): Promise<{ archive: string } | { error: string }> {
+  const none = { error: "no OSV advisory records found in this file" };
+  const jsons = zip.entries.filter((e) => e.name.toLowerCase().endsWith(".json"));
+  if (jsons.length === 0) return none;
+  const stride = Math.max(1, Math.ceil(jsons.length / INFER_SAMPLE));
+  const records = new Map<string, number>();
+  for (let i = 0; i < jsons.length; i += stride) {
     let rec: any;
-    try { rec = JSON.parse((await zip.read(entry)).toString("utf8")); } catch { continue; }
+    try { rec = JSON.parse((await zip.read(jsons[i])).toString("utf8")); } catch { continue; }
+    const here = new Set<string>();
     for (const a of Array.isArray(rec?.affected) ? rec.affected : []) {
       const eco = typeof a?.package?.ecosystem === "string" ? archiveForEcosystem(a.package.ecosystem) : "";
-      if (eco) votes.set(eco, (votes.get(eco) ?? 0) + 1);
+      if (eco) here.add(eco);
     }
+    for (const eco of here) records.set(eco, (records.get(eco) ?? 0) + 1);
   }
-  let best: string | null = null;
-  let bestN = 0;
-  for (const [k, n] of votes) if (n > bestN) { best = k; bestN = n; }
-  return best;
+  if (records.size === 0) return none;
+  const ranked = [...records].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]));
+  const top = ranked[0][1];
+  const tied = ranked.filter(([, n]) => n === top).map(([k]) => k);
+  if (tied.length === 1) return { archive: tied[0] };
+  const stem = fileName.replace(/\.zip$/i, "").replace(/[_-]+/g, " ").trim().toLowerCase();
+  const named = tied.find((k) => k.toLowerCase() === stem);
+  return named
+    ? { archive: named }
+    : { error: `this file holds ${tied.join(" and ")} records in equal measure; name it after the archive it came from (${tied[0]}.zip) so it is attributed correctly` };
 }
 
 export async function importDirectory(cfg: OsvMirrorConfig, prefixes: string[], now: Date): Promise<ArchiveReport[]> {
@@ -455,8 +458,9 @@ export async function importDirectory(cfg: OsvMirrorConfig, prefixes: string[], 
     let zip: ZipArchive | null = null;
     try {
       zip = await openZip(path);
-      const archive = await inferArchive(zip);
-      if (!archive) { reports.push({ archive: name, outcome: "failed", detail: "no OSV advisory records found in this file" }); continue; }
+      const inferred = await inferArchive(zip, name);
+      if ("error" in inferred) { reports.push({ archive: name, outcome: "failed", detail: inferred.error }); continue; }
+      const archive = inferred.archive;
       const mine = prefixes.filter((p) => archiveForEcosystem(p).toLowerCase() === archive.toLowerCase());
       if (mine.length === 0) {
         reports.push({ archive, outcome: "skipped", detail: `${name}: no ${archive} ecosystem is mirrored (set OSV_MIRROR_ECOSYSTEMS, or register a host that runs it)` });

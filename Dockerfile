@@ -42,9 +42,10 @@ COPY VERSION ./VERSION
 # a backup is an entire tenant in one file and the spool holds events this node
 # has already ACKNOWLEDGED to their sender. deploy/Dockerfile does the same.
 RUN mkdir -p /var/log/exsiem /app/logs /app/.ingest-spool /app/.exsiem-state /app/data /app/uploads \
-             /var/lib/exsiem/backups /var/lib/exsiem/ingest-spool \
+             /var/lib/exsiem/backups /var/lib/exsiem/ingest-spool /var/lib/exsiem/osv-import \
     && chown -R node:node /app /var/log/exsiem /var/lib/exsiem \
-    && chmod 700 /var/lib/exsiem/backups /var/lib/exsiem/ingest-spool
+    && chmod 700 /var/lib/exsiem/backups /var/lib/exsiem/ingest-spool \
+    && chmod 750 /var/lib/exsiem/osv-import
 EXPOSE 5000 5514/udp 5514/tcp 2055/udp 4739/udp
 USER node
 ENTRYPOINT ["dumb-init", "--"]

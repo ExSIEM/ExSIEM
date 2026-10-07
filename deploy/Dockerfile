@@ -77,9 +77,10 @@ RUN chmod +x ./entrypoint.sh
 # writable layer, lost on every recreate (audit M-09). 0700: a backup is the
 # whole tenant and the spool holds acknowledged, not-yet-stored events.
 RUN mkdir -p /app/uploads /var/log /app/cold-storage /app/frozen-storage \
-             /var/lib/exsiem/backups /var/lib/exsiem/ingest-spool && \
+             /var/lib/exsiem/backups /var/lib/exsiem/ingest-spool /var/lib/exsiem/osv-import && \
     chown -R exsiem:exsiem /app /var/log /var/lib/exsiem && \
     chmod 700 /var/lib/exsiem/backups /var/lib/exsiem/ingest-spool && \
+    chmod 750 /var/lib/exsiem/osv-import && \
     chmod 700 /app/scripts/*.sh 2>/dev/null || true
 
 USER exsiem

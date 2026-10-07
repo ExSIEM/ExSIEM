@@ -35,6 +35,8 @@ data:
   {{- if .Values.config.offline }}
   EXSIEM_OFFLINE: "true"
   {{- end }}
+  OSV_MIRROR_ECOSYSTEMS: {{ .Values.config.osvMirrorEcosystems | quote }}
+  OSV_MIRROR_IMPORT_DIR: {{ printf "%s/osv-import" (include "exsiem.dataDir" .) | quote }}
   {{- /* Everything the app writes to disk lives on the data volume. */}}
   BACKUP_DIR: {{ printf "%s/backups" (include "exsiem.dataDir" .) | quote }}
   INGEST_SPOOL_DIR: {{ printf "%s/spool" (include "exsiem.dataDir" .) | quote }}

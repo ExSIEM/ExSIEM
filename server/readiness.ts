@@ -36,7 +36,7 @@ const log = createChildLogger("readiness");
 export type ReadinessStatus = "verified" | "unverified" | "attention";
 
 export interface ReadinessCondition {
-  key: "source" | "alerting" | "backup" | "admin_mfa" | "ai_model" | "team";
+  key: "source" | "alerting" | "backup" | "admin_mfa" | "ai_model" | "team" | "vuln_data";
   label: string;
   required: boolean;
   status: ReadinessStatus;
@@ -235,6 +235,27 @@ async function aiModelCondition(tenantId: string): Promise<ReadinessCondition> {
   }
 }
 
+/**
+ * The vulnerability database: is the manager READY to detect, not merely
+ * configured to? Optional, because a SIEM without vulnerability data is a SIEM —
+ * but "ready to detect vulnerabilities" is a thing an administrator asks of a
+ * fresh install, and the honest answer while the starter set downloads is "not
+ * yet, N of M archives are". The data is global (public advisories), so the
+ * answer is the same for every tenant.
+ */
+async function vulnDataCondition(): Promise<ReadinessCondition> {
+  const base = { key: "vuln_data" as const, label: "The vulnerability database is downloaded", required: false, href: "/vulnerability-overview" };
+  try {
+    const { describeMirror, mirrorReadiness } = await import("./osvMirrorRoutes");
+    const status = await describeMirror();
+    const r = mirrorReadiness(status);
+    return { ...base, status: r.status, verifiedAt: null, message: r.message, detail: { expected: r.expected, ready: r.ready } };
+  } catch (e: any) {
+    log.warn(`vuln_data condition failed: ${e?.message ?? String(e)}`);
+    return { ...base, status: "unverified", verifiedAt: null, message: `Could not read the vulnerability database state: ${e?.message ?? String(e)}`, detail: {} };
+  }
+}
+
 async function teamCondition(tenantId: string): Promise<ReadinessCondition> {
   const base = { key: "team" as const, label: "More than one person can sign in", required: false, href: "/users" };
   try {
@@ -257,6 +278,7 @@ export async function computeReadiness(tenantId: string, opts: { fresh?: boolean
     adminMfaCondition(tenantId),
     aiModelCondition(tenantId),
     teamCondition(tenantId),
+    vulnDataCondition(),
   ]);
   const required = conditions.filter((c) => c.required);
   const requiredVerified = required.filter((c) => c.status === "verified").length;

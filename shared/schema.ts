@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, jsonb, integer, bigint, bigserial, serial, decimal, boolean, real, index, uniqueIndex, customType } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, timestamp, jsonb, integer, bigint, bigserial, serial, decimal, boolean, real, index, uniqueIndex, customType, primaryKey, foreignKey } from "drizzle-orm/pg-core";
 
 // Postgres BYTEA column mapped to Node Buffer — used by the HLL distinct
 // rollup table. Lives at module top so the schema export below can reference
@@ -415,7 +415,7 @@ export type NvdProductCacheRow = typeof nvdProductCache.$inferSelect;
 // managed upgrade, with the same column, index and constraint names so db:push
 // has nothing to add or drop.
 export const osvMirrorAdvisories = pgTable("osv_mirror_advisories", {
-  id: text("id").primaryKey(),
+  id: text("id").notNull(),
   archive: text("archive").notNull(),
   modified: timestamp("modified").notNull(),
   summary: text("summary"),
@@ -424,19 +424,24 @@ export const osvMirrorAdvisories = pgTable("osv_mirror_advisories", {
   severity: jsonb("severity"),
   dbSeverity: text("db_severity"),
 }, (table) => [
+  // (archive, id), not id: OSV's SUSE and openSUSE buckets publish the same records.
+  primaryKey({ name: "osv_mirror_advisories_archive_id_pk", columns: [table.archive, table.id] }),
   index("osv_mirror_advisories_archive_modified_idx").on(table.archive, table.modified),
+  index("osv_mirror_advisories_id_idx").on(table.id),
 ]);
 
 export const osvMirrorAffected = pgTable("osv_mirror_affected", {
   id: bigserial("id", { mode: "number" }).primaryKey(),
-  advisoryId: text("advisory_id").notNull().references(() => osvMirrorAdvisories.id, { onDelete: "cascade" }),
+  archive: text("archive").notNull(),
+  advisoryId: text("advisory_id").notNull(),
   ecosystem: text("ecosystem").notNull(),
   packageName: text("package_name").notNull(),
   ranges: jsonb("ranges").notNull(),
   versions: jsonb("versions"),
 }, (table) => [
+  foreignKey({ name: "osv_mirror_affected_advisory_fk", columns: [table.archive, table.advisoryId], foreignColumns: [osvMirrorAdvisories.archive, osvMirrorAdvisories.id] }).onDelete("cascade"),
   index("osv_mirror_affected_pkg_idx").on(table.packageName, table.ecosystem),
-  index("osv_mirror_affected_advisory_idx").on(table.advisoryId),
+  index("osv_mirror_affected_advisory_idx").on(table.archive, table.advisoryId),
 ]);
 
 export const osvMirrorState = pgTable("osv_mirror_state", {

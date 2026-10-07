@@ -34299,7 +34299,7 @@ paths:
     get:
       tags:
         - vulnerabilities
-      summary: "What the manager's local OSV mirror holds: the ecosystems in force, each archive's advisories, entries, age, mode and last error, whether a sync is running, and for each kind of host the fleet runs whether its scans are answered locally or online and why"
+      summary: "What the manager's local vulnerability data holds: the OSV ecosystems in force, each archive's advisories, entries, age, mode and last error, whether a sync is running, a readiness verdict (is the starter set downloaded and current), for each kind of host the fleet runs whether its scans are answered locally or online and why, and the state of the NVD store behind Windows and macOS software findings"
       operationId: get_api_vulnerabilities_mirror
       responses:
         200:
