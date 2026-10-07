@@ -181,7 +181,13 @@ async function main() {
     ok(/return severity === "critical" \|\| severity === "high" \? `\/offenses\?severity=\$\{severity\}` : "\/offenses";/.test(shell),
       "offenseQueueHref: critical/high → /offenses?severity=…, otherwise the bare active queue");
 
-    ok(/href=\{offenseQueueHref\(null\)\}[\s\S]{0,400}?aria-label=\{`Active offenses — \$\{systemStatus\?\.recentAlerts \?\? 0\} in the queue`\}/.test(shell),
+    // The bell is now the caller's personal inbox (client/src/components/
+    // InboxBell.tsx); AppShell hands it the active-offense count and the
+    // bare-queue href, and the menu's last row opens that queue and says
+    // offenses, so the old contract holds one component down.
+    const bell = read("client/src/components/InboxBell.tsx");
+    ok(/<InboxBell activeOffenses=\{systemStatus\?\.recentAlerts \?\? 0\} offenseQueueHref=\{offenseQueueHref\(null\)\}/.test(shell)
+       && /onSelect=\{\(\) => navigate\(offenseQueueHref\)\}[\s\S]{0,200}?data-testid="active-offense-queue-link"[\s\S]{0,400}?active offense\$\{activeOffenses === 1 \? "" : "s"\} in the queue/.test(bell),
       "the bell opens the active offense queue and says offenses");
     ok(!/href="\/siem-alerts"/.test(shell) && !/SIEM alerts — /.test(shell),
       "…and no longer sends the offense count to /siem-alerts");
