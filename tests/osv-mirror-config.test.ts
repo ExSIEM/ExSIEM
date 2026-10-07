@@ -147,7 +147,8 @@ console.log("6. the scanner does not need a database to be imported");
   ok(!/^import\s+(?!type\b)[^;]*from\s+"\.\/osvMirror(?:Lookup|Store|Sync|Routes)"/m.test(scanner), "server/vulnScanner.ts has no static (value) import of the mirror — it is loaded on use");
   ok(/await import\("\.\/osvMirrorLookup"\)/.test(scanner) && /catch \(err\)[\s\S]{0,200}return null;/.test(scanner), "…and a mirror that cannot be loaded answers nothing, so the scan goes online as before");
   const env = { ...process.env }; delete env.DATABASE_URL;
-  let exit = 0, out = "";
+  let exit = 0;
+  let out: string;
   try {
     out = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `const m = await import(${JSON.stringify(join(here, "..", "server", "vulnScanner.ts"))}); console.log(typeof m.scanPackagesDetailed);`],
       { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
