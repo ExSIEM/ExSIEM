@@ -64,7 +64,10 @@ async function main() {
   for (const [file, needle] of [
     ["server/routes/productionSiem.ts", "ilike(logIngestionSources.name, `%${escapeLike(String(search))}%`)"],
     ["server/routes/productionSiem.ts", "ilike(alerts.title, `%${escapeLike(String(search))}%`)"],
-    ["server/routes/productionSiem.ts", "ilike(correlationRules.name, `%${escapeLike(String(search))}%`)"],
+    // The rule list's search moved to server/correlationRuleList.ts (name,
+    // description and technique ids share one escaped pattern).
+    ["server/correlationRuleList.ts", "const like = `%${escapeLike(search)}%`;"],
+    ["server/correlationRuleList.ts", "r.name ILIKE ${like} OR r.description ILIKE ${like}"],
     ["server/deceptionRoutes.ts", "ilike(deceptionEvents.sourceIp, `%${escapeLike(String(sourceIp))}%`)"],
     ["server/nlSearchExecutor.ts", "ilike(securityLogs.user, `%${escapeLike(String(it.user))}%`)"],
     ["server/nlSearchExecutor.ts", '"%" + escapeLike(String(it.freeText)) + "%"'],
