@@ -84,6 +84,7 @@ const UNCLASSIFIED_BASELINE: Record<string, string> = {
   "/api/logout": "Ends the caller's own session.",
   "/api/callback": "OIDC redirect target; consumed by the browser mid-login.",
   "/api/auth/user": "The caller's own identity — exactly what the key already authenticated as.",
+  "/api/me/notifications": "The caller's own inbox — rows addressed to the principal the key already authenticated as (an API key reads as its owner), never another user's.",
   "/api/auth/me": "Alias of /api/auth/user — the caller's own identity.",
   "/api/user": "Alias of /api/auth/user — the caller's own identity.",
   "/api/auth/mfa-config": "The CALLER's own MFA state (storage.getUser on req.user), not tenant policy.",

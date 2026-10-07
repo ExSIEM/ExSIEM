@@ -7418,6 +7418,19 @@ two links back to an offense (the "Offense: …" badge and a closed offense's
 **View** button) pointed at `/offenses?id=…`, a query param the offense
 queue never read; both now open the offense itself.
 
+**And when it lands on you, you are told.** The bell in the top bar used to be
+a link to the offense queue with a dot on it whenever *any* offense was active —
+the same dot for everyone on the shift, saying nothing about you. It is a
+personal inbox now: a case or an offense assigned to you, an answer to an
+information request *you* raised, and a case of yours inside four hours of its
+SLA (or past it) each put one row in it, with a link to the record. The count on
+the bell is your unread; opening a row marks it read and takes you there, and
+**Mark all read** clears the lot. The actor is never told about their own
+action, the same event never lands twice, and nobody can read or clear anyone
+else's rows. The queue's active-offense count is still there, as the last row
+of the menu. Served by `GET /api/me/notifications` and the two `…/read` routes
+beside it.
+
 ### 12. Pivot from a case straight into the logs
 
 The first question anyone asks about a case is *what else did this touch?* — and

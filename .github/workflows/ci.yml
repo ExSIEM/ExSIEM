@@ -3299,6 +3299,9 @@ jobs:
       # POST /api/soar/execute from the case wrote soar_actions only: the timeline and the "To containment" tile said nothing ran.
       - name: A containment dispatched from a case is on the case, outcome included
         run: npx tsx tests/case-containment-leaves-a-trace.test.ts
+      # The bell was a tenant-wide offense dot; no per-user store existed, so an assignment, an answered info request or an SLA warning reached nobody.
+      - name: The bell is a personal inbox — assignment, answer and SLA warning reach the analyst they are about, and nobody else
+        run: npx tsx tests/personal-inbox.test.ts
       # Three SLA clocks for one incident (offense page 8/24/72h, cases the tenant policy), and a manual case got none.
       - name: One SLA policy — a new case gets a deadline from it, and offenses carry theirs from the same source
         run: npx tsx tests/one-sla-policy.test.ts

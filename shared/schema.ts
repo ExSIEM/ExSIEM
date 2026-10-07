@@ -339,6 +339,39 @@ export const webauthnCredentials = pgTable("webauthn_credentials", {
 ]);
 export type WebauthnCredential = typeof webauthnCredentials.$inferSelect;
 
+// Personal inbox — one row per thing that happened TO a user: a case or an
+// offense assigned to them, an answer to an information request they raised,
+// a case of theirs about to breach (or breaching) its SLA. Written by
+// server/userNotifications.ts from the real write paths and read by the
+// top-bar bell (GET /api/me/notifications). Rows are scoped by user_id: a
+// notification follows the person, not the tenant view they happen to be
+// looking at; tenant_id records which tenant's record it is about and lets a
+// tenant delete take its rows with it.
+//
+// dedupe_key is what stops one event notifying twice. The producer names the
+// event (`case-assigned:<caseId>` for the assignee) and the unique index
+// refuses a second row for it; a producer that re-raises resurfaces the
+// existing row as unread instead of inserting another. Also created at boot by
+// ensureUserNotificationsSchema() and by migrations/0037 on a managed upgrade,
+// with the same column and index names so db:push has nothing to add or drop.
+export const userNotifications = pgTable("user_notifications", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  // case_assigned | offense_assigned | info_request_answered | case_sla_warning | case_sla_breached
+  kind: text("kind").notNull(),
+  title: text("title").notNull(),
+  body: text("body"),
+  href: text("href"),
+  dedupeKey: text("dedupe_key").notNull(),
+  readAt: timestamp("read_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("user_notifications_user_dedupe_uniq").on(table.userId, table.dedupeKey),
+  index("idx_user_notifications_user_created").on(table.userId, table.createdAt),
+]);
+export type UserNotification = typeof userNotifications.$inferSelect;
+
 // Installation registration — tracks phone-home attempts for support/lead capture
 export const installationRegistrations = pgTable("installation_registrations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()::text`),
