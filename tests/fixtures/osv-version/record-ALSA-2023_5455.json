@@ -1,0 +1,24 @@
+{
+ "id": "ALSA-2023:5455",
+ "affected": [
+  {
+   "package": {
+    "name": "glibc",
+    "ecosystem": "AlmaLinux:8"
+   },
+   "ranges": [
+    {
+     "type": "ECOSYSTEM",
+     "events": [
+      {
+       "introduced": "0"
+      },
+      {
+       "fixed": "2.28-225.el8_8.6"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

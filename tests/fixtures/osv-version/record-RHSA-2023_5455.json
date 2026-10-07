@@ -1,0 +1,30 @@
+{
+ "id": "RHSA-2023:5455",
+ "aliases": [
+  "CVE-2023-4527",
+  "CVE-2023-4806",
+  "CVE-2023-4813",
+  "CVE-2023-4911"
+ ],
+ "affected": [
+  {
+   "package": {
+    "name": "glibc-utils",
+    "ecosystem": "Red Hat:enterprise_linux:8::appstream"
+   },
+   "ranges": [
+    {
+     "type": "ECOSYSTEM",
+     "events": [
+      {
+       "introduced": "0"
+      },
+      {
+       "fixed": "0:2.28-225.el8_8.6"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
