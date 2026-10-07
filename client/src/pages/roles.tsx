@@ -49,7 +49,7 @@ import { useLocation } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard } from "@/components/RoleGuard";
 import { toCsv } from "@/lib/csv";
-import { formatDateTime, formatNumber } from "@/lib/clock";
+import { formatDateTime } from "@/lib/clock";
 
 // Available permissions
 const AVAILABLE_PERMISSIONS = [
