@@ -573,21 +573,19 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078"],
   },
-  {
-    name: "VPN Exit Node Geo-Mismatch with Profile",
-    description: "Detects logins where the VPN exit country does not match the user's expected work location and no travel notification was filed.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vpn.*exit.*country.*mismatch|user.*location.*profile.*mismatch.*login|unexpected.*country.*no.*travel.*request|geo.*mismatch.*no.*exception)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "VPN Exit Country Mismatch with User Profile",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
+  // "VPN Exit Node Geo-Mismatch with Profile" was WITHDRAWN here. Four wildcard prose
+  // chains against a PROFILE — `user.*location.*profile.*mismatch.*login`,
+  // `unexpected.*country.*no.*travel.*request`, `geo.*mismatch.*no.*exception` — and
+  // this engine keeps no per-user location baseline, holds no travel calendar, and
+  // ingests no exception register, so the comparison the rule is named for has nothing
+  // on either side of it.
+  //
+  // What a provider DOES publish is read already, and by rules rewritten onto exactly
+  // that evidence earlier in this release series: `First-Time Country Login for
+  // Organization` reads Okta's own first-time-geo verdict and Google's account
+  // warning, and `Impossible Travel Login Detected` reads the velocity check. A third
+  // name for the same question, answered by nobody, is worse than no rule — it reads
+  // as coverage. Declared in RETIRED_RULE_NAMES.
 
   // ── Email Infrastructure Attacks ──────────────────────────────────────────
   {

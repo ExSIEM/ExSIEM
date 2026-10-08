@@ -25849,6 +25849,136 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+
+// ── 928. Nobody was watching the admin tick-box ─────────────────────────────
+//
+// Ten real records probed against the whole library before anything was touched. The
+// headline: FIVE records of somebody being made an ADMINISTRATOR in a business
+// application — Confluence, Jira, Zendesk, GitHub, GitLab — reached NOTHING. Not one
+// rule, anywhere.
+//
+// Three rules existed for it, one per platform family, all three prose, all three
+// firing on nothing. For a business that runs on SaaS this is the privilege escalation
+// that matters: an attacker holding one session does not need a domain controller,
+// they need the admin tick-box in whichever tool holds the customer data. The survivor
+// is platform-neutral because the finding is; the other two are withdrawn.
+{
+  const compile928 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `928: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `928: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `928: "${name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const adm = compile928("server/rules/pack08-data-discovery-classification.ts", "Confluence/Jira Admin Privilege Abuse");
+  const vpn = compile928("server/rules/pack03-powershell-advanced-attacks.ts", "VPN Credentials Used from TOR / Anonymous Proxy");
+
+  // THE PARSERS FIRST, both on the remote-access path.
+  {
+    const cef = read("server/parsers/pack01-cef.ts");
+    const at = cef.indexOf('${type || "fortinet"}/${subtype || "log"}');
+    ok(at >= 0, "928: the Fortinet fallback message template was located");
+    const blk = cef.slice(at, at + 900);
+    // FortiGate puts the VPN client address in `remip=`, not `srcip=`, and the
+    // description in `logdesc=`. The template read neither, so a real SSL-VPN login
+    // composed to `event/vpn: tunnel-up` — nothing about who, or from where.
+    ok(/fields\.logdesc/.test(blk) && /fields\.remip/.test(blk) && /fields\.user \|\| fields\.srcuser/.test(blk),
+      "928: the Fortinet fallback names the user, the remote address and the description, which a VPN event has nowhere else");
+    const ovpn = read("server/parsers/pack02-sonicwall.ts");
+    const oat = ovpn.indexOf('parserUsed: "openvpn"');
+    const oblk = ovpn.slice(Math.max(0, oat - 3000), oat);
+    // The client-instance prefix was read only after OpenVPN's ctime stamp, so the
+    // syslog-relayed form resolved no user at all; and `username 'x'` — what the auth
+    // plugin writes on SUCCESS — was not read, because the existing clause wanted
+    // `user 'x'` with a space.
+    ok(/openvpn\(\?:\\\\\[\\\\d\+\\\\\]\)\?:/.test(oblk) || /openvpn\(\?:\\\[/.test(oblk),
+      "928: the OpenVPN parser reads the client-instance prefix in its SYSLOG form");
+    ok(/username\\\\s\+'/.test(oblk) || /username\\s\+'/.test(oblk),
+      "928: …and the `username 'x'` spelling the auth plugin writes on success");
+  }
+
+  // THE ADMIN TICK-BOX, on five platforms.
+  for (const [line, want, why] of [
+    ['admin_permission_granted by jdoe@corp.example target= {"values":["SYSTEM_ADMIN"]}', true,
+      "Confluence granting a site-wide administrator permission"],
+    ['atlassian-audit: action="User granted global permission" actor=jdoe@corp.example object="System Administrator" product=jira changedValues="[] -> [SYSTEM_ADMIN]"', true,
+      "…and Jira's own audit spelling of it"],
+    ['action=update actor_name=jdoe change_description=Role changed from End user to Administrator source_label=bnorm', true,
+      "…and a helpdesk user promoted to Administrator, where the customer data lives"],
+    ['org.update_member by jdoe on corp user=bnorm permission=admin', true,
+      "…and a GitHub organisation member made an admin"],
+    ['action=change_access_level author=jdoe target=bnorm from=Developer to=Owner entity=corp', true,
+      "…and a GitLab group access level raised to Owner"],
+    // THE RECORDS THE GRANT VERB AND THE NEGATION ARE FOR.
+    ['atlassian-audit: action="User permission revoked" actor=admin@corp.example object="System Administrator" changedValues="[SYSTEM_ADMIN] -> []"', false,
+      "the same permission being REVOKED, which is the offboarding"],
+    ['action=change_access_level author=admin target=bnorm from=Owner to=Developer entity=corp', false,
+      "…and an access level LOWERED, which is the hardening"],
+    ['repo.add_member actor=admin user=bnorm permission=push org=corp repo=corp/app', false,
+      "…and a member given push rights, which is the ordinary onboarding"],
+    ['atlassian-audit: action="Page updated" category="Content" actor=admin@corp.example actorPermissions="SYSTEM_ADMIN" product=confluence', false,
+      "…and an existing admin doing ordinary work, where every audit line carries the actor's own permissions"],
+    // THE RECORD ONLY THE VERB CONDITION CAN STOP, added after the mutation pass: the
+    // four quiet cases above are all held by the NEGATION, so deleting the
+    // verb-attached-to-role condition changed no behaviour. Somebody READING a
+    // permission scheme names the role and the platform and changes nothing, and no
+    // exclusion covers it — people read these all day.
+    ['atlassian-audit: action="Permission scheme viewed" category="Permissions" actor=jdoe@corp.example object="Default Permission Scheme" product=jira', false,
+      "…and a permission scheme being READ, which names the role and changes nothing"],
+  ] as Array<[string, boolean, string]>) {
+    ok(adm.fires(line) === want, `928: the admin-grant rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // What does the work is pinned in source, because the behavioural cases above cannot
+  // distinguish it: the verb must be read in BOTH orders, since Jira writes "granted
+  // global permission" and Confluence writes `admin_permission_granted` (and `_` is a
+  // word character, so a `\bgrant` boundary could not see the second one at all), and
+  // the three action names stand alone because `org.update_member` and
+  // `change_access_level` ARE permission changes with no verb beside them.
+  ok(adm.pos.some((r) => /permission\|access\[/.test(r.source) && /\|org\\\.update_member\|change_access_level\|admin_permission_granted/.test(r.source)),
+    "928: …and the grant verb is read in both orders, with the three self-sufficient action names");
+  ok(adm.neg.some((r) => /actorPermission/.test(r.source)),
+    "928: …and `actorPermission` is excluded by name, since it says who ACTED rather than what changed");
+
+  // A REMOTE-ACCESS AUTHENTICATION SUCCEEDING FROM AN ANONYMISER.
+  for (const [line, want, why] of [
+    ['user.session.start outcome=SUCCESS actor=jdoe@corp.example country=Romania isProxy=true asOrg="Tor Exit Relay"', true,
+      "an Okta session opened from a Tor exit relay, by the provider's own verdict"],
+    ['[FortiClientVPN] action=tunnel-up user=jdoe src=185.220.101.45 threat_class="anonymizer"', true,
+      "…and a VPN tunnel up from an address intelligence calls an anonymiser"],
+    // THE RECORD THE NEGATION IS FOR: a refused login is the control working, and the
+    // brute-force rules own it. This rule exists for the one that got IN.
+    ['event/vpn: ssl-login-fail SSL VPN login fail user=jdoe src=185.220.101.45 reason="sslvpn_login_permission_denied" asOrg="Tor Exit Relay"', false,
+      "a VPN login from a Tor exit that was REFUSED"],
+    ['user.session.start outcome=FAILURE actor=jdoe@corp.example isProxy=true asOrg="Tor Exit Relay"', false,
+      "…and the same refusal from the identity provider"],
+    // And the ordinary case: a VPN login with no reputation information in it at all.
+    ['event/vpn: tunnel-up SSL VPN tunnel up user=bnorm src=10.0.0.31 tunnel=ssl-web group=corp-vpn', false,
+      "…and an ordinary VPN login, where nothing says the address is anything"],
+  ] as Array<[string, boolean, string]>) {
+    ok(vpn.fires(line) === want, `928: the VPN-anonymiser rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // The four withdrawals are declared, and gone from the packs.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    for (const name of ["Zendesk/ServiceNow Admin Privilege Abuse", "Git Repository Admin Access",
+                        "VPN Exit Node Geo-Mismatch with Profile", "Firewall Zone Bypass via Tunneling"]) {
+      ok(new RegExp(`"${name}":\\s*null`).test(oob),
+        `928: "${name}" is declared withdrawn, so its rows are withdrawn rather than orphaned`);
+      ok(!rules.includes(`name: "${name}"`), `928: …and "${name}" is gone from the packs`);
+    }
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

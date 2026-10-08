@@ -986,21 +986,12 @@ export const RULES_PACK14: SeedRule[] = [
   },
 
   // ── Batch 110 – CI/CD & DevOps Security ──────────────────────────────────
-  {
-    name: "Git Repository Admin Access",
-    description: "Detects administrative operations on git repositories from unusual IPs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admin.*token.*delete.*project|gitlab.*root.*admin.*delete|git.*repo.*admin.*external|admin.*token.*external.*IP|git.*admin.*access|github.*admin.*external)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Unauthorized Access",
-    alertTitle: "Git Repository Admin Operation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078"],
-  },
+  // "Git Repository Admin Access" was WITHDRAWN here, also as a duplicate of the
+  // platform-neutral admin-grant rule in pack08. Its own pattern was six chains, one of
+  // which — a bare `git.*admin.*access` — would have matched any sentence containing
+  // those three words in that order, and which still fired on nothing, because a
+  // GitHub audit record reads `action=org.update_member user=bnorm permission=admin`
+  // and never narrates. Declared in RETIRED_RULE_NAMES.
 
   // ── Batch 111 – Collaboration / Productivity Tools ───────────────────────
   {

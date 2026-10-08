@@ -1419,7 +1419,52 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects abuse of admin privileges in Confluence or Jira for data collection or persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Confluence.*admin.*bulk.*space.*access|Jira.*admin.*data.*export.*unusual|Atlassian.*admin.*unusual.*action|Confluence.*space.*bulk.*export|Jira.*project.*data.*admin.*exfil)" },
+      // WHAT THIS REPLACED: five chains asking Atlassian to describe an administrator's
+      // own actions as "unusual" or an "exfil". It does not; it records the permission
+      // change. And this rule was one of THREE for the same finding on different
+      // platforms — `Zendesk/ServiceNow Admin Privilege Abuse` and `Git Repository
+      // Admin Access` — all three prose, all three firing on nothing. Measured against
+      // five real records of somebody being made an administrator:
+      //
+      //   confluence  action=admin_permission_granted … values=["SYSTEM_ADMIN"]
+      //   jira        action="User granted global permission" changedValues="[] -> [SYSTEM_ADMIN]"
+      //   zendesk     change_description="Role changed from End user to Administrator"
+      //   github      action=org.update_member user=bnorm permission=admin
+      //   gitlab      action="change_access_level" from=Developer to=Owner
+      //
+      // NONE of the five reached any rule anywhere in the library. For a business that
+      // runs on SaaS this is the privilege escalation that matters — an attacker with
+      // one session does not need a domain controller, they need the admin tick-box in
+      // the tool that holds the customer data — and nothing was watching it.
+      //
+      // The survivor is platform-neutral because the finding is. The other two are
+      // withdrawn, declared in RETIRED_RULE_NAMES.
+      { field: "message", operator: "regex", value: "(?i)(SYSTEM_ADMIN|SITE_ADMIN|\\badmin_permission_granted\\b|granted[\\s_-]+global[\\s_-]+permission|org\\.update_member|change_access_level|\\brole[\\s_-]?(?:chang|updat|set)\\w{0,3}[^\\n]{0,40}(?:admin|owner|maintainer|super)|(?:permission|access[\\s_-]?level|role)[\"'=:\\s]{1,4}\"?(?:admin|owner|maintainer|site[\\s_-]?admin|global[\\s_-]?admin)\\b|add(?:ed)?[\\s_-]+(?:to|as)[\\s_-]+(?:site[\\s_-]?admins?|org(?:anization)?[\\s_-]?admins?|administrators?)\\b)" },
+      // Being made an administrator, not merely having been one. A record where an
+      // existing admin does ordinary work names the role too — every Atlassian audit
+      // line carries the actor's permissions — so the grant verb is required, and a
+      // role being REMOVED is the opposite finding.
+      //
+      // THE BOUNDARIES ARE `(?:\b|_)` AND NOT `\b`, which cost one of the five records.
+      // Confluence writes the action as `admin_permission_granted`, and `_` is a word
+      // character — so `\bgrant` has no boundary to match on and the grant verb was
+      // invisible in the one vendor spelling that puts it last. Measured: the Jira,
+      // Zendesk, GitHub and GitLab records all fired and the Confluence one did not.
+      // THE VERB HAS TO BE ATTACHED TO THE ROLE, which two of this batch's own decoys
+      // proved: a bare verb list matched `action="Page updated" … actorPermissions=
+      // "SYSTEM_ADMIN"` — an existing administrator editing a page, where the role is a
+      // property of the ACTOR and not the thing that changed. Every Atlassian audit line
+      // carries the actor's own permissions, so that shape is not rare, it is all of them.
+      // Both orders are read because the vendors differ: Jira writes "granted global
+      // permission", Confluence writes `admin_permission_granted`. The three action names
+      // are self-sufficient, because `org.update_member` and `change_access_level` ARE
+      // permission changes and need no verb beside them.
+      { field: "message", operator: "regex", value: "(?i)((?:grant|chang|updat|promot|assign|\\badd(?:ed)?\\b|\\bset\\b|creat)\\w{0,4}[^\\n]{0,60}(?:SYSTEM_ADMIN|SITE_ADMIN|permission|access[\\s_-]?level|\\brole\\b)|(?:SYSTEM_ADMIN|SITE_ADMIN|permission|access[\\s_-]?level|\\brole\\b)[^\\n]{0,60}(?:grant|chang|updat|assign|promot|->)|org\\.update_member|change_access_level|admin_permission_granted)" },
+      // `actorPermission` is excluded by name: it is Atlassian's key for WHO DID IT, not
+      // for what changed. And the demotion separator is `[\s_=:-]` rather than `[\s_-]`,
+      // which cost the other decoy — GitLab writes `to=Developer`, with an equals sign,
+      // so a lowered access level read as a grant.
+      { field: "message", operator: "not_regex", value: "(?i)(\\brevok|\\bremov|\\bdemot|\\bdowngrad|\\bdelet|->\\s*\\[?\\]|\\bto[\\s_=:-]+(?:End[\\s_-]?user|Guest|Viewer|Reporter|Developer|member|user)\\b|permission[\\s_=:\"\\']{1,4}(?:read|write|pull|push|triage)\\b|actorPermission)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1465,21 +1510,19 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1599"],
   },
-  {
-    name: "Firewall Zone Bypass via Tunneling",
-    description: "Detects tunneling techniques used to bypass firewall zone controls.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(firewall.*zone.*bypass.*tunnel|tunnel.*through.*firewall.*zone|HTTP.*tunnel.*firewall.*evade|SOCKS.*proxy.*firewall.*bypass.*zone|zone.*policy.*bypass.*tunnel)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Firewall Zone Bypass via Network Tunneling",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1572"],
-  },
+  // "Firewall Zone Bypass via Tunneling" was WITHDRAWN here. Five wildcard prose
+  // chains — `firewall.*zone.*bypass.*tunnel`, `tunnel.*through.*firewall.*zone`,
+  // `zone.*policy.*bypass.*tunnel` — each requiring a firewall to report that its own
+  // zone policy had been circumvented. A firewall logs what it permitted or denied;
+  // the word "bypass" appears in its vocabulary only as a feature name.
+  //
+  // And every tunnelling technique a SIEM can actually see already has a rule that
+  // reads the evidence rather than the conclusion: `DNS Tunneling Indicator`,
+  // `DNS Tunneling over TXT/NULL Records`, `ICMP Tunneling / Covert Channel`,
+  // `SSH Tunneling for Internal Pivoting`, `GRE Tunnel to Unexpected Destination`,
+  // `IPv6 Tunneling over IPv4` and `Protocol Running on Non-Standard Port`. This rule
+  // added a seventh name for the category and no evidence of its own.
+  // Declared in RETIRED_RULE_NAMES.
 
   // ── Shadow IT & Unauthorized Assets ──────────────────────────────────────
   {

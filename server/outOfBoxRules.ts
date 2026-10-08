@@ -136,6 +136,32 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1372.0 ─────────────────────────────────────────────────────────────
+  // FOUR WITHDRAWALS, measured against ten real records before anything was touched.
+  //
+  // Three rules were ONE finding written three times — somebody being made an
+  // administrator in a business application — each in prose, each naming its own
+  // vendors, and all three firing on nothing. Measured against five real grants
+  // (Confluence `SYSTEM_ADMIN`, Jira "User granted global permission", Zendesk "Role
+  // changed from End user to Administrator", GitHub `org.update_member permission=
+  // admin`, GitLab `change_access_level … to=Owner`), not one reached ANY rule in the
+  // library. For a business that runs on SaaS that is the privilege escalation that
+  // matters, and nothing was watching it. The survivor —
+  // `Confluence/Jira Admin Privilege Abuse` — is rewritten platform-neutral, because
+  // the finding is.
+  "Zendesk/ServiceNow Admin Privilege Abuse": null,
+  "Git Repository Admin Access": null,
+  // "VPN Exit Node Geo-Mismatch with Profile" compared a login against a PROFILE this
+  // engine does not keep: no per-user location baseline, no travel calendar, no
+  // exception register. The provider verdicts that answer the same question are read
+  // by `First-Time Country Login for Organization` and `Impossible Travel Login
+  // Detected`, both rewritten onto that evidence earlier in this series.
+  "VPN Exit Node Geo-Mismatch with Profile": null,
+  // "Firewall Zone Bypass via Tunneling" asked a firewall to report that its own zone
+  // policy had been circumvented. Every tunnelling technique a SIEM can see already
+  // has a rule on the evidence — DNS, ICMP, SSH, GRE, IPv6 and non-standard port —
+  // so this added a seventh name for the category and no evidence of its own.
+  "Firewall Zone Bypass via Tunneling": null,
   // ── 2.1369.0 ─────────────────────────────────────────────────────────────
   // TWO WITHDRAWALS from the volumetric family, where four rules shared one defect:
   // a threshold rule whose PATTERN demanded the conclusion the threshold exists to

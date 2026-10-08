@@ -2988,8 +2988,26 @@ export function parseFortinet(line: string): NormalizedLog | null {
          fields.srcip && fields.dstip
            ? `${fields.srcip} → ${fields.dstip}${fields.dstport ? ":" + fields.dstport : ""}` : "",
          fields.policyid ? `policy=${fields.policyid}` : ""].filter(Boolean).join(" ")
+      // THE VPN SUBTYPE HAS NO `msg=`, SO IT LANDS HERE — and this branch named
+      // neither the person nor the address. FortiGate writes a VPN event as
+      //   type="event" subtype="vpn" logdesc="SSL VPN tunnel up" action="tunnel-up"
+      //   user="jdoe" remip=185.220.101.45 tunneltype="ssl-web" group="corp-vpn"
+      // where the remote address is `remip=` and NOT `srcip=`, and the description is
+      // in `logdesc=`. Measured, that composed to `event/vpn: tunnel-up`: the typed
+      // columns were right (sourceIp already reads remip, user already reads user)
+      // but the message a responder opens said only that a tunnel came up — not whose,
+      // and not from where. For a VPN login that is the entire content of the event.
       : `${type || "fortinet"}/${subtype || "log"}: ${fields.action || "log"}${
-            fields.srcip || fields.src ? ` src=${fields.srcip || fields.src}` : ""
+            fields.logdesc ? ` ${fields.logdesc}` : ""
+         }${
+            fields.user || fields.srcuser ? ` user=${fields.user || fields.srcuser}` : ""
+         }${
+            fields.srcip || fields.src ? ` src=${fields.srcip || fields.src}`
+              : fields.remip ? ` src=${fields.remip}` : ""
+         }${
+            fields.tunneltype ? ` tunnel=${fields.tunneltype}` : ""
+         }${
+            fields.group ? ` group=${fields.group}` : ""
          }${
             fields.dstip || fields.dst ? ` dst=${fields.dstip || fields.dst}` : ""
          }${

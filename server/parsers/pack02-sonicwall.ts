@@ -2959,7 +2959,19 @@ export function parseOpenVPN(line: string): NormalizedLog | null {
        // so VPN credential-stuffing could not be counted per account.
        ?? line.match(/\buser\s+'([^']+)'/i)?.[1]
        // "SENT CONTROL [amcguire]: 'AUTH_FAILED'" — the reply naming the account
-       ?? line.match(/\bCONTROL \[([^\]]+)\]/)?.[1],
+       ?? line.match(/\bCONTROL \[([^\]]+)\]/)?.[1]
+       // TWO SPELLINGS THAT RESOLVED NOTHING, both measured on a real line:
+       //   <13>Oct  8 09:02:00 vpn1 openvpn[2211]: jdoe/185.220.101.45:51234 TLS:
+       //     Username/Password authentication succeeded for username 'jdoe'
+       // resolved NO user. The client-instance prefix `<name>/<ip>:<port>` was read
+       // only after OpenVPN's ctime stamp, so the SYSLOG-relayed form — which is how
+       // most estates ship it — matched nothing; and `username 'x'`, which is what the
+       // auth plugin writes on SUCCESS, was not read at all because the existing
+       // clause required `user 'x'` with a space and this says "username".
+       // A successful VPN login that names nobody cannot be grouped, attributed, or
+       // counted per account.
+       ?? line.match(/\bopenvpn(?:\[\d+\])?:\s*([A-Za-z0-9_.@-]{1,64})\/\d{1,3}(?:\.\d{1,3}){3}:\d+/i)?.[1]
+       ?? line.match(/\busername\s+'([^']{1,64})'/i)?.[1],
     action: isFailed ? "auth_failed"
       : /Peer Connection Initiated/i.test(line) ? "connected"
       : /SIGTERM|client-disconnect|connection terminated/i.test(line) ? "disconnected"

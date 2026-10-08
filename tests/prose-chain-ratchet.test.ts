@@ -23,7 +23,13 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch: 306 → 300, and the pattern behind it is worth naming.
+// The count as of this batch: 300 → 294. Six left the class, and five of those six
+// were one finding written three times plus two questions this engine cannot answer:
+// somebody being made an ADMINISTRATOR in a business application reached no rule at
+// all across Confluence, Jira, Zendesk, GitHub and GitLab, while three prose rules
+// claimed to cover it. A platform-neutral survivor reads all five records now.
+//
+// Before that: 306 → 300, and the pattern behind it is worth naming.
 // Four of the six were THRESHOLD rules whose own regex demanded the conclusion the
 // threshold exists to compute — "volume spike", "above baseline", "high volume POST",
 // "beaconing detected" — so each could fire only on records that made it redundant.
@@ -93,7 +99,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 300;
+const BASELINE = 294;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

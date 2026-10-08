@@ -2643,6 +2643,17 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"event_type":"authentication","result":"success","reason":"user_approved","factor":"duo_push","username":"bnorm{i}","access_device":{"ip":"10.0.0.{i}"},"integration":"Microsoft 365"}` },
   { id: "antifraud-product-self-report", bucket: "clean", why: "A payment anti-fraud product describing its own configuration. Its subject is fraud, so the word is on every line it writes, including the ones that found nothing.",
     line: `<13>Oct 03 11:0{i}:00 pay1 fraudguard: fraud_engine=v4 fraud_score=2 result=clean transaction=inv-55{i} user=bnorm{i}@corp.example` },
+  // Role changes that are not somebody being made an administrator.
+  { id: "saas-admin-role-revoked", bucket: "clean", why: "An administrator permission being REVOKED — the offboarding, and the opposite finding. The grant and the revocation name the same role and the same platform.",
+    line: `<13>Oct 08 09:0{i}:00 atl1 atlassian-audit: action="User permission revoked" category="Permissions" actor=admin@corp.example object="System Administrator" product=jira changedValues="[SYSTEM_ADMIN] -> []"` },
+  { id: "saas-role-demoted", bucket: "clean", why: "…and a GitLab access level LOWERED from Owner to Developer, which is the hardening.",
+    line: `<13>Oct 08 09:1{i}:00 git1 gitlab: audit action="change_access_level" author=admin target=bnorm{i} from=Owner to=Developer entity_type=Group entity=corp ip=10.0.0.3{i}` },
+  { id: "github-member-given-push", bucket: "clean", why: "A GitHub member given push rights on a repository — the ordinary onboarding, which names the permission key and is not an admin grant.",
+    line: `{"action":"repo.add_member","actor":"admin","user":"bnorm{i}","permission":"push","org":"corp","repo":"corp/app","actor_ip":"10.0.0.3{i}"}` },
+  { id: "existing-admin-ordinary-work", bucket: "clean", why: "An existing administrator doing ordinary work. Every Atlassian audit line carries the actor's permissions, so the role name alone must not raise this — the grant verb is what does.",
+    line: `<13>Oct 08 09:2{i}:00 atl1 atlassian-audit: action="Page updated" category="Content" actor=admin@corp.example actorPermissions="SYSTEM_ADMIN" product=confluence object="Runbook"` },
+  { id: "vpn-login-refused-from-tor", bucket: "policy", why: "A VPN login from a Tor exit that was REFUSED. `Tor Exit Node Communication` alerts here by design — traffic from an anonymiser is its subject — while `VPN Credentials Used from TOR / Anonymous Proxy` must not, because the control held and the brute-force rules own refused logins.",
+    line: `<13>Oct 08 09:3{i}:00 fw1 devname="FGT60F" type="event" subtype="vpn" logdesc="SSL VPN login fail" action="ssl-login-fail" user="jdoe" remip=185.220.101.4{i} reason="sslvpn_login_permission_denied" asOrg="Tor Exit Relay"` },
   // The ordinary records the volumetric and config rules must not single out.
   { id: "router-config-to-internal-backup", bucket: "clean", why: "The nightly configuration backup to the estate's own TFTP server. Every managed network runs this, and a rule that alerts on it is one somebody mutes in week one — which is why the destination has to be external.",
     line: `<13>Oct 06 09:0{i}:00 rtr1 123{i}: %SYS-6-CFG_COPY: copy running-config tftp://10.0.0.5/rtr{i}-config by backup from vty0 (10.0.0.5)` },

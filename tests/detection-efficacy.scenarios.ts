@@ -2147,6 +2147,18 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1213", desc: "A postgres COPY of card numbers to a file, which only a generic PII rule had read", line: "<13>Oct  3 12:01:00 db1 postgres[2212]: duration: 4211.882 ms  statement: COPY (SELECT card_number, cvv_encrypted FROM payments) TO '/tmp/out.csv' WITH CSV" },
   { technique: "T1213", desc: "…and a pgaudit SELECT of twenty thousand rows from a cardholder table, which needed the parser to keep the table name", line: "<13>Oct  3 12:00:00 db1 postgres[2211]: user=jdoe,db=shop LOG:  AUDIT: SESSION,14,1,READ,SELECT,TABLE,public.cardholder_data,\"SELECT pan, exp_month, exp_year, cardholder_name FROM cardholder_data LIMIT 20000\",<none>" },
 
+  // Somebody being made an administrator in a business application — five records,
+  // five platforms, and before this release not one of them reached ANY rule. For a
+  // business that runs on SaaS this is the privilege escalation that matters.
+  { technique: "T1098.003", desc: "Confluence granting a site-wide administrator permission", line: "{\"type\":\"page_viewed\",\"attributes\":{\"action\":\"admin_permission_granted\",\"actionDetails\":[{\"name\":\"permission\",\"values\":[\"SYSTEM_ADMIN\"]}],\"actor\":{\"email\":\"jdoe@corp.example\"},\"context\":[{\"type\":\"GLOBAL\"}]},\"product\":\"confluence\"}" },
+  { technique: "T1098.003", desc: "…and Jira's own audit spelling of the same grant", line: "<13>Oct  8 09:04:00 atl1 atlassian-audit: action=\"User granted global permission\" category=\"Permissions\" actor=jdoe@corp.example object=\"System Administrator\" product=jira changedValues=\"[] -> [SYSTEM_ADMIN]\"" },
+  { technique: "T1098.003", desc: "…and a helpdesk user promoted to Administrator, where the customer data lives", line: "{\"url\":\"/api/v2/users/4471\",\"action\":\"update\",\"actor_name\":\"jdoe\",\"change_description\":\"Role changed from End user to Administrator\",\"source_type\":\"user\",\"source_label\":\"bnorm\",\"zendesk\":true}" },
+  { technique: "T1098.003", desc: "…and a GitHub organisation member made an admin", line: "{\"action\":\"org.update_member\",\"actor\":\"jdoe\",\"user\":\"bnorm\",\"permission\":\"admin\",\"org\":\"corp\",\"created_at\":\"2026-10-08T09:06:00Z\",\"actor_ip\":\"203.0.113.9\"}" },
+  { technique: "T1098.003", desc: "…and a GitLab group access level raised from Developer to Owner", line: "<13>Oct  8 09:07:00 git1 gitlab: audit action=\"change_access_level\" author=jdoe target=bnorm from=Developer to=Owner entity_type=Group entity=corp ip=203.0.113.9" },
+  // And a remote-access authentication SUCCEEDING from an anonymiser, which means
+  // somebody is inside with valid credentials.
+  { technique: "T1133", desc: "An Okta session opened from a Tor exit relay, by the provider's own verdict", line: "{\"eventType\":\"user.session.start\",\"outcome\":{\"result\":\"SUCCESS\"},\"actor\":{\"alternateId\":\"jdoe@corp.example\"},\"client\":{\"ipAddress\":\"185.220.101.45\",\"geographicalContext\":{\"country\":\"Romania\",\"city\":\"Bucharest\"}},\"securityContext\":{\"isProxy\":true,\"asOrg\":\"Tor Exit Relay\"}}" },
+
   // The network's own blueprint leaving the building, and the website being taken
   // apart. Both reached nothing, or only a rule that could not name the fix.
   { technique: "T1602.002", desc: "A router config copied to an external TFTP server — SNMP strings, VPN keys and ACLs in one line", line: "<13>Oct  6 09:04:00 rtr1 1235: %SYS-6-CFG_COPY: copy running-config tftp://203.0.113.9/rtr1-config by admin from vty0 (10.0.0.31)" },

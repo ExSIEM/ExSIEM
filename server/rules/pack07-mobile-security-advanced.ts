@@ -1335,21 +1335,16 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Cloud Application Security ────────────────────────────────────────────
-  {
-    name: "Zendesk/ServiceNow Admin Privilege Abuse",
-    description: "Detects unusual admin actions in helpdesk platforms to access customer data.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Zendesk.*admin.*bulk.*ticket.*view|ServiceNow.*admin.*data.*export.*unusual|helpdesk.*admin.*customer.*PII.*access|support.*platform.*bulk.*access.*admin|ITSM.*admin.*unusual.*data.*access)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Collection",
-    alertTitle: "Helpdesk Platform Admin Unusual Data Access",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
+  // "Zendesk/ServiceNow Admin Privilege Abuse" was WITHDRAWN here as a duplicate. It,
+  // "Confluence/Jira Admin Privilege Abuse" and "Git Repository Admin Access" were one
+  // finding written three times — somebody being made an administrator in a business
+  // application — each in prose, each naming its own vendors, and all three firing on
+  // nothing. Measured against five real records (Confluence, Jira, Zendesk, GitHub and
+  // GitLab), not one of them reached any rule in the library.
+  //
+  // The survivor is in pack08 and is platform-neutral, because the finding is: an
+  // attacker with one session does not need a domain controller, they need the admin
+  // tick-box in whichever tool holds the customer data. Declared in RETIRED_RULE_NAMES.
   {
     name: "Okta Admin Console Mass User Deactivation",
     description: "Detects bulk user deactivation in Okta which could indicate destructive attack.",

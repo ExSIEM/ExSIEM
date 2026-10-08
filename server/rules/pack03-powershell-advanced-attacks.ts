@@ -1500,7 +1500,28 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects VPN or remote access authentication originating from Tor exit nodes or known anonymous proxy services.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vpn.*auth.*tor.*exit|remote.*access.*anonymous.*proxy|vpn.*login.*known.*proxy|ssl.*vpn.*anonymizer|vpn.*login.*datacenter.*ip)" },
+      // WHAT THIS REPLACED: five chains requiring the VPN concentrator to know that the
+      // client address was a Tor exit or an anonymiser. A concentrator logs the address
+      // and nothing about its reputation — that knowledge lives in the identity
+      // provider's own enrichment or in threat intelligence, never in the tunnel log.
+      //
+      // Measured on a real FortiGate SSL-VPN record whose client address IS a Tor exit
+      // relay (185.220.101.45), this rule read nothing, and the only alert raised was
+      // `Multiple Simultaneous VPN Sessions`. The Okta record for the same login —
+      // which carries `securityContext.isProxy: true, asOrg: "Tor Exit Relay"` —
+      // reached `Tor Exit Node Communication`, so the enrichment path works.
+      //
+      // That rule and this one are NOT duplicates, and the distinction is the point:
+      // it fires on traffic from an anonymiser, which happens to every internet-facing
+      // service all day; this fires on a REMOTE-ACCESS AUTHENTICATION SUCCEEDING from
+      // one, which means somebody is inside with valid credentials. Hence two
+      // conditions: the remote-access event, and the anonymiser verdict.
+      { field: "message", operator: "regex", value: "(?i)(\\bvpn\\b|tunnel[\\s_-]?up|ssl[\\s_-]?login|\\bipsec\\b|\\banyconnect\\b|globalprotect|\\bopenvpn\\b|remote[\\s_-]?access|user\\.session\\.start|\\brdp\\b|\\bcitrix\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(tor[\\s_-]?exit|\\bexit[\\s_-]?node\\b|\\bonion\\b|isProxy[\"'=:\\s]{1,4}true|\\banonymiz|\\banonymis|anonymous[\\s_-]?proxy|\\bproxy[\\s_-]?detect|asOrg[\"'=:\\s]{1,8}\"?[^\"\\n]{0,40}(?:tor|vpn|hosting|datacenter|data[\\s_-]?centre)|threat[\\s_-]?class[\"'=:\\s]{1,4}\"?(?:anonymizer|proxy|tor))" },
+      // The authentication has to have SUCCEEDED. A refused login from an anonymiser is
+      // the control working and the brute-force rules own it; this rule exists for the
+      // one that got in, which is a different alert and a different response.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bfail|\\bdenied\\b|\\bdeny\\b|\\breject|\\bblocked\\b|AUTH_FAILED|\\bincorrect\\b|\\binvalid\\b|outcome[\"'=:\\s]{1,8}\"?FAILURE|tunnel[\\s_-]?down|\\blogout\\b|\\bdisconnect)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
